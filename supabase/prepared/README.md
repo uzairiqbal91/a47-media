@@ -54,6 +54,18 @@ _ENG-404, applied to prod 2026-08-25:_
 - `migrations/20260825_rulebook_MY-SC.sql` — Malaysia · Securities Commission. Applied **and approved by Andre Teow** the same day; live in the operator dropdown.
 - `migrations/20260825_rulebook_MY-BNM.sql` — Malaysia · Bank Negara Malaysia. Applied **and approved by Andre Teow** the same day. 1 ruleset, 1 required disclaimer, 16 prohibited phrases.
 
+_ENG-439, applied to prod 2026-08-29 — a live defect repair, not a feature gate:_
+
+- `PREPARED_20260829_workspace_content_stats_rejected_count.sql` →
+  `migrations/20260829_01_workspace_content_stats_rejected_count.sql` — the fifth counter column.
+  `update_workspace_content_stats()` derives its target as `<status> || '_count'`, the CHECK admits
+  `rejected`, and this table had only four columns — so **every rejection since the table was
+  created raised 42703 inside an AFTER trigger and aborted the transaction.** Prod at apply time:
+  2,064 content_outputs across four statuses, **zero rejected, zero rejection_reason, ever**.
+  Backfill was a no-op by measurement and could only ever have been one. Verified end to end in a
+  rolled-back transaction: pending_review_count 93 → 92, rejected_count 0 → 1, then clean.
+  Staged and applied the same day, so it never sat in the table above.
+
 _ENG-421, applied to prod 2026-08-26 — BEFORE the code that reads them:_
 
 - `migrations/20260826_01_onboarding_chain_runs.sql` — U2's chain run rows, the two partial unique
@@ -76,6 +88,24 @@ Every rulebook file's INSERT writes `is_approved = false` even where the regime
 is now approved. That is deliberate: a replay must never silently re-approve a
 regime. Approval is the separate UPDATE at the foot of each file, and applying
 a rulebook is not approving it (KD10, KD15).
+
+_ENG-436, applied to prod 2026-08-28 — BEFORE the code that reads it:_
+
+- `PREPARED_20260828_client_workspaces_test_flag.sql` → `migrations/20260828_02_client_workspaces_test_flag.sql`
+  — U1's `client_workspaces.is_test`, the staff-set "test client" switch. Deliberately NOT added to
+  `client_workspaces_block_client_writes()` (KTD4): it is a staff display preference with no authority
+  attached, and the Add Client insert writes it under a user JWT. Backfill flagged 5 rows —
+  `andre-trungphan (test)`, `Daman Markets — QA Asad (test)`, `Daman markets 2 (test)`, `test xxxx`,
+  `xyz-2 (test)`; `Daman Markets_Amna` correctly untouched. Proven first on a local fresh replay
+  (baseline + 124 migrations + this file, REVOKE probe green), then applied and verified on prod.
+- `PREPARED_20260828_extend_audit_log_for_test_flag.sql` → `migrations/20260828_03_extend_audit_log_for_test_flag.sql`
+  — widens `client_workspace_audit_log.field` to admit `is_test`, so U2's switch flip leaves an audit
+  row instead of being dropped by the best-effort emitter. **The union was read off the LIVE
+  constraint, not copied from the previous widening migration**: prod had gained
+  `guideline_gate_override` and `onboarding_source_skipped` since 20260809, and a DROP + ADD built
+  from that older file would have revoked both — and then failed outright, because prod already holds
+  `onboarding_source_skipped` rows. Twelve values now. Proven on the local replay (all eleven prior
+  values seeded as rows first, so the ADD had to validate them) before prod.
 
 _Earlier:_
 

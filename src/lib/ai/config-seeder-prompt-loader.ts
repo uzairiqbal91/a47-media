@@ -64,23 +64,44 @@ Hard rules for the JSON shape:
    - number → number (or null when blank)
    - select → single string matching one of the documented options
    - multi_select → array of strings, each matching a documented option
+   - fact_list → array of fact OBJECTS, never of strings. Each one:
+     { "id": "<short slug, unique within the field>",
+       "value": "<one factual sentence>",
+       "sourceUrl": "<the URL the claim was taken from>",
+       "marker": "INFERRED_NEEDS_VALIDATION" }
+     You have no URLs, so you emit \`[]\` for every fact_list field. Rule 3
+     says why.
 
-3. \`marker\` MUST be one of these EXACT string values:
+3. Every \`fact_list\` field is emitted as an EMPTY array \`[]\`, with the
+   field's marker set to "INFERRED_NEEDS_VALIDATION".
+
+   A fact_list holds claims about a REAL COMPANY, and each one must carry
+   the URL it came from so the person confirming it can check it. Your
+   inputs are a voice guide, writing samples and an interview — none of
+   them a citable source. A cited fact sheet is built by a separate
+   web-research pass that keeps only claims whose URL it actually
+   retrieved, and merges them into this section afterwards.
+
+   So a fact you write here is by construction an uncitable claim about a
+   real business. Emit the fields, emit them empty, and let the research
+   pass fill them.
+
+4. \`marker\` MUST be one of these EXACT string values:
    "INFERRED", "INFERRED_NEEDS_VALIDATION", "DEFAULT_APPLIED",
    "NEEDS_INTERVIEW", "NEEDS_TECH", "confirmed by interview",
    "confirmed by AM". Do NOT emit "confirmed" markers from the seeder —
    those only come from later interview / AM edits.
 
-4. Any field SECTION_SPEC marks \`alwaysMarker: "NEEDS_TECH"\` MUST carry
+5. Any field SECTION_SPEC marks \`alwaysMarker: "NEEDS_TECH"\` MUST carry
    \`marker: "NEEDS_TECH"\` and \`value: null\` (or an empty string) — it is
    handled offline by engineering. No field carries this today; the rule
    stands so a future one needs no prompt change.
 
-5. \`question_set\`, \`transcript_draft\`, and \`last_extraction_at\` MUST be
+6. \`question_set\`, \`transcript_draft\`, and \`last_extraction_at\` MUST be
    \`null\` on a fresh seeder run. They are populated by later pipeline
    steps (Question Generator, transcript paste, Extractor).
 
-6. The runtime field-key catalogue is supplied via the user message under
+7. The runtime field-key catalogue is supplied via the user message under
    the \`SECTION_SPEC\` block. Emit EXACTLY those field keys under each
    section, VERBATIM — including the \`section_<n>.\` prefix. The prefix looks
    redundant inside a map already keyed by section id; emit it anyway. A
@@ -104,7 +125,7 @@ Hard rules for the JSON shape:
 
    WRONG — \`"red_lines"\` without the prefix. The field is read as absent.
 
-7. Output JSON ONLY. No markdown fences, no commentary, no trailing prose.
+8. Output JSON ONLY. No markdown fences, no commentary, no trailing prose.
 `
 
 function loadConfigSeederPrompt(): string {

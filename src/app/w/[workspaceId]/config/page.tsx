@@ -1,5 +1,8 @@
 'use client'
 
+import { useViewport } from '@/hooks/useIsPhoneViewport'
+import { DesktopHandoffScreen } from '@/components/dashboard/DesktopHandoffScreen'
+
 import { useState, useCallback } from 'react'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { Button } from '@/components/ui/button'
@@ -31,6 +34,7 @@ function mergeWithDefaults(raw: Partial<AgentConfig> | null | undefined): AgentC
 }
 
 export default function WorkspaceConfigPage() {
+  const viewport = useViewport()
   const { workspace, isStaffViewer } = useWorkspace()
   const [config, setConfig] = useState<AgentConfig>(() =>
     mergeWithDefaults(workspace.agent_config)
@@ -71,6 +75,27 @@ export default function WorkspaceConfigPage() {
       setSaving(false)
     }
   }, [config, workspace.id])
+
+  // ENG-439 U13 (R20) — the honest wall. Placed AFTER every hook so the early return cannot
+  // change hook order, and gated on `isResolved` rather than `isPhone` alone: `isPhone` reads false
+  // for the first client render, which is long enough to mount the wide surface this keeps off a
+  // phone. The overflow control already marks this route "Desktop" before it is tapped; this is
+  // what the tap lands on.
+  // A desktop-only spacer, not `null` — the same reason `DesktopOnly` uses one: `<main>` carries
+  // `empty:hidden`, so returning nothing during the unresolved pass collapses the whole column and
+  // ships a blank body to a desktop viewer until the effect lands.
+  if (!viewport.isResolved) return <div className="hidden lg:block min-h-[40vh]" aria-hidden />
+  if (viewport.isPhone) {
+    return (
+      <div className="px-4 py-6">
+        <DesktopHandoffScreen
+          title="Agent Config needs a bigger screen"
+          body="Custom instructions run to paragraphs, and the format and preference controls are meant to be weighed against each other. Editing that through a phone keyboard invites the kind of mistake that turns up later in a client’s copy."
+          resumeHref={`/w/${workspace.id}/config`}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="flex-1 flex flex-col p-6 md:p-8 max-w-2xl">

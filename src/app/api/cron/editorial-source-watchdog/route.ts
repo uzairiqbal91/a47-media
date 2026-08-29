@@ -33,7 +33,7 @@ import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { articleHasSources } from '@/lib/content/sources'
 import { reportOpsAlert, type OpsAlertResult } from '@/lib/ops/report-ops-alert'
-import { fileLinearIssue, readLinearIssueState, reopenLinearIssue } from '@/lib/ops/linear-issues'
+import { fileLinearIssue, linearWriteRefusal, readLinearIssueState, reopenLinearIssue } from '@/lib/ops/linear-issues'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -216,6 +216,20 @@ async function reconcileLinearTicket(
     // The alert itself did not land, so there is no row to hang an issue id on. Filing anyway
     // would produce a ticket nothing remembers — and therefore a duplicate tomorrow.
     return 'skipped_alert_dropped'
+  }
+
+  // ENG-433 — refuse before the attempt, so a non-production run reports a deliberate SKIP rather
+  // than a `file_failed:` string, and never writes a `linearLastError` that reads like an outage.
+  // `fileLinearIssue`/`reopenLinearIssue` refuse independently; this arm exists so the operator-
+  // facing outcome names the real reason. Logged because a silent non-file is indistinguishable
+  // from a healthy day, which is the failure the could-not-measure arm exists to prevent.
+  const writeRefusal = linearWriteRefusal()
+  if (writeRefusal) {
+    console.warn(
+      `[editorial-source-watchdog] alarm ${alarm.dedupeKey} fired but Linear writes are refused: ${writeRefusal}. `
+      + 'The ops alert was still recorded. This is expected on preview and local runs.',
+    )
+    return 'skipped_non_production'
   }
 
   const storedIssueId = typeof alert.context.linearIssueId === 'string' ? alert.context.linearIssueId : null

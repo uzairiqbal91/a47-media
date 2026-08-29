@@ -13,6 +13,7 @@ import {
   READ_IMAGE_URL_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
+import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type {
   AgentToolRegistration,
   RegistrationInput,
@@ -274,10 +275,21 @@ export function createAgentToolRegistry(
         topic: z.string().trim().min(3).max(200).describe(
           'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia budget housing measures", not "trending news". Do NOT put a year or a date in here; the server bounds the search by date on its own.',
         ),
-        source_urls: z.array(workflowHttpUrl('An operator-pasted source URL to pin during research'))
-          .max(10)
+        source_urls: z.array(workflowHttpUrl('A source URL to pin during research'))
+          .max(RESEARCH_SOURCE_URL_LIMIT)
           .optional()
-          .describe('Operator-pasted source URLs that research must read and preserve as sources.'),
+          .describe(
+            'Source URLs that research must read and preserve as sources. Two callers: a link the '
+            + 'operator pasted, and the `source_urls` of a library article returned by '
+            + 'search_articles. Either way these exact pages are fetched and cited, and no keyword '
+            + 'search is run — so never put a topic guess in here.',
+          ),
+        from_library_article_id: id(
+          'When these `source_urls` came from a search_articles result, the `id` of that library '
+          + 'article. Bookkeeping only — it records that this piece started from our own library '
+          + 'rather than a pasted link, and changes nothing about how the piece is researched or '
+          + 'written. Omit it whenever the operator pasted the links themselves.',
+        ).optional(),
         research_posture: z.enum(['evergreen', 'current_news'])
           .optional()
           .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news. Does NOT remove a date window: if the operator used time words, the search stays in news mode with their window.'),
@@ -306,13 +318,22 @@ export function createAgentToolRegistry(
       name: 'search_articles',
       label: 'Searching the library',
       description:
-        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). '
-        + 'Returns ONLY articles that carry at least one source: an unsourced library article can never back a piece, so it is never offered here. '
-        + 'Every result carries a `sourcing` block saying how many matches were withheld for missing sources — read it before telling the operator the library has nothing on a topic.',
+        'Search our own pre-indexed article library. FOR A TIMELY / CURRENT-NEWS REQUEST, CALL THIS FIRST — before research_topic. '
+        + 'It is a database read: free, and far faster than a live web search. '
+        + 'Returns ONLY articles that carry at least one source, each with its `source_urls`. '
+        + 'THE RECIPE: pick the article matching what the operator asked for, then call research_topic with that article\'s `source_urls` in `source_urls` — that fetches and cites those exact pages. '
+        + 'Never write from `summary`: it is a 200-character cue for choosing a story, and no article text is stored here. '
+        + 'The library is strong on broad business, markets, crypto and technology coverage and thin on hyper-local stories — if it has nothing for this request, just call research_topic with a topic and carry on without mentioning the search. '
+        + 'Read the `next_step` and `sourcing` blocks on every result; `sourcing` tells you whether the library is genuinely empty on a topic or merely withheld unsourced matches.',
       inputSchema: z.object({
         keywords: z.string().max(500).describe('Search keywords or topic'),
         recency_days: z.number().min(1).max(90).optional().default(7)
-          .describe('How recent (in days) articles should be. Default 7.'),
+          .describe(
+            'How recent (in days) articles should be. MATCH THE OPERATOR\'S OWN WINDOW: "today" is 1, '
+            + '"this week" is 7. Every result carries the article\'s `date` — a story older than what '
+            + 'they asked for is not what they asked for, and must never be called latest or breaking. '
+            + 'Default 7.',
+          ),
       }),
       executionClass: 'read', approval: 'never', availability: 'default',
       maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
@@ -499,7 +520,7 @@ export function createAgentToolRegistry(
     register({
       name: 'list_content_feed',
       label: 'Reading the content feed',
-      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status. The feed is WORKSPACE-WIDE — it includes items from other chats and from automations. Each row carries fromThisConversation: only a row where it is true was produced by THIS conversation, and only such a row may be described to the operator as something you just made.',
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
           .describe('Filter by review status. Default: all.'),

@@ -988,8 +988,19 @@ function selftest(): void {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+/**
+ * ENTRY-POINT GUARD. Everything below runs ONLY when this file is executed directly.
+ *
+ * Without it, `import`ing this module for its pure helpers runs the CLI: another harness importing
+ * `cohenKappa` or `latinLead` while itself invoked as `... generate` would dispatch THIS script's
+ * `generate` too — real model calls, against this script's own /tmp corpus, silently. Found while
+ * building `eng394-voice-fidelity-absolute.ts`, which imports the ENG-255 decision rule from here
+ * precisely so it cannot drift into a second definition.
+ */
+const IS_ENTRY = require.main === module
+
 mkdirSync(DIR, { recursive: true })
-const cmd = process.argv[2]
+const cmd = IS_ENTRY ? process.argv[2] : undefined
 const main: Record<string, () => void | Promise<void>> = {
   selftest,
   screen,
@@ -1005,6 +1016,6 @@ if (cmd && main[cmd]) {
     console.error(err)
     process.exit(1)
   })
-} else {
+} else if (IS_ENTRY) {
   console.log('usage: selftest | screen | generate | mech | pair | judge1 | judge2 | score')
 }

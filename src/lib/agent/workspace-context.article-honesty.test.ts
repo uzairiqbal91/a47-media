@@ -170,12 +170,31 @@ describe('agent system prompt — article + failure honesty (ENG-314 U1)', () =>
     expect(articleRule).toMatch(/retry offer does not apply when the failure notice says the piece was already saved/i)
   })
 
+  /**
+   * ENG-427 Defect 2. The data half of this fix (`fromThisConversation` on every feed row) is inert
+   * unless the prompt tells the agent what the field licenses. On 2026-08-27 the agent answered a
+   * failed generation by naming a neighbouring chat's carousel as "created ... just now".
+   */
+  it('forbids claiming a feed item as this turn\'s output without the authorship flag', async () => {
+    const prompt = await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient())
+    const rule = ruleLine(prompt, 'AUTHORSHIP HONESTY')
+
+    expect(rule).toMatch(/fromThisConversation/)
+    expect(rule).toMatch(/workspace-wide/i)
+    // The permission is affirmative and narrow: TRUE licenses the claim, nothing else does.
+    expect(rule).toMatch(/you may only describe an item as something you just made/i)
+    expect(rule).toMatch(/when that field is TRUE/)
+    expect(rule).toMatch(/when it is false or missing.{0,80}someone else's work/i)
+    // And the specific wrong inference the incident turned on.
+    expect(rule).toMatch(/not a correction|is not evidence/i)
+  })
+
   it('sits in the Important rules block beside VIDEO/GRAPHICS HONESTY (R4 house style)', async () => {
     const prompt = await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient())
 
     const important = prompt.indexOf('## Important rules:')
     expect(important).toBeGreaterThan(-1)
-    for (const label of ['GRAPHICS HONESTY', 'VIDEO HONESTY', 'ARTICLE HONESTY', 'FAILURE HONESTY']) {
+    for (const label of ['GRAPHICS HONESTY', 'VIDEO HONESTY', 'ARTICLE HONESTY', 'FAILURE HONESTY', 'AUTHORSHIP HONESTY']) {
       expect(prompt.indexOf(`- ${label}:`)).toBeGreaterThan(important)
     }
   })

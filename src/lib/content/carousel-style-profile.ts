@@ -387,6 +387,26 @@ const carouselSemanticStyleSystemSchema = z.object({
   })).max(96).default([]),
 })
 
+/**
+ * The layout-warning limits, exported so PRODUCERS can clamp to the same numbers the schema
+ * enforces — ENG-427 hotfix, prod 2026-08-28.
+ *
+ * A warning that overflows does not degrade: `carouselStyleProfileSchema.parse` throws, and the
+ * whole `referenceSequence` — the carousel — dies with it. That happened in production when the
+ * OCR preflight's reason (which names missing runtime files) landed here at several hundred
+ * characters.
+ *
+ * The narrower fix was to clamp that one producer. But `warnings` is also filled from the VISION
+ * model's own free-form output (`carousel-reference-analysis.ts` parses it as bare
+ * `z.array(z.string())`, and the prompt asks for `"warnings": []` with no length or vocabulary
+ * constraint), so one English sentence over 120 characters reproduces the identical crash from a
+ * source no clamp on our own strings can reach. `compile-carousel-reference-layout.ts` therefore
+ * clamps at the funnel every warning passes through, using these constants rather than repeating
+ * the literals — a producer and a schema that each hardcode 120 are one edit from disagreeing.
+ */
+export const MAX_LAYOUT_WARNING_CHARS = 120
+export const MAX_LAYOUT_WARNING_COUNT = 12
+
 export const carouselReferenceLayoutSchema = z.object({
   mediaBox: carouselNormalizedBoxSchema.optional(),
   headlineSlot: textSlotContractSchema.optional(),
@@ -404,7 +424,7 @@ export const carouselReferenceLayoutSchema = z.object({
   semanticElements: z.array(carouselReferenceSemanticElementSchema).max(32).optional(),
   source: z.literal('reconciled_component_analysis'),
   confidence: z.number().min(0).max(1),
-  warnings: z.array(z.string().max(120)).max(12).default([]),
+  warnings: z.array(z.string().max(MAX_LAYOUT_WARNING_CHARS)).max(MAX_LAYOUT_WARNING_COUNT).default([]),
 })
 
 export type CarouselReferenceLayout = z.infer<typeof carouselReferenceLayoutSchema>

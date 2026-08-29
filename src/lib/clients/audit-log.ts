@@ -54,6 +54,13 @@ const PROTECTED_FIELDS = [
   // audit INSERT fails the CHECK and, because this emitter is best-effort, the rename still succeeds
   // with its record silently dropped.
   'name',
+  // ENG-436. Flipping the test switch removes a client from the Mission Control launchpad grid,
+  // the health-check counts and the by-the-numbers totals — the client is still there, it is just
+  // no longer anywhere anyone looks, which makes an unlogged flip harder to reconstruct than a
+  // rename. Requires 20260828_03_extend_audit_log_for_test_flag.sql: without it the audit INSERT fails
+  // the CHECK and, because this emitter is best-effort, the flip still succeeds with its record
+  // silently dropped — the exact trap the `name` comment above documents.
+  'is_test',
 ] as const satisfies readonly ClientWorkspaceAuditField[]
 
 type ProtectedField = (typeof PROTECTED_FIELDS)[number]
@@ -65,6 +72,8 @@ export type PatchableRow = {
   next_refresh_due?: string | null
   /** ENG-266 — NOT NULL in the database, but optional here: a patch that omits it is not a rename. */
   name?: string | null
+  /** ENG-436 — NOT NULL in the database; optional here for the same reason `name` is. */
+  is_test?: boolean | null
 }
 
 export interface WritePatchAuditEntriesParams {

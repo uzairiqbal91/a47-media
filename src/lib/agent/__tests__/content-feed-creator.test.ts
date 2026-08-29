@@ -154,3 +154,79 @@ describe('agent feed tools — creator attribution (ENG-68 parity)', () => {
     expect(recent[0].creator).toEqual({ id: 'staff-a', name: 'Alice A' })
   })
 })
+
+/**
+ * ENG-427 Defect 2 — the feed is workspace-wide, so a row must say whether THIS conversation made it.
+ *
+ * The production failure: `generate_full_pipeline` failed three times, the agent called
+ * `list_content_feed`, saw a same-topic item at the top, and told the operator "the carousel was
+ * actually created and saved to your feed" — naming content_output `89b6c1b2`, produced 11 minutes
+ * BEFORE the operator's message by conversation `fc7ed5f1`. The list it read could not answer "is
+ * this mine?", so no prompt rule could have saved it. These assert the fact is in the data.
+ */
+describe('list_content_feed — authorship provenance (ENG-427)', () => {
+  const CONV = 'conv-mine'
+  const feedItems = (res: { data?: unknown }) =>
+    (res.data as { items: Array<{ id: string; fromThisConversation?: boolean }> }).items
+
+  const withConversation = (conversationId: string | null, id = 'co-1') => ({
+    ...coItem(),
+    id,
+    runs: { ...coItem().runs, conversation_id: conversationId },
+  })
+
+  it('marks a row this conversation produced', async () => {
+    const { client } = makeScoped({ contentOutputs: [withConversation(CONV)] })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client, CONV)
+    expect(feedItems(res)[0].fromThisConversation).toBe(true)
+  })
+
+  /** The exact shape of the incident: a neighbouring chat's piece on the same story. */
+  it('marks a row another conversation produced as NOT mine', async () => {
+    const { client } = makeScoped({ contentOutputs: [withConversation('conv-someone-else')] })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client, CONV)
+    expect(feedItems(res)[0].fromThisConversation).toBe(false)
+  })
+
+  /** Automation and cron runs have no conversation at all. Not mine either. */
+  it('marks a row with no conversation at all as NOT mine', async () => {
+    const { client } = makeScoped({ contentOutputs: [withConversation(null)] })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client, CONV)
+    expect(feedItems(res)[0].fromThisConversation).toBe(false)
+  })
+
+  /**
+   * The direction that matters most. "Cannot tell" must read as "not mine" — a caller with no
+   * conversation context claiming authorship of the whole feed is the original bug, generalised.
+   */
+  it('marks every row NOT mine when the caller has no conversation context', async () => {
+    const { client } = makeScoped({
+      contentOutputs: [withConversation(CONV), withConversation('conv-other', 'co-2')],
+    })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client)
+    expect(feedItems(res).map((i) => i.fromThisConversation)).toEqual([false, false])
+  })
+
+  it('an empty-string conversation id is not a match', async () => {
+    const { client } = makeScoped({ contentOutputs: [withConversation('')] })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client, '')
+    expect(feedItems(res)[0].fromThisConversation).toBe(false)
+  })
+
+  /** Mixed page: the flag is per-row, not per-request. */
+  it('flags each row independently within one page', async () => {
+    const { client } = makeScoped({
+      contentOutputs: [
+        withConversation('conv-other', 'co-1'),
+        withConversation(CONV, 'co-2'),
+        withConversation(null, 'co-3'),
+      ],
+    })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client, CONV)
+    expect(feedItems(res).map((i) => [i.id, i.fromThisConversation])).toEqual([
+      ['co-1', false],
+      ['co-2', true],
+      ['co-3', false],
+    ])
+  })
+})

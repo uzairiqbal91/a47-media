@@ -2,6 +2,8 @@ import type { ReferenceCarouselAnalysis } from '@/lib/content/eval/carousel-refe
 import {
   carouselStyleProfileSchema,
   carouselSlideClassForArchetypeRole,
+  MAX_LAYOUT_WARNING_CHARS,
+  MAX_LAYOUT_WARNING_COUNT,
   type CarouselReferenceLayout,
   type CarouselSlideArchetype,
   type CarouselStyleProfile,
@@ -285,7 +287,16 @@ function compileLayout(
     semanticElements,
     source: 'reconciled_component_analysis',
     confidence: acceptedConfidences.length > 0 ? Math.min(...acceptedConfidences) : 0.68,
-    warnings: Array.from(new Set(warnings)).slice(0, 12),
+    // Both dimensions, at the funnel every warning passes through — ENG-427 hotfix, 2026-08-28.
+    //
+    // This used to clamp the COUNT only. The strings arrive partly from us and partly from the
+    // VISION MODEL's free-form `warnings` array, which no prompt constrains, so a single English
+    // sentence over the limit made `carouselStyleProfileSchema.parse` throw and killed the whole
+    // carousel — the same crash a too-long OCR reason caused in production, from a producer no
+    // clamp on our own strings can reach.
+    warnings: Array.from(new Set(warnings))
+      .slice(0, MAX_LAYOUT_WARNING_COUNT)
+      .map((warning) => warning.slice(0, MAX_LAYOUT_WARNING_CHARS)),
   }
 }
 

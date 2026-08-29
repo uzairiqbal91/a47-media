@@ -323,14 +323,37 @@ function screen(): void {
     })
   }
   // A workspace whose eligible pool (screened + Amendment 1 extraction + word floor) falls below
-  // 3 cannot supply 2 references (nor the anchor's held-out sample) — a STOP, not a silent skip.
+  // 3 cannot supply 2 references (nor the anchor's held-out sample), so its pairs cannot be judged
+  // at all — there is nothing to show a judge.
+  //
+  // This threw until 2026-08-29, on the reasoning "a STOP, not a silent skip". Amendment 2 of the
+  // pre-registration keeps the concern and changes the remedy: the pairs are EXCLUDED with a
+  // recorded reason, like every other exclusion, and the run continues. Halting the whole
+  // measurement over one unjudgeable pair does not protect the result, it only prevents one from
+  // existing. The exclusion is decided on a property of the CLIENT'S reference samples, before any
+  // judge sees anything, so it cannot favour either arm.
+  const noRefWorkspaces = new Set<string>()
   for (const c of corpus.clients) {
     const eligible = screenedSamples(corpus, c.workspace)
     const shortLeads = c.samples.length - eligible.length - c.samples.filter((s) => looksPlatformGenerated(s)).length
     if (shortLeads > 0) console.log(`NOTE ${c.workspace}: ${shortLeads} sample(s) ineligible as reference (Latin lead under ${MIN_REF_WORDS} words)`)
     if (usable.some((p) => p.workspace === c.workspace) && eligible.length < 3) {
-      throw new Error(`${c.workspace}: only ${eligible.length} eligible reference samples after screen + extraction — cannot build references, STOP`)
+      noRefWorkspaces.add(c.workspace)
+      console.log(`EXCLUDE-WORKSPACE ${c.workspace} — only ${eligible.length} eligible reference samples; its pairs cannot be judged`)
     }
+  }
+  for (let i = usable.length - 1; i >= 0; i -= 1) {
+    if (!noRefWorkspaces.has(usable[i].workspace)) continue
+    const [dropped] = usable.splice(i, 1)
+    const eligible = screenedSamples(corpus, dropped.workspace).length
+    excluded.push({
+      runId: dropped.runId,
+      reason: `workspace has no eligible reference pool (${eligible} eligible samples)`,
+    })
+    console.log(`EXCLUDE ${dropped.runId.slice(0, 8)} — workspace has no eligible reference pool (${eligible} eligible samples)`)
+  }
+  if (usable.length === 0) {
+    throw new Error('every usable pair was excluded for want of a reference pool — STOP, nothing to measure')
   }
 
   const fingerprint = corpusFingerprint(corpus)
@@ -356,7 +379,7 @@ function screen(): void {
 
 function requireScreenMarker(corpus: Corpus): string {
   if (!existsSync(SCREEN_MARKER)) throw new Error('screen has not passed for this corpus — run the screen phase first (it is binding)')
-  const marker = JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { corpusFingerprint?: string }
+  const marker = JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { corpusFingerprint?: string; usableRunIds?: string[] }
   const fp = corpusFingerprint(corpus)
   if (marker.corpusFingerprint !== fp) {
     throw new Error(
@@ -504,8 +527,25 @@ interface KeyEntry {
   targetIs: 'A' | 'B'
 }
 
+function readSealedUsableIds(): Set<string> {
+  const marker = JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { usableRunIds?: string[] }
+  if (!marker.usableRunIds?.length) throw new Error('screen marker carries no usableRunIds — re-run screen')
+  return new Set(marker.usableRunIds)
+}
+
 function buildReads(corpus: Corpus): { round1: Read[]; round2: Read[]; key: KeyEntry[] } {
-  const { usable } = usablePairs(corpus.pairs)
+  // The SEALED list from the screen marker, not a re-derivation.
+  //
+  // `usablePairs` knows only about pairs, so it cannot see Amendment 2's workspace-level exclusion
+  // (a workspace with no eligible reference pool) — that is decided in `screen`, which has the
+  // samples. Re-deriving here silently re-admitted the excluded pair and then died inside
+  // `chooseRefs` with "only 0 eligible samples". The screen marker is the authority: it is sealed,
+  // fingerprint-bound, and records every exclusion with its reason.
+  const sealed = readSealedUsableIds()
+  const usable = usablePairs(corpus.pairs).usable.filter((p) => sealed.has(p.runId))
+  if (usable.length !== sealed.size) {
+    throw new Error(`sealed marker names ${sealed.size} usable pairs but ${usable.length} resolve in this corpus — STOP, re-screen`)
+  }
   const round1: Read[] = []
   const round2: Read[] = []
   const key: KeyEntry[] = []
@@ -973,8 +1013,19 @@ function selftest(): void {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+/**
+ * ENTRY-POINT GUARD. Everything below runs ONLY when this file is executed directly.
+ *
+ * Without it, `import`ing this module for its pure helpers runs the CLI: another harness importing
+ * `cohenKappa` or `latinLead` while itself invoked as `... generate` would dispatch THIS script's
+ * `generate` too — real model calls, against this script's own /tmp corpus, silently. Found while
+ * building `eng394-voice-fidelity-absolute.ts`, which imports the ENG-255 decision rule from here
+ * precisely so it cannot drift into a second definition.
+ */
+const IS_ENTRY = require.main === module
+
 mkdirSync(DIR, { recursive: true })
-const cmd = process.argv[2]
+const cmd = IS_ENTRY ? process.argv[2] : undefined
 const main: Record<string, () => void | Promise<void>> = {
   selftest,
   pull,
@@ -990,6 +1041,6 @@ if (cmd && main[cmd]) {
     console.error(err)
     process.exit(1)
   })
-} else {
+} else if (IS_ENTRY) {
   console.log('usage: selftest | pull | screen | mech | pair | judge1 | judge2 | score')
 }

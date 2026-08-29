@@ -26,6 +26,29 @@ import { SOCIAL_HOST_SUFFIXES, isSocialHost } from '@/lib/net/social-hosts'
 // ─── 1. Pipeline path (automation / cron): class from the backing article's research linkage ───
 
 describe('derivePipelineContentClass', () => {
+  /**
+   * ENG-336 — `library_url` gates exactly like `user_url`.
+   *
+   * The comment above RESEARCH_SOURCE_TYPES states the failure precisely: an UNREGISTERED
+   * source_type takes the `creative` arm, so a research-backed run that ended with no surviving
+   * sources would publish UNGATED, and the row would look perfectly normal while doing it. Adding a
+   * value without registering it is therefore a silent fail-open — this is the test that makes the
+   * pairing enforced rather than remembered.
+   *
+   * The empty-sources case is the load-bearing one. The `hasSources: true` case would pass for an
+   * unregistered value too, so on its own it proves nothing.
+   */
+  it('classifies library_url with NO surviving sources as factual_unverified, never creative', () => {
+    expect(derivePipelineContentClass('library_url', false)).toBe('factual_unverified')
+  })
+
+  it('classifies library_url identically to user_url in every arm', () => {
+    for (const hasSources of [true, false]) {
+      expect(derivePipelineContentClass('library_url', hasSources))
+        .toBe(derivePipelineContentClass('user_url', hasSources))
+    }
+  })
+
   it('a research-backed run with sources present is factual', () => {
     // user_topic = a research_topic / search-wizard run; sources survived → factual.
     expect(derivePipelineContentClass('user_topic', true)).toBe('factual')

@@ -1,27 +1,16 @@
-import { clampSlideCount } from '@/lib/content/format-intent'
+import { clampSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES } from '@/lib/content/format-intent'
 import type { CarouselFidelityMode } from '@/lib/content/format-intent'
 
-/**
- * THE list of style-contract reason codes.
- *
- * Exported as a tuple so every consumer DERIVES from it — the union type, the runtime guard below,
- * and `TOOL_OUTPUT_SCHEMAS.generate_full_pipeline`'s zod enum. It used to be restated by hand in
- * three places; `single_image_seed_adapted` was added here and never reached the agent contract, so
- * every single-seed workspace generated a complete carousel and then had the whole result rejected
- * at `finalize` (ENG-420). Nothing failed at build or test time, because a hand-copied list cannot.
- */
-export const CAROUSEL_STYLE_CONTRACT_REASON_VALUES = [
-  'selected_style_slide_count_enforced',
-  'selected_style_count_defaulted',
-  'selected_style_count_matches',
-  'selected_style_count_override_confirmed',
-  'brand_adapted_acknowledgement_missing',
-  'partial_style_reference_adapted',
-  'single_image_seed_adapted',
-  'no_selected_style_count',
-] as const
-
-export type CarouselStyleContractReason = typeof CAROUSEL_STYLE_CONTRACT_REASON_VALUES[number]
+export type CarouselStyleContractReason =
+  | 'selected_style_slide_count_enforced'
+  | 'selected_style_count_defaulted'
+  | 'selected_style_count_matches'
+  | 'selected_style_count_override_confirmed'
+  | 'brand_adapted_acknowledgement_missing'
+  | 'partial_style_reference_adapted'
+  | 'single_image_seed_adapted'
+  | 'requested_count_exceeded_supported_max'
+  | 'no_selected_style_count'
 
 export interface CarouselStyleContract {
   slideCount: number
@@ -38,9 +27,22 @@ export interface CarouselStyleContract {
   warning: string | null
 }
 
-const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>(
-  CAROUSEL_STYLE_CONTRACT_REASON_VALUES,
-)
+/**
+ * Exported so the agent output contract can be proven to carry every reason a contract can hold —
+ * `tool-output-contracts` enumerates them STRICTLY, and a code it omits fails the whole
+ * `generate_full_pipeline` output union rather than degrading (ENG-427).
+ */
+export const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
+  'selected_style_slide_count_enforced',
+  'selected_style_count_defaulted',
+  'selected_style_count_matches',
+  'selected_style_count_override_confirmed',
+  'brand_adapted_acknowledgement_missing',
+  'partial_style_reference_adapted',
+  'single_image_seed_adapted',
+  'requested_count_exceeded_supported_max',
+  'no_selected_style_count',
+])
 
 /** Read persisted JSON without letting malformed client-writable metadata reach agent/UI output. */
 export function readCarouselStyleContract(value: unknown): CarouselStyleContract | null {
@@ -111,7 +113,7 @@ export function readCarouselStyleContractFromCopy(copy: unknown): CarouselStyleC
   return readCarouselStyleContract((copy as Record<string, unknown>).style_contract)
 }
 
-export function resolveCarouselStyleContract(input: {
+export interface CarouselStyleContractInput {
   selectedReferenceAssetIds?: unknown
   selectedReferenceSlideCount?: unknown
   selectedReferenceComplete?: unknown
@@ -120,8 +122,64 @@ export function resolveCarouselStyleContract(input: {
   requestedSlideCountSource?: CarouselStyleContract['requestedSlideCountSource']
   fidelityMode?: CarouselFidelityMode
   mismatchAcknowledged?: boolean
-}): CarouselStyleContract {
-  const requestedSlideCount = clampSlideCount(input.requestedSlideCount)
+}
+
+/**
+ * ENG-427 — bound the REQUESTED count to what a `format_specs` preset can actually serve.
+ *
+ * Applied HERE rather than at the two agent intake seams because this is the one place every
+ * downstream consumer reads its count from: `automation/pipeline.ts` uses `styleContract.slideCount`
+ * for the copy prompt, for the "EXACTLY N slide(s)" rule, AND for the `parsed.slides.length !==
+ * slideCount` assertion that THROWS. Demanding a count no preset can fill is therefore not a
+ * cosmetic mismatch — it is a hard step failure that the workflow engine retries at the 300s
+ * ceiling until the turn's 30-minute budget is gone.
+ *
+ * Applied ABOVE the branches, not inside them, and that is load-bearing: `single_image_seed_adapted`
+ * and `selected_style_count_override_confirmed` both return `requestedSlideCount` AS the resolved
+ * `slideCount`, so a per-branch clamp would leave two live paths still able to demand 13.
+ *
+ * Reference-derived counts are deliberately untouched — they come from `selectedReferenceSlideCount`
+ * and are bounded by the render band, because a 12-slide reference has real per-slide evidence.
+ */
+export function resolveCarouselStyleContract(
+  input: CarouselStyleContractInput,
+): CarouselStyleContract {
+  const renderableSlideCount = clampSlideCount(input.requestedSlideCount)
+  const supportedSlideCount = Math.min(renderableSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES)
+  const contract = resolveAgainstSelectedStyle(input, supportedSlideCount)
+  if (supportedSlideCount === renderableSlideCount) return contract
+
+  /**
+   * Never clamp silently. QA-022 was this same shape — a preset default of 7 quietly replacing the
+   * operator's stated count — and the fix was to make the number they actually get visible. The
+   * agent is instructed to relay `carouselStyleContract.warning` verbatim, so this sentence is how
+   * "you asked for 13, you are getting 10" reaches a human.
+   *
+   * The reason code is only overridden when nothing else claims it. With a selected style the
+   * existing code (a partial reference, an unacknowledged override) explains more about the count
+   * the operator got than the ceiling does, so it keeps its code and the notice leads its warning.
+   */
+  const notice =
+    `A ${renderableSlideCount}-slide carousel was requested, but ${MAX_REQUESTED_CAROUSEL_SLIDES} `
+    + `slides is the most any available carousel format supports. Generated `
+    + `${supportedSlideCount} slide(s) instead.`
+  return {
+    ...contract,
+    reasonCode: contract.source === 'request_or_preset'
+      ? 'requested_count_exceeded_supported_max'
+      : contract.reasonCode,
+    // Bounded to the 1,000 chars both output layers declare. The strict layer REJECTS an over-long
+    // warning rather than truncating it, and a rejected contract is one the agent never sees at
+    // all — the same all-or-nothing failure the reasonCode enum has. The notice leads, so a future
+    // longer branch warning loses its tail instead of costing the operator the count notice.
+    warning: (contract.warning ? `${notice} ${contract.warning}` : notice).slice(0, 1_000),
+  }
+}
+
+function resolveAgainstSelectedStyle(
+  input: CarouselStyleContractInput,
+  requestedSlideCount: number,
+): CarouselStyleContract {
   const requestedSlideCountSource = input.requestedSlideCountSource ?? 'operator_request'
   const requestedFidelityMode = input.fidelityMode ?? 'exact_reference'
   const selectedIds = Array.isArray(input.selectedReferenceAssetIds)

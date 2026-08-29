@@ -138,6 +138,28 @@ export interface FormatIntent {
 export const CUSTOM_TEXT_SPEC = { format: 'text', specName: 'Custom Text' } as const
 
 /**
+ * The most slides a REQUESTED carousel count may ask for — the top rung of the preset ladder in
+ * `presetSpecNameForMediaModality` below, whose `Carousel 10` row calls itself "10-slide carousel
+ * (max)" in its own `spec_details.notes`.
+ *
+ * ENG-427 (prod, 2026-08-27). This is NOT `INTENT_BOUNDS.maxSlides`, and the difference is the bug.
+ * That bound is 20 because the RENDERER accepts 1-20; the preset ladder stops at 10. A request for
+ * 13 therefore passed the intake clamp, anchored the 10-slide preset for its output SCHEMA, and
+ * still told the copy pass to write 13 — and `automation/pipeline.ts` hard-throws when the copy
+ * model returns a count other than the one demanded. The workflow engine retried that killed step
+ * ~4x at the 300s ceiling (~20 min per tool call), the agent retried the tool three times, and the
+ * turn died on the 30-minute active-execution cap having produced nothing. Measured across every
+ * carousel run since 2026-08-20: 40/43 completed at 2-10 slides, 0/5 at 13.
+ *
+ * Two ceilings that disagree is the failure. Raise this ONLY together with a `format_specs` preset
+ * that can actually serve the larger count — never to match the render band, which is a different
+ * question. Reference-derived counts are deliberately NOT bound by this: a selected style with 12
+ * real reference slides has per-slide evidence for all 12, and `resolveCarouselStyleContract` takes
+ * that count from `selectedReferenceSlideCount`, not from a requested number.
+ */
+export const MAX_REQUESTED_CAROUSEL_SLIDES = 10
+
+/**
  * Resolve a non-text modality to an existing preset spec_name. All live,
  * is_active specs; the executor looks them up and falls back to any active spec
  * of the right category if one is renamed/retired.
@@ -158,7 +180,7 @@ export function presetSpecNameForMediaModality(
       const n = hints.slides
       if (n && n <= 1) return 'Single-page carousel'
       if (n && n <= 5) return 'Carousel 5'
-      if (n && n >= 10) return 'Carousel 10'
+      if (n && n >= MAX_REQUESTED_CAROUSEL_SLIDES) return 'Carousel 10'
       return 'Carousel 7'
     }
     case 'video': {

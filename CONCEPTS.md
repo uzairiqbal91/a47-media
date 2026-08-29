@@ -71,7 +71,21 @@ A flag written under it is a request for attention, not a refusal, and the disti
 Prose that has the structure of a finished article — markdown headings plus reader-facing length — judged by that shape alone, never by how it is labelled. The distinction matters because the label is the author's own choice: the same gate-bypassing prose has arrived in chat presented as a finished article and, a day later, as "what I found from research". A prohibition or detector that keyed on the label would be routed around by rewording; one that keys on shape is not. Short quoting — a headline, an excerpt of a saved piece, a list of source titles — does not have the shape and is not covered.
 
 ### Mission Control
-The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
+The staff cockpit for every client workspace. Its front page is a **launchpad** for account managers: a tile per live client that opens the workspace in one tap, a one-line health check above it, four fold-away rows with counts below it (Needs you, Onboarding, Test clients, Platform alerts), and a by-the-numbers strip last. The folds sit below the tiles rather than above them — the clients are what people come for.
+
+**Live** means the workspace is unlocked — the same rule its own front door enforces — and not archived, not a personal scratch workspace, and not a Test client. It deliberately does *not* mean "Master Lens is Definitive": the two can disagree, and a Definitive-but-locked client would get a tile that bounces. The desktop sidebar's client list still uses the Definitive rule, so the two lists can differ; the broader Clients CRM lists all client workspaces regardless of either.
+
+Below 1024px it shares the dashboard's bottom tab bar, with Mission Control pinned for staff.
+
+### Test client
+A client workspace staff have flagged with a stored switch (`client_workspaces.is_test`) as not a real client — a sandbox or QA workspace. The flag, not the name, decides it: a flagged workspace leaves the Mission Control launchpad grid, the health-check counts and the by-the-numbers totals, and lives only under the Test clients fold, whatever its onboarding state. Its stuck items still reach Needs you, sorted after the real clients, because a failed run on a sandbox still needs a person.
+
+Set and cleared from the Add client and Edit client dialogs. Every flip is recorded in the client audit log — the flag makes a client vanish from where everyone looks, so it is not allowed to be silent.
+
+### Needs you
+The operator-facing name of the exception queue on Mission Control: everything across every client that is waiting on a human — content awaiting review, compliance approvals, failed runs and tasks, stuck agent work. On the launchpad it is a fold that groups its items **per client**, with a kind breakdown ("5 awaiting review · 1 failed run"), rather than listing one row per item.
+
+It counts the true total while listing a capped set, and says so when the two differ. That total spans every client including Test clients — unlike the live-client and produced numbers beside it, which exclude them — because a failed run on a sandbox still needs a person. A third state matters as much as the count: when a lane's query fails the answer is "can't count what needs you", never "nothing needs you" — a zero produced by an outage is the most reassuring sentence the page could print, and the least true.
 
 ### Cross-staff visibility
 The rule that any staff member can see, open, and act on every client workspace regardless of who created it. It is one half of the single access predicate, the other being the workspace's own creator.
@@ -589,6 +603,8 @@ A decorative step that runs after the thing it decorates is already committed, a
 
 Being best-effort is a property of the step's *failure handling*, not of its intent, and it holds only while the step is genuinely bounded. Work that can outlive the invocation it runs in has no way to degrade: the process dies mid-step, and the Run it promised not to endanger is Stranded anyway. So the guarantee is only as real as the ceiling — an unbounded best-effort step is a constitutive one that has not noticed yet. Bounding it means the step yields when its allowance is spent, shipping whatever it finished, rather than being cut off partway.
 
+Scheduling is a third axis, independent of both and the one most often collapsed into them. Failure handling says a failure costs only itself; bounding says the step finishes inside its allowance; neither says the step is *waited for*. An unawaited step's only carrier is the invocation that is already ending, so the question that settles it is what will observe the outcome once the launcher looks away — a later reader, a sweep, a retry. Where something will, launching and walking away is a real design; where nothing will, the step is best-effort in name and lost in practice, and the loss is silent precisely because nothing was watching to notice it.
+
 ### Stranded
 Work left in an in-flight state that nothing remaining will ever move. It is not slowness: the process that owed the transition is gone — killed at a serverless ceiling, deployed over, or never scheduled — so no amount of waiting resolves it. Stranded work is doubly costly because in-flight states are usually counted: they hold concurrency slots and suppress the guards that would start replacement work, so one stranded row can quietly halt a whole workspace's automation rather than merely losing its own piece.
 
@@ -965,6 +981,13 @@ The serialisation edge a durable turn crosses each time it suspends and resumes.
 Two things soften the rule, and mistaking either for "functions are fine here" is the trap. Some values are never forwarded across at all — they are consumed by the orchestrating loop rather than passed into a step — so what they contain is irrelevant. Others cross carrying an explicit serialisation protocol: a paired reduce-to-data and rebuild-from-data declaration that the runtime honours, which is how a live client object legitimately survives. A value is therefore unsafe only when it is *both* forwarded into a step *and* declares no such protocol.
 
 The boundary is easy to miss because nothing local announces it: it is invisible to the type system, and a suite that substitutes the runtime never exercises it. A value that cannot cross also fails invisibly — the step never starts, the turn retries the identical payload on a lengthening backoff, and no trace of the attempt reaches the database, so the failure presents as a turn that is merely slow.
+
+### Turn stream
+The ordered, replayable record of what a turn emitted for an operator to watch, distinct from the durable record of what the turn actually did. A turn outliving a single request is ordinary rather than exceptional, so the panel watching it reattaches and resumes from a position in the stream instead of holding one connection open for the turn's whole life.
+
+Not to be confused with the **Step boundary**, despite both speaking of steps: that one is where a durable turn *suspends*, this one has seams where a rendered *part* is guaranteed closed. Three properties make the stream easy to misread. It is a flat sequence addressed by position, while the protocol layered on it groups those positions into parts that must be opened before they can be extended or closed — so a resume position chosen by offset alone can land inside an open part, and pieces referencing an opening the resumed window never carried are discarded rather than repaired. Its closing element carries a reason it ended, and the *absence* of one is how a watcher tells "this finished" from "this was cut off" — an omitted reason reads as a severed connection, so a stream that closes cleanly without one makes every healthy turn look interrupted. And a resumed stream re-announces its own opening, which a watcher already inside that structure reads as a second one, duplicating whatever the first still holds.
+
+Above all it is *evidence, not truth*. What an operator concludes about a turn comes from the stream; whether the work happened is recorded durably elsewhere. The two can disagree, and when they do the durable record is authoritative — which is why reloading a page, an act that reads the record instead of the stream, can make a reported failure vanish.
 
 ### Tool wire contract
 The serialized form of an agent tool's input schema — derived once from the tool's declaration and shipped, alongside every other tool's, as a single payload on each model request.

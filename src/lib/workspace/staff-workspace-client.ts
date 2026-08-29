@@ -116,7 +116,7 @@ export async function createStaffWorkspaceSession(
   const { data: workspace, error } = await client
     .from('client_workspaces')
     .select(
-      'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, onboarding_status, content_language, content_languages, website_url',
+      'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, onboarding_status, content_language, content_languages, website_url, is_test',
     )
     .eq('id', workspaceId)
     .is('archived_at', null)

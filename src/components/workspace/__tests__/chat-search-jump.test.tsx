@@ -41,6 +41,14 @@ import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { WorkspaceProvider } from '../WorkspaceProvider'
 import { ChatPanel } from '../ChatPanel'
 
+// `WorkspaceProvider` calls `router.refresh()` to re-read the awaiting-review count from the
+// server (ENG-439 U4/KTD3), so anything rendering the real provider needs a router here.
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/w/ws-1',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
 vi.mock('@/app/w/[workspaceId]/actions', () => ({ uploadChatAttachment: vi.fn() }))
 

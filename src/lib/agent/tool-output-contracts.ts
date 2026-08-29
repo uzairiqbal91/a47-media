@@ -2,10 +2,10 @@ import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
-import { CAROUSEL_STYLE_CONTRACT_REASON_VALUES } from '@/lib/content/carousel-style-contract'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
+import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -34,10 +34,23 @@ const carouselStyleContractOutputSchema = z.object({
   fidelityMode: z.enum(['exact_reference', 'brand_adapted']),
   countMismatch: z.boolean(),
   exactPositionMapping: z.boolean(),
-  // ENG-420 — DERIVED, never restated. A hand-copied list here missed
-  // `single_image_seed_adapted`, and this schema rejects the whole pipeline result on an
-  // unrecognised value, so single-seed workspaces lost every finished carousel at `finalize`.
-  reasonCode: z.enum(CAROUSEL_STYLE_CONTRACT_REASON_VALUES),
+  // Every member of `CarouselStyleContractReason` must appear here. This enum is the STRICT layer;
+  // the safe projection below types `reasonCode` as a plain status string, so a code missing HERE
+  // alone fails the whole `generate_full_pipeline` output union and the model gets nothing.
+  // `single_image_seed_adapted` was already missing when ENG-427 added its own code — a
+  // single-image-seed carousel could not report its contract at all. `carousel-style-contract`'s
+  // own test asserts these two lists agree.
+  reasonCode: z.enum([
+    'selected_style_slide_count_enforced',
+    'selected_style_count_defaulted',
+    'selected_style_count_matches',
+    'selected_style_count_override_confirmed',
+    'brand_adapted_acknowledgement_missing',
+    'partial_style_reference_adapted',
+    'single_image_seed_adapted',
+    'requested_count_exceeded_supported_max',
+    'no_selected_style_count',
+  ]),
   warning: z.string().max(1_000).nullable(),
 })
 
@@ -128,6 +141,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       title: z.string(),
       summary: z.string().nullish(),
       date: z.string().nullish(),
+      // ENG-336 — the links the agent pins into research_topic. Declared in BOTH layers, per the
+      // note below: without this the array is stripped and a library hit is unusable, which is the
+      // state that made the library not worth searching in the first place.
+      source_urls: z.array(z.string()).optional(),
     })),
     count: z.number().int().nonnegative(),
     // ENG-298 R1/AE7 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Each layer strips
@@ -137,6 +154,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       excluded_unsourced: z.number().int().nonnegative(),
       scanned: z.number().int().nonnegative(),
       exhausted: z.boolean(),
+      note: z.string(),
+    }).optional(),
+    // ENG-336 — same two-layer rule as `sourcing` above.
+    next_step: z.object({
+      chainable: z.number().int().nonnegative(),
       note: z.string(),
     }).optional(),
   })),
@@ -210,6 +232,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       title: z.string(),
       format: z.string(),
       status: z.string(),
+      // ENG-427 Defect 2 — declared HERE and in the safe projection below. This layer is loose so
+      // the field would survive it either way; the SAFE layer is strict and deletes what it does not
+      // declare, and a field that reaches only one of the two never reaches the model. That is
+      // exactly how the queued-graphic markers went missing while the prompt pointed at them.
+      fromThisConversation: z.boolean().optional(),
     })),
     count: z.number().int().nonnegative(),
   })),
@@ -457,6 +484,9 @@ const safeArticleSummary = safeObject({
   title: safeShortText,
   summary: safeNullish(safeText),
   date: safeNullish(safeStatus),
+  // ENG-336 — capped at the same ceiling `research_topic` accepts, so this layer can never widen a
+  // list past what the next call will take.
+  source_urls: safeOptional(safeArray(safeUrl, RESEARCH_SOURCE_URL_LIMIT)),
 })
 const safeCreator = safeObject({
   id: safeId,
@@ -470,6 +500,13 @@ const safeFeedItem = safeObject({
   status: safeStatus,
   createdAt: safeNullish(safeStatus),
   creator: safeNullable(safeCreator),
+  /**
+   * ENG-427 Defect 2 — whether THIS conversation produced the row. Optional so a caller with no
+   * conversation context still validates, but the executor always emits it, and emits `false` when
+   * it cannot tell. The prompt's honesty rule is unusable without it: the agent claimed another
+   * chat's carousel as its own precisely because the list could not answer "is this mine?".
+   */
+  fromThisConversation: safeOptional(safeBoolean),
 })
 const safeRecentContent = safeObject({
   id: safeId,
@@ -606,6 +643,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       excluded_unsourced: safeCount,
       scanned: safeCount,
       exhausted: safeBoolean,
+      note: safeText,
+    })),
+    // ENG-336 — declared in BOTH layers, same rule as `sourcing`.
+    next_step: safeOptional(safeObject({
+      chainable: safeCount,
       note: safeText,
     })),
   })),

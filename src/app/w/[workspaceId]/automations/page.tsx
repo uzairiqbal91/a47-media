@@ -1,5 +1,8 @@
 'use client'
 
+import { useViewport } from '@/hooks/useIsPhoneViewport'
+import { DesktopHandoffScreen } from '@/components/dashboard/DesktopHandoffScreen'
+
 import { useState, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,6 +22,7 @@ import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } f
 const MAX_AUTOMATIONS = 10
 
 export default function WorkspaceAutomationsPage() {
+  const viewport = useViewport()
   const { workspace } = useWorkspace()
   const [automations, setAutomations] = useState<AutomationWithRelations[]>([])
   const [loading, setLoading] = useState(true)
@@ -153,8 +157,29 @@ export default function WorkspaceAutomationsPage() {
   const activeCount = automations.filter(a => a.status === 'active').length
   const totalRunCount = automations.reduce((sum, a) => sum + (a.run_count || 0), 0)
 
-  if (loading) {
+  // ENG-439 U13 (R20) — the honest wall. Placed AFTER every hook so the early return cannot
+  // change hook order, and gated on `isResolved` rather than `isPhone` alone: `isPhone` reads false
+  // for the first client render, which is long enough to mount the wide surface this keeps off a
+  // phone. The overflow control already marks this route "Desktop" before it is tapped; this is
+  // what the tap lands on.
+  // A desktop-only spacer, not `null` — the same reason `DesktopOnly` uses one: `<main>` carries
+  // `empty:hidden`, so returning nothing during the unresolved pass collapses the whole column and
+  // ships a blank body to a desktop viewer until the effect lands.
+  if (!viewport.isResolved) return <div className="hidden lg:block min-h-[40vh]" aria-hidden />
+  if (viewport.isPhone) {
     return (
+      <div className="px-4 py-6">
+        <DesktopHandoffScreen
+          title="Automations need a bigger screen"
+          body="A schedule, its sources, its formats and its run history sit in one wide table — the point is seeing them together. A phone can show you one column at a time."
+          resumeHref={`/w/${workspace.id}/automations`}
+        />
+      </div>
+    )
+  }
+
+  if (loading) {
+  return (
       <div className="max-w-5xl mx-auto">
         <div className="flex items-center justify-center h-64">
           <Loader2 className="w-8 h-8 animate-spin text-primary" />

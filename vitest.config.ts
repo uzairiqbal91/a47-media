@@ -39,6 +39,15 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      // `server-only` is a build-time MARKER: Next resolves it to a module that throws if a client
+      // bundle ever imports it, and it is not installed as a real package here. Vitest could not
+      // resolve the specifier at all, so every module carrying the marker was UNTESTABLE — the
+      // import failed before a single test ran, and the natural response was to not write the test.
+      //
+      // ENG-427 is what that cost: `carousel-ocr-worker.ts` carries the marker, had no test, and
+      // shipped a worker that hung its caller forever when its runtime was missing from the lambda.
+      // Aliasing the marker to an empty module makes the whole server-only surface testable.
+      'server-only': path.resolve(__dirname, './vitest.server-only-stub.ts'),
     },
   },
 });

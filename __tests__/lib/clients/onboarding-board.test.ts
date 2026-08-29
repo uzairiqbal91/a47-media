@@ -46,6 +46,7 @@ const SIX_ANSWERS = {
 interface Script {
   ingestRuns?: Array<Record<string, unknown>>
   websiteUrl?: string | null
+  skippedSources?: string[]
   ingestError?: string
   workspaceError?: string
 }
@@ -69,7 +70,13 @@ function makeClient(script: Script = {}): SupabaseClient {
       b.maybeSingle = async () =>
         script.workspaceError
           ? { data: null, error: { message: script.workspaceError } }
-          : { data: { website_url: script.websiteUrl ?? null }, error: null }
+          : {
+              data: {
+                website_url: script.websiteUrl ?? null,
+                skipped_brand_sources: script.skippedSources ?? [],
+              },
+              error: null,
+            }
       return b
     },
   } as unknown as SupabaseClient
@@ -367,6 +374,203 @@ describe('completeness', () => {
     const board = await resolveOnboardingBoard(makeClient({ websiteUrl: null }), WS)
 
     expect(board.anyInFlight).toBe(false)
+    expect(board.complete).toBe(true)
+  })
+})
+
+/**
+ * A source that can never be read must not hold a client hostage.
+ *
+ * `complete` is what renders the receipt, and the receipt is the only surface that promotes a
+ * Master Lens to Definitive. So a row that can never become terminal is a permanent block on
+ * go-live — and "Try again" is no escape when the host refuses every request. Observed live: a
+ * LinkedIn profile in the website field (HTTP 999), six reads, no way forward.
+ */
+describe('the operator can build without an optional source', () => {
+  const readyForReceipt = () => {
+    getCurrentLensVersion.mockResolvedValue({ versionId: 'v-1' })
+    getCurrentInterview.mockResolvedValue({
+      captured_answers: SIX_ANSWERS,
+      interview_question_set: { sections: [{ section: 'x', questions: ['q'] }] },
+    })
+    getLatestRegenRun.mockResolvedValue({ status: 'completed', failureReason: null, startedAt: 'x' })
+  }
+
+  const failedWebsite = [
+    {
+      source_type: 'website',
+      status: 'failed',
+      failure_reason: 'website_extract_failed',
+      created_at: '2026-08-28T09:00:00Z',
+    },
+  ]
+
+  it('offers the skip on a failed source, alongside the retry', async () => {
+    const board = await resolveOnboardingBoard(
+      makeClient({ websiteUrl: 'https://www.linkedin.com/in/x/', ingestRuns: failedWebsite }),
+      WS,
+    )
+
+    // Both, not either: a retry is the right first move when a retry could work, and the second
+    // button is the only way out when it cannot.
+    expect(rowOf(board, 'website')).toMatchObject({
+      state: 'failed',
+      retryable: true,
+      skippable: true,
+    })
+  })
+
+  it('offers the skip on a source nothing has started either', async () => {
+    const board = await resolveOnboardingBoard(
+      makeClient({ websiteUrl: 'https://client.example', ingestRuns: [] }),
+      WS,
+    )
+
+    expect(rowOf(board, 'website')).toMatchObject({ state: 'queued', skippable: true })
+  })
+
+  it('a skipped source is terminal, and says it was a decision', async () => {
+    const board = await resolveOnboardingBoard(
+      makeClient({
+        websiteUrl: 'https://www.linkedin.com/in/x/',
+        ingestRuns: failedWebsite,
+        skippedSources: ['website'],
+      }),
+      WS,
+    )
+
+    const row = rowOf(board, 'website')
+    expect(row.state).toBe('not_applicable')
+    expect(row.skipped).toBe(true)
+    // Distinct from "this client does not have one" — someone chose this, and the copy has to say
+    // so or the next operator reads it as a fact about the client.
+    expect(row.detail).toContain('chose to build without it')
+  })
+
+  it('THE POINT: skipping the unreadable source completes the board', async () => {
+    readyForReceipt()
+
+    const blocked = await resolveOnboardingBoard(
+      makeClient({ websiteUrl: 'https://www.linkedin.com/in/x/', ingestRuns: failedWebsite }),
+      WS,
+    )
+    expect(blocked.complete).toBe(false)
+
+    const skipped = await resolveOnboardingBoard(
+      makeClient({
+        websiteUrl: 'https://www.linkedin.com/in/x/',
+        ingestRuns: failedWebsite,
+        skippedSources: ['website'],
+      }),
+      WS,
+    )
+    expect(skipped.complete).toBe(true)
+  })
+
+  it('a skipped row still offers the way back', async () => {
+    const board = await resolveOnboardingBoard(
+      makeClient({ websiteUrl: 'https://client.example', skippedSources: ['website'] }),
+      WS,
+    )
+
+    // A one-way skip would be a smaller copy of the trap being removed here.
+    expect(rowOf(board, 'website').skippable).toBe(true)
+  })
+
+  it('a read that SUCCEEDS outranks a stale skip', async () => {
+    const board = await resolveOnboardingBoard(
+      makeClient({
+        websiteUrl: 'https://client.example',
+        skippedSources: ['website'],
+        ingestRuns: [
+          {
+            source_type: 'website',
+            status: 'completed',
+            failure_reason: null,
+            created_at: '2026-08-28T10:00:00Z',
+          },
+        ],
+      }),
+      WS,
+    )
+
+    // Otherwise the board reports "not applicable" over signal the brand kit is already using, and
+    // the only way to see it would be finding the undo.
+    expect(rowOf(board, 'website').state).toBe('done')
+  })
+
+  it('skips only the source named, never its sibling', async () => {
+    const board = await resolveOnboardingBoard(
+      makeClient({
+        websiteUrl: 'https://client.example',
+        ingestRuns: [],
+        skippedSources: ['instagram'],
+      }),
+      WS,
+    )
+
+    expect(rowOf(board, 'website').state).toBe('queued')
+    expect(rowOf(board, 'instagram').state).toBe('not_applicable')
+    expect(rowOf(board, 'instagram').skipped).toBe(true)
+  })
+
+  it('a workspace read we could not make does not silently skip anything', async () => {
+    const board = await resolveOnboardingBoard(
+      makeClient({ workspaceError: 'timeout', ingestRuns: [] }),
+      WS,
+    )
+
+    // `unknown`, not a skip and not `queued`: we could not check. Claiming a skip we never read
+    // would take a workspace live on a decision nobody made.
+    expect(rowOf(board, 'website')).toMatchObject({ state: 'unknown', skipped: false })
+  })
+})
+
+/**
+ * `partial` is a finished read, and the board used to render it as a spinner.
+ *
+ * `mirrorRunUpdate` writes it whenever some images were skipped or truncated, so an ordinary
+ * Instagram ingest lands here. It fell through to the `working` branch — so a completed read spun
+ * for ten minutes, timed out into `failed`, and a retry produced the same `partial` again. The
+ * same permanent block on go-live as the unreadable website, reached from the other side.
+ */
+describe('a partial source read is finished, not still running', () => {
+  const partialRun = [
+    {
+      source_type: 'instagram',
+      status: 'partial',
+      failure_reason: 'partial_images',
+      created_at: '2026-08-28T09:00:00Z',
+    },
+  ]
+
+  it('renders done, not working', async () => {
+    const board = await resolveOnboardingBoard(makeClient({ ingestRuns: partialRun }), WS)
+
+    expect(rowOf(board, 'instagram').state).toBe('done')
+    // No `startedAt` means the client-side timeout has nothing to flip it with — the row is over.
+    expect(rowOf(board, 'instagram').startedAt).toBeNull()
+  })
+
+  it('says what was lost rather than reporting an unqualified success', async () => {
+    const board = await resolveOnboardingBoard(makeClient({ ingestRuns: partialRun }), WS)
+
+    expect(rowOf(board, 'instagram').detail).toContain('some images could not be copied')
+  })
+
+  it('lets the board complete', async () => {
+    getCurrentLensVersion.mockResolvedValue({ versionId: 'v-1' })
+    getCurrentInterview.mockResolvedValue({
+      captured_answers: SIX_ANSWERS,
+      interview_question_set: { sections: [{ section: 'x', questions: ['q'] }] },
+    })
+    getLatestRegenRun.mockResolvedValue({ status: 'completed', failureReason: null, startedAt: 'x' })
+
+    const board = await resolveOnboardingBoard(
+      makeClient({ websiteUrl: null, ingestRuns: partialRun }),
+      WS,
+    )
+
     expect(board.complete).toBe(true)
   })
 })

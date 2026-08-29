@@ -31,10 +31,20 @@ import { INTERVIEW_SECTION_KEYS, listInterviewSections } from './interview-secti
  *   failed          a robot failed in a way a retry could fix
  *   unknown         WE COULD NOT CHECK. Never collapsed into `queued`, which would claim the step
  *                   has not started when the truth is that we do not know (AE8)
- *   not_applicable  the intake legitimately left this source blank. Terminal, and informational
- *                   rather than a failure (R2)
+ *   not_applicable  this source is not part of this client's build — either the intake left it
+ *                   blank (R2) or the operator chose to go on without it. Terminal, and
+ *                   informational rather than a failure
  *
  * A stuck spinner is never an end state. That sentence is the whole unit.
+ *
+ * ─── And neither is a failure nothing can clear ───
+ *
+ * `complete` is what renders the receipt, and the receipt is the only surface that promotes a
+ * Master Lens to Definitive. So any row that can be permanently non-terminal is a permanent block
+ * on go-live, whatever the copy on it says. Two of them shipped: a website the host refuses to
+ * serve (retry reproduces the refusal forever) and an Instagram read that finished `partial` (a
+ * status this function did not handle, so a finished read rendered as a spinner). The optional
+ * sources therefore carry a second affordance — `skippable` — and `partial` is read as done.
  */
 
 export const BOARD_ROW_STATES = [
@@ -62,6 +72,24 @@ export const BOARD_ROW_IDS = [
 
 export type BoardRowId = (typeof BOARD_ROW_IDS)[number]
 
+/**
+ * The rows an operator may decide to build WITHOUT.
+ *
+ * Only the two optional brand sources. Every other row is work this system does for itself, and
+ * skipping one would not mean "we will go on without it" — it would mean going live with no voice.
+ *
+ * Exported because three places must agree on the set, and disagreeing is how the block comes
+ * back: the derivation below, `withTimeouts` (which rebuilds a row and would otherwise drop the
+ * affordance), and the route that writes the decision.
+ */
+export const SKIPPABLE_ROW_IDS = ['website', 'instagram'] as const
+
+export type SkippableRowId = (typeof SKIPPABLE_ROW_IDS)[number]
+
+export function isSkippableRow(id: string): id is SkippableRowId {
+  return (SKIPPABLE_ROW_IDS as readonly string[]).includes(id)
+}
+
 export interface BoardRow {
   id: BoardRowId
   /** What the row is called, in language a client could read (R27). */
@@ -84,6 +112,17 @@ export interface BoardRow {
    * nothing is going to start on its own.
    */
   retryable: boolean
+  /**
+   * Whether the operator can decide to build WITHOUT this source — and, on an already-skipped row,
+   * take that decision back.
+   *
+   * Only the two optional brand sources ever carry it. `retryable` answers "can this be made to
+   * work?"; this answers "can we go on if it never does?", and a row that cannot answer the second
+   * is the one that blocks go-live forever (see `skipped_brand_sources`' migration).
+   */
+  skippable: boolean
+  /** True when this row is `not_applicable` BECAUSE the operator skipped it, not because the client has no such source. */
+  skipped: boolean
 }
 
 export interface OnboardingBoard {
@@ -169,9 +208,25 @@ export async function resolveOnboardingBoard(
       settled(() => readWorkspaceSources(client, workspaceId)),
     ])
 
+  // A workspace read that FAILED must not be read as "nothing was skipped": that would restore the
+  // permanent block for exactly the clients whose skip we could not see. `hasSource === null`
+  // already renders those rows `unknown`, which is the honest answer, and `unknown` never claims
+  // the step is unfinished — it claims we could not check.
+  const skipped = workspace.ok ? workspace.value.skippedSources : new Set<string>()
+
   const rows: BoardRow[] = [
-    ingestRow('website', ingestRuns, workspace.ok ? workspace.value.hasWebsite : null),
-    ingestRow('instagram', ingestRuns, workspace.ok ? workspace.value.hasInstagram : null),
+    ingestRow(
+      'website',
+      ingestRuns,
+      workspace.ok ? workspace.value.hasWebsite : null,
+      skipped.has('website'),
+    ),
+    ingestRow(
+      'instagram',
+      ingestRuns,
+      workspace.ok ? workspace.value.hasInstagram : null,
+      skipped.has('instagram'),
+    ),
     sampleLensRow(chainRuns, sampleLens),
     interviewQuestionsRow(chainRuns, interview),
     transcriptRow(interview),
@@ -191,11 +246,41 @@ function ingestRow(
   id: 'website' | 'instagram',
   runs: Settled<IngestRunRow[]>,
   hasSource: boolean | null,
+  skipped: boolean,
 ): BoardRow {
   const sourceType = id
   if (!runs.ok) return unknownRow(id)
 
   const latest = runs.value.find((r) => r.source_type === sourceType)
+
+  // ─── A read that WORKED outranks everything, including a skip ───
+  //
+  // Checked before the skip on purpose: an operator who skips a source and later gets a read to
+  // succeed must see the success. The other order would leave the board reporting `not_applicable`
+  // over signal the brand kit is already using, and the only way out would be finding the undo.
+  //
+  // `partial` is terminal-and-successful and belongs here too. The Instagram path writes it
+  // whenever some images were skipped or truncated (`mirrorRunUpdate`), and it used to fall through
+  // to the `working` branch below — so a finished read rendered as a spinner until the ten-minute
+  // timeout called it failed, and a retry produced the same `partial` again. That is the same
+  // permanent block on go-live as the unreadable website, reached from the opposite direction.
+  if (latest && (latest.status === 'completed' || latest.status === 'partial')) {
+    return row(id, 'done', {
+      detail: latest.status === 'partial' ? 'Read, but some images could not be copied.' : null,
+    })
+  }
+
+  // ─── The operator decided to build without it (see `skipped_brand_sources`) ───
+  //
+  // Terminal and informational, exactly like a source the client never had — the difference is
+  // that this one is a decision, so it says so and it can be taken back.
+  if (skipped) {
+    return row(id, 'not_applicable', {
+      detail: 'Skipped — you chose to build without it.',
+      skippable: true,
+      skipped: true,
+    })
+  }
 
   // No run AND no source on file: the intake left it blank on purpose (R2). Terminal, and
   // informational — never a failure, and never a spinner waiting for a fetch nobody asked for.
@@ -214,12 +299,20 @@ function ingestRow(
     return row(id, 'queued', {
       detail: 'Not started yet. Start it when you are ready.',
       retryable: true,
+      skippable: true,
     })
   }
 
-  if (latest.status === 'completed') return row(id, 'done')
   if (latest.status === 'failed') {
-    return row(id, 'failed', { detail: ingestFailureText(latest.failure_reason), retryable: true })
+    // Skippable as well as retryable, and that pairing is the unit. A retry is the right first
+    // move when the read failed for a reason a retry can fix; when it cannot — a URL the host
+    // refuses to serve at all — the retry is a dead end, and without the second button the client
+    // never goes live.
+    return row(id, 'failed', {
+      detail: ingestFailureText(latest.failure_reason),
+      retryable: true,
+      skippable: true,
+    })
   }
   // 'running' | 'ingesting'
   return row(id, 'working', { startedAt: latest.created_at })
@@ -363,7 +456,13 @@ function latestRun(
 function row(
   id: BoardRowId,
   state: BoardRowState,
-  extras: { detail?: string | null; startedAt?: string | null; retryable?: boolean } = {},
+  extras: {
+    detail?: string | null
+    startedAt?: string | null
+    retryable?: boolean
+    skippable?: boolean
+    skipped?: boolean
+  } = {},
 ): BoardRow {
   return {
     id,
@@ -372,6 +471,8 @@ function row(
     detail: extras.detail ?? null,
     startedAt: extras.startedAt ?? null,
     retryable: extras.retryable ?? false,
+    skippable: extras.skippable ?? false,
+    skipped: extras.skipped ?? false,
   }
 }
 
@@ -411,20 +512,32 @@ async function readIngestRuns(
 async function readWorkspaceSources(
   client: SupabaseClient,
   workspaceId: string,
-): Promise<{ hasWebsite: boolean; hasInstagram: boolean }> {
+): Promise<{ hasWebsite: boolean; hasInstagram: boolean; skippedSources: Set<string> }> {
   const { data, error } = await client
     .from('client_workspaces')
-    .select('website_url')
+    .select('website_url, skipped_brand_sources')
     .eq('id', workspaceId)
     .maybeSingle()
 
   if (error) throw new Error(`client_workspaces read failed: ${error.message}`)
-  const website = (data as { website_url?: string | null } | null)?.website_url ?? null
+  const workspace = data as {
+    website_url?: string | null
+    skipped_brand_sources?: unknown
+  } | null
+  const website = workspace?.website_url ?? null
+
+  // Tolerant of the shape, not of the values: the column is `text[] NOT NULL DEFAULT '{}'`, but a
+  // row written before the migration reaches a replica, or a client that selected it away, hands
+  // back undefined. An empty set is the safe reading — it skips nothing.
+  const raw = workspace?.skipped_brand_sources
+  const skippedSources = new Set(
+    Array.isArray(raw) ? raw.filter((s): s is string => typeof s === 'string') : [],
+  )
 
   // There is no Instagram COLUMN — the handle has only ever been an ingest input. So "the operator
   // provided one" is answerable only by whether a run exists, which `ingestRow` already checks.
   // Reporting `false` here means: no run, and no other evidence of a handle → not applicable.
-  return { hasWebsite: Boolean(website && website.trim()), hasInstagram: false }
+  return { hasWebsite: Boolean(website && website.trim()), hasInstagram: false, skippedSources }
 }
 
 // ─── Containment ───

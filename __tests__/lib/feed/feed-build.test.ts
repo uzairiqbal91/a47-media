@@ -63,11 +63,39 @@ type Row = Record<string, unknown>
 function makeClient(articles: FeedArticleRow[]) {
   const store = new Map<string, Row>()
   const upsertCalls: Row[][] = []
+  /**
+   * Every filter the builder applies to `feed_articles`, RECORDED.
+   *
+   * These used to be bare passthroughs that threw their arguments away — which is
+   * precisely why two bugs lived here undetected for two months (ENG-305): the
+   * builder compared the workspace regulator code ('AE-CMA') against the article
+   * jurisdiction tag ('UAE') and matched nothing, and it windowed on the NULLABLE
+   * `published_at`, silently dropping every undated article. A mock that cannot
+   * see a filter cannot fail on a wrong one, and the old suite passed green
+   * against both. Assert on the QUERY, not only on the rows a stub hands back.
+   */
+  const filters: { eq: Array<[string, unknown]>; gte: Array<[string, unknown]>; order: Array<[string, unknown]> } = {
+    eq: [],
+    gte: [],
+    order: [],
+  }
 
   function builder(table: string) {
     const chain: Record<string, unknown> = {}
     const passthrough = () => chain
-    for (const m of ['select', 'eq', 'not', 'is', 'gte', 'order', 'limit']) chain[m] = passthrough
+    for (const m of ['select', 'not', 'is', 'limit']) chain[m] = passthrough
+    chain.eq = (col: string, val: unknown) => {
+      if (table === 'feed_articles') filters.eq.push([col, val])
+      return chain
+    }
+    chain.gte = (col: string, val: unknown) => {
+      if (table === 'feed_articles') filters.gte.push([col, val])
+      return chain
+    }
+    chain.order = (col: string, opts?: unknown) => {
+      if (table === 'feed_articles') filters.order.push([col, opts])
+      return chain
+    }
     // feed_articles select is awaited directly (thenable).
     ;(chain as { then: unknown }).then = (res: (v: unknown) => unknown) => {
       if (table === 'feed_articles') return res({ data: articles, error: null })
@@ -85,7 +113,7 @@ function makeClient(articles: FeedArticleRow[]) {
     return chain
   }
 
-  return { client: { from: (t: string) => builder(t) }, store, upsertCalls }
+  return { client: { from: (t: string) => builder(t) }, store, upsertCalls, filters }
 }
 
 function article(over: Partial<FeedArticleRow>): FeedArticleRow {
@@ -279,5 +307,108 @@ describe('buildFeedCardsForWorkspace', () => {
     expect(upsertCalls).toHaveLength(0)
     // The ruleset is never even resolved when there are no candidates.
     expect(loadResolvedRuleset).not.toHaveBeenCalled()
+  })
+
+  // ── ENG-305: the two bugs that would have kept the table empty even after ────
+  // ── ingest was fixed. Both are properties of the QUERY, so they are asserted ─
+  // ── on the recorded filters — the old passthrough mock could not see either. ─
+
+  describe('ENG-305 — the query the builder actually issues', () => {
+    it('matches articles on the feed jurisdiction TAG, not the workspace regulator code', async () => {
+      // Production's only regulated workspace is 'AE-CMA'; every ingested article is
+      // tagged 'UAE'. The builder compared them directly, so it matched zero rows and
+      // minted zero cards no matter how healthy ingest was.
+      const { client, filters } = makeClient([
+        article({ id: 'a1', cluster_id: 'c1', title: 'UAE bank earnings' }),
+      ])
+
+      await buildFeedCardsForWorkspace(client as never, {
+        workspaceId: WS,
+        jurisdiction: 'AE-CMA',
+        forDate: DAY,
+      })
+
+      const jurisdictionFilter = filters.eq.find(([col]) => col === 'jurisdiction')
+      expect(jurisdictionFilter).toBeDefined()
+      expect(jurisdictionFilter?.[1]).toBe('UAE')
+      // The regulator code must NEVER reach the article query — no row carries it.
+      expect(jurisdictionFilter?.[1]).not.toBe('AE-CMA')
+    })
+
+    it('still mints cards for an AE-CMA workspace (the end-to-end shape that was dead)', async () => {
+      const { client, store } = makeClient([
+        article({ id: 'a1', cluster_id: 'c1', title: 'UAE central bank sets rate' }),
+        article({ id: 'a2', cluster_id: 'c2', title: 'Dubai property index climbs' }),
+      ])
+
+      const result = await buildFeedCardsForWorkspace(client as never, {
+        workspaceId: WS,
+        jurisdiction: 'AE-CMA',
+        forDate: DAY,
+      })
+
+      expect(result.written).toBe(2)
+      expect(store.size).toBe(2)
+    })
+
+    it('passes the ORIGINAL regulator code to the ruleset resolver, not the feed tag', async () => {
+      // Only the article query is translated. The compliance ruleset is per-regulator,
+      // so resolving it against 'UAE' would screen against the wrong rulebook.
+      const { client } = makeClient([article({ id: 'a1', cluster_id: 'c1' })])
+
+      await buildFeedCardsForWorkspace(client as never, {
+        workspaceId: WS,
+        jurisdiction: 'AE-CMA',
+        forDate: DAY,
+      })
+
+      expect(loadResolvedRuleset).toHaveBeenCalledWith(expect.anything(), WS, 'AE-CMA')
+    })
+
+    it('windows on created_at, NEVER on the nullable published_at', async () => {
+      // `.gte()` on a nullable column silently drops every NULL row. MEED — one of the
+      // four live sources — publishes no <pubDate> at all, so windowing on published_at
+      // discards that entire source without a trace.
+      const { client, filters } = makeClient([article({ id: 'a1', cluster_id: 'c1' })])
+
+      await buildFeedCardsForWorkspace(client as never, {
+        workspaceId: WS,
+        jurisdiction: 'AE-CMA',
+        forDate: DAY,
+      })
+
+      const gteColumns = filters.gte.map(([col]) => col)
+      expect(gteColumns).toContain('created_at')
+      expect(gteColumns).not.toContain('published_at')
+    })
+
+    it('orders freshest-first with undated rows last rather than excluding them', async () => {
+      const { client, filters } = makeClient([article({ id: 'a1', cluster_id: 'c1' })])
+
+      await buildFeedCardsForWorkspace(client as never, {
+        workspaceId: WS,
+        jurisdiction: 'AE-CMA',
+        forDate: DAY,
+      })
+
+      const order = filters.order.find(([col]) => col === 'published_at')
+      expect(order).toBeDefined()
+      expect(order?.[1]).toMatchObject({ ascending: false, nullsFirst: false })
+    })
+
+    it('mints a card for an article with NO published_at (the MEED case)', async () => {
+      const { client, store } = makeClient([
+        article({ id: 'meed-1', cluster_id: 'c-meed', title: 'EGA restoration reaches 25%', published_at: null }),
+      ])
+
+      const result = await buildFeedCardsForWorkspace(client as never, {
+        workspaceId: WS,
+        jurisdiction: 'AE-CMA',
+        forDate: DAY,
+      })
+
+      expect(result.written).toBe(1)
+      expect(Array.from(store.values())[0].cluster_id).toBe('c-meed')
+    })
   })
 })

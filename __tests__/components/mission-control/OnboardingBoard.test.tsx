@@ -32,6 +32,8 @@ function row(overrides: Partial<BoardRow> & Pick<BoardRow, 'id' | 'state'>): Boa
     detail: null,
     startedAt: null,
     retryable: false,
+    skippable: false,
+    skipped: false,
     ...overrides,
   }
 }
@@ -208,5 +210,102 @@ describe('the receipt appears only when the board is finished (R18)', () => {
     })
 
     await waitFor(() => expect(screen.queryByTestId('receipt')).not.toBeInTheDocument())
+  })
+})
+
+/**
+ * The second button on an optional source row.
+ *
+ * "Try again" answers a read that could be made to work. Nothing answered a read that cannot —
+ * and because a non-terminal row keeps the receipt off the page, and the receipt is the only
+ * surface that promotes a Master Lens, that row was a permanent block on go-live.
+ */
+describe('skipping an optional source', () => {
+  it('offers the skip beside the retry on a failed source', () => {
+    const onSkip = vi.fn()
+    renderBoard([row({ id: 'website', state: 'failed', retryable: true, skippable: true })], {
+      onRetry: vi.fn(),
+      onSkip,
+    })
+
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Skip it' })).toBeInTheDocument()
+  })
+
+  it('asks the server to skip THAT row', async () => {
+    const onSkip = vi.fn()
+    renderBoard([row({ id: 'website', state: 'failed', retryable: true, skippable: true })], {
+      onRetry: vi.fn(),
+      onSkip,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip it' }))
+
+    expect(onSkip).toHaveBeenCalledWith('website', true)
+  })
+
+  it('offers the way back on a row already skipped', async () => {
+    const onSkip = vi.fn()
+    renderBoard(
+      [row({ id: 'website', state: 'not_applicable', skippable: true, skipped: true })],
+      { onSkip },
+    )
+
+    const undo = screen.getByRole('button', { name: 'Read it after all' })
+    fireEvent.click(undo)
+
+    // The same route, the other direction. A one-way skip would be a smaller copy of the dead end.
+    expect(onSkip).toHaveBeenCalledWith('website', false)
+  })
+
+  it('offers nothing to skip on a row that is not an optional source', () => {
+    renderBoard([row({ id: 'master_lens', state: 'failed', retryable: true })], {
+      onRetry: vi.fn(),
+      onSkip: vi.fn(),
+    })
+
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Skip it' })).not.toBeInTheDocument()
+  })
+
+  it('a source read that TIMES OUT is skippable, not just retryable', async () => {
+    // The timeout rebuilds the row client-side. It used to set `retryable` alone, so a website read
+    // that died in flight became a failed row whose only button reproduced the failure — the same
+    // permanent block, reached through the timeout instead of through a recorded failure.
+    const startedAt = new Date(Date.now() - BOARD_WORKING_TIMEOUT_MS - 1_000).toISOString()
+    renderBoard([row({ id: 'website', state: 'working', startedAt })], {
+      onRetry: vi.fn(),
+      onSkip: vi.fn(),
+    })
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Skip it' })).toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it('a NON-source row that times out is still not skippable', async () => {
+    const startedAt = new Date(Date.now() - BOARD_WORKING_TIMEOUT_MS - 1_000).toISOString()
+    renderBoard([row({ id: 'master_lens', state: 'working', startedAt })], {
+      onRetry: vi.fn(),
+      onSkip: vi.fn(),
+    })
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument(),
+    )
+    expect(screen.queryByRole('button', { name: 'Skip it' })).not.toBeInTheDocument()
+  })
+
+  it('lets the receipt appear once the blocking source is skipped', () => {
+    renderBoard(
+      [
+        row({ id: 'website', state: 'not_applicable', skippable: true, skipped: true }),
+        row({ id: 'transcript', state: 'done' }),
+      ],
+      { receiptSlot: <div data-testid="receipt" /> },
+    )
+
+    expect(screen.getByTestId('receipt')).toBeInTheDocument()
   })
 })

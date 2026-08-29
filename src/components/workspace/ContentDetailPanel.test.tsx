@@ -31,6 +31,20 @@ function detailResponse(content: unknown) {
   }
 }
 
+/**
+ * Slide images in the DESKTOP stack only.
+ *
+ * `jsdom` has no CSS engine, so both treatments are in the tree at once: since ENG-439 U10 the phone
+ * viewer renders the current slide with the same `alt` as its desktop twin. These three assertions
+ * are about the selected variant's gallery not being DUPLICATED by the comparison view — a desktop
+ * concern — so they count the desktop copies and ignore the phone one.
+ */
+function desktopSlideImages(alt: string): HTMLImageElement[] {
+  return Array.from(document.querySelectorAll<HTMLImageElement>(`img[alt="${alt}"]`)).filter(
+    (img) => !img.closest('.lg\\:hidden'),
+  )
+}
+
 function carouselDetailResponse() {
   const font = {
     requestedFamily: 'Montserrat',
@@ -139,7 +153,7 @@ describe('ContentDetailPanel text branch (U1)', () => {
     mockDetailFetch({
       content: { title: 'T', body: '## Big heading\n\n- first bullet\n- second bullet\n\nSome **bold** words.' },
     })
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Big heading' })).toBeInTheDocument())
     expect(screen.getAllByRole('listitem')).toHaveLength(2)
@@ -155,7 +169,7 @@ describe('ContentDetailPanel text branch (U1)', () => {
 
   it('renders a GFM table as a <table>', async () => {
     mockDetailFetch('| A | B |\n| - | - |\n| 1 | 2 |')
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(container.querySelector('table')).toBeInTheDocument())
     expect(screen.getByRole('columnheader', { name: 'A' })).toBeInTheDocument()
@@ -164,14 +178,14 @@ describe('ContentDetailPanel text branch (U1)', () => {
 
   it('resolves and renders a bare-string body', async () => {
     mockDetailFetch('Plain **markdown** string body')
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(container.querySelector('strong')?.textContent).toBe('markdown'))
   })
 
   it('resolves and renders a { content: { body } } wrapper shape', async () => {
     mockDetailFetch({ content: { body: '## Nested heading\n\nNested body copy.' } })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Nested heading' })).toBeInTheDocument())
     expect(screen.getByText('Nested body copy.')).toBeInTheDocument()
@@ -179,14 +193,14 @@ describe('ContentDetailPanel text branch (U1)', () => {
 
   it('resolves a `full_text` body (appendFootnoteToTextContent target)', async () => {
     mockDetailFetch({ content: { full_text: '## Full text heading' } })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Full text heading' })).toBeInTheDocument())
   })
 
   it('Edit toggles into the WYSIWYG editor (formatted, no markdown syntax) and Cancel exits', async () => {
     mockDetailFetch({ content: { body: '## Editable heading\n\nBody copy.' } })
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Editable heading' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }))
@@ -215,7 +229,7 @@ describe('ContentDetailPanel carousel review', () => {
       }), { status: 200 }))
     global.fetch = fetchMock as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByText('Copy needs attention')).toBeInTheDocument())
     expect(screen.getByText('AI image used')).toBeInTheDocument()
@@ -254,7 +268,7 @@ describe('ContentDetailPanel carousel review', () => {
       return new Response(null, { status: 404 })
     }) as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('Layered — editable text')).toBeInTheDocument())
     expect(screen.getByText('AI + selected references')).toBeInTheDocument()
     expect(screen.getByLabelText('Carousel render method')).toHaveValue('ai_reference')
@@ -276,10 +290,10 @@ describe('ContentDetailPanel carousel review', () => {
       return new Response(null, { status: 404 })
     }) as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
-    expect(screen.getAllByAltText('Slide 1')).toHaveLength(1)
+    expect(desktopSlideImages('Slide 1')).toHaveLength(1)
     expect(screen.queryByAltText('ai_reference slide 1')).not.toBeInTheDocument()
     expect(screen.getByText('AI + selected references')).toBeInTheDocument()
   })
@@ -305,10 +319,10 @@ describe('ContentDetailPanel carousel review', () => {
       return new Response(null, { status: 404 })
     }) as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
-    expect(screen.getAllByAltText('Slide 1')).toHaveLength(1)
+    expect(desktopSlideImages('Slide 1')).toHaveLength(1)
     expect(screen.queryByAltText('ai_reference slide 1')).not.toBeInTheDocument()
     expect(screen.getByText('Layered — editable text')).toBeInTheDocument()
     expect(screen.getByText('AI + selected references')).toBeInTheDocument()
@@ -327,10 +341,10 @@ describe('ContentDetailPanel carousel review', () => {
       return new Response(null, { status: 404 })
     }) as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByAltText('ai_reference slide 1')).toBeInTheDocument())
-    expect(screen.getAllByAltText('Slide 1')).toHaveLength(1)
+    expect(desktopSlideImages('Slide 1')).toHaveLength(1)
   })
 
   it('renders both methods on request and lets the operator select the AI-reference output', async () => {
@@ -361,7 +375,7 @@ describe('ContentDetailPanel carousel review', () => {
     })
     global.fetch = fetchMock as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Carousel render method'), { target: { value: 'compare' } })
@@ -411,7 +425,7 @@ describe('ContentDetailPanel carousel review', () => {
     const objectUrl = vi.spyOn(URL, 'createObjectURL')
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
     await waitFor(() => expect(download).toBeEnabled())
     fireEvent.click(download)
@@ -450,7 +464,7 @@ describe('ContentDetailPanel carousel review', () => {
     const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:legacy-pptx')
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
     await waitFor(() => expect(download).toBeEnabled())
     fireEvent.click(download)
@@ -478,7 +492,7 @@ describe('ContentDetailPanel carousel review', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
     global.fetch = fetchMock as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
     expect(await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })).toBeEnabled()
@@ -506,7 +520,7 @@ describe('ContentDetailPanel carousel review', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
     global.fetch = fetchMock as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4), { timeout: 2_000 })
     expect(await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })).toBeEnabled()
@@ -533,7 +547,7 @@ describe('ContentDetailPanel carousel review', () => {
       }), { status: 202 }))
     global.fetch = fetchMock as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     const prepare = await screen.findByRole('button', { name: 'Prepare editable PPTX' })
     fireEvent.click(prepare)
     await waitFor(() => expect(fetchMock).toHaveBeenNthCalledWith(
@@ -560,7 +574,7 @@ describe('ContentDetailPanel carousel review', () => {
         error: 'Asset expired', classification: 'unavailable', reasonCodes: ['asset_unresolvable'],
       }), { status: 422 })) as unknown as typeof fetch
 
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
     await waitFor(() => expect(download).toBeEnabled())
     fireEvent.click(download)
@@ -632,7 +646,7 @@ const VIOLATED = {
 describe('ContentDetailPanel attention panel (ENG-370)', () => {
   it('AE1: names the rule, shows the offending sentence, and offers the two existing actions', async () => {
     mockAttentionFetch(VIOLATED)
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(RED_LINE)).toBeTruthy()
     expect(screen.getByText(LIVE_REASON)).toBeTruthy()
@@ -643,7 +657,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
 
   it('R2: renders none of the internal vocabulary the records are written in', async () => {
     mockAttentionFetch(VIOLATED)
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await screen.findByText(RED_LINE)
 
     const rendered = (container.textContent ?? '').toLowerCase()
@@ -654,7 +668,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
 
   it('AE2: shows no claim-check line — that check has no stored result and lives at publish time', async () => {
     mockAttentionFetch(VIOLATED)
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await screen.findByText(RED_LINE)
 
     expect((container.textContent ?? '').toLowerCase()).not.toContain('claim')
@@ -662,7 +676,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
 
   it('AE4: rendering the panel fires no mutation at all', async () => {
     const fetchMock = mockAttentionFetch(VIOLATED)
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await screen.findByText(RED_LINE)
 
     // The one request is the GET that loaded the piece. Nothing about showing someone a reason may
@@ -674,7 +688,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
   it('AE4: approving calls the EXISTING review endpoint and reports the change upward', async () => {
     const fetchMock = mockAttentionFetch(VIOLATED)
     const onReviewChanged = vi.fn()
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} onReviewChanged={onReviewChanged} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} onReviewChanged={onReviewChanged} />)
     await screen.findByText(RED_LINE)
 
     fireEvent.click(screen.getByRole('button', { name: /approve as OK/i }))
@@ -689,7 +703,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
   it('rejecting hands off to the feed’s existing reason dialog — no second one is built here', async () => {
     mockAttentionFetch(VIOLATED)
     const onRequestReject = vi.fn()
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} onRequestReject={onRequestReject} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} onRequestReject={onRequestReject} />)
     await screen.findByText(RED_LINE)
 
     fireEvent.click(screen.getByRole('button', { name: /^reject$/i }))
@@ -698,7 +712,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
 
   it('a REGULATED workspace gets edit only — the review call 403s there by design', async () => {
     mockAttentionFetch({ ...VIOLATED, regulated: true })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} onRequestReject={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} onRequestReject={() => {}} />)
     await screen.findByText(RED_LINE)
 
     expect(screen.getByRole('button', { name: /edit the piece/i })).toBeTruthy()
@@ -713,7 +727,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     // that has been made is a control whose effect nobody can predict from looking at it — but the
     // REASON the piece is flagged still has to be readable, which is the whole point of the panel.
     mockAttentionFetch({ ...VIOLATED, reviewStatus: 'approved' })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} onRequestReject={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} onRequestReject={() => {}} />)
 
     expect(await screen.findByText(RED_LINE)).toBeTruthy()
     expect(screen.getByRole('button', { name: /edit the piece/i })).toBeTruthy()
@@ -727,7 +741,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
       guidelineVerdict: 'stale_after_violation',
       guidelineViolations: [{ redLine: RED_LINE, reason: LIVE_REASON, category: 'things_we_never_do' }],
     })
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await screen.findByText(RED_LINE)
 
     expect(screen.getByText(/text was edited afterwards/i)).toBeTruthy()
@@ -748,7 +762,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
         failureReason: null,
       },
     })
-    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(/sentences stay under 20 words/i)).toBeTruthy()
     expect(screen.getByText(/runs to 28 words/i)).toBeTruthy()
@@ -769,7 +783,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
         failureReason: null,
       },
     })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(OFFENDING)).toBeTruthy()
     // …and the source minimum is its own line, in its own words (KTD6).
@@ -788,7 +802,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
         failureReason: null,
       },
     })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(/paragraphs stay under 90 words/i)).toBeTruthy()
     expect(screen.getByText(/paragraph 3 runs to 140 words/i)).toBeTruthy()
@@ -802,7 +816,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     // measure was not yet stored. Rendering nothing for it would leave a blocked piece with no
     // explanation anywhere on the screen.
     mockAttentionFetch({ guidelineVerdict: 'violated', guidelineViolations: [] })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(/outside the article length/i)).toBeTruthy()
     // The measure is genuinely not stored — the panel says so instead of inventing a number.
@@ -823,7 +837,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
         reason: 'This piece is 749 words — 349 over the cap this publication confirmed.',
       }],
     })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(/at most 400 words/i)).toBeTruthy()
     expect(screen.getByText(/349 over the cap/i)).toBeTruthy()
@@ -835,7 +849,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
 
   it('an unrunnable check reads as "not a pass", never as silence', async () => {
     mockAttentionFetch({ requirementsStatus: 'unchecked', requirementsCheck: { status: 'unchecked' } })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(/could not be checked/i)).toBeTruthy()
     expect(screen.getByText(/this is not a pass/i)).toBeTruthy()
@@ -845,7 +859,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     mockAttentionFetch({
       sourcesGateReason: 'this piece is research-derived but has no sources attached — regenerate it so its research sources are captured before publishing',
     })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText(/no sources attached/i)).toBeTruthy()
     expect(screen.getByText(/cannot add sources that were never captured/i)).toBeTruthy()
@@ -853,7 +867,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
 
   it('R6: an eligible piece with no result shows the not-checked note', async () => {
     mockAttentionFetch({ createdAt: AFTER_SHIP, guidelineVerdict: null })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText('Not checked yet')).toBeTruthy()
     expect(screen.getByText(/neither passed nor failed/i)).toBeTruthy()
@@ -863,13 +877,13 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     // `reviewStatus: 'draft'` throughout — a piece that is not awaiting a decision either, so
     // "clean" here means genuinely nothing to say rather than "nothing except the review hold".
     mockAttentionFetch({ createdAt: '2026-07-01T00:00:00Z', guidelineVerdict: null, reviewStatus: 'draft' })
-    const legacy = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const legacy = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await waitFor(() => expect(legacy.container.textContent).toContain('perfectly ordinary'))
     expect(legacy.queryByText('Not checked yet')).toBeNull()
     expect(legacy.queryByText('What needs attention')).toBeNull()
 
     mockAttentionFetch({ guidelineVerdict: 'compliant', reviewStatus: 'draft' })
-    const clean = render(<ContentDetailPanel contentOutputId="co-2" onClose={() => {}} />)
+    const clean = render(<ContentDetailPanel contentOutputId="co-2" workspaceId="ws-1" onClose={() => {}} />)
     await waitFor(() => expect(clean.container.textContent).toContain('perfectly ordinary'))
     expect(clean.queryByText('Not checked yet')).toBeNull()
     expect(clean.queryByText('What needs attention')).toBeNull()
@@ -881,7 +895,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     // in the feed and the colour would stop meaning anything. A clean piece that is merely waiting
     // gets nothing here; the card already says "Review needed" and already carries both buttons.
     mockAttentionFetch({ guidelineVerdict: 'compliant', reviewStatus: 'pending_review' })
-    const clean = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} onRequestReject={() => {}} />)
+    const clean = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} onRequestReject={() => {}} />)
     await waitFor(() => expect(clean.container.textContent).toContain('perfectly ordinary'))
     expect(clean.queryByText('What needs attention')).toBeNull()
     expect(clean.queryByText(/waiting for a decision/i)).toBeNull()
@@ -889,7 +903,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     // …but the moment there IS a reason, the hold is stated beneath it and the decision is reachable
     // from the piece itself — today those buttons exist only on the card you had to leave to read it.
     mockAttentionFetch({ ...VIOLATED, reviewStatus: 'pending_review' })
-    render(<ContentDetailPanel contentOutputId="co-2" onClose={() => {}} onRequestReject={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-2" workspaceId="ws-1" onClose={() => {}} onRequestReject={() => {}} />)
     expect(await screen.findByText(/waiting for a decision/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /approve as OK/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /^reject$/i })).toBeTruthy()
@@ -899,7 +913,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     // The columns ride hand-applied migrations, so an older response is a real state, not a
     // hypothetical. Missing must mean "nothing to say" — never a fabricated finding.
     mockDetailFetch({ content: { title: 'T', body: 'A perfectly ordinary paragraph.' } })
-    const { container, queryByText } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const { container, queryByText } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(container.textContent).toContain('perfectly ordinary'))
     expect(queryByText('What needs attention')).toBeNull()
@@ -909,7 +923,7 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     global.fetch = vi.fn(async () =>
       new Response(JSON.stringify({ ...carouselDetailResponse(), ...VIOLATED, createdAt: AFTER_SHIP }), { status: 200 }),
     ) as unknown as typeof fetch
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     expect(await screen.findByText('Render details')).toBeTruthy()
     expect(screen.queryByText('What needs attention')).toBeNull()

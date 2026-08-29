@@ -15,8 +15,10 @@ import {
 import { Button } from '@/components/ui/button'
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { useBoardRetry } from '@/components/mission-control/useBoardRetry'
+import { useBoardSkip } from '@/components/mission-control/useBoardSkip'
 import {
   BOARD_WORKING_TIMEOUT_MS,
+  isSkippableRow,
   type BoardRow,
   type BoardRowState,
   type OnboardingBoard as BoardState,
@@ -123,6 +125,12 @@ export interface OnboardingBoardProps {
    * go-live permanently. A default no host can forget is the fix; a prop is only an override.
    */
   onRetry?: (rowId: BoardRow['id']) => void | Promise<void>
+  /**
+   * Override the skip action. Defaults to the real handler, for the reason spelled out above:
+   * the one production mount forgot to pass `onRetry`, and a button that renders only when a host
+   * remembers a prop is the same dead end this board keeps paying for.
+   */
+  onSkip?: (rowId: BoardRow['id'], skip: boolean) => void | Promise<void>
 }
 
 /**
@@ -142,6 +150,11 @@ export function withTimeouts(rows: BoardRow[], now: number): BoardRow[] {
       state: 'failed' as const,
       detail: 'This stopped without finishing. Nothing is lost — you can start it again.',
       retryable: true,
+      // Re-derived from the row id, not carried over: a `working` row is not skippable (there is
+      // nothing to decide while a read is in flight), so copying the old value would hand every
+      // timed-out source read a retry and no way past it — the same permanent block, reached
+      // through the timeout instead of through a failure the server recorded.
+      skippable: isSkippableRow(r.id),
     }
   })
 }
@@ -157,9 +170,12 @@ export function OnboardingBoard({
   rulebookSlot,
   receiptSlot,
   onRetry,
+  onSkip,
 }: OnboardingBoardProps) {
   const defaultRetry = useBoardRetry(workspaceId)
   const retry = onRetry ?? defaultRetry
+  const defaultSkip = useBoardSkip(workspaceId)
+  const skip = onSkip ?? defaultSkip
   const [board, setBoard] = useState<BoardState & { rulesReview: RulesReviewState }>(initial)
   const [refreshing, setRefreshing] = useState(false)
   /**
@@ -254,6 +270,7 @@ export function OnboardingBoard({
             <BoardRowCard
               row={row}
               onRetry={retry}
+              onSkip={skip}
               onRefresh={handleManualRefresh}
               slot={slotFor(row, {
                 transcriptSlot,
@@ -304,11 +321,13 @@ function slotFor(
 function BoardRowCard({
   row,
   onRetry,
+  onSkip,
   onRefresh,
   slot,
 }: {
   row: BoardRow
   onRetry?: (rowId: BoardRow['id']) => void | Promise<void>
+  onSkip?: (rowId: BoardRow['id'], skip: boolean) => void | Promise<void>
   onRefresh: () => void
   slot?: React.ReactNode
 }) {
@@ -347,6 +366,19 @@ function BoardRowCard({
         {row.retryable && onRetry && (
           <Button size="sm" variant="outline" onClick={() => void onRetry(row.id)}>
             {row.state === 'queued' ? 'Start it' : 'Try again'}
+          </Button>
+        )}
+        {/*
+          The second answer, and the one that decides whether this client can ever go live.
+
+          "Try again" assumes the read can be made to work. When it cannot — a host that refuses
+          every request — a row with only that button is a permanent block on the receipt, because
+          `complete` needs every row terminal. This says "we will go on without it", and says the
+          opposite on a row already skipped, so one wrong click is one click to undo.
+        */}
+        {row.skippable && onSkip && (
+          <Button size="sm" variant="ghost" onClick={() => void onSkip(row.id, !row.skipped)}>
+            {row.skipped ? 'Read it after all' : 'Skip it'}
           </Button>
         )}
         {/*

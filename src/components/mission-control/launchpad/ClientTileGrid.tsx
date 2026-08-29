@@ -1,0 +1,73 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
+import { Plus } from 'lucide-react'
+import { AddClientDialog } from '@/components/clients/AddClientDialog'
+import { ClientTile } from '@/components/mission-control/launchpad/ClientTile'
+import type { LaunchpadClient } from '@/lib/mission-control/launchpad'
+
+/**
+ * The launchpad grid: one tile per live client, "Add client" as the last cell.
+ *
+ * Three across on desktop, one column on a phone. Andre expects under fifteen real clients within a
+ * year, which is why there is no search and no filter — every client fits on one or two screens, and
+ * a search box over eight rows is furniture.
+ *
+ * "Add client" is a cell in the grid rather than a button in the header because it belongs to the
+ * same list it extends, and because the header's only rust element should be nothing at all
+ * (DESIGN.md §1.2 — the health line's "need you" owns rust on this page).
+ */
+export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
+  const [adding, setAdding] = useState(false)
+  const searchParams = useSearchParams()
+
+  // The sidebar's "Add client" link routes here with `?action=create`. Honouring it keeps that
+  // entry point working now that the roster it used to open is gone.
+  const wantsCreate = searchParams?.get('action') === 'create'
+  useEffect(() => {
+    if (wantsCreate) setAdding(true)
+  }, [wantsCreate])
+
+  return (
+    <div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {clients.map((client, i) => (
+          <ClientTile key={client.id} client={client} toneIndex={i} />
+        ))}
+
+        {clients.length === 0 && (
+          <div className="rounded-lg border border-border bg-card p-5 sm:col-span-2 lg:col-span-2">
+            <p className="text-sm text-muted-foreground">
+              No clients are live yet. A client appears here as soon as its onboarding is complete —
+              until then it sits under Onboarding below.
+            </p>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-transparent p-5 text-sm text-muted-foreground transition-colors hover:border-editorial-ink/40 hover:text-foreground focus-visible:outline-none focus-visible:border-editorial-ink/40"
+        >
+          <Plus className="h-5 w-5" aria-hidden="true" />
+          Add client
+        </button>
+      </div>
+
+      <div className="mt-1">
+        <Link
+          href="/mission-control/archived"
+          // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
+          // destination, and a 16px-tall text link is not a tap target (R20 / DESIGN.md §14).
+          className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+        >
+          View archived
+        </Link>
+      </div>
+
+      <AddClientDialog open={adding} onClose={() => setAdding(false)} />
+    </div>
+  )
+}

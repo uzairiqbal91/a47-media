@@ -12,10 +12,12 @@
  *    recorded in the alert's context and retried on the next firing.
  *  - `LINEAR_API_KEY` is read inline, per the repo's bare-`process.env` convention, and is NEVER
  *    logged or echoed — not in an error message, not in a thrown value, not in the alert context.
- *    Provisioned production-environment-only with create/update permission on the Engineering team.
  *  - Personal API keys go in a RAW `Authorization` header — no `Bearer` prefix. That is Linear's
  *    documented format and getting it wrong returns a 400 that reads like a bad query.
+ *  - WRITES ARE PRODUCTION-ONLY, enforced in code — see {@link linearWriteRefusal}.
  */
+
+import { currentOriginEnv } from '@/lib/agent/durable/origin-env'
 
 const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** The board the alarm files to. Overridable so a test workspace never posts to the real board. */
@@ -26,6 +28,47 @@ const LINEAR_TIMEOUT_MS = 15_000
 export type LinearResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: string }
+
+/**
+ * ENG-433 — why a write refuses anywhere but production.
+ *
+ * There is ONE Linear board. There are three Vercel environments and every developer's laptop, and
+ * `LINEAR_API_KEY` is scoped to Preview as well as Production, so every one of them can write to
+ * it. `CRON_SECRET` is scoped wider still (Development too), and `scripts/drive-preview-crons.ts`
+ * exists specifically to tick every cron against a preview deployment — a legitimate tool, because
+ * Vercel runs crons on production deployments only.
+ *
+ * Put those together and 2026-08-27 happened: a preview deployment reading the PREVIEW database
+ * (its own `NEXT_PUBLIC_SUPABASE_URL`, which holds no editorial articles) correctly fired the
+ * zero-ingest alarm for that database, wrote its ops-alert row to that database, and then filed
+ * ENG-428 on the real production board claiming the pipeline was dead. Production had received 166
+ * articles in the window it reported as empty. Nothing malfunctioned; the blast radius was simply
+ * never bounded.
+ *
+ * ── Why unknown is a REFUSAL here, and not "mine" ──
+ * {@link currentOriginEnv} returns null off-platform, and its own caller treats null as
+ * own-environment on purpose — a reconciler must keep settling pre-column and local tasks. This
+ * guard needs the opposite default. A ticket is written to a shared, human-facing board that five
+ * people read; the cost of not filing one is a missed alarm we can see in the logs, and the cost of
+ * filing a wrong one is a real incident ticket that sends someone chasing a pipeline that is fine.
+ * Fail closed.
+ *
+ * ── Why this cannot silently disarm the alarm ──
+ * Vercel always sets `VERCEL_ENV` on a deployment, so a production cron reaches `'production'` and
+ * files exactly as before. If that ever stopped being true the refusal is loud, not silent: the
+ * reason is returned to the caller, logged, and surfaced in the cron's own JSON response as
+ * `skipped_non_production`. "We chose not to file" must never look like "there was nothing to
+ * file" — the same rule the watchdog's could-not-measure arm already lives by.
+ *
+ * @returns the reason writes are refused, or `null` when they are permitted.
+ */
+export function linearWriteRefusal(): string | null {
+  const env = currentOriginEnv()
+  if (env === 'production') return null
+  return env
+    ? `non-production environment (VERCEL_ENV=${env})`
+    : 'unknown environment (VERCEL_ENV unset — local, CI, or an off-platform worker)'
+}
 
 /** State categories Linear exposes. `completed` and `canceled` are the two that mean "closed". */
 const CLOSED_STATE_TYPES = new Set(['completed', 'canceled'])
@@ -95,6 +138,9 @@ export async function fileLinearIssue(input: {
   title: string
   description: string
 }): Promise<LinearResult<FiledLinearIssue>> {
+  // Before `resolveTeamId`, so a refused environment makes no Linear request at all.
+  const refusal = linearWriteRefusal()
+  if (refusal) return { ok: false, error: `refused: ${refusal}` }
   const team = await resolveTeamId()
   if (!team.ok) return team
   const result = await linearRequest<{
@@ -139,6 +185,10 @@ export async function readLinearIssueState(issueId: string): Promise<LinearResul
  * working it. If the team has no unstarted state, a backlog state is the fallback.
  */
 export async function reopenLinearIssue(issueId: string): Promise<LinearResult<{ stateName: string }>> {
+  // Reopening is a write to the shared board too — a preview alarm must not resurrect a ticket a
+  // human deliberately closed.
+  const refusal = linearWriteRefusal()
+  if (refusal) return { ok: false, error: `refused: ${refusal}` }
   const team = await resolveTeamId()
   if (!team.ok) return team
   const states = await linearRequest<{

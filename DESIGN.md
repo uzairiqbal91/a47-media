@@ -393,6 +393,8 @@ Internal padding < external gap (card `p-6` → `gap-8`+).
 
 **Dashboard:** `h-screen flex bg-background` → fixed ink sidebar (`z-40`, collapsed `w-20` / expanded `w-[280px]` on hover, 250ms expand / 150ms collapse, `transition-[width] duration-300`, `hidden lg:flex`) + main (`flex-1 flex-col lg:pl-20`) with sticky header (`z-30`) and content (`flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance`). Sidebar active = `text-sidebar-primary` (rust); hover = `bg-sidebar-accent`; border `border-r border-sidebar-border`; **mobile = bottom tab bar (§14), not a drawer.**
 
+**Mission Control (`/mission-control/*`) and the client workspace (`/w/*`)** share one shell: a `w-[260px]` sidebar that is `hidden lg:flex`, a header at `px-4 lg:px-8`, and `<main>` with `mobile-nav-clearance`. Below `lg` they show the **same bottom tab bar as the dashboard** — one shared component, not a fork — with Mission Control pinned for staff and reading as active on `/w/*` too. Inside `/w/*` the six workspace tabs scroll sideways inside their own `overflow-x-auto` strip and the chat panel is `hidden lg:block`.
+
 Every persistent mobile element is `fixed` and rendered **outside** that `flex h-screen` row. A static or sticky sibling of `<main>` becomes a horizontal flex item and eats a whole column — a bug the product has shipped once already.
 
 ### 7.4 Z-index system (product)
@@ -539,6 +541,9 @@ Every persistently-positioned element below `lg` takes an assigned rung so none 
 | 1 (left) | Help bubble | `above-mobile-nav`, `left-4 lg:left-auto`, `z-50` |
 | 2 | Toaster | `--toaster-offset-bottom`, `style={{ zIndex: 60 }}` |
 | 3 | Help panel | `mobile-help-panel`, `z-50` |
+| 4 | Pinned decision bar (an open content piece) | `above-mobile-nav-flush`, `z-30`, flush above the bar — and **no** `safe-bottom-inset` |
+
+Rung 4 is the one exception to "clear the home indicator yourself": `above-mobile-nav-flush` already adds `var(--safe-bottom)` to lift it onto the tab bar, so the indicator sits under the TAB BAR, not under it. Adding the inset as well counted the safe area twice.
 
 ### Mobile shell utilities (product)
 
@@ -549,11 +554,17 @@ Every persistently-positioned element below `lg` takes an assigned rung so none 
 | `mobile-nav-clearance` | Bottom padding on a scroll region so its last child clears the bar |
 | `safe-bottom-inset` | Inner bottom padding for the bar / a bottom sheet |
 | `above-mobile-nav` | `bottom` for a fixed control floating clear of the bar |
+| `above-mobile-nav-flush` | `bottom` for a full-width bar sitting FLUSH on the tab bar (no 1rem gap) |
+| `phone-decision-bar-clearance` | Bottom padding on the scroll region a rung-4 bar overlays |
 | `mobile-help-panel` | The help panel's docked `bottom` + its height cap |
 | `mobile-shell-height` / `mobile-shell-min-height` | The band between the mobile header and the bar, as a cap / as a floor |
 | `mobile-sheet-cap` | A bottom sheet's `max-height` |
 
-Tokens: `--mobile-tab-bar-h` (4rem) · `--mobile-header-h` (3.75rem) · `--safe-bottom` · `--safe-top` · `--toaster-offset-bottom`. **Prefer `dvh` over `vh`** — `100vh` measures the viewport with the URL bar collapsed, i.e. taller than what is on screen.
+Note which shell you are sizing. `mobile-shell-height` subtracts `--mobile-header-h` because it is for a box sitting **under** the dashboard header — the three studios. A shell that renders its own header **inside** itself (`/w/*` carries `MissionControlHeader` and the tab strip in normal flow) must not reuse it: flex already subtracts those, and subtracting a header term again leaves a dead band one header tall. Size that shell with `h-dvh` and let flex do the rest. Do not subtract the tab bar there either — it is `fixed`, so it takes no space in flow, and `mobile-nav-clearance` on the scroll region is what keeps content off it.
+
+Tokens: `--mobile-tab-bar-h` (4rem) · `--mobile-header-h` (3.75rem) · `--safe-bottom` · `--safe-top` · `--toaster-offset-bottom` · `--phone-decision-bar-h`. **Prefer `dvh` over `vh`** — `100vh` measures the viewport with the URL bar collapsed, i.e. taller than what is on screen.
+
+`--phone-decision-bar-h` is the one token a component **overwrites at runtime**. Its `4.5rem` fits only the bar's plain two-button row; the refusal alert, the approve-blocked line and the regulated branch are all taller, and no stylesheet can measure them — so `PhoneDecisionBar` publishes its own measured height while mounted and hands the token back on unmount. Read the token; never restate the number.
 
 The root layout's `viewport` export sets `viewportFit: 'cover'` (without it every `env(safe-area-inset-*)` resolves to 0) and the theme colour. It must never set `maximumScale` or `userScalable: false` — pinch-zoom is the fallback for anyone the touch targets are still too small for.
 
@@ -562,6 +573,10 @@ The root layout's `viewport` export sets `viewportFit: 'cover'` (without it ever
 A studio with a fixed-width control panel opens **results-first** below `lg`: the results fill the page, and creation is a height-capped bottom sheet drawn over them behind a floating Create button. The split is a **branch on the viewport hook**, not a `lg:` class — a class only hides the panel, and a hidden generator form still mounts, still holds a second prompt state, and still fetches. The desktop branch additionally carries `hidden lg:flex` so a phone never paints it while the hook resolves.
 
 A submit handler answers with a **result carrying its refusal reason**, never a bare boolean: on a phone the reason renders inside the sheet, where the on-screen keyboard cannot cover it and it does not auto-dismiss. A toast is the desktop path only.
+
+**Exception — a client workspace opens chat-first (ENG-439).** `/w/[workspaceId]` inverts the results-first rule above: below `lg` it lands on the chat, and the feed is the pill's other segment. The reason is what the surface is for. A studio makes **one artefact on request**, so its operator arrives to collect a result. A client workspace runs an **ongoing relationship**, so its operator arrives to *say something* — the release's own success test is "I commissioned new work from my phone", not "I cleared a backlog". Landing on the feed would put the thing they came to do one tap behind the thing they did last time.
+
+This is a deliberate, recorded exception, not drift. The rest of the rule still binds it: the chat/feed split is a branch on the viewport hook rather than a `lg:` class, and refusals render in place.
 
 ---
 

@@ -103,6 +103,4 @@ All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.m
 
 ## Active Issues
 
-- **BytePlus webhook secret (P1)**: leaked via stored row `options` on 6,715 rows — **still needs rotating**.
 - **DashScope webhook gap (P2)**: Wan completion relies on 60s polling; prefer Seedance at scale.
-- **API timeout (P2)**: `src/app/api/runs/[id]/storyboard/route.ts` lacks a `maxDuration` export.

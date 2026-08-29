@@ -304,6 +304,80 @@ describe('PATCH /api/clients/[workspaceId]', () => {
     expect(body.error).toMatch(/staff/)
   })
 
+  // ─── ENG-436 U2 — the test-client switch ───
+
+  it('accepts is_test: true and passes it through to the patch', async () => {
+    stubStaffSession()
+    patchClientWorkspaceMock.mockResolvedValue({
+      status: 'ok',
+      workspace: { id: WORKSPACE_ID, is_test: true, version: 4 },
+    })
+
+    const res = await PATCH(
+      buildPatchRequest({ expected_version: 3, is_test: true }),
+      ROUTE_PARAMS
+    )
+
+    expect(res.status).toBe(200)
+    expect(patchClientWorkspaceMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ updates: { is_test: true } })
+    )
+    const body = await res.json()
+    expect(body.workspace.is_test).toBe(true)
+  })
+
+  it('accepts is_test: false so the flag can be cleared (R16)', async () => {
+    // The unflag path is the one that matters most: the migration pre-flagged workspaces by name,
+    // and this is how staff correct it. `false` must not be read as "field absent".
+    stubStaffSession()
+    patchClientWorkspaceMock.mockResolvedValue({
+      status: 'ok',
+      workspace: { id: WORKSPACE_ID, is_test: false, version: 4 },
+    })
+
+    const res = await PATCH(
+      buildPatchRequest({ expected_version: 3, is_test: false }),
+      ROUTE_PARAMS
+    )
+
+    expect(res.status).toBe(200)
+    expect(patchClientWorkspaceMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ updates: { is_test: false } })
+    )
+  })
+
+  it('returns 400 and writes nothing when is_test is not a boolean', async () => {
+    stubStaffSession()
+
+    const res = await PATCH(
+      buildPatchRequest({ expected_version: 3, is_test: 'yes' }),
+      ROUTE_PARAMS
+    )
+
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error).toMatch(/is_test/)
+    // The guard must reject BEFORE the write, not coerce a truthy string.
+    expect(patchClientWorkspaceMock).not.toHaveBeenCalled()
+  })
+
+  it('sends is_test alone, with no name field, when only the switch changed', async () => {
+    // The edit dialog's save is enabled when EITHER the name or the switch changed. A patch that
+    // carries an unchanged `name` would make every switch flip look like a rename in the audit log.
+    stubStaffSession()
+    patchClientWorkspaceMock.mockResolvedValue({
+      status: 'ok',
+      workspace: { id: WORKSPACE_ID, is_test: true, version: 4 },
+    })
+
+    await PATCH(buildPatchRequest({ expected_version: 3, is_test: true }), ROUTE_PARAMS)
+
+    const updates = patchClientWorkspaceMock.mock.calls[0][1].updates
+    expect(updates).not.toHaveProperty('name')
+  })
+
   it.todo('accepts am_user_id = null to unassign')
   it.todo('concurrent PATCHes: one wins, the other gets 409')
 })

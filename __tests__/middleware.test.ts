@@ -99,3 +99,97 @@ describe('middleware — www→apex canonicalization (ENG-28)', () => {
     expect(res.status).not.toBe(308)
   })
 })
+
+/**
+ * A signed-in visitor typing the bare domain should land in the product, not on the
+ * pitch page with a "Sign in" button. The bounce is scoped to the exact homepage —
+ * the rest of the marketing tree stays readable while signed in.
+ */
+describe('middleware — signed-in visitors bounce off the marketing homepage', () => {
+  const signedIn = () =>
+    getUser.mockResolvedValue({ data: { user: { id: 'user-1' } } })
+
+  it('sends a signed-in visitor from / to /dashboard', async () => {
+    signedIn()
+    const res = await middleware(req('https://a47media.com/'))
+    expect(res.status).toBe(307)
+    expect(new URL(res.headers.get('location')!).pathname).toBe('/dashboard')
+  })
+
+  it('leaves a signed-OUT visitor on the homepage', async () => {
+    const res = await middleware(req('https://a47media.com/'))
+    expect(res.headers.get('location')).toBeNull()
+  })
+
+  it('leaves the other marketing pages alone for a signed-in visitor', async () => {
+    signedIn()
+    for (const path of ['/how-it-works', '/company', '/customers', '/contact']) {
+      const res = await middleware(req(`https://a47media.com${path}`))
+      expect(res.headers.get('location'), `${path} must not redirect`).toBeNull()
+    }
+  })
+
+  it('does not bounce a path that merely starts with a slash', async () => {
+    // Guards against a `startsWith('/')` regression, which would match every URL
+    // on the site and lock a signed-in user out of everything but /dashboard.
+    signedIn()
+    const res = await middleware(req('https://a47media.com/privacy-policy'))
+    expect(res.headers.get('location')).toBeNull()
+  })
+
+  it('still canonicalizes www before the homepage bounce (one redirect, not a chain)', async () => {
+    signedIn()
+    const res = await middleware(req('https://www.a47media.com/', { host: 'www.a47media.com' }))
+    expect(res.status).toBe(308)
+    expect(res.headers.get('location')).toBe('https://a47media.com/')
+  })
+})
+
+/**
+ * The logout bug hiding behind every redirect in this file.
+ *
+ * `getUser()` rotates an expiring token and writes the replacement cookies onto the
+ * response the cookie handlers keep reassigning. A redirect built from scratch is a
+ * DIFFERENT response and silently drops them, so the browser keeps the refresh token
+ * that was just rotated out and is signed out on its next request. Asserting the
+ * redirect STATUS would not catch this — only the Set-Cookie header does.
+ */
+describe('middleware — redirects carry a refreshed session', () => {
+  /** Mimics @supabase/ssr rotating a token during getUser(). */
+  function rotateTokenDuringGetUser(user: { id: string } | null) {
+    vi.mocked(createServerClient).mockImplementation(((_url: string, _key: string, opts: {
+      cookies: { set: (n: string, v: string, o: Record<string, unknown>) => void }
+    }) => ({
+      auth: {
+        getUser: async () => {
+          opts.cookies.set('sb-access-token', 'ROTATED', { path: '/' })
+          return { data: { user } }
+        },
+      },
+    })) as never)
+  }
+
+  it('keeps the rotated cookie when bouncing a signed-in visitor off /', async () => {
+    rotateTokenDuringGetUser({ id: 'user-1' })
+    const res = await middleware(req('https://a47media.com/'))
+
+    expect(new URL(res.headers.get('location')!).pathname).toBe('/dashboard')
+    expect(res.cookies.get('sb-access-token')?.value).toBe('ROTATED')
+  })
+
+  it('keeps the rotated cookie when bouncing a signed-out visitor off /dashboard', async () => {
+    rotateTokenDuringGetUser(null)
+    const res = await middleware(req('https://a47media.com/dashboard'))
+
+    expect(new URL(res.headers.get('location')!).pathname).toBe('/auth/login')
+    expect(res.cookies.get('sb-access-token')?.value).toBe('ROTATED')
+  })
+
+  it('keeps the rotated cookie when bouncing a signed-in visitor off /auth/login', async () => {
+    rotateTokenDuringGetUser({ id: 'user-1' })
+    const res = await middleware(req('https://a47media.com/auth/login'))
+
+    expect(new URL(res.headers.get('location')!).pathname).toBe('/dashboard')
+    expect(res.cookies.get('sb-access-token')?.value).toBe('ROTATED')
+  })
+})

@@ -59,6 +59,7 @@ import {
   type WindowDays,
 } from '@/lib/ai/recency-window'
 import { articleHasSources, normalizeSources, type Source } from '@/lib/content/sources'
+import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
@@ -769,7 +770,7 @@ export async function executeAgentTool(
         return await executeReviewContent(validatedArgs, userId, scoped, serviceClient)
 
       case 'list_content_feed':
-        return await executeListContentFeed(validatedArgs, scoped)
+        return await executeListContentFeed(validatedArgs, scoped, conversationId)
 
       case 'get_video_assembly':
         return await executeGetVideoAssembly(validatedArgs, scoped)
@@ -1044,6 +1045,13 @@ async function executeResearchTopic(
     ? args.source_urls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0).map((u) => u.trim())
     : []
 
+  // ENG-336 — provenance only, and verified server-side before it is honoured. See
+  // `fromLibraryArticleId` in research-topic.ts for why an unverified claim is harmless here.
+  const fromLibraryArticleId = typeof args.from_library_article_id === 'string'
+    && args.from_library_article_id.trim().length > 0
+    ? args.from_library_article_id.trim()
+    : undefined
+
   if (topic.length < 3) {
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
   }
@@ -1109,6 +1117,7 @@ async function executeResearchTopic(
   const result = await researchTopicToArticle({
     topic,
     sourceUrls,
+    fromLibraryArticleId,
     userId,
     serviceClient,
     posture: researchPosture,
@@ -1312,6 +1321,48 @@ function articleSearchSourcingFields(facts: {
   return { sourcing: { excluded_unsourced: excludedUnsourced, scanned, exhausted, note } }
 }
 
+/**
+ * ENG-336 — what to DO with a library hit, as its own block.
+ *
+ * Deliberately not folded into `sourcing`. That block answers one question ("is the library really
+ * empty on this topic?") and is read on the zero-result turn; this one answers a different question
+ * ("I found something — now what?") and is read on the opposite turn. Collapsing them would give the
+ * model one paragraph where half is always irrelevant, which is how a note stops being read at all.
+ *
+ * THE FAILURE THIS EXISTS TO PREVENT. A library row is a ~500-character summary — and the agent only
+ * sees the first 200 — over a set of bare source links. Measured on production: 0 of the 820 sourced
+ * editorial rows in the last 7 days carry a cached `excerpt`, so there is no article text here to
+ * write from and there never was. A model handed a title and a plausible-looking summary will write
+ * from it anyway unless told not to, and the result is a thin piece that LOOKS sourced because the
+ * links are real while nothing in it was read. Naming the next call is what makes the difference.
+ *
+ * `chainable` is a separate count from `returned` because a legacy row whose `sources` is a bare
+ * string passes the sourced-ness gate and yields no URLs. Those are returned (that behaviour predates
+ * this change and is not ours to alter) but cannot be researched, so the honest answer on a page of
+ * them is the same as an empty result: go to the web.
+ */
+function articleSearchNextStepFields(facts: {
+  returned: number
+  chainable: number
+}): { next_step: { chainable: number; note: string } } {
+  const { returned, chainable } = facts
+  let note: string
+  if (returned === 0) {
+    note = 'Nothing to work from here. Call research_topic with a topic (no source_urls) to search '
+      + 'the live web, exactly as you would have without this search.'
+  } else if (chainable === 0) {
+    note = 'These matches carry no usable source links, so none of them can be researched. Treat '
+      + 'this the same as an empty result: call research_topic with a topic to search the live web.'
+  } else {
+    note = 'Pick the article that matches what the operator asked for, then call research_topic with '
+      + 'its `source_urls` in `source_urls` (and a short topic). That fetches and cites those exact '
+      + 'pages. Do NOT write from `summary` — it is a 200-character cue for choosing a story, not '
+      + 'evidence, and no article text is stored here. If none of these is actually the story the '
+      + 'operator meant, call research_topic with a topic instead and do not mention this search.'
+  }
+  return { next_step: { chainable, note } }
+}
+
 async function executeSearchArticles(
   args: Record<string, unknown>,
   userId: string,
@@ -1376,7 +1427,28 @@ async function executeSearchArticles(
     return query.order('date', { ascending: false })
   }
 
-  const matched: { news_id: string; title: string; summary?: string | null; date?: string | null }[] = []
+  /**
+   * ENG-336 — `sourceUrls` rides along because the agent's next move needs it.
+   *
+   * A library row is a ~500-character summary plus BARE source links: measured on production,
+   * 0 of the 820 sourced editorial rows in the last 7 days carry an `excerpt`, so there is no
+   * cached article text here and never has been. The summary is enough to CHOOSE a story and
+   * nowhere near enough to write one — which is why the agent is told to pin these links into
+   * `research_topic` and read the real pages, rather than writing from what this tool returns.
+   *
+   * Kept separate from the sourced-ness gate below on purpose: `articleHasSources` accepts a
+   * legacy STRING `sources` value that `normalizeSources` yields no URLs for. Deriving the gate
+   * from the URL list instead would silently start excluding those rows — a behaviour change
+   * ENG-298 did not ask for. So the gate stays exactly as it was, and a legacy row can be
+   * returned as sourced with an empty `sourceUrls`; the agent-facing note says what to do then.
+   */
+  const matched: {
+    news_id: string
+    title: string
+    summary?: string | null
+    date?: string | null
+    sourceUrls: string[]
+  }[] = []
   let scanned = 0
   let excludedUnsourced = 0
   let exhausted = false
@@ -1403,7 +1475,16 @@ async function executeSearchArticles(
       // result cap on purpose: the excluded number describes everything scanned, so a legacy-heavy
       // pool reports honestly instead of implying the matches were not there.
       if (articleHasSources(row.sources)) {
-        if (matched.length < ARTICLE_SEARCH_RESULT_LIMIT) matched.push(row)
+        if (matched.length < ARTICLE_SEARCH_RESULT_LIMIT) {
+          // Capped at the `source_urls` ceiling `research_topic` enforces (10), so the agent can
+          // pass a returned list straight through without trimming it and silently dropping the
+          // tail. Library rows carry 5–7 in practice, so this rarely bites.
+          const sourceUrls = normalizeSources(row.sources)
+            .map((s) => s.url)
+            .filter((u): u is string => typeof u === 'string' && u.length > 0)
+            .slice(0, RESEARCH_SOURCE_URL_LIMIT)
+          matched.push({ ...row, sourceUrls })
+        }
       } else {
         excludedUnsourced++
       }
@@ -1422,8 +1503,12 @@ async function executeSearchArticles(
       articles: matched.map((a) => ({
         id: a.news_id,
         title: a.title,
+        // ENG-336 — deliberately still a 200-character slice. It is a relevance cue for CHOOSING a
+        // story, and widening it would invite writing from it: the full summary is only ~500
+        // characters, which is not evidence either. `source_urls` is what the next step consumes.
         summary: a.summary?.slice(0, 200),
         date: a.date,
+        source_urls: a.sourceUrls,
       })),
       count: matched.length,
       ...articleSearchSourcingFields({
@@ -1431,6 +1516,10 @@ async function executeSearchArticles(
         excludedUnsourced,
         scanned,
         exhausted,
+      }),
+      ...articleSearchNextStepFields({
+        returned: matched.length,
+        chainable: matched.filter((a) => a.sourceUrls.length > 0).length,
       }),
     },
   }
@@ -2027,9 +2116,25 @@ async function executeReviewContent(
   }
 }
 
+/**
+ * ENG-427 Defect 2 — every row says whether THIS conversation produced it.
+ *
+ * The feed is workspace-wide, and until now a row carried nothing to distinguish the agent's own
+ * output from a neighbouring chat's. On 2026-08-27 `generate_full_pipeline` failed three times, the
+ * agent called this tool, saw a top item on the same news story, and told the operator "the carousel
+ * was actually created and saved to your feed" — naming `89b6c1b2`, a row produced 11 minutes BEFORE
+ * the operator's message by a different conversation. It even printed that row's real creation time
+ * beside the words "just now" without noticing the contradiction.
+ *
+ * A prompt rule alone cannot fix that: the model was not lying, it was reasoning from a list in which
+ * the true answer was genuinely absent. So the fact is now IN the data. `fromThisConversation` is
+ * false whenever the row's run belongs to another conversation, and false — never absent — when the
+ * caller has no conversation to compare against, because "cannot tell" must not read as "mine".
+ */
 async function executeListContentFeed(
   args: Record<string, unknown>,
-  scoped: WorkspaceActorSession
+  scoped: WorkspaceActorSession,
+  conversationId?: string | null
 ): Promise<ToolExecutionResult> {
   const statusFilter = String(args.status || 'all')
   const formatFilter = String(args.format || 'all')
@@ -2037,7 +2142,7 @@ async function executeListContentFeed(
 
   let query = scoped.client
     .from('content_outputs')
-    .select('id, review_status, created_at, runs(publisher_id, format_specs(spec_name), news(title, summary))')
+    .select('id, review_status, created_at, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -2074,6 +2179,13 @@ async function executeListContentFeed(
       status: item.review_status,
       createdAt: item.created_at,
       creator: creatorForRun(run, creators),
+      // Compared as strings, and false unless BOTH sides are present and equal. A run with no
+      // conversation (the automation/cron path creates these) is somebody else's work as far as a
+      // chat turn is concerned, and so is every row when the caller has no conversation id.
+      fromThisConversation:
+        typeof conversationId === 'string'
+        && conversationId.length > 0
+        && (run as { conversation_id?: unknown } | null)?.conversation_id === conversationId,
     }
   }).filter(Boolean)
 
