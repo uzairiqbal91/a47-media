@@ -9,11 +9,18 @@
  * right panel showing the archived chat's content — with nothing else failing.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { routerMockState } from './fixtures/router-mock'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { WorkspaceProvider, useWorkspace } from '../WorkspaceProvider'
 import { ChatPanel } from '../ChatPanel'
 import { ContentFeed } from '../ContentFeed'
 import { toast } from 'sonner'
+
+// `WorkspaceProvider` calls `router.refresh()` to re-read the awaiting-review count from the
+// server (ENG-439 U4/KTD3), so anything rendering the real provider needs a router here.
+// The open piece lives in a search param since U17, so these tests need a router that really
+// navigates — see the fixture's header.
+vi.mock('next/navigation', async () => (await import('./fixtures/router-mock')).makeRouterMock())
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
 vi.mock('@/app/w/[workspaceId]/actions', () => ({ uploadChatAttachment: vi.fn() }))
@@ -78,6 +85,7 @@ function feedRow(over: Row = {}): Row {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  routerMockState.reset()
   Element.prototype.scrollIntoView = vi.fn()
   activeList = []
   archivedList = []

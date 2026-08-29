@@ -90,36 +90,56 @@ describe('MissionControlHeader — fits a phone', () => {
   })
 })
 
-describe('WorkspaceTabs — the strip scrolls, not the page (R22)', () => {
+describe('WorkspaceTabs — the release-1 scrolling strip is gone (R1 supersedes R22)', () => {
   const source = read('src/components/workspace/WorkspaceTabs.tsx')
 
-  it('scrolls sideways inside its own container', () => {
-    expect(source).toMatch(/overflow-x-auto/)
-    expect(source).toMatch(/whitespace-nowrap/)
+  it('no longer scrolls a six-tab strip sideways on a phone', () => {
+    // Release 1 shipped `overflow-x-auto whitespace-nowrap` as a declared stopgap: it kept the
+    // no-horizontal-page-scroll rule honest, but buried both primary destinations among six small
+    // targets. ENG-439 U2 replaces it with a two-option pill, so the phone treatment has nothing
+    // left to scroll. Asserting its ABSENCE is what stops the stopgap being reinstated alongside
+    // the pill, leaving two navigations on one screen.
+    expect(source).not.toMatch(/overflow-x-auto/)
+    expect(source).not.toMatch(/whitespace-nowrap/)
   })
 
-  it('keeps each tab at its natural width so the strip scrolls instead of squeezing', () => {
-    expect(source).toMatch(/shrink-0/)
-  })
-
-  it('gives every tab a 44px touch target', () => {
+  it('still gives every control a 44px touch target', () => {
     expect(source).toMatch(/min-h-\[44px\]/)
   })
+
+  it('renders one treatment per breakpoint, never both at once', () => {
+    // `hidden lg:flex` for the strip and `lg:hidden` for the pill. Two display utilities on one
+    // element would leave the winner to stylesheet source order, which is not a rule anyone can
+    // read — the same reasoning `WorkspaceSidebar` follows below.
+    expect(source).toMatch(/hidden lg:flex/)
+    expect(source).toMatch(/lg:hidden/)
+  })
+
+  // The pill's behaviour — routes, the count, the overflow label, the one-source-of-truth wiring —
+  // is asserted by rendering it, in src/components/workspace/__tests__/WorkspaceTabs-phone.test.tsx.
 })
 
-describe('ChatPanelWrapper — hidden below lg, still mounted (R22)', () => {
+describe('ChatPanelWrapper — release 2 took the mount decision (R12 supersedes R22)', () => {
   const source = read('src/components/workspace/ChatPanelWrapper.tsx')
 
-  it('hides the visible state below lg', () => {
+  it('keeps the desktop panel mounted across tabs, hidden by CSS', () => {
     expect(source).toMatch(/isOnChatTab \?\s*'relative flex-shrink-0 hidden lg:block'/)
   })
 
-  it('still renders <ChatPanel/> unconditionally — hiding is CSS, not unmounting', () => {
-    // Release 2 owns the mount decision. Unmounting here would silently change what every phone
-    // visit loads, which is a bigger change than the stopgap is allowed to make.
-    const render = source.slice(source.indexOf('return ('))
-    expect(render).toContain('<ChatPanel />')
-    expect(render).not.toMatch(/\{isOnChatTab && <ChatPanel/)
+  it('branches on the viewport HOOK, not on a `lg:` class alone', () => {
+    // The phone-layout contract and useIsPhoneViewport's own header: a class only hides the panel, and a hidden
+    // chat still mounts, still fetches its conversation list, and still polls. Release 1 shipped the
+    // class deliberately and deferred this; release 2 is where it changes.
+    expect(source).toMatch(/useViewport\(\)/)
+    expect(source).toMatch(/isResolved/)
+  })
+
+  it('waits for isResolved before mounting either branch', () => {
+    // `isPhone` alone reads false for the first client render — long enough to mount the very
+    // component R12 excludes and fire its fetches. The behaviour is asserted by rendering it in
+    // src/components/workspace/__tests__/phone-chat-route.test.tsx; this pins the guard's presence
+    // at the source, because its absence is silent.
+    expect(source).toMatch(/if \(!isResolved\)/)
   })
 })
 
@@ -168,5 +188,77 @@ describe('MobileTabBar — the property that keeps it out of flex flow', () => {
   it('is hidden from the desktop breakpoint up, where the sidebar takes over', () => {
     // The two must never render together because they share the same z-index rung.
     expect(source).toMatch(/lg:hidden/)
+  })
+})
+
+describe('workspace shell — sizes to the VISIBLE viewport (ENG-439 U1 / R23)', () => {
+  const source = read('src/app/w/[workspaceId]/layout.tsx')
+
+  it('measures in `dvh`, not `vh`', () => {
+    // `100vh` on mobile Safari measures the viewport with the URL bar COLLAPSED — taller than what
+    // is actually on screen — so the bottom of the feed sat underneath the browser chrome with no
+    // way to scroll to it. `h-dvh` measures what the viewer can see.
+    // Scoped to `className`, not the whole file: the layout's own comment explains why `h-screen`
+    // is wrong here, and a test that forbids the string outright forbids documenting the decision.
+    expect(source).not.toMatch(/className="[^"]*\bh-screen\b/)
+    expect(source).toMatch(/className="[^"]*\bh-dvh\b/)
+  })
+
+  it('clears the tab bar with padding on the scroll region, and NOT by shortening the shell', () => {
+    // The bar is `position: fixed`, so it occupies no space in flow. `mobile-nav-clearance` on
+    // <main> is what keeps the last card off it. Subtracting `--mobile-tab-bar-h` from the SHELL as
+    // well would double-count and leave a dead band exactly one bar tall at the bottom of every
+    // workspace screen — the opposite of the overflow R23 exists to remove.
+    expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
+    expect(source).not.toMatch(/className="[^"]*--mobile-tab-bar-h/)
+  })
+})
+
+describe('globals.css — rung 4, the pinned decision bar (ENG-439 U1 / R13, KTD6)', () => {
+  const css = read('src/app/globals.css')
+
+  it('declares the rung', () => {
+    expect(css).toContain('.above-mobile-nav-flush')
+  })
+
+  it('sits FLUSH above the tab bar, without rung 1’s 1rem gap', () => {
+    // A full-width bar, not a floating control: a gap under it would show the feed sliding past
+    // underneath. Rung 1's occupants (the Create button, the help bubble) are not mounted on
+    // `/w/*`, so nothing collides at this rung.
+    const at = css.indexOf('.above-mobile-nav-flush')
+    const body = css.slice(at, css.indexOf('}', at))
+    expect(body).toMatch(/calc\(\s*var\(--mobile-tab-bar-h\)\s*\+\s*var\(--safe-bottom\)\s*\)/)
+    expect(body).not.toContain('1rem')
+  })
+
+  it('is a distinct declaration from rung 1, not a rename of it', () => {
+    expect(css).toContain('.above-mobile-nav {')
+    expect(css).toContain('.above-mobile-nav-flush {')
+  })
+
+  it('is actually CONSUMED by the bar, not just declared and documented', () => {
+    // It was declared and asserted in this file — while
+    // no component ever applied it. Four reviewers found it.
+    //
+    // The first version of this assertion read the file for the bare string, which the component's
+    // own DOCBLOCK contains — so it stayed green with the class stripped from the className. Match
+    // inside a className string instead; prose cannot satisfy that. The DOM proof that the class
+    // reaches a rendered element lives in `phone-decision-bar.test.tsx`.
+    const bar = read('src/components/workspace/PhoneDecisionBar.tsx')
+    expect(bar, 'the rung is documented but never applied').toMatch(
+      /className="[^"]*above-mobile-nav-flush/,
+    )
+    expect(bar, 'a rung is a `fixed` position; in flow it inherits every ancestor’s padding').toMatch(/fixed inset-x-0/)
+  })
+
+  it('gives the scroll region under it a matching clearance', () => {
+    expect(css).toContain('.phone-decision-bar-clearance')
+    // Same trap: ContentDetailPanel names the class in a comment right above the code that applies
+    // it, so a bare substring read proves nothing. It is applied from a `cn()` argument, not a
+    // literal className, hence the quoted-string match rather than a className one.
+    expect(
+      read('src/components/workspace/ContentDetailPanel.tsx'),
+      'the clearance is described but never applied',
+    ).toMatch(/'phone-decision-bar-clearance[^']*'/)
   })
 })

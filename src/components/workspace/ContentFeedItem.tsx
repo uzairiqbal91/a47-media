@@ -253,22 +253,35 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
   return (
     <div className={cn('text-[11px] flex items-center gap-1.5 flex-wrap', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
       {item.awaitingGuidelineClearance && (
-        <span
-          className="flex-shrink-0 rounded px-1.5 py-0.5 font-semibold bg-[#F6E7E1] text-[#B8451E]"
-          title="This piece breaks one of the publication's own standing editorial rules. A member of the A47 team has to clear it before it can be published."
-        >
-          Awaiting clearance
+        <span className="flex flex-col gap-0.5">
+          {/* The `title` STAYS — it is the desktop hover, and it is what the existing badge tests
+              read. The visible sibling below is the phone treatment, because a `title` never fires
+              on a touchscreen (R14). Both carry the same explanation. */}
+          <span
+            className="flex-shrink-0 self-start rounded px-1.5 py-0.5 font-semibold bg-[#F6E7E1] text-[#B8451E]"
+            title="This piece breaks one of the publication's own standing editorial rules. A member of the A47 team has to clear it before it can be published."
+          >
+            Awaiting clearance
+          </span>
+          <span className="lg:hidden text-[10.5px] leading-snug text-muted-foreground">
+            Breaks a standing editorial rule — the A47 team has to clear it before it can be published.
+          </span>
         </span>
       )}
       {item.notCheckedYet && (
         // DASHED and HOLLOW, deliberately: the two pills above are statements about the piece, and
         // this is a statement about the absence of one. A solid chip would read as a third status
         // to triage; an outline reads as "unknown", which is what it means.
-        <span
-          className="flex-shrink-0 rounded border border-dashed border-current/40 px-1.5 py-0.5 text-muted-foreground"
-          title="Nobody has checked this piece against the publication's standing writing rules — it has neither passed nor failed them."
-        >
-          Not checked yet
+        <span className="flex flex-col gap-0.5">
+          <span
+            className="flex-shrink-0 self-start rounded border border-dashed border-current/40 px-1.5 py-0.5 text-muted-foreground"
+            title="Nobody has checked this piece against the publication's standing writing rules — it has neither passed nor failed them."
+          >
+            Not checked yet
+          </span>
+          <span className="lg:hidden text-[10.5px] leading-snug text-muted-foreground">
+            Nobody has checked this against the writing rules — it has neither passed nor failed them.
+          </span>
         </span>
       )}
       {item.requirementsFlagged && (
@@ -276,11 +289,16 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
         // is advisory. Two operators reading two identical-looking badges would learn that one of
         // them can be ignored, and then ignore both. `flex-wrap` on the row above is what keeps the
         // two of them from overflowing the card when they co-occur.
-        <span
-          className="flex-shrink-0 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-900"
-          title={requirementsFlagTitle(item.requirementsStatus)}
-        >
-          Missed writing rules
+        <span className="flex flex-col gap-0.5">
+          <span
+            className="flex-shrink-0 self-start rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-900"
+            title={requirementsFlagTitle(item.requirementsStatus)}
+          >
+            Missed writing rules
+          </span>
+          <span className="lg:hidden text-[10.5px] leading-snug text-muted-foreground">
+            {requirementsFlagTitle(item.requirementsStatus)}
+          </span>
         </span>
       )}
       <span className="flex-shrink-0">
@@ -318,7 +336,7 @@ function ItemActions({
     return (
       <Link
         href={`/w/${workspaceId}/video/${item.id}`}
-        className="inline-flex items-center h-7 px-3 text-[11px] font-semibold rounded bg-primary text-primary-foreground hover:opacity-90"
+        className="inline-flex items-center h-11 lg:h-7 px-3 text-[11px] font-semibold rounded bg-primary text-primary-foreground hover:opacity-90"
       >
         {reviewable ? 'Review storyboard →' : 'Open video →'}
       </Link>
@@ -329,8 +347,17 @@ function ItemActions({
   // Publish is left as-is (its own gate governs it).
   if (regulated && (item.reviewStatus === 'pending_review' || item.reviewStatus === 'draft')) {
     return (
-      <span className="text-[11px] text-muted-foreground italic" title="Regulated workspace — approve or reject through the compliance gate.">
-        Compliance gate
+      // R14 — the reason was a `title` attribute, which never fires on a touchscreen: a phone
+      // operator saw the words "Compliance gate" and no way to learn what they meant or where to
+      // go. Both now render as text, and the link is the "right place" the requirement asks for.
+      <span className="flex flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
+        <span className="italic">Approve through the compliance gate</span>
+        <Link
+          href={`/dashboard/clients/${workspaceId}/approvals`}
+          className="inline-flex h-11 items-center underline underline-offset-2 lg:h-auto"
+        >
+          Open compliance approvals
+        </Link>
       </span>
     )
   }
@@ -338,21 +365,21 @@ function ItemActions({
     <>
       {item.reviewStatus === 'pending_review' && (
         <div className="flex gap-1.5">
-          <Button size="sm" className="text-[11px] h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
+          <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
             Approve
           </Button>
-          <Button size="sm" variant="outline" className="text-[11px] h-7 px-3" onClick={() => onReject(item.id)} disabled={isActioning}>
+          <Button size="sm" variant="outline" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onReject(item.id)} disabled={isActioning}>
             Reject
           </Button>
         </div>
       )}
       {item.reviewStatus === 'draft' && (
-        <Button size="sm" variant="outline" className="text-[11px] h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
+        <Button size="sm" variant="outline" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
           Approve
         </Button>
       )}
       {item.reviewStatus === 'approved' && onPublish && (
-        <Button size="sm" className="text-[11px] h-7 px-3" onClick={() => onPublish(item.id)}>
+        <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
           Publish
         </Button>
       )}
@@ -413,7 +440,6 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
               {item.fromAutomation && (
                 <span
                   className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
-                  title="Produced by an automation"
                 >
                   Automation
                 </span>
@@ -450,7 +476,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         borderStyle
       )}
     >
-      <div className="flex gap-4 items-start">
+      <div className="flex flex-col gap-3 lg:flex-row lg:gap-4 lg:items-start">
       {/* Click the thumbnail or the text to open the piece inline (no navigation away). The action
           buttons live outside this button so approving/rejecting never triggers the viewer. */}
       <button
@@ -465,10 +491,10 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             src={item.thumbnailUrl}
             alt=""
             loading="lazy"
-            className="w-20 h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
+            className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
           />
         ) : (
-          <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
+          <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
             <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">
               {badge.label}
             </span>
@@ -488,7 +514,6 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           {item.fromAutomation && (
             <span
               className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
-              title="Produced by an automation"
             >
               Automation
             </span>
@@ -515,7 +540,9 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
       </button>
 
       {/* Actions — approve / reject / publish. Viewing the full piece is a click on the card body. */}
-      <div className="flex flex-col items-end gap-2 flex-shrink-0">
+      {/* Below `lg` this is its own row under the card body, not a squeezed right-hand column:
+          at 390px the three-column row left the actions ~90px wide and under the 44px floor. */}
+      <div className="flex w-full flex-row items-center justify-between gap-2 lg:w-auto lg:flex-col lg:items-end lg:justify-start flex-shrink-0">
         <div className={cn('text-[11px] font-medium', statusLabel.className)}>
           {statusLabel.text}
         </div>

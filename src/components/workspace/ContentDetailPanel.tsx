@@ -1,10 +1,16 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { ArrowLeft, Download, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import { PhoneDecisionBar } from './PhoneDecisionBar'
+import { reviewAffordances } from './review-affordances'
+import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
+import { usePathname } from 'next/navigation'
+import { openPieceHref } from './open-piece-param'
 import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
@@ -150,11 +156,14 @@ interface WritingRuleViolationLine {
  */
 export function ContentDetailPanel({
   contentOutputId,
+  workspaceId,
   onClose,
   onReviewChanged,
   onRequestReject,
 }: {
   contentOutputId: string
+  /** The workspace this piece belongs to — the pinned bar's compliance link needs it (R14). */
+  workspaceId: string
   onClose: () => void
   /**
    * ENG-370 KTD3 — the panel's approve runs through the SAME state path the card's button uses.
@@ -172,8 +181,18 @@ export function ContentDetailPanel({
   const [error, setError] = useState<string | null>(null)
   // Unsaved WYSIWYG edits in the detail body — guards the exit paths below.
   const [editDirty, setEditDirty] = useState(false)
+  /**
+   * Why the pinned bar's Approve is not available yet, when the piece is otherwise reviewable.
+   *
+   * Shell state, not branch state (KTD5): the bar renders outside `DetailBody`'s four format
+   * branches, so a reason raised INSIDE one — a video whose playback has not started — has to be
+   * lifted to reach it. Keeping it in the branch would force a second, in-branch Approve control,
+   * which is the per-format duplication the bar exists to remove.
+   */
+  const [approveBlockedReason, setApproveBlockedReason] = useState<string | undefined>(undefined)
 
   useEffect(() => setEditDirty(false), [contentOutputId])
+  useEffect(() => setApproveBlockedReason(undefined), [contentOutputId])
 
   function handleClose() {
     if (editDirty && !window.confirm('Discard your unsaved edits?')) return
@@ -223,7 +242,14 @@ export function ContentDetailPanel({
         {detail && <span className="ml-2 font-display font-semibold text-sm truncate">{detail.title}</span>}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+      {/* `phone-decision-bar-clearance` only while a bar is actually pinned over this region —
+          the bar is `fixed` and takes no space in flow, so its last line would sit underneath it. */}
+      <div
+        className={cn(
+          'flex-1 min-h-0 overflow-y-auto px-5 py-4',
+          detail && reviewAffordances(detail).awaitingDecision && 'phone-decision-bar-clearance lg:pb-4',
+        )}
+      >
         {loading && (
           <div className="flex items-center justify-center py-16">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -237,9 +263,22 @@ export function ContentDetailPanel({
             onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
             onApproved={handleApproved}
             onRequestReject={onRequestReject}
+            onApproveBlockedReasonChange={setApproveBlockedReason}
           />
         )}
       </div>
+
+      {/* Outside the scroll region and outside every format branch, so no format can be missed
+          (KTD5). Renders nothing on desktop and nothing for a piece not awaiting a decision. */}
+      {detail && !loading && (
+        <PhoneDecisionBar
+          detail={detail}
+          workspaceId={workspaceId}
+          approveBlockedReason={approveBlockedReason}
+          onApproved={handleApproved}
+          onRequestReject={onRequestReject}
+        />
+      )}
     </div>
   )
 }
@@ -250,12 +289,19 @@ function DetailBody({
   onContentUpdated,
   onApproved,
   onRequestReject,
+  onApproveBlockedReasonChange,
 }: {
   detail: ContentDetail
   onEditDirtyChange: (dirty: boolean) => void
   onContentUpdated: (content: unknown) => void
   onApproved: () => void
   onRequestReject?: (id: string) => void
+  /**
+   * Lift a reason the pinned bar's Approve should be blocked on, out of a format branch and into
+   * the shell that renders the bar (KTD5). Used by the video branch (U9/R16); every other branch
+   * leaves it alone.
+   */
+  onApproveBlockedReasonChange?: (reason: string | undefined) => void
 }) {
   const [editing, setEditing] = useState(false)
   // A different article in the same panel always exits edit mode (and clears the dirty guard).
@@ -320,9 +366,10 @@ function DetailBody({
 
   if (detail.videoUrl) {
     return (
-      <div className="max-w-[520px] mx-auto">
-        <video src={detail.videoUrl} controls className="w-full rounded-xl border border-black/10" />
-      </div>
+      <VideoDetail
+        detail={detail}
+        onApproveBlockedReasonChange={onApproveBlockedReasonChange}
+      />
     )
   }
 
@@ -392,7 +439,7 @@ function DetailBody({
                 heroImageUrl={detail.heroImage?.image_url}
               />
             </div>
-            <RichText className="text-[14px]">{article.body}</RichText>
+            <PhoneAwareArticleBody markdown={article.body} pieceId={detail.id} />
           </>
         )
       ) : (
@@ -401,6 +448,290 @@ function DetailBody({
         </pre>
       )}
     </div>
+  )
+}
+
+/**
+ * One slide at a time, with an explicit position (ENG-439 U10, R17).
+ *
+ * ─── Why a count and not just dots ───
+ *
+ * Consumer apps show plain dots because missing a slide does not matter there. Here it does: a
+ * reviewer approving a five-slide carousel needs to know a fifth slide EXISTS. "3 of 5" says so;
+ * five small dots do not, and at phone width they are close to unreadable.
+ *
+ * Approve is deliberately NOT gated on having seen every slide — the product owner judged that more
+ * annoying than useful on a clearing-out day. The count informs; it does not block.
+ *
+ * ─── The half-rendered carousel is a real state, not an edge case ───
+ *
+ * `carousel-awaiting-images-feed.test.tsx` records a measured production window of about 3m49s in
+ * which some slides carry images and others do not. "3 of 5" over a blank frame with no explanation
+ * reads as a broken piece rather than an unfinished one, so the viewer says when pictures are still
+ * being made.
+ */
+function PhoneSlideViewer({ items }: { items: Array<{ image: string; headline: string }> }) {
+  const [index, setIndex] = useState(0)
+  // The touch's IDENTIFIER, not just its x. Reading `touches[0]` by index meant a resting second
+  // finger could supply the `touchend` and flip the carousel to a slide nobody swiped to.
+  const touchStartX = useRef<number | null>(null)
+  const touchId = useRef<number | null>(null)
+
+  const total = items.length
+  const stillRendering = items.filter((it) => !it.image).length
+  const safeIndex = Math.min(index, Math.max(total - 1, 0))
+  const current = items[safeIndex]
+
+  if (total === 0) return null
+
+  const go = (next: number) => setIndex(Math.min(Math.max(next, 0), total - 1))
+
+  return (
+    <div className="space-y-3 lg:hidden">
+      <div
+        onTouchStart={(e) => {
+          const touch = e.changedTouches[0]
+          if (!touch || touchId.current !== null) return
+          touchId.current = touch.identifier
+          touchStartX.current = touch.clientX
+        }}
+        onTouchCancel={() => {
+          touchId.current = null
+          touchStartX.current = null
+        }}
+        onTouchEnd={(e) => {
+          const start = touchStartX.current
+          const id = touchId.current
+          const touch = Array.from(e.changedTouches).find((t) => t.identifier === id)
+          if (start == null || !touch) return
+          touchId.current = null
+          touchStartX.current = null
+          const delta = touch.clientX - start
+          // ~48px of travel, so a tap or a vertical scroll never counts as a swipe.
+          if (Math.abs(delta) < 48) return
+          go(delta < 0 ? safeIndex + 1 : safeIndex - 1)
+        }}
+      >
+        {current?.image ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={current.image} alt={`Slide ${safeIndex + 1}`} className="w-full rounded-xl border border-black/10" />
+        ) : (
+          <div className="flex aspect-[4/5] w-full items-center justify-center rounded-xl border border-black/10 bg-muted text-xs text-muted-foreground">
+            Slide {safeIndex + 1} — no image yet
+          </div>
+        )}
+      </div>
+
+      {total > 1 && (
+        <div className="flex items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={() => go(safeIndex - 1)}
+            disabled={safeIndex === 0}
+            aria-label="Previous slide"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-black/15 disabled:opacity-40"
+          >
+            &lsaquo;
+          </button>
+          <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums">
+            {safeIndex + 1} of {total}
+          </span>
+          <button
+            type="button"
+            onClick={() => go(safeIndex + 1)}
+            disabled={safeIndex === total - 1}
+            aria-label="Next slide"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-black/15 disabled:opacity-40"
+          >
+            &rsaquo;
+          </button>
+        </div>
+      )}
+
+      {stillRendering > 0 && (
+        <p className="text-center text-[11.5px] text-muted-foreground">
+          {stillRendering} of {total} pictures are still being made.
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * A video piece: context above, the video below, and Approve held until it has been started
+ * (ENG-439 U9, R16).
+ *
+ * ─── playsInline is the whole of the "plays in place" requirement ───
+ *
+ * Without it, iOS Safari takes any `<video>` fullscreen the moment it plays — which is the
+ * consumer-entertainment behaviour the settled design explicitly rejected. A reviewer judging work
+ * needs the caption and the decision bar on screen beside the picture, not a video player that has
+ * eaten the page.
+ *
+ * ─── Why the gate's state lives here but its EFFECT lives in the shell ───
+ *
+ * The `play` event fires in this branch; the Approve control is in the pinned bar, which renders
+ * from the panel's shell outside every format branch (KTD5). Keeping the state here and reporting
+ * it upward is what avoids a second, in-branch Approve button — the per-format duplication the bar
+ * exists to remove. Not persisted, deliberately: reopening a piece re-locks it, because the rule is
+ * "you looked at this before deciding", which is a property of the sitting rather than of the piece.
+ */
+function VideoDetail({
+  detail,
+  onApproveBlockedReasonChange,
+}: {
+  detail: ContentDetail
+  onApproveBlockedReasonChange?: (reason: string | undefined) => void
+}) {
+  const [played, setPlayed] = useState(false)
+
+  useEffect(() => {
+    // Reported unconditionally rather than gated on the viewport: the only consumer is the pinned
+    // bar, which is phone-only already. Gating here too would be a second copy of that rule.
+    onApproveBlockedReasonChange?.(played ? undefined : 'Press play to enable Approve')
+    return () => onApproveBlockedReasonChange?.(undefined)
+  }, [played, onApproveBlockedReasonChange])
+
+  // A different piece is a different sitting.
+  useEffect(() => setPlayed(false), [detail.id])
+
+  return (
+    <div className="mx-auto max-w-[520px] space-y-3">
+      {/* Context ABOVE the video (the Glassdoor shape, not a Reels feed): a reviewer should know
+          what they are about to watch before it starts, and the caption is what the piece claims. */}
+      {detail.summary && <p className="text-[13px] leading-relaxed text-foreground/80">{detail.summary}</p>}
+      <video
+        src={detail.videoUrl ?? undefined}
+        controls
+        playsInline
+        onPlay={() => setPlayed(true)}
+        className="w-full rounded-xl border border-black/10"
+      />
+    </div>
+  )
+}
+
+/**
+ * The article body, cut to an excerpt on a phone (ENG-439 U8, R15).
+ *
+ * The settled decision is headline + opening body + flags, not the whole piece: a reviewer on a
+ * phone is deciding whether something is right, and scrolling nine paragraphs to reach Approve is
+ * what made that expensive. Desktop is untouched and always renders in full.
+ *
+ * ─── Two ways out, and why both ───
+ *
+ * R15 asks for "a link that opens the full piece on a desktop". That was impossible when U8 shipped
+ * — an open piece was `openId` state with no URL — so the excerpt ended with a control that
+ * finished the job here. U17 gave the piece an address, so the link is real now and points at THIS
+ * piece rather than at the feed it lives in. Both stay: continuing in place is what most reviewers
+ * want, and the desk is for the piece that genuinely needs a proper read.
+ */
+/**
+ * ENG-439 U8 (R15) — the article body, cut to an excerpt on a phone and whole on a desktop.
+ *
+ * The choice is CSS, not JavaScript. A JS viewport gate cannot decide until its effect lands, so one
+ * side always paints wrong first: gating on `isPhone` alone flashed the entire article on a phone and
+ * then collapsed it to three paragraphs, and adding `|| !isResolved` moved the flash to the desktop,
+ * which showed 3 of 12 paragraphs and then jumped — and made the desktop test race the effect,
+ * failing about one run in five.
+ *
+ * TWO WHOLE DOCUMENTS, NOT ONE DOCUMENT CUT IN HALF. The first attempt at this rendered the excerpt
+ * and the remainder as two adjacent `RichText`s to avoid a second copy in the DOM. Markdown is not
+ * divisible that way: a reference-style link whose `[f1]: …` definition sits past the cut renders as
+ * literal `[the filing][f1]`, a GFM footnote loses its reference, a fenced block straddling the cut
+ * becomes two broken fences, a list becomes two lists and its indented continuations are dropped —
+ * and because the remainder was what desktop rendered, all of that broke the DESKTOP article too,
+ * which had been whole before. The prose-spacing classes are scoped `first:`/`last:` per document,
+ * so the seam also lost its paragraph gap.
+ *
+ * Duplication is the cheaper mistake: each branch renders a COMPLETE markdown document, the phone's
+ * one simply being shorter. Both sides are correct in the very first paint, before hydration.
+ */
+/** How long either clipboard notice stays on screen. One number so they expire together. */
+const COPY_NOTICE_MS = 4000
+
+function PhoneAwareArticleBody({ markdown, pieceId }: { markdown: string; pieceId: string }) {
+  const pathname = usePathname()
+  const [expanded, setExpanded] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const { excerpt, total, shown, truncated } = useMemo(
+    () => phoneExcerpt(markdown, PHONE_EXCERPT_PARAGRAPHS),
+    [markdown],
+  )
+
+  // A different piece is a fresh decision; neither an expansion nor a stale clipboard message may
+  // carry into it. `copyFailed` was left out of this reset and stranded a failure notice under the
+  // next piece's control, where it described something that never happened to it.
+  useEffect(() => {
+    setExpanded(false)
+    setCopied(false)
+    setCopyFailed(false)
+  }, [markdown])
+
+  if (!truncated) return <RichText className="text-[14px]">{markdown}</RichText>
+
+  return (
+    <>
+      {/* The whole article: every desktop, and a phone once `Show the rest` is tapped. */}
+      <div className={expanded ? undefined : 'hidden lg:block'}>
+        <RichText className="text-[14px]">{markdown}</RichText>
+      </div>
+      {/* The cut opening — a phone, until it asks for the rest. */}
+      {!expanded && (
+        <div className="lg:hidden">
+          <RichText className="text-[14px]">{excerpt}</RichText>
+        </div>
+      )}
+      {!expanded && (
+        <div className="space-y-2 border-t border-dashed border-black/15 pt-3 lg:hidden">
+          <p className="text-[12px] text-muted-foreground">
+            Showing the first {shown} of {total} paragraphs.
+          </p>
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-black/15 text-[13px] font-semibold"
+          >
+            Show the rest
+          </button>
+          {/* R15's real escape. It COPIES the address rather than linking to it: the piece is open
+              at exactly this URL, so an `<a href>` pointing there did nothing at all — the reader
+              tapped it and stayed where they were. Copying is what actually moves a piece to a
+              desk, and it mirrors DesktopHandoffScreen's own control. */}
+          <button
+            type="button"
+            onClick={async () => {
+              // Both notices describe THIS tap and expire with it. A failure that outlived its
+              // attempt used to sit under the control describing something that had not just
+              // happened — after a successful retry, and after an inline edit replaced the body.
+              // Clearing on entry and expiring on the same 4s window as the success message means
+              // neither can go stale, whatever else changes underneath it.
+              setCopied(false)
+              setCopyFailed(false)
+              try {
+                await navigator.clipboard.writeText(
+                  new URL(openPieceHref(pathname ?? '', pieceId), window.location.origin).toString(),
+                )
+                setCopied(true)
+                setTimeout(() => setCopied(false), COPY_NOTICE_MS)
+              } catch {
+                setCopyFailed(true)
+                setTimeout(() => setCopyFailed(false), COPY_NOTICE_MS)
+              }
+            }}
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-black/15 text-[12.5px] font-medium text-muted-foreground"
+          >
+            {copied ? 'Link copied — open it on a computer' : 'Copy a link to read this at a desk'}
+          </button>
+          {copyFailed && (
+            <p role="status" className="text-center text-[11px] text-muted-foreground">
+              Could not reach the clipboard. Copy this page&rsquo;s address from the browser instead.
+            </p>
+          )}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -833,6 +1164,12 @@ function CarouselDetail({
         <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
           Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'HTML/CSS'}
         </p>
+        {/* ENG-439 U10 (R17) — a phone judges the carousel; a desktop edits it. The stack below
+            carries per-slide Regenerate and feedback controls, which are editing surfaces, so the
+            phone gets a viewer rather than a squeezed copy of them. */}
+        <PhoneSlideViewer items={items} />
+
+        <div className="hidden lg:block space-y-6">
         {items.map((it, i) => (
           <div key={i} className="space-y-2">
           <div className="relative">
@@ -899,6 +1236,7 @@ function CarouselDetail({
           )}
           </div>
         ))}
+        </div>
 
         {caption && (
           <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">{caption}</div>
@@ -1378,9 +1716,7 @@ function AttentionPanel({
   //
   // The action SENTENCES change with the buttons, so the panel never suggests a door that is not
   // there — "or approve it as OK" on a screen with no approve button is a worse answer than silence.
-  const awaitingDecision = detail.reviewStatus === 'pending_review' || detail.reviewStatus === 'draft'
-  const canApprove = !detail.regulated && awaitingDecision
-  const canReject = !detail.regulated && detail.reviewStatus === 'pending_review'
+  const { canApprove, canReject } = reviewAffordances(detail)
 
   // R6 — "not checked" is not a finding, it is the absence of one, and it is only meaningful where
   // a check was expected. The predicate is shared with the feed card's chip so the two can never
@@ -1472,10 +1808,18 @@ function AttentionPanel({
             created here, and rejecting hands off to the feed's existing reason dialog rather than
             growing a second one. */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button size="sm" variant="outline" className="text-[11px] h-7 px-3" onClick={onEdit}>
+          <Button size="sm" variant="outline" className="text-[11px] h-11 lg:h-7 px-3" onClick={onEdit}>
             <Pencil className="mr-1 h-3 w-3" />
             Edit the piece
           </Button>
+          {/*
+            Hidden below `lg`: on a phone `PhoneDecisionBar` is the single decision surface (KTD5).
+            Leaving these would put two Approve controls on one flagged article — one pinned, one
+            scrolled away inside the body — with nothing saying which is real, and these are `h-7`
+            (28px) against the 44px floor. The flags and the Edit control above stay: those are what
+            AttentionPanel is FOR.
+          */}
+          <div className="contents max-lg:hidden">
           {canApprove && (
             <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving} onClick={approve}>
               {approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
@@ -1493,6 +1837,7 @@ function AttentionPanel({
               Reject
             </Button>
           )}
+          </div>
         </div>
       </div>
     </details>

@@ -2,7 +2,10 @@
 
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useWorkspace } from './WorkspaceProvider'
+import { OPEN_PIECE_PARAM } from './open-piece-param'
+import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
 import { IMAGE_STATUS_MAX_IDS, type FeedImageStatus } from '@/lib/content/feed-image-status'
 import { ContentDetailPanel } from './ContentDetailPanel'
@@ -73,7 +76,7 @@ const AWAITING_IMAGE_MAX_POLLS = AWAITING_IMAGE_MAX_AGE_MS / ACTIVE_RUN_POLL_MS
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
-  const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId } =
+  const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
     useWorkspace()
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
@@ -87,7 +90,43 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [actioningId, setActioningId] = useState<string | null>(null)
   const [rejectingId, setRejectingId] = useState<string | null>(null)
   const [publishingId, setPublishingId] = useState<string | null>(null)
-  const [openId, setOpenId] = useState<string | null>(null)
+  /**
+   * Which piece is open — in the URL, not in state (ENG-439 U17, R24a).
+   *
+   * It was `useState`, which meant an open piece had no address: it could not be linked to, opened
+   * on another device, or returned to, and the browser's own Back had nothing to go back TO. The
+   * product owner asked for the addressing half of the deferred U12 so the phone excerpt could
+   * offer a real "open this at my desk" link.
+   *
+   * Opening PUSHES, so Back returns to the feed rather than leaving the workspace. Closing pushes
+   * the paramless URL rather than calling `router.back()`: a viewer who arrived by deep link has no
+   * feed behind them, and `back()` would take them out of the app entirely.
+   *
+   * NOT in this unit: the unsaved-edit guard on the OS back gesture. `popstate` is not cancelable,
+   * and delivering it needs the dirty flag lifted out of `ContentDetailPanel` and the history entry
+   * re-pushed when the viewer declines. That stays deferred.
+   */
+  const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const openId = searchParams.get(OPEN_PIECE_PARAM)
+
+  const setOpenId = useCallback(
+    (id: string | null) => {
+      // A no-op close is the common case, not an edge one: rejecting from the FEED LIST runs the
+      // same accepted-rejection path as rejecting from an open piece, with nothing open. Pushing
+      // the URL you are already on is not free in the App Router — it scrolls to top, refetches the
+      // route's RSC payload, and adds a history entry identical to the current one, so Back has to
+      // be pressed twice.
+      if ((searchParams.get(OPEN_PIECE_PARAM) ?? null) === id) return
+      const next = new URLSearchParams(searchParams.toString())
+      if (id) next.set(OPEN_PIECE_PARAM, id)
+      else next.delete(OPEN_PIECE_PARAM)
+      const query = next.toString()
+      router.push(query ? `${pathname}?${query}` : pathname)
+    },
+    [router, pathname, searchParams],
+  )
   const scrollRef = useRef<HTMLDivElement>(null)
   // Stale-response guard shared by every feed fetch: each RESET fetch (initial/filter change/
   // refresh bump) captures a new generation; a response that resolves after a newer fetch
@@ -233,8 +272,23 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   //
   // In the Content Library tab the prop is omitted entirely, so `conversationId` is `undefined` and
   // never changes: this fires once at mount against an already-null `openId` — a no-op (R3).
+  //
+  // ENG-439 U17 — the MOUNT run is now skipped, and that is load-bearing. The comment above relied
+  // on this firing once at mount against an already-null `openId`, which was a no-op while `openId`
+  // was state. Read from the URL it is not: a deep link naming a piece would be cleared by this
+  // effect before the panel ever rendered.
+  // Seeded with the CURRENT value rather than a `false` "have I run yet" flag. StrictMode re-runs
+  // this effect on the same instance in dev, so a boolean flag is already true on the second setup
+  // and clears a deep-linked `?piece=` before it renders — a dev-only bug that reads as a real one.
+  // Comparing the value instead is idempotent however many times the effect runs.
+  const lastConversationId = useRef(conversationId)
   useEffect(() => {
+    if (lastConversationId.current === conversationId) return
+    lastConversationId.current = conversationId
     setOpenId(null)
+    // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object, and
+    // including it would fire this reset on every navigation rather than on a conversation change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId])
 
   const loadMore = useCallback(async () => {
@@ -317,6 +371,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     // polled again, leaving a fresh image under a stale "Rejected" badge. That is round 3's bug
     // re-entered through a different door (review round 5, finding 1).
     reviewEpochRef.current.set(id, (reviewEpochRef.current.get(id) ?? 0) + 1)
+    // The one seam every review outcome passes through, which is why the count is refreshed HERE
+    // rather than in each of approve / reject / publish (R4). The server number is the displayed
+    // number, so this is what makes the pill's badge fall. Publish does not change
+    // `pending_review_count`, and refreshing anyway is a no-op rather than a special case.
+    refreshWorkspaceStats()
     setItems((prev) =>
       prev.map((item) =>
         item.id === id
@@ -329,7 +388,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           : item,
       ),
     )
-  }, [])
+  }, [refreshWorkspaceStats])
 
   const handleApprove = useCallback(
     async (id: string) => {
@@ -411,11 +470,18 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     [],
   )
 
+  /**
+   * ENG-439 U11 (R19) — answers with a RESULT, and the sheet decides whether to close.
+   *
+   * This used to clear `rejectingId` as its FIRST statement, before the fetch. The dialog is mounted
+   * `open={!!rejectingId}`, so it was already gone by the time a 400 or 403 came back — which is why
+   * a refused rejection could only ever be a toast. Now the reason travels back and renders inside
+   * the sheet, and only an accepted rejection closes it.
+   */
   const handleRejectConfirm = useCallback(
-    async (reason: string) => {
-      if (!rejectingId) return
+    async (reason: string): Promise<SubmitResult> => {
+      if (!rejectingId) return submitRefused('Nothing is selected to reject.')
       const id = rejectingId
-      setRejectingId(null)
       setActioningId(id)
 
       try {
@@ -425,19 +491,24 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           body: JSON.stringify({ action: 'reject', rejection_reason: reason }),
         })
         if (!res.ok) {
-          const data = await res.json()
-          toast.error(data.error || 'Failed to reject')
-          return
+          const data = await res.json().catch(() => ({}))
+          return submitRefused(data.error || 'Failed to reject')
         }
+        setRejectingId(null)
+        // The sheet can be opened from INSIDE an open piece (the pinned phone decision bar), and a
+        // rejected piece has nothing left to show there — so an accepted rejection returns to the
+        // feed. Only on the accepted path: a refusal must leave the piece exactly where it was.
+        setOpenId(null)
         applyReviewResult(id, 'rejected', reason)
         toast.success('Content rejected')
+        return submitAccepted()
       } catch {
-        toast.error('Failed to reject')
+        return submitRefused('Could not reach the server. Check your connection and try again.')
       } finally {
         setActioningId(null)
       }
     },
-    [rejectingId, applyReviewResult]
+    [rejectingId, applyReviewResult, setOpenId]
   )
 
   // ENG-117 R5 — whether THIS feed should paint the "Creating content…" placeholder.
@@ -902,36 +973,97 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    */
   const skeletonCount = Math.max(activeRunCount, showPending ? 1 : 0)
 
+  /**
+   * ENG-439 U11 (R19) — ONE reject sheet, rendered in BOTH branches.
+   *
+   * It used to live only in the feed branch below the `if (openId)` early return, so `onRequestReject`
+   * had to close the piece first just to make the sheet reachable — a router navigation the operator
+   * waited on before the sheet appeared. Dropping that close without ALSO rendering the sheet up here
+   * made the phone decision bar's Reject a dead control: the piece stayed open, the early return
+   * fired, and nothing mounted. The sheet has to exist on the branch the button is on.
+   */
+  const rejectSheet = (
+    <RejectDialog
+      open={!!rejectingId}
+      onOpenChange={(open) => !open && setRejectingId(null)}
+      onConfirm={handleRejectConfirm}
+    />
+  )
+
+  const publishDialog = publishingId && (
+      <PublishDialog
+        open={!!publishingId}
+        onOpenChange={(open) => !open && setPublishingId(null)}
+        contentOutputId={publishingId}
+        workspaceId={workspace.id}
+        onPublished={() => {
+          // Through `applyReviewResult`, so this bumps the review epoch like every other local
+          // decision. It was the ONE call site that wrote `reviewStatus` directly, which left an
+          // in-flight image-status snapshot able to revert a just-published card to `approved`
+          // (review round 6, finding 1) — round 4's race surviving in the last door left open.
+          //
+          // Reachable: `carouselRequiresQaEvidence` is false while `render_metadata.renderer` is
+          // unset, which is exactly an imageless carousel, so one CAN be approved and published
+          // before its pictures land.
+          if (publishingId) applyReviewResult(publishingId, 'published', undefined, { stampsReviewedAt: false })
+          setPublishingId(null)
+        }}
+      />
+  )
+
+  /**
+   * Both modals, rendered from EVERY branch below.
+   *
+   * The reject sheet used to live only in the final return, which put it under three early returns.
+   * That is what made the phone decision bar's Reject a dead control, and rendering it in the
+   * `openId` branch fixed only the branch that was reported: a feed that goes empty underneath an
+   * open sheet (a `feedRefreshKey` bump on a status-filtered feed whose last item was decided
+   * elsewhere) takes the same escape, unmounting the sheet mid-decision with `rejectingId` still
+   * set. A modal is not part of any one branch's content, so it is not returned from one.
+   */
+  const overlays = (
+    <>
+      {rejectSheet}
+      {publishDialog}
+    </>
+  )
+
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
     return (
-      <ContentDetailPanel
-        contentOutputId={openId}
-        onClose={() => setOpenId(null)}
-        onReviewChanged={applyReviewResult}
-        // The rejection REASON dialog already exists, and it lives in the feed branch below — so a
-        // reject from inside the panel closes the panel and opens that dialog rather than growing a
-        // second reason-collection surface with its own copy of the same rules.
-        onRequestReject={(id) => {
-          setOpenId(null)
-          setRejectingId(id)
-        }}
-      />
+      <>
+        <ContentDetailPanel
+          contentOutputId={openId}
+          workspaceId={workspace.id}
+          onClose={() => setOpenId(null)}
+          onReviewChanged={applyReviewResult}
+          // The rejection REASON dialog already exists — a reject from inside the panel opens that
+          // same sheet over the piece rather than growing a second reason-collection surface with
+          // its own copy of the same rules. `handleRejectConfirm` closes the piece once the
+          // rejection is ACCEPTED; a refusal leaves it open with the reason showing.
+          onRequestReject={(id) => setRejectingId(id)}
+        />
+        {overlays}
+      </>
     )
   }
 
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
+      <>
+        <div className="flex-1 flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+        {overlays}
+      </>
     )
   }
 
   if (items.length === 0 && skeletonCount === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8">
+      <>
+        <div className="flex-1 flex items-center justify-center p-8">
         <div className="text-center max-w-[280px]">
           <div className="text-4xl mb-4">📋</div>
           <h4 className="font-display font-semibold text-base mb-2">
@@ -939,9 +1071,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           </h4>
           <p className="text-xs text-muted-foreground leading-relaxed">
             Content generated by the agent or automations will appear here for review.
-          </p>
+            </p>
+          </div>
         </div>
-      </div>
+        {overlays}
+      </>
     )
   }
 
@@ -1020,32 +1154,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         )}
       </div>
 
-      <RejectDialog
-        open={!!rejectingId}
-        onOpenChange={(open) => !open && setRejectingId(null)}
-        onConfirm={handleRejectConfirm}
-      />
+      {overlays}
 
-      {publishingId && (
-        <PublishDialog
-          open={!!publishingId}
-          onOpenChange={(open) => !open && setPublishingId(null)}
-          contentOutputId={publishingId}
-          workspaceId={workspace.id}
-          onPublished={() => {
-            // Through `applyReviewResult`, so this bumps the review epoch like every other local
-            // decision. It was the ONE call site that wrote `reviewStatus` directly, which left an
-            // in-flight image-status snapshot able to revert a just-published card to `approved`
-            // (review round 6, finding 1) — round 4's race surviving in the last door left open.
-            //
-            // Reachable: `carouselRequiresQaEvidence` is false while `render_metadata.renderer` is
-            // unset, which is exactly an imageless carousel, so one CAN be approved and published
-            // before its pictures land.
-            if (publishingId) applyReviewResult(publishingId, 'published', undefined, { stampsReviewedAt: false })
-            setPublishingId(null)
-          }}
-        />
-      )}
     </>
   )
 }
