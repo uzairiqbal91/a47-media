@@ -90,8 +90,22 @@ distinguishable from a deliberate exclusion.
 
 ## Confirm it took effect
 
-An env change needs a **redeploy** — Vercel does not apply it to running functions. After the
-redeploy, the first generation for a live workspace should write `configName: 'live'`:
+An env change needs a **redeploy**, and the ordering trap is real: **a build that STARTED before you
+added the variable does not have it.** Merging a PR and setting the env var in the same minute is
+not enough — the merge's auto-deploy captures the environment as it was when the build began.
+
+This happened on ENG-447's own flip. The variables were added ~40 seconds after the merge's build
+started; the deployment went Ready, everything looked correct, and the first production run
+afterwards still recorded `configName: 'shipped'`. The fix was `vercel redeploy <url>`, which rebuilds
+with the current environment.
+
+**Set the variables FIRST, then deploy.** If you have already deployed, redeploy:
+
+```bash
+vercel redeploy https://<the-current-production-deployment>.vercel.app
+```
+
+After the redeploy, the first generation for a live workspace should write `configName: 'live'`:
 
 ```sql
 select r.id, r.created_at,
@@ -104,6 +118,10 @@ order by r.created_at desc limit 5;
 
 `shipped` after a redeploy means the switch did not take. Check both variables and that the redeploy
 actually replaced the running deployment.
+
+**Do not skip this check.** A green deployment and a correct `vercel env ls` are both compatible with
+the switch being inert — that is exactly the state ENG-447's flip was in for an hour. The only
+evidence that the switch is live is a run that recorded `live`.
 
 ## Watch it
 
