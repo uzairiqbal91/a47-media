@@ -45,7 +45,7 @@ Detailed subsystem rules live in [docs/engineering/critical-invariants.md](./doc
 - Newsroom chat uses Workflow DevKit and the durable effect ledger. Never add Trigger.dev or a parallel request-bound agent runtime here.
 - Runtime-loaded prompt assets under `src/lib/ai/prompt-assets/**` must not be deleted or relocated.
 - A red `main` is a stop-the-line condition; compare failing test names rather than dismissing inherited failures.
-- `CLAUDE.md` is only the `@AGENTS.md` compatibility shim. Keep shared instructions here, not in tool-specific duplicates.
+- `CLAUDE.md` imports `@AGENTS.md` and may add Claude Code-specific rules. Keep shared instructions here, not in tool-specific duplicates.
 
 ## Skills and tracking
 

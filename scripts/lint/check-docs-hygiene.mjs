@@ -201,9 +201,12 @@ export function runCli(rootDir = process.cwd()) {
 
   const result = validateCatalog(catalog, rootDir)
   const errors = [...result.errors]
+  const claudeMarkdown = existsSync(claudePath) ? readFileSync(claudePath, 'utf8') : ''
+  const hasValidClaudeStructure = claudeMarkdown === '@AGENTS.md\n'
+    || claudeMarkdown.startsWith('@AGENTS.md\n\n## Claude Code\n')
 
-  if (!existsSync(claudePath) || readFileSync(claudePath, 'utf8') !== '@AGENTS.md\n') {
-    errors.push('CLAUDE.md: must contain exactly @AGENTS.md so AGENTS.md remains the single source of truth')
+  if (!hasValidClaudeStructure) {
+    errors.push('CLAUDE.md: must import @AGENTS.md first; any following instructions must be under ## Claude Code')
   }
   if (Array.isArray(catalog.documents)
     && catalog.documents.some((entry) => typeof entry?.path === 'string'

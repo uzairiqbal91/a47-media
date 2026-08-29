@@ -176,6 +176,28 @@ describe('findBrokenLocalLinks', () => {
 })
 
 describe('runCli', () => {
+  it('allows CLAUDE.md to import AGENTS.md before Claude Code-specific instructions', () => {
+    const root = makeRoot()
+    writeFileSync(join(root, 'CLAUDE.md'), [
+      '@AGENTS.md',
+      '',
+      '## Claude Code',
+      '',
+      '- Load relevant repository skills from `.claude/skills/` before non-trivial work.',
+      '- Keep only Claude Code-specific instructions here. Shared rules belong in `AGENTS.md`.',
+      '',
+    ].join('\n'))
+    writeFileSync(join(root, 'docs', 'catalog.json'), JSON.stringify({
+      schemaVersion: 1,
+      documents: [
+        entry(),
+        entry({ path: 'docs/engineering/critical-invariants.md' }),
+      ],
+    }))
+
+    expect(runCli(root)).toBe(0)
+  })
+
   it('rejects an AGENTS.md that exceeds the always-loaded context budget', () => {
     const root = makeRoot()
     const lines = [
