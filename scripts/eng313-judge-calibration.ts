@@ -153,12 +153,30 @@ async function main() {
   const rules = extractStrictGuidelineRules(rendered.rendered_markdown)
   if (rules.isEmpty) throw new Error('Extractor found no strict rules — cannot test')
 
-  // ─── The corpus: Daman bodies that SHIPPED (prereg Amendment 1) ───
+  // ─── The corpus: every CURRENT Daman body (prereg Amendment 1) ───
   //
-  // Not restricted to those already judged `compliant`: only 14 of those exist, below the prereg's
+  // ⚠ THIS IS NOT "WORK WE ALREADY PUBLISH", AND THE COMMENT HERE USED TO SAY IT WAS.
+  //
+  // The query below filters on `is_current` and nothing else — there is no review-status filter,
+  // and as of 2026-08-29 **zero** Daman outputs have ever reached `approved` or `published`. So the
+  // headline figure is the refusal rate on DRAFTS, not on shipped work, and the decision question
+  // the prereg states ("the refusal rate on work we already publish") is not the one this measures.
+  // Corrected here rather than in the prereg, which is binding and additive-only.
+  //
+  // Not restricted to those already judged `compliant`: only 7 of those exist, below the prereg's
   // own floor of 20 pairs. A flag on a control is therefore a CANDIDATE false alarm needing a
-  // hand-check, not automatically a false one — and the headline figure is the refusal rate on
-  // work we already publish, which is the decision question stated directly.
+  // hand-check, not automatically a false one.
+  //
+  // ⚠ SAMPLE SIZE IS THE BINDING CONSTRAINT, NOT THE JUDGE (ENG-438, 2026-08-29).
+  //
+  // The whole Daman corpus is 35 bodies. At n=30 a PERFECT round — zero false alarms — still has a
+  // 95% upper bound of 11.4%, and at n=35 it is 9.9%. **Neither can demonstrate the prereg's ≤5%
+  // bar.** Four rounds have been run against a mark this instrument cannot certify at this corpus
+  // size; demonstrating ≤5% needs roughly 100 clean bodies.
+  //
+  // The observed rounds are also not distinguishable from each other: 6/30, 5/30 and 4/30 have
+  // fully overlapping 95% intervals, so the "plateau" reading is a difference of two articles.
+  // Do not run a fifth round at this size expecting a different answer.
   //
   // `previouslyJudged` rides along so the 14 re-judged bodies give a determinism probe for free:
   // this judge is known not to be deterministic even at temperature 0, and a verdict that flips

@@ -264,3 +264,55 @@ The no-go now rests on **one** finding rather than two: the false-alarm rate is 
 against a pre-registered bar of 5%**, and it is reproducible — which means it is a property of the
 instrument, not a sampling accident. The second argument, non-determinism, has been withdrawn as
 overstated.
+
+---
+
+# ENG-438 addendum, 2026-08-29 — the ≤5% bar is not measurable at this corpus size
+
+**No fifth round was run.** A power check before spending showed one cannot pass.
+
+## The finding
+
+Each round tests **30 control bodies**. Wilson 95% intervals on what has actually been observed:
+
+| round | false alarms | rate | 95% interval |
+|---|---|---|---|
+| 1 | 10/30 | 33.3% | 19.2% – 51.2% |
+| 2 | 6/30 | 20.0% | 9.5% – 37.3% |
+| 3 | 5/30 | 16.7% | 7.3% – 33.6% |
+| 4 | 4/30 | 13.3% | 5.3% – 29.7% |
+
+**A perfect round cannot pass.** 0/30 has a 95% upper bound of **11.4%**; 0/35 — the entire Daman
+corpus — gives **9.9%**. Neither clears ≤5%. Demonstrating that bar needs roughly **100** clean
+bodies.
+
+**Rounds 2, 3 and 4 are not distinguishable from one another.** Their intervals overlap completely;
+6 → 5 → 4 is a difference of two articles. The "plateau" reading and the "real improvement" reading
+are both unsupported by this data. What round 1 → round 4 does support is that the rule-wording fix
+helped — those two intervals barely overlap.
+
+## Why the corpus cannot simply be widened
+
+**Daman Markets (prod) is the only regulated workspace on the platform** — checked across every
+client with ≥10 usable bodies. MENA Fintech, takaful emarat, South Era Network and the rest carry no
+jurisdiction, so their bodies are not judged against a compliance ruleset and cannot join this
+corpus. There is no larger sample available today.
+
+## A second correction
+
+The harness comment described its corpus as "Daman bodies that SHIPPED", and the prereg frames the
+headline as "the refusal rate on work we already publish". Neither is true: the query filters on
+`is_current` with **no review-status filter**, and **zero** Daman outputs have ever reached
+`approved` or `published`. The measured figure is the refusal rate on **drafts**. Corrected in the
+script; the prereg is binding and additive-only, so it is recorded here rather than edited there.
+
+## The decision, and when to revisit
+
+**The ≤5% bar stands.** Confirmed with the product owner 2026-08-29 against the underlying business
+question: at ~35 articles/month, a tolerance of **1–2 wrongly-blocked articles per month** puts the
+acceptable rate at 3–6%. The bar was well chosen; only the sample was too small to test it.
+
+**Re-run when the corpus reaches ~100 usable Daman bodies**, not before. Daman began producing in
+August 2026 at ~35/month, so that is roughly **late October 2026**. One properly-powered round then
+is worth more than four underpowered ones, and this addendum exists so nobody spends a fifth round
+first.
