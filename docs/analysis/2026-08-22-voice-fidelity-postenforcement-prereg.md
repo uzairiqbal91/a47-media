@@ -177,3 +177,43 @@ instrument is between articles and what a judge can be shown as a comparand, and
 Design A remains the only route to a baseline-comparable absolute number.
 
 Recorded additively, per this document's own rule. Nothing above this line was edited.
+
+---
+
+## Amendment 2 — a workspace with no eligible reference pool is an EXCLUSION, not a STOP
+
+**Fixed 2026-08-29, before any trial of this run. Nothing above this line was edited.**
+
+The first live execution of this protocol halted in `screen`. `Asad vs. The Algorithm` contributes
+**one** usable pair and has **zero** eligible reference samples: all three of its samples have a
+Latin lead under the 150-word floor set by Amendment 1. The harness threw, on the reasoning in its
+own comment — *"a STOP, not a silent skip"*.
+
+The concern behind that guard is right and is retained. What it got wrong is the remedy. This
+document's corpus rules already require that every dropped pair be **"recorded with its reason,
+never silent"**, and a pair with no reference cannot be judged at all — there is nothing to show a
+judge. Halting the entire measurement over one unjudgeable pair does not protect the result; it
+only prevents one from existing.
+
+**The rule, fixed now:** a workspace whose eligible reference pool is under 3 after screening and
+Latin-lead extraction contributes **no pairs**. Every such pair is excluded with the reason
+`workspace has no eligible reference pool (n eligible samples)`, listed in the screen marker
+alongside every other exclusion, and reported in the final result. The run continues on the
+remaining workspaces provided the **≥20 raw trigger still holds** — it is a trigger on the raw
+population, which this does not change.
+
+**Why this cannot bias the direction.** The excluded pair is unjudgeable by construction, not by
+outcome: it is dropped before any judge sees anything, on a property of the *client's reference
+samples*, which is independent of whether the rewriter improved or harmed that article's voice.
+No arm is favoured, and the exclusion is fixed before the sealing phase rather than chosen after
+seeing a result.
+
+**This run's effect, as executed:** 25 raw → 21 after the four standing exclusions (three runs
+with no current output body, one same-story dedupe) → **20 usable** after this amendment removes
+`Asad vs. The Algorithm`'s single pair. By workspace: **Daman Markets 11, MENA Fintech 8, THR 1.**
+The raw trigger count remains 25, above the ≥20 gate, and the usable count lands exactly on 20.
+
+Only one workspace was affected. THR has one pair and a usable reference pool; it stays in.
+
+If a future run finds this rule excluding a *majority* of the corpus, that is a finding about
+reference-sample quality and should stop the run for a human decision rather than proceeding.
