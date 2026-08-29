@@ -439,7 +439,23 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     //
     // The rule for the NEXT ship-rule change stands undiminished, and so does its sharper form:
     // answer this tripwire with a number over production, not with a paragraph.
-    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(5)
+    //
+    // ENG-447 (U5) moved this to 6, and the tripwire fired again, exactly as designed. The exposure
+    // is the largest yet: under the live switch the loop annotates and repairs SIXTEEN catalogue
+    // tells beside the four measurements, so more pieces reach the claim check having been
+    // rewritten, and each rewritten piece has moved further from the writer's text than any
+    // previous version of this loop could move it.
+    //
+    // THE DEBT IS NAMED HERE AND PAID IN U7, NOT ARGUED AWAY. Two scripts must both hold before
+    // `SLOP_FILTER_LIVE_ENABLED` is set anywhere: `scripts/eng270-claim-check-remeasure.ts` for the
+    // loop's own edits, and `scripts/slop-live-claim-check-remeasure.ts` for the filter's, which the
+    // first cannot see because it pairs on the loop's record and imports only the loop. The bar is
+    // R20's: false flags within 6 points of the unfiltered arm, detection not falling.
+    //
+    // Until then the exposure is ZERO BY CONSTRUCTION rather than by argument — the switch is
+    // fail-closed and unset, so every seam resolves the shipped config and this loop's licence is
+    // the same four ids it has had since 2026-08-08.
+    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(6)
     // The outcomes that REPLACE the writer's text. Adding a third is the same exposure as
     // narrowing `detectOnly`: more pieces reach the claim check having been rewritten.
     //

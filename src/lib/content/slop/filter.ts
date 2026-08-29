@@ -62,6 +62,19 @@ export interface FilterInput {
    * it means "do not edit". Not answering is not an answer, so there is no default.
    */
   readonly language: string | null
+  /**
+   * ENG-447 U6 (KTD3, KTD5) — which stages this call runs. Defaults to both.
+   *
+   * `'deterministic'` runs the swaps and stops: no sentence rewrite, no model call. The ARTICLE
+   * seam passes it, because on an article the sentence-shaped tells are repaired by the Enforcement
+   * loop instead — the mechanism that was measured voice-improving over 34 pairs (ENG-272), and
+   * the one both safety instruments read the record of. Running BOTH repairers on the same article
+   * would spend two model budgets to have them disagree about the same sentence.
+   *
+   * Every other surface passes `'both'`: the loop declines anything that is not article text, so
+   * the filter's own sentence rewrite is the only repairer a carousel slide or a caption has.
+   */
+  readonly stages?: 'deterministic' | 'both'
   /** A hard field ceiling (carousel slide, caption). Undefined for a body. */
   readonly charCap?: number
   /**
@@ -242,9 +255,15 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
   // A non-English piece never reaches the rewriter either: `detectOnly` above already emptied the
   // structural candidates (R28's rule that a detect-only pattern must not become one), and this
   // states the same bound at the second stage so a future change to that branch cannot reopen it.
-  const rewriteTargets = isEnglish
-    ? selectSentencesToRewrite(afterDeterministic, remapCandidates(deterministic))
-    : []
+  //
+  // ENG-447 (KTD3): a `'deterministic'` call stops here too. On an article the Enforcement loop is
+  // the repairer, and it runs on THIS function's output — so a sentence rewrite here would edit a
+  // span the loop is about to be annotated against, and the two would be repairing the same
+  // sentence from two different pictures of it.
+  const rewriteTargets =
+    isEnglish && input.stages !== 'deterministic'
+      ? selectSentencesToRewrite(afterDeterministic, remapCandidates(deterministic))
+      : []
 
   // The protected ranges the deterministic stage computed index into the PRE-edit text, and the
   // sentence offsets above index into the post-edit one. Handing the two to `protectedRangeGuard`

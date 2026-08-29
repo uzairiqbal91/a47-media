@@ -78,10 +78,14 @@ describe('U5 — the text/audio seam sits between the placeholder strip and the 
     // write-back, and again for the note pinning the enforcement gate as NOT prompt-overridable.
     // The guard's claim is that both calls live inside the seam block; the width only has to keep
     // pace with what legitimately sits between them.
+    // Asserted as ORDERING rather than a fixed-width slice: the window version had to be widened
+    // twice already, and ENG-447 added a third block between the two calls. A byte budget is not a
+    // structural claim.
     const seamAt = firstIndex('const seamContext = {')
-    const region = PIPELINE.slice(seamAt, seamAt + 7500)
-    expect(region).toContain('resolveArticleBody(parsed)')
-    expect(region).toContain('replaceArticleBody(parsed, resolvedBody, seamResult.text)')
+    const resolve = PIPELINE.indexOf('resolveArticleBody(parsed)', seamAt)
+    const writeBack = PIPELINE.indexOf('replaceArticleBody(parsed, resolvedBody, bodyForFilter)', seamAt)
+    expect(resolve).toBeGreaterThan(seamAt)
+    expect(writeBack).toBeGreaterThan(resolve)
   })
 
   it('takes the workspace id from the SERVER-owned run row, never from a request field', () => {
@@ -96,10 +100,45 @@ describe('U5 — the text/audio seam sits between the placeholder strip and the 
 })
 
 describe('U14 (ENG-250) — the enforcement loop sits at the text seam, thresholds from the resolver', () => {
-  it('enforces BEFORE the detect-and-record filter, so the record describes the shipping body', () => {
-    expect(firstIndex('await enforceConstraints({')).toBeLessThan(
-      firstIndex('await filterAtSeam(bodyForFilter'),
-    )
+  it('ENG-447 U6 REVERSED this: the deterministic swaps run BEFORE the loop', () => {
+    // Until ENG-447 the loop ran first and the filter after, so the filter's record described the
+    // body that shipped. The order is now swaps → loop, for two reasons stated at the call site:
+    // the loop is the expensive stage and should not be handed a piece whose punctuation, casing
+    // and emoji are still wrong; and its whole-piece rewrite would otherwise have to preserve every
+    // swap the deterministic stage was about to make anyway.
+    //
+    // The record still describes the shipping body, by a different route: the swaps' record and the
+    // loop's record are MERGED and written once at the end of the branch, and the tile reads
+    // `shippedFired`, which is a re-scan of the final text rather than a claim about a stage.
+    const swaps = firstIndex('const swaps = await filterAtSeam(bodyForFilter, {')
+    expect(swaps).toBeLessThan(firstIndex('await enforceConstraints({'))
+  })
+
+  it('the swaps call runs the DETERMINISTIC stage only on an article (KTD3)', () => {
+    // On an article the loop is the repairer — the mechanism measured voice-improving over 34 pairs
+    // — so the filter's own sentence rewrite must stand down, or two repairers spend two model
+    // budgets editing the same sentence from two different pictures of it.
+    const swaps = firstIndex('const swaps = await filterAtSeam(bodyForFilter, {')
+    expect(PIPELINE.slice(swaps, swaps + 400)).toContain("isArticleTextFormat ? { stages: 'deterministic' as const } : {}")
+  })
+
+  it('the article marker is NOT fed forward to the spoken branch', () => {
+    // The subtle half of the reorder. `swaps.metadata` carries this seam's R17 marker, and the
+    // spoken branch runs at the SAME seam id — so assigning it to `metadataForSeam` would make a
+    // dual-shape payload read its own article marker and skip every script segment as 're-entry',
+    // having never scanned them. Exactly the class of defect #542 F14 was filed for.
+    expect(PIPELINE).not.toContain('metadataForSeam = swaps.metadata')
+    expect(PIPELINE).toContain('slopFilterMetadata = articleMerged.disabled')
+  })
+
+  it('the loop and the swaps share ONE clock (KTD5)', () => {
+    // Two stages each deriving their own deadline from the ceiling table means an article that goes
+    // through both is bounded by 45s + 45s against a residual the table sizes at 45s TOTAL.
+    expect(PIPELINE).toContain('const seamBudget = createSeamBudget(seamContext.seam)')
+    const at = firstIndex('await enforceConstraints({')
+    expect(PIPELINE.slice(at, at + 1200)).toContain('deadlineAt: seamBudget.deadlineAt')
+    // …and the filter calls read the same object through the seam context.
+    expect(PIPELINE).toContain('budget: seamBudget')
   })
 
   it('enforces BEFORE the Sources footnote, so the carve-out window is the prompt + CTA', () => {
@@ -166,8 +205,13 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
   it('ENG-269 — a failed declaration read reaches the loop as its own flag, not as an absent one', () => {
     // `declaration === undefined` also means "no workspace context" (personal runs, tests), so the
     // fault has to be stated rather than inferred, or every one of those reads as a fault.
+    // Sliced from the call to the statement that consumes its result, because `...declarationArg`
+    // also appears at the seam context and a whole-file assertion would pass with the argument
+    // deleted. Bounded by a real landmark rather than a byte budget: the width version had to be
+    // widened twice, and `indexOf('})')` finds the first NESTED spread guard rather than the end of
+    // the call.
     const at = firstIndex('await enforceConstraints({')
-    const call = PIPELINE.slice(at, at + 700)
+    const call = PIPELINE.slice(at, PIPELINE.indexOf('bodyForFilter = enforcement.text', at))
     expect(call).toContain('declarationLoadFailed: Boolean(run.client_workspace_id) && sharedDeclaration === undefined')
     // And the declaration key is still spread-guarded, so an absent one carries no key at all.
     expect(call).toContain('...declarationArg')
@@ -182,16 +226,23 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
     // all (the loop distinguishes "no workspace context" from "the read failed").
     expect(PIPELINE).toContain('const declarationArg = sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }')
     // Both filter entry points receive the same shared context.
-    expect(PIPELINE).toContain('await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })')
+    expect(PIPELINE).toContain('const swaps = await filterAtSeam(bodyForFilter, {')
     expect(PIPELINE).toContain('{ ...seamContextWithDeclaration, metadata: metadataForSeam },')
   })
 
   it('the enforcement record rides the same metadata funnel as the filter record', () => {
-    expect(firstIndex("withConstraintEnforcementRecord(run.metadata, 'pipeline-text', enforcement.record)")).toBeLessThan(
-      firstIndex('await filterAtSeam(bodyForFilter'),
+    // ENG-447 reversed the stage order, so the enforcement record is now written AFTER the swaps
+    // call rather than before it. What has to hold is unchanged and is what this asserts: both
+    // records reach ONE metadata bag, and the marker write that persists it comes last — so
+    // neither record can be clobbered by the other.
+    const enforcementRecord = firstIndex(
+      "withConstraintEnforcementRecord(run.metadata, 'pipeline-text', enforcement.record)",
     )
-    // And the funnel persists it: the seam call receives the merged bag.
-    expect(PIPELINE).toContain('await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })')
+    const markerWrite = firstIndex('slopFilterMetadata = articleMerged.disabled')
+    expect(firstIndex('const swaps = await filterAtSeam(bodyForFilter, {')).toBeLessThan(enforcementRecord)
+    expect(enforcementRecord).toBeLessThan(markerWrite)
+    // The marker write builds on the enforcement-augmented bag, never on the raw run metadata.
+    expect(PIPELINE.slice(markerWrite, markerWrite + 300)).toContain('metadataForSeam')
   })
 
   it('F14 — the spoken branch builds on the enforcement-augmented bag and MERGES records', () => {
@@ -217,7 +268,7 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
   })
 
   it('an enforced body still reaches replaceArticleBody even when the filter itself edits nothing', () => {
-    expect(PIPELINE).toContain('if (seamResult.changed || bodyForFilter !== resolvedBody.body) {')
+    expect(PIPELINE).toContain('if (bodyForFilter !== resolvedBody.body) {')
   })
 
   it('KTD18 — the seam context supplies lensConstraints on the text arm only, from the resolver', () => {
@@ -396,9 +447,11 @@ describe('ENG-447 U4 (R18, KTD9) — the video branch, and the payload nothing r
   it('shares ONE budget across the two surface calls', () => {
     // Two `filterFieldsAtSeam` calls each minting their own budget would arm the five-rewrite cap
     // and the 45s deadline twice against a single residual — the defect the per-artifact budget
-    // exists to prevent between fields, one level up.
-    expect(PIPELINE).toContain('const videoBudget = createSeamBudget(seamContext.seam)')
-    const budget = firstIndex('const videoBudget = createSeamBudget(seamContext.seam)')
+    // exists to prevent between fields, one level up. ENG-447 U6 went further: the video branch
+    // shares the SEAM's budget, so whatever the article and spoken branches spent comes out of the
+    // same allowance.
+    expect(PIPELINE).toContain('const videoBudget = seamBudget')
+    const budget = firstIndex('const videoBudget = seamBudget')
     const loop = firstIndex("for (const surface of ['spoken', 'written'] as const)")
     expect(budget).toBeLessThan(loop)
     expect(PIPELINE.indexOf('budget: videoBudget', loop)).toBeGreaterThan(loop)

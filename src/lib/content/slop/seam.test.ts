@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { emptyRecord, hasFilteredMarker, readRecord, withFilterMetadata } from './record'
 import { MAX_STRUCTURAL_REWRITES } from './rewrite-span'
-import { filterAtSeam, filterFieldsAtSeam, type SeamContext } from './seam'
+import { createFilterBudget, createSeamBudget, filterAtSeam, filterFieldsAtSeam, type SeamContext } from './seam'
 import type { SeamId } from './seam-ceilings'
 import { SEAM_CEILINGS } from './seam-ceilings'
 import {
@@ -646,5 +646,78 @@ describe('ENG-447 U3 (R14, KTD8) — a non-English piece is recorded and never e
       delete process.env.SLOP_FILTER_LIVE_ENABLED
       delete process.env.SLOP_FILTER_LIVE_WORKSPACES
     }
+  })
+})
+
+describe('ENG-447 U6 (KTD3, KTD5) — stages, and one clock for the seam', () => {
+  const withLive = async <T,>(run: () => Promise<T>): Promise<T> => {
+    process.env.SLOP_FILTER_LIVE_ENABLED = 'true'
+    process.env.SLOP_FILTER_LIVE_WORKSPACES = '*'
+    try {
+      return await run()
+    } finally {
+      delete process.env.SLOP_FILTER_LIVE_ENABLED
+      delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+    }
+  }
+
+  it("stages: 'deterministic' applies the swaps and makes NO model call", async () => {
+    await withLive(async () => {
+      const rewrite = vi.fn(async () => {
+        throw new Error('the sentence rewriter must not run on an article')
+      })
+      const text = 'The team utilized a tool. Talks collapsed — the company withdrew.'
+      const result = await filterAtSeam(
+        text,
+        context({ workspaceId: 'ws-1', declaration: {}, stages: 'deterministic' }),
+      )
+      // The free swap landed…
+      expect(result.text).toContain('used')
+      // …and the structural dash is still there, recorded, waiting for the loop.
+      expect(result.text).toContain('—')
+      expect(rewrite).not.toHaveBeenCalled()
+      const record = readRecord(result.metadata, 'pipeline-text')
+      expect(record?.rewrites.attempted).toBe(0)
+      expect(record?.unfiltered.some((u) => u.patternId === 'em-dash')).toBe(true)
+    })
+  })
+
+  it("stages: 'both' (the default) does reach the sentence rewrite — so the flag is not vacuous", async () => {
+    await withLive(async () => {
+      const text = 'The team utilized a tool. Talks collapsed — the company withdrew.'
+      const result = await filterAtSeam(text, context({ workspaceId: 'ws-1', declaration: {} }))
+      const record = readRecord(result.metadata, 'pipeline-text')
+      expect(record?.rewrites.attempted).toBeGreaterThan(0)
+    })
+  })
+
+  it('one budget shared across two calls decrements ONCE, not twice', async () => {
+    // KTD5's claim, at the level the seam can prove: a budget threaded through two calls carries
+    // its spend between them. Two budgets would hand the second call a full allowance.
+    const budget = createFilterBudget(45_000)
+    const before = budget.remainingRewrites
+    await withLive(async () => {
+      const flagged = 'Analysts say the market will move in every ministry across the country. '
+      await filterAtSeam(flagged.repeat(2), context({ workspaceId: 'ws-1', declaration: {}, budget }))
+      await filterAtSeam(flagged.repeat(2), context({ workspaceId: 'ws-1', declaration: {}, budget }))
+    })
+    expect(budget.remainingRewrites).toBeLessThan(before)
+    // Both calls spent from the SAME allowance: four flagged sentences against a cap of five means
+    // the second call must have found less than a full allowance waiting for it.
+    expect(before - budget.remainingRewrites).toBeGreaterThan(2)
+  })
+})
+
+describe('ENG-447 U6 — createSeamBudget', () => {
+  it('gives a seam with an in-filter deadline a real clock, and one without none', () => {
+    const budget = createSeamBudget('pipeline-text')
+    expect(budget.deadlineAt).toBeGreaterThan(Date.now())
+    expect(budget.remainingRewrites).toBeGreaterThan(0)
+  })
+
+  it('throws for a seam with no ceiling row rather than defaulting to a budget', () => {
+    // `ceilingFor`'s own discipline, carried through: a seam nobody sized is a seam nobody may
+    // spend against, and a default budget here would be a number with no evidence behind it.
+    expect(() => createSeamBudget('not-a-seam' as SeamId)).toThrow(/no ceiling-table row/)
   })
 })

@@ -175,9 +175,64 @@ export const SEAM_EDITABLE_PATTERN_IDS: Partial<Record<SeamId, readonly PatternI
   'pipeline-text': LENS_CONSTRAINT_PATTERN_IDS,
 }
 
-/** The ids the enforcement loop may edit at this seam. Empty for every seam but the text one. */
-export function enforceableIdsAt(seam: SeamId): readonly PatternId[] {
-  return SEAM_EDITABLE_PATTERN_IDS[seam] ?? []
+/**
+ * ENG-447 (KTD4) — the CATALOGUE tells the loop may repair once the live switch is on.
+ *
+ * WHY THESE AND NOT THE OTHER TWELVE.
+ * ----------------------------------
+ * A pattern belongs here when a model call is the ONLY way its instances reach zero. That is every
+ * `repair: 'structural'` catalogue id — a rule-of-three or a colon reveal cannot be repaired by
+ * substituting a span, because the tell IS the sentence's shape — plus the two MECHANICAL ids whose
+ * individual instances can still turn out unrepairable: an `em-dash` that is not an appositive or a
+ * numeric range, and a `title-case-heading` the body's own evidence cannot down-case (KTD6 gives
+ * both `disposition: 'structural'` for exactly this reason).
+ *
+ * Everything else is deliberately absent. `banned-vocabulary`, `curly-quotes`, `emoji-anywhere`,
+ * `often-empty-adverbs` and the rest carry context-free replacements, and the deterministic stage
+ * applies them before the loop ever sees the text (KTD5's ordering). Annotating a tell that has
+ * already been swapped would spend a model call on a span that no longer exists; annotating one
+ * that could be swapped would buy with a model call what a lexicon answers for free.
+ *
+ * A REVIEWED LITERAL, not a filter over `CATALOGUE`. Deriving it would mean a pattern added later
+ * silently enters the loop's licence — and every id in this list is an id whose repair a model
+ * performs on a real client's prose. Widening it should be an edit somebody reads.
+ */
+export const LIVE_LOOP_CATALOGUE_PATTERN_IDS = [
+  // structural: the tell is the shape of the sentence
+  'negative-parallelism',
+  'superficial-ing',
+  'vague-attribution',
+  'generic-conclusion',
+  'rhetorical-trope-opener',
+  'faux-insight-setup',
+  'colon-reveal',
+  'dramatic-fragmentation',
+  'fake-profound-kicker',
+  'rule-of-three',
+  'inline-header-vertical-list',
+  'synonym-cycling',
+  'knowledge-cutoff-disclaimer',
+  'challenges-future-prospects',
+  // mechanical patterns whose INSTANCES can be unrepairable (KTD6)
+  'em-dash',
+  'title-case-heading',
+] as const satisfies readonly PatternId[]
+
+/**
+ * The ids the enforcement loop may edit at this seam.
+ *
+ * `live` is passed IN rather than read from the environment here, and that is deliberate: this
+ * module is the reviewable statement of what each configuration contains, and a module that reads
+ * `process.env` cannot be read as one. `live-switch.ts` imports this module, so asking it the
+ * question here would also close an import cycle. The loop resolves the switch and tells us.
+ */
+export function enforceableIdsAt(seam: SeamId, opts?: { live?: boolean }): readonly PatternId[] {
+  const base = SEAM_EDITABLE_PATTERN_IDS[seam] ?? []
+  // The live switch widens WHICH RULES may be repaired. It does not widen WHICH SEAMS: R44's
+  // boundary is evidence about the loop's measured behaviour on article prose, and no environment
+  // variable is evidence about a carousel.
+  if (!opts?.live || base.length === 0) return base
+  return [...base, ...LIVE_LOOP_CATALOGUE_PATTERN_IDS]
 }
 
 /**

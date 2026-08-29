@@ -90,6 +90,8 @@ export interface SeamContext {
    * consequence.
    */
   readonly language: string | null
+  /** ENG-447 U6 (KTD3) — forwarded to `filterText`. The article branch passes `'deterministic'`. */
+  readonly stages?: 'deterministic' | 'both'
   readonly charCap?: number
   /**
    * Resolved once per ARTIFACT by `filterFieldsAtSeam` and passed down, rather than re-read per
@@ -185,6 +187,7 @@ export async function filterAtSeam(text: string, context: SeamContext): Promise<
       surface: context.surface,
       config,
       language: context.language,
+      ...(context.stages === undefined ? {} : { stages: context.stages }),
       declaration,
       disclaimerTexts: context.disclaimerTexts,
       outletNames: context.outletNames,

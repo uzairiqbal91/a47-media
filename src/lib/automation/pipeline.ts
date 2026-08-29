@@ -1735,7 +1735,16 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // (review F13): an absent declaration must carry no key at all, and two copies of that rule
       // are two places for it to drift.
       const declarationArg = sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }
-      const seamContextWithDeclaration = { ...seamContext, ...declarationArg }
+      // ENG-447 U6 (KTD5) — ONE clock and ONE rewrite allowance for the whole seam, created here.
+      //
+      // Today the loop derives its own deadline from the ceiling table and each filter call derives
+      // another, so an article that goes through both is bounded by 45s + 45s against a residual
+      // the ceilings table sizes at 45s TOTAL. Two stages each believing they own the whole
+      // remainder is how a seam quietly doubles its documented budget. Shared, the loop's spend
+      // comes out of the same allowance the filter then reads, and the piece ships inside the
+      // number `seam-ceilings.ts` actually promises.
+      const seamBudget = createSeamBudget(seamContext.seam)
+      const seamContextWithDeclaration = { ...seamContext, ...declarationArg, budget: seamBudget }
 
       // #542 F14 — records accumulate across the ARTICLE and SPOKEN branches instead of the last
       // branch clobbering the first: a dual-shape payload (article body + script segments) used to
@@ -1752,16 +1761,42 @@ Transform this storyboard into publish-ready content that matches the creator's 
         // (#542 F8: `isArticleTextFormat`, not `isTextFormat` — the free-form text modality also
         // carries video scripts, shot lists and captions, whose bracketed cues and stage
         // directions are exactly what a prose-shape rewriter damages; the file's own comment on
-        // the placeholder strip draws this line). It runs BEFORE the detect-and-record filter, so
-        // the filter's record describes the body that ships, and BEFORE the Sources footnote
-        // below, so the closing carve-out window is genuinely the prompt + CTA. Thresholds:
+        // the placeholder strip draws this line). It runs AFTER the filter's deterministic swaps
+        // since ENG-447 (see the ordering note below) and BEFORE the Sources footnote below, so the
+        // closing carve-out window is genuinely the prompt + CTA. Thresholds:
         // `writerConstraints.constraints` — the SAME per-artifact `resolveWriterConstraints`
         // resolution the seam context threads to the scan (R43); never
         // `deriveConstraintsFromLens`. Kill switch: `CONSTRAINT_ENFORCEMENT_ENABLED` (default
         // OFF, #542 F13). TWO outcomes now return an edited body: 'enforced' (converged clean) and
         // 'improved' (gate-clean and strictly fewer violations, ENG-268 — R42 retired). Every other
         // outcome is byte-identical to the writer's. Do not reason from "not enforced ⇒ untouched".
+        // ─── ENG-447 U6 (KTD5) — THE ORDER IS SWAPS, THEN THE LOOP ───
+        //
+        // It used to be the loop first and the filter after. Reversed, because the loop is the
+        // expensive stage and it should not be handed a piece whose punctuation, casing and emoji
+        // are still wrong: an em dash that a comma repairs for free would otherwise arrive at the
+        // model as one more thing to annotate, and the model's whole-piece rewrite would then have
+        // to preserve every swap the deterministic stage was about to make anyway.
+        //
+        // The filter runs its DETERMINISTIC stage only here (KTD3). Its sentence rewrite is the
+        // repairer for SHORT pieces; on an article the loop is the repairer, and running both would
+        // spend two model budgets to have them edit the same sentence from two different pictures
+        // of it.
         let bodyForFilter = resolvedBody.body
+        const swaps = await filterAtSeam(bodyForFilter, {
+          ...seamContextWithDeclaration,
+          metadata: metadataForSeam,
+          ...(isArticleTextFormat ? { stages: 'deterministic' as const } : {}),
+        })
+        if (swaps.changed) bodyForFilter = swaps.text
+        if (swaps.record) artifactRecords.push(swaps.record)
+        bodyRan = swaps.skipped === null
+        // ⚠ `swaps.metadata` is DELIBERATELY not assigned to `metadataForSeam` here, and this is the
+        // subtle half of the reorder. It carries this seam's R17 MARKER, and the spoken branch below
+        // runs at the SAME seam id — so feeding it forward would make a dual-shape payload (article
+        // body + script segments) read its own article marker and skip every script segment as
+        // 're-entry', having never scanned them. That is precisely the class of defect #542 F14 was
+        // filed for. The marker is written ONCE, at the end of the branch, from the merged record.
         if (isTextFormat) {
           // ENG-269 — the call is UNCONDITIONAL for a text body now, and the two conditions that
           // used to sit here are inputs instead. They still decline, before any scan or model call;
@@ -1793,18 +1828,32 @@ Transform this storyboard into publish-ready content that matches the creator's 
             declarationLoadFailed: Boolean(run.client_workspace_id) && sharedDeclaration === undefined,
             disclaimerTexts: seamContext.disclaimerTexts,
             outletNames: seamContext.outletNames,
+            // ENG-447 U6 (KTD5): the seam's ONE deadline, not a second derivation of it. The loop's
+            // own `ceilingFor` fallback stays for callers that pass none (the parity harness, the
+            // tests), but at this seam the swaps have already spent from this clock.
+            ...(seamBudget.deadlineAt === undefined ? {} : { deadlineAt: seamBudget.deadlineAt }),
             ...declarationArg,
           })
           bodyForFilter = enforcement.text
           metadataForSeam = withConstraintEnforcementRecord(run.metadata, 'pipeline-text', enforcement.record)
         }
-        const seamResult = await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })
-        if (seamResult.changed || bodyForFilter !== resolvedBody.body) {
-          parsed = replaceArticleBody(parsed, resolvedBody, seamResult.text) as typeof parsed
+        if (bodyForFilter !== resolvedBody.body) {
+          parsed = replaceArticleBody(parsed, resolvedBody, bodyForFilter) as typeof parsed
         }
-        if (seamResult.record) artifactRecords.push(seamResult.record)
-        bodyRan = seamResult.skipped === null
-        slopFilterMetadata = seamResult.metadata
+        // The article's marker and record, written once, on top of the enforcement-augmented bag.
+        // The spoken branch below overwrites this with the fuller merge when both shapes are
+        // present; when only the body is, this is the whole write.
+        const articleMerged = mergeRecords(
+          artifactRecords,
+          emptyRecord({
+            filteredAt: new Date().toISOString(),
+            configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+            surface: seamContext.surface,
+          }),
+        )
+        slopFilterMetadata = articleMerged.disabled
+          ? withFilterRecordOnly(metadataForSeam, articleMerged, seamContext.seam)
+          : withFilterMetadata(metadataForSeam, articleMerged, seamContext.seam)
 
         // ⚠ THE §15 COMPLIANCE CHECK USED TO SIT HERE, AND THAT WAS THE WRONG SEAM (KTD12).
         //
@@ -1882,9 +1931,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // prevent between fields, one level up.
       const videoFields = readVideoStructureFields(parsed)
       if (videoFields.length > 0) {
-        // ONE clock for both surface calls, from the seam's own ceiling row. Two budgets would arm
-        // the rewrite cap and the deadline twice against a single 45s residual.
-        const videoBudget = createSeamBudget(seamContext.seam)
+        // The SEAM's budget, not a second one: whatever the article and spoken branches already
+        // spent comes out of the same allowance. Two budgets would arm the rewrite cap and the
+        // deadline twice against a single 45s residual.
+        const videoBudget = seamBudget
         let next: unknown = parsed
         const videoRecords: SlopChangeRecord[] = []
         for (const surface of ['spoken', 'written'] as const) {
