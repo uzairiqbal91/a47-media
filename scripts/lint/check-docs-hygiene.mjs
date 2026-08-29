@@ -183,6 +183,7 @@ export function findBrokenLocalLinks(markdown, sourcePath, rootDir) {
 
 export function runCli(rootDir = process.cwd()) {
   const catalogPath = resolve(rootDir, 'docs/catalog.json')
+  const claudePath = resolve(rootDir, 'CLAUDE.md')
   let catalog
 
   try {
@@ -194,6 +195,15 @@ export function runCli(rootDir = process.cwd()) {
 
   const result = validateCatalog(catalog, rootDir)
   const errors = [...result.errors]
+
+  if (!existsSync(claudePath) || readFileSync(claudePath, 'utf8') !== '@AGENTS.md\n') {
+    errors.push('CLAUDE.md: must contain exactly @AGENTS.md so AGENTS.md remains the single source of truth')
+  }
+  if (Array.isArray(catalog.documents)
+    && catalog.documents.some((entry) => typeof entry?.path === 'string'
+      && portablePath(entry.path) === 'CLAUDE.md')) {
+    errors.push('docs/catalog.json: CLAUDE.md is a compatibility shim and must not be cataloged as canonical documentation')
+  }
 
   for (const scanPath of result.scanPaths) {
     const absolutePath = resolve(rootDir, scanPath)

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 
 import {
   findBrokenLocalLinks,
+  runCli,
   validateCatalog,
 } from './check-docs-hygiene.mjs'
 
@@ -170,5 +171,32 @@ describe('findBrokenLocalLinks', () => {
     ].join('\n')
 
     expect(findBrokenLocalLinks(markdown, source, root)).toEqual([])
+  })
+})
+
+describe('runCli', () => {
+  it('rejects a CLAUDE.md that duplicates or diverges from the canonical AGENTS.md', () => {
+    const root = makeRoot()
+    writeFileSync(join(root, 'CLAUDE.md'), '# Separate Claude instructions\n')
+    writeFileSync(join(root, 'docs', 'catalog.json'), JSON.stringify({
+      schemaVersion: 1,
+      documents: [entry()],
+    }))
+
+    expect(runCli(root)).toBe(1)
+  })
+
+  it('rejects cataloging the CLAUDE.md compatibility shim as a canonical document', () => {
+    const root = makeRoot()
+    writeFileSync(join(root, 'CLAUDE.md'), '@AGENTS.md\n')
+    writeFileSync(join(root, 'docs', 'catalog.json'), JSON.stringify({
+      schemaVersion: 1,
+      documents: [
+        entry(),
+        entry({ path: 'CLAUDE.md' }),
+      ],
+    }))
+
+    expect(runCli(root)).toBe(1)
   })
 })

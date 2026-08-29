@@ -1,6 +1,6 @@
 # Documentation
 
-Code, database schemas, and tests are the source of truth. Start with root [`AGENTS.md`](../AGENTS.md), [`CLAUDE.md`](../CLAUDE.md), and [`README.md`](../README.md).
+Code, database schemas, and tests are the source of truth. Root [`AGENTS.md`](../AGENTS.md) is the single cross-tool instruction source; [`CLAUDE.md`](../CLAUDE.md) only imports it for Claude Code. Start with `AGENTS.md` and [`README.md`](../README.md).
 
 Only two supporting collections are retained:
 
