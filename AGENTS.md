@@ -1,44 +1,37 @@
 # AGENTS.md — A47 Newsroom
 
-Guidance for Codex, Cursor, Claude Code, and other coding agents working in **a47-newsroom-platform-andre**.
+Cross-tool operating contract for coding agents working in this repository.
 
-## Product
+## Repository routing
 
-This repo contains **two distinct products that share one codebase and infrastructure**:
+This repo contains the consumer generation platform (`/dashboard/**`) and the invite-only agency workbench (`/mission-control`, `/w/[workspaceId]/**`, and the agent runtime). See [README.md](./README.md) for the product overview. Identify the product before changing navigation, permissions, onboarding, positioning, or workflows.
 
-| Product | Primary routes | Audience | Purpose |
-|---------|----------------|----------|---------|
-| **Consumer platform** | `/dashboard/**` | Consumer-facing | A wrapper around standalone generation tools such as AI Images, AI Videos, and AI Voice, plus their shared media library. Treat it as a creative-generation product in the category of Higgsfield, not as the agency newsroom. |
-| **Agency operating workbench** | `/mission-control`, `/w/[workspaceId]/**`, agent routes/runtime | A47's internal team and explicitly whitelisted users | Invite-only client operations: Mission Control, client workspaces, House Lens, agent workflows, automations, approvals, and publishing. |
+Marketing names such as Pulse, Verify, Canvas, Editorial, Studio, and Press are not runtime architecture. Use the actual routes, `src/lib/agent/`, `src/workflows/`, and architecture docs.
 
-Shared authentication, credits, media providers, storage, components, and design language do **not** make these one product. Establish which product a task belongs to before changing navigation, permissions, onboarding, positioning, or workflows.
+Story Studio, Reels/Paper Explainer, and AI Avatars are retired. Work there is limited to incident containment, data preservation, security, and safe removal.
 
-**Marketing narrative is not architecture.** Pulse, Verify, Canvas, Editorial, Studio, and Press are names used to explain A47's service in marketing copy. They are not six implemented runtime agents, product modules, route groups, or a required processing sequence. Never infer platform behavior from that narrative; use the actual routes, `src/lib/agent/`, `src/workflows/`, and the architecture docs.
-
-**Retired product areas (August 20, 2026):** Story Studio, Reels/Paper Explainer, and AI Avatars are unsupported even though their code, routes, jobs, and tables remain. Do not extend, market, onboard, or route new feature work to them. Work in those areas is limited to incident containment, data preservation, security, and safe removal.
-
-**Stack:** Next.js 16 App Router · React 19 · TypeScript · Supabase · OpenRouter · Vercel Workflow DevKit
+Public News site work belongs in `a47news-nextjs`; RSS/intel/Trigger.dev work belongs in `a47-trigger`. Use [.claude/skills/a47-ecosystem/SKILL.md](./.claude/skills/a47-ecosystem/SKILL.md) before cross-product work. Newsroom chat in this repo uses Workflow DevKit, never Trigger.dev.
 
 ## How to communicate with Andre
 
 Andre is non-technical and reads with ADHD. Use plain English, define technical terms on first use, lead with the next action, number multi-step work (maximum five steps), and give a concrete testable outcome. Apply the `i-have-adhd` skill when available unless Andre asks to stop ADHD mode.
 
-## Read first
+## Documentation map
 
-1. [docs/README.md](./docs/README.md) — the small supporting-document map
-2. [docs/engineering/architecture/overview.md](./docs/engineering/architecture/overview.md) — current system architecture
-3. [docs/engineering/critical-invariants.md](./docs/engineering/critical-invariants.md) — non-inferable subsystem safety rules
-4. [docs/engineering/agent-runtime/architecture.md](./docs/engineering/agent-runtime/architecture.md) — current agent runtime
-5. Repo pick: [.claude/skills/a47-ecosystem/SKILL.md](./.claude/skills/a47-ecosystem/SKILL.md)
-6. [`docs/solutions/`](./docs/solutions/) — Compound Engineering problem writeups; grep before debugging, but do not reorganize this plugin-managed directory
+- Product overview, setup, and routes: [README.md](./README.md)
+- Documentation lifecycle and catalog: [docs/README.md](./docs/README.md)
+- System architecture: [docs/engineering/architecture/overview.md](./docs/engineering/architecture/overview.md)
+- High-risk subsystem rules: [docs/engineering/critical-invariants.md](./docs/engineering/critical-invariants.md)
+- Agent runtime: [docs/engineering/agent-runtime/architecture.md](./docs/engineering/agent-runtime/architecture.md)
+- Past problem writeups: [`docs/solutions/`](./docs/solutions/) — search before debugging; do not reorganize this plugin-managed directory
 
-## Docs policy
+## Working policy
 
-Follow [docs/README.md](./docs/README.md) for the document lifecycle. Keep `AGENTS.md`, `CLAUDE.md`, `README.md`, `docs/engineering/**`, `docs/solutions/**`, `.claude/skills/**`, and runtime-loaded prompt assets in `src/lib/ai/prompt-assets/**`. Do not archive, delete, or relocate those prompt assets: moving them causes generation failures.
+Code, schemas, and tests are the source of truth. Prefer existing abstractions and keep changes scoped.
 
-Archive material retained only for historical reference; delete obsolete material that has no record value. Do not add completed plans, brainstorms, todos, evaluations, reports, exports, or superseded specs to the active docs tree. The only exception is an artifact an open Linear issue still needs as its source of truth.
+Follow [docs/README.md](./docs/README.md) for document lifecycle. Do not move runtime prompt assets under `src/lib/ai/prompt-assets/**`. Keep completed plans, brainstorms, todos, evaluations, reports, exports, and superseded specs out of the active docs tree unless an open Linear issue still requires one as its source of truth.
 
-Superpowers and similar planning workflows may create temporary plans and specs under `docs/superpowers/**` on non-main working branches. These artifacts may be committed while actively used for execution, but they are branch-local workflow state, not canonical repository documentation. Remove them before a PR is marked ready or merged into `main`. Transfer durable task context to Linear and durable engineering knowledge to `docs/engineering/**` or `docs/solutions/**`.
+Superpowers and similar workflows may commit temporary `docs/superpowers/**` artifacts on non-main branches. Remove them before a PR is ready or merged. Move durable task context to Linear and durable engineering knowledge to `docs/engineering/**` or `docs/solutions/**`.
 
 ## Always-on guardrails
 
@@ -54,38 +47,19 @@ Detailed subsystem rules live in [docs/engineering/critical-invariants.md](./doc
 - A red `main` is a stop-the-line condition; compare failing test names rather than dismissing inherited failures.
 - `CLAUDE.md` is only the `@AGENTS.md` compatibility shim. Keep shared instructions here, not in tool-specific duplicates.
 
-## Do not confuse
+## Skills and tracking
 
-| Repo | Use for |
-|------|---------|
-| **This repo** | Consumer generation platform **and** invite-only agency workbench; Workflow agent; Supabase workspaces |
-| **a47news-nextjs** | Public News site (Pages Router, Neon `story`) |
-| **a47-trigger** | RSS/intel Trigger.dev worker — **not** newsroom chat |
+Use `a47-ecosystem` before cross-product work, `engineering-discipline` for non-trivial work, `devil-review` for multi-step plans, `deslop-council` after implementation, and `codebase-council` for architecture exploration.
 
-Newsroom chat runtime is **Workflow DevKit** (`src/lib/agent/`). Do not add `@trigger.dev` here or revive `agent-loop.ts`.
+Default Linear project: **A47 Newsroom**. See `.cursor/rules/linear-tickets.mdc`.
 
-## Skills (Cursor + Claude)
-
-| Skill | When |
-|-------|------|
-| `a47-ecosystem` | Before choosing a repo or filing cross-product work |
-| `engineering-discipline` | Every non-trivial coding/research task |
-| `devil-review` | Multi-step plans before implementation |
-| `deslop-council` | Post-implementation AI-slop cleanup |
-| `codebase-council` | Onboarding / architecture / deep explore |
-
-Cursor rules: `.cursor/rules/`. Claude mirrors: `.claude/skills/`. File-scoped agent runtime: `.cursor/rules/agent-workflow.mdc`.
-
-## Linear
-
-Default project for this repo: **A47 Newsroom**. See `.cursor/rules/linear-tickets.mdc`.
-
-## Quick commands
+## Commands and completion
 
 ```bash
 npm run dev    # :3000 — webpack + 8GB heap
 npm run build  # prebuild fetches internal template manifest
+npm run test:run
+npm run docs:check
 ```
-## Repo specific git rules
 
-Never include unrelated files (eg. design/plan/progress.md files or temporary artifacts) in PRs.
+Run checks relevant to the change plus `git diff --check` before completion. Never include unrelated planning, progress, design, or temporary artifacts in PRs.

@@ -8,7 +8,7 @@ The **agentic newsroom for digital publishers**. A47 runs a publisher's content 
 
 **Stack**: Next.js 16 (App Router) + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **New here?** Read **[AGENTS.md](AGENTS.md)** first for repository instructions and critical gotchas, then use **[docs/README.md](docs/README.md)** as the documentation map.
+> **New here?** Read **[AGENTS.md](AGENTS.md)** for the concise agent operating contract, then use **[docs/README.md](docs/README.md)** as the documentation map.
 
 ---
 
@@ -50,7 +50,7 @@ A47 is **two products sharing one editorial design language**:
   | Client detail (lens/compliance) | `/dashboard/clients/[workspaceId]/…` | Master/Sample/QA Lens versioning, editorial-guideline approvals, and the compliance gate for regulated workspaces |
   | Template Handbook | `/dashboard/handbook` | Usage Guide + Onboarding Handbook fetched from the plugin repo; hosts licensed `.aep` templates |
 
-Workspace access follows **one predicate** — `created_by = actor OR is_staff(actor)` — for both reads and writes (see the authorization notes in [AGENTS.md](AGENTS.md)).
+Workspace access follows **one predicate** — `created_by = actor OR is_staff(actor)` — for both reads and writes (see [critical invariants](docs/engineering/critical-invariants.md)).
 
 > **Retired and unsupported, with legacy code still present:** `/dashboard/ai-avatars`, `/dashboard/story-studio`, and `/dashboard/reels`. They are not supported product surfaces even if a route remains reachable. Existing redirect stubs remain: `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/templates` + `/dashboard/video-templates` → `/dashboard/handbook`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), and Brand RAG (`src/lib/rag`, `/api/rag/*`). **The standalone podcast surface is NOT removed**: the ENG-243 retirement (#524) was reverted by team direction — `/dashboard/podcasts` and `/api/podcasts/*` are live, and the podcast generate route reads the lens through the shared lens assembly (R27 · #533). The pipeline's **audio formats** — Audio Short, Audio Essay and Podcast (2-person) — are live content-pipeline formats separate from that page.
 
@@ -108,7 +108,7 @@ docs/
 ├── README.md               # documentation map and lifecycle policy
 └── catalog.json            # machine-readable canonical document catalog
 
-AGENTS.md     # single cross-tool source for agent guidance and critical gotchas
+AGENTS.md     # concise cross-tool operating contract for coding agents
 CLAUDE.md     # Claude Code compatibility shim importing AGENTS.md
 README.md     # this file
 ```
@@ -178,7 +178,7 @@ README.md     # this file
 
 **Key tables**: `publishers` (accounts; `is_staff` gates the staff tier), `lenses` / `lens_versions` (brand voice), `client_workspaces` (onboarding lifecycle), `news` (editorial + user-searched articles), `runs` / `artifacts` / `content_outputs` (generation pipeline), `content_output_posts` + `social_connections` (publishing), `ai_video_generations` / `ai_image_generations` (studio), `compliance_pieces` + audit tables (regulated), `credits`, `automations`, `notifications`. Legacy `story_*`, `ugc_reels`, and avatar-generation tables remain for retired features pending safe removal; their presence does not imply product support.
 
-**Patterns**: RLS on all tables (service role for admin ops); artifact versioning (`is_active`, `is_definitive`, `version_number`); pgvector on `feed_articles.embedding` + `feed_cluster_centroids.centroid`; several tables carry **server-managed columns** (onboarding status, approval attribution, generated-asset state) enforced at the DB boundary, not the app route. Many `story_*` and downloadable-template migrations are **hand-run** against production, then graduated onto the schema baseline — see [AGENTS.md](AGENTS.md) before writing DDL.
+**Patterns**: RLS on all tables (service role for admin ops); artifact versioning (`is_active`, `is_definitive`, `version_number`); pgvector on `feed_articles.embedding` + `feed_cluster_centroids.centroid`; several tables carry **server-managed columns** (onboarding status, approval attribution, generated-asset state) enforced at the DB boundary, not the app route. Many `story_*` and downloadable-template migrations are **hand-run** against production, then graduated onto the schema baseline — see [critical invariants](docs/engineering/critical-invariants.md) before writing DDL.
 
 ---
 
@@ -243,7 +243,7 @@ GITHUB_TOKEN=               # classic PAT, repo scope — prebuild manifest fetc
 CRON_SECRET=
 ```
 
-See [AGENTS.md](AGENTS.md) for provider-specific setup and gotchas.
+See [critical invariants](docs/engineering/critical-invariants.md) for provider and media-billing safety constraints.
 
 ---
 
@@ -275,23 +275,23 @@ This project uses [Every's Compound Engineering](https://every.to/guides/compoun
 /workflows:compound   # document the solution to docs/solutions/ for future reuse
 ```
 
-**Best practices**: plan first and review the final PR; grant the agent tests/logs/deploys; keep `AGENTS.md` current with gotchas; use `/workflows:compound` after solving tricky issues (RLS policies, provider integrations). Coding posture follows the [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills) — think before coding, simplicity first, surgical changes.
+**Best practices**: plan first and review the final PR; grant the agent tests/logs/deploys; keep `AGENTS.md` concise and the critical invariants current; use `/workflows:compound` after solving tricky issues (RLS policies, provider integrations). Coding posture follows the [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills) — think before coding, simplicity first, surgical changes.
 
 ---
 
 ## 📚 Documentation
 
 **Actively maintained**:
-1. **[AGENTS.md](AGENTS.md)** — single cross-tool source for AI assistant context, critical gotchas, and project patterns.
+1. **[AGENTS.md](AGENTS.md)** — concise cross-tool operating contract for coding agents.
 2. **[docs/README.md](docs/README.md)** — current documentation map and lifecycle policy.
-3. **[docs/engineering/](docs/engineering/)** — current architecture and engineering references.
+3. **[docs/engineering/](docs/engineering/)** — current architecture, critical invariants, runbooks, and engineering references.
 4. **[docs/solutions/](docs/solutions/)** — searchable problem writeups by category.
 
 ---
 
 ## 🤝 Support
 
-- **Project context & patterns**: [AGENTS.md](AGENTS.md)
+- **Agent operating contract**: [AGENTS.md](AGENTS.md)
 - **Technical issues**: open a GitHub issue or ask the team.
 
 **License**: Private and proprietary.

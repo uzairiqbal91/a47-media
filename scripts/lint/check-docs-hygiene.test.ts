@@ -176,6 +176,25 @@ describe('findBrokenLocalLinks', () => {
 })
 
 describe('runCli', () => {
+  it('rejects an AGENTS.md that exceeds the always-loaded context budget', () => {
+    const root = makeRoot()
+    const lines = [
+      '[Critical invariants](docs/engineering/critical-invariants.md)',
+      ...Array.from({ length: 75 }, (_, index) => `Instruction ${index + 1}`),
+    ]
+    writeFileSync(join(root, 'AGENTS.md'), `${lines.join('\n')}\n`)
+    writeFileSync(join(root, 'CLAUDE.md'), '@AGENTS.md\n')
+    writeFileSync(join(root, 'docs', 'catalog.json'), JSON.stringify({
+      schemaVersion: 1,
+      documents: [
+        entry(),
+        entry({ path: 'docs/engineering/critical-invariants.md' }),
+      ],
+    }))
+
+    expect(runCli(root)).toBe(1)
+  })
+
   it('requires AGENTS.md to route agents to the detailed critical invariants', () => {
     const root = makeRoot()
     writeFileSync(join(root, 'AGENTS.md'), '# Instructions without the safety reference\n')

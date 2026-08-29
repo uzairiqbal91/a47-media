@@ -186,6 +186,10 @@ export function runCli(rootDir = process.cwd()) {
   const claudePath = resolve(rootDir, 'CLAUDE.md')
   const agentsPath = resolve(rootDir, 'AGENTS.md')
   const criticalInvariantsPath = 'docs/engineering/critical-invariants.md'
+  const agentsMarkdown = existsSync(agentsPath) ? readFileSync(agentsPath, 'utf8') : ''
+  const agentsLineCount = agentsMarkdown === ''
+    ? 0
+    : agentsMarkdown.replace(/\n$/, '').split('\n').length
   let catalog
 
   try {
@@ -206,8 +210,10 @@ export function runCli(rootDir = process.cwd()) {
       && portablePath(entry.path) === 'CLAUDE.md')) {
     errors.push('docs/catalog.json: CLAUDE.md is a compatibility shim and must not be cataloged as canonical documentation')
   }
-  if (!existsSync(agentsPath)
-    || !readFileSync(agentsPath, 'utf8').includes(criticalInvariantsPath)) {
+  if (agentsLineCount > 75) {
+    errors.push(`AGENTS.md: exceeds the 75-line always-loaded context budget (${agentsLineCount} lines)`)
+  }
+  if (!agentsMarkdown.includes(criticalInvariantsPath)) {
     errors.push(`AGENTS.md: must route agents to ${criticalInvariantsPath}`)
   }
   if (!Array.isArray(catalog.documents)
