@@ -105,6 +105,7 @@ import {
   type GuidelineVerdict,
 } from '@/lib/content/guideline-verdict'
 import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
+import { readingLevel, type ReadingLevel } from '@/lib/content/reading-level'
 import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
 import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
@@ -856,6 +857,12 @@ export async function generateContentForRun(
    * verdict is now read by a gate. The old key is retired rather than dual-written: two records of
    * one judgement is two things to drift, and the one a client can edit must not be either of them.
    */
+  /**
+   * ENG-391 — the shipped body's reading level, DETECT-ONLY. Run-scoped because it is measured deep
+   * inside the §15 block (the only place the body is final) and persisted with the writer
+   * diagnostics at the end. `null` until a body resolves; a run with no article never sets it.
+   */
+  let shippedReadingLevel: ReadingLevel | null = null
   let guidelineVerdict: GuidelineVerdict | undefined
   /**
    * ENG-372 — WHY the §15 check did not run, when it did not.
@@ -2044,6 +2051,31 @@ Transform this storyboard into publish-ready content that matches the creator's 
           const resolvedForJudge = resolveArticleBody(parsed)
           const judgedBody = resolvedForJudge?.body ?? ''
 
+          /**
+           * ENG-391 — record how hard this piece is to read. DETECT-ONLY: nothing gates on it.
+           *
+           * At least two clients carry a plain-language rule in their guideline (Daman Markets,
+           * takaful emarat). Those rules reach the writer on every run — verified across 12
+           * consecutive Daman runs — and until now NOTHING measured whether the output obeyed them,
+           * so a piece that ignored the rule outright passed every gate and the client's "technical
+           * and jargon-heavy" complaint was unfalsifiable.
+           *
+           * MEASURED HERE, on `judgedBody`, for the same reason §15 is judged here (KTD12): this is
+           * the first point at which the body is FINAL. Enforcement, the anti-slop filter and the
+           * requirements repair have all had their edits. Measured at the writer seam instead, this
+           * would describe text that never shipped — the exact mistake §15 made before it moved.
+           *
+           * Splitter-free by necessity: our own superscript citation markers defeat the sentence
+           * splitter on exactly these clients (ENG-377), so words-per-sentence is unusable and the
+           * two instruments are characters-per-word and the share of 8+ character words.
+           *
+           * IT IS A TRIPWIRE, NOT A VERDICT. ENG-272 measured a cheap stylometric proxy against a
+           * forced-choice judge on the same day and they disagreed: the proxy said the rewriter
+           * moved prose away from the client's voice, the judge preferred the rewritten text 30–4.
+           * Read these numbers as "look at this piece", never as "the rule was obeyed".
+           */
+          shippedReadingLevel = judgedBody ? readingLevel(judgedBody) : null
+
           // R21 / KTD16 — rules that have muted themselves. A no-op read (returns an empty set
           // without querying) until an operator sets `GUIDELINE_RULE_MUTE_THRESHOLD`, which is the
           // state this ships in: the plan leaves the number to the week-three measurement, and a
@@ -2568,8 +2600,17 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // `content_outputs.guideline_*` columns, where a trigger refuses every non-service write. Keeping
   // a copy here would give the same judgement two homes, one of them forgeable, and the next
   // argument about a verdict would start by asking which copy is real.
-  const metadataToPersist = writerDiagnosticsMetadata
-    ? { ...metadataRecord, writer_diagnostics: writerDiagnosticsMetadata }
+  // ENG-391 — the reading level rides `writer_diagnostics`, which is where ENG-391's own evidence
+  // came from (`sections.guidelineChars`). Advisory by construction: `runs.metadata` is
+  // client-writable under `runs_update_own`, so nothing may ever gate on this — which is exactly
+  // the disposition a detect-only measurement wants.
+  const diagnosticsWithReadingLevel = writerDiagnosticsMetadata
+    ? { ...writerDiagnosticsMetadata, ...(shippedReadingLevel ? { readingLevel: shippedReadingLevel } : {}) }
+    : shippedReadingLevel
+      ? { readingLevel: shippedReadingLevel }
+      : undefined
+  const metadataToPersist = diagnosticsWithReadingLevel
+    ? { ...metadataRecord, writer_diagnostics: diagnosticsWithReadingLevel }
     : slopFilterMetadata
   if (metadataToPersist !== undefined) {
     const { error: metadataError } = await client
