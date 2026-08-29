@@ -1,16 +1,15 @@
+import {
+  isCarouselStyleContractReason,
+  type CarouselStyleContractReason,
+} from '@/lib/content/carousel-style-contract-reasons'
 import { clampSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES } from '@/lib/content/format-intent'
 import type { CarouselFidelityMode } from '@/lib/content/format-intent'
 
-export type CarouselStyleContractReason =
-  | 'selected_style_slide_count_enforced'
-  | 'selected_style_count_defaulted'
-  | 'selected_style_count_matches'
-  | 'selected_style_count_override_confirmed'
-  | 'brand_adapted_acknowledgement_missing'
-  | 'partial_style_reference_adapted'
-  | 'single_image_seed_adapted'
-  | 'requested_count_exceeded_supported_max'
-  | 'no_selected_style_count'
+export {
+  CAROUSEL_STYLE_CONTRACT_REASONS,
+  isCarouselStyleContractReason,
+  type CarouselStyleContractReason,
+} from '@/lib/content/carousel-style-contract-reasons'
 
 export interface CarouselStyleContract {
   slideCount: number
@@ -26,23 +25,6 @@ export interface CarouselStyleContract {
   reasonCode: CarouselStyleContractReason
   warning: string | null
 }
-
-/**
- * Exported so the agent output contract can be proven to carry every reason a contract can hold —
- * `tool-output-contracts` enumerates them STRICTLY, and a code it omits fails the whole
- * `generate_full_pipeline` output union rather than degrading (ENG-427).
- */
-export const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
-  'selected_style_slide_count_enforced',
-  'selected_style_count_defaulted',
-  'selected_style_count_matches',
-  'selected_style_count_override_confirmed',
-  'brand_adapted_acknowledgement_missing',
-  'partial_style_reference_adapted',
-  'single_image_seed_adapted',
-  'requested_count_exceeded_supported_max',
-  'no_selected_style_count',
-])
 
 /** Read persisted JSON without letting malformed client-writable metadata reach agent/UI output. */
 export function readCarouselStyleContract(value: unknown): CarouselStyleContract | null {
@@ -67,8 +49,7 @@ export function readCarouselStyleContract(value: unknown): CarouselStyleContract
     || !Number.isInteger(referenceSlideCount) || referenceSlideCount < 0 || referenceSlideCount > 100
     || (source !== 'selected_style' && source !== 'request_or_preset')
     || (fidelityMode !== 'exact_reference' && fidelityMode !== 'brand_adapted')
-    || typeof reasonCode !== 'string'
-    || !CAROUSEL_STYLE_CONTRACT_REASONS.has(reasonCode as CarouselStyleContractReason)
+    || !isCarouselStyleContractReason(reasonCode)
     || typeof record.countMismatch !== 'boolean'
     || typeof record.exactPositionMapping !== 'boolean'
     || (record.referenceComplete !== null && typeof record.referenceComplete !== 'boolean')

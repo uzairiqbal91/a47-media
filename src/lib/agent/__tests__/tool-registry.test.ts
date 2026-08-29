@@ -718,15 +718,11 @@ describe('production agent tool registry', () => {
   })
 
   /**
-   * ENG-427 — EVERY carousel style-contract reason must survive both layers, not just the ones
-   * someone remembered. The strict layer enumerates `reasonCode`; the safe layer types it as a
-   * plain status string. So a code that exists in `CarouselStyleContractReason` but not in the
-   * strict enum fails the whole output union, and the agent is handed `INVALID_TOOL_RESULT`
-   * instead of the contract — with no partial degradation to notice.
-   *
-   * `single_image_seed_adapted` was in exactly that state when this test was written: shipped in
-   * the resolver, absent from the strict enum. Iterating the exported reason set rather than a
-   * hand-written list is the point — a reason added to the resolver alone reds this test.
+   * ENG-427 / ENG-420 — EVERY carousel style-contract reason must survive both layers.
+   * The strict layer is `z.enum(CAROUSEL_STYLE_CONTRACT_REASONS)`; iterating that
+   * tuple (not a hand-copied list) is the point — a reason added to the producer
+   * without updating the tuple cannot typecheck, and a tuple member missing from
+   * the schema cannot compile.
    */
   it.each([...CAROUSEL_STYLE_CONTRACT_REASONS])(
     'lets a carousel style contract with reasonCode %s through both pipeline output layers',
@@ -761,6 +757,36 @@ describe('production agent tool registry', () => {
       expect(pipeline.renderSafeResult(result)).toEqual(result)
     },
   )
+
+  it('still rejects a reason code the producer cannot emit', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselStyleContract: {
+          slideCount: 10,
+          requestedSlideCount: 10,
+          requestedSlideCountSource: 'operator_request',
+          selectedReferenceCount: 0,
+          referenceSlideCount: 0,
+          referenceComplete: null,
+          source: 'request_or_preset',
+          fidelityMode: 'exact_reference',
+          countMismatch: false,
+          exactPositionMapping: false,
+          reasonCode: 'not_a_real_reason',
+          warning: null,
+        },
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(false)
+  })
 
   /**
    * ENG-427 — the production shape, end to end: a 13-slide request resolves to 10 and the sentence
