@@ -74,7 +74,7 @@ export function MissionControlHeader({
           <span className="text-muted-foreground text-[11px]">Credits</span>
         </div>
 
-        <NotificationBell />
+        <NotificationBell userId={user.id} />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

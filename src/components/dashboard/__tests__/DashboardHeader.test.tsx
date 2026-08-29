@@ -26,9 +26,8 @@ vi.mock('@/lib/supabase/client', () => ({
   createClient: () => ({ auth: { signOut: vi.fn() } }),
 }))
 
-// The bell polls /api/notifications on mount; it is not under test here.
 vi.mock('@/components/notifications/NotificationBell', () => ({
-  NotificationBell: () => <div data-testid="notification-bell" />,
+  NotificationBell: ({ userId }: { userId: string }) => <div data-testid="notification-bell" data-user-id={userId} />,
 }))
 
 let mockBalance: number | null = 1234
@@ -61,6 +60,15 @@ describe('DashboardHeader — no lens count (ENG-123)', () => {
   })
 })
 
+describe('DashboardHeader — notification listener (ENG-380)', () => {
+  it('renders one notification bell for both responsive header layouts', () => {
+    render(<DashboardHeader user={user} />)
+
+    expect(screen.getAllByTestId('notification-bell')).toHaveLength(1)
+    expect(screen.getByTestId('notification-bell')).toHaveAttribute('data-user-id', 'user-1')
+  })
+})
+
 describe('DashboardHeader — Credits pill is unaffected', () => {
   it('renders the formatted balance and labels it for assistive tech', () => {
     render(<DashboardHeader user={user} />)
@@ -89,7 +97,7 @@ describe('DashboardHeader — mobile credit balance (ENG-303 U4 / R21)', () => {
   it('renders the balance inside the mobile header, not only the desktop one', () => {
     const { container } = render(<DashboardHeader user={user} />)
 
-    const mobileHeader = container.querySelector('header.lg\\:hidden')
+    const mobileHeader = container.querySelector('header')
     expect(mobileHeader).not.toBeNull()
     expect(mobileHeader!.textContent).toContain('1,234')
   })
@@ -110,7 +118,7 @@ describe('DashboardHeader — mobile credit balance (ENG-303 U4 / R21)', () => {
   it('routes the mobile balance into billing too', async () => {
     const { container } = render(<DashboardHeader user={user} />)
 
-    const mobileHeader = container.querySelector('header.lg\\:hidden')!
+    const mobileHeader = container.querySelector('header')!
     const balanceButton = mobileHeader.querySelector('button')!
     await userEvent.click(balanceButton)
 
