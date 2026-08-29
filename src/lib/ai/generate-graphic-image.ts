@@ -24,7 +24,7 @@
  *
  * ── Provider split, and the convention it amends ──
  * This repo's rule is "all AI via OpenRouter". Image generation now carries TWO written exceptions,
- * approved 2026-08-26 and recorded in CLAUDE.md and docs/ARCHITECTURE.md — do not widen this list
+ * approved 2026-08-26 and recorded in CLAUDE.md — do not widen this list
  * without amending those too:
  *   - GPT Image 2  → OpenRouter (the rule).
  *   - Nano Banana Pro → Google's Gemini API DIRECTLY, on the existing GEMINI_API_KEY, so a provider

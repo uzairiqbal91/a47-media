@@ -29,7 +29,7 @@
  * Optional:
  *   PREVIEW_SMOKE_PASSWORD   overrides the default login password
  *
- * Plan: docs/plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md (U4)
+ * Historical plan: preview smoke-test enablement in Linear and git history (U4).
  */
 
 import { config } from 'dotenv'

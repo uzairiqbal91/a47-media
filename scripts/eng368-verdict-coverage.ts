@@ -6,8 +6,7 @@
  * sorts every unverdicted row into exactly one cause bucket, and restates the coverage and
  * violation rates over populations it names. It fixes nothing and writes nothing.
  *
- * Plan: docs/plans/2026-08-20-2137-chore-eng368-guideline-verdict-coverage-plan.md
- * Report: docs/analysis/2026-08-20-eng368-verdict-coverage.md
+ * Historical plan and report: ENG-368 in Linear and git history.
  *
  * ── The two systems this diagnosis keeps apart (R12) ──
  * The §15 GUIDELINE CHECK (`src/lib/content/red-line-check.ts`, switched by

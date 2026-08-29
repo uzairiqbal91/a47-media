@@ -178,8 +178,7 @@ export const CONSTRAINT_ENFORCEMENT_KEY = 'constraint_enforcement'
  * convergence rate averages two instruments. Read a v4 row as "counted with the pre-ENG-377
  * splitter" — on a marker-bearing body its `violationsBefore` is inflated by merged spans.
  *
- * Counted across all 1,756 current production outputs before it merged
- * (`docs/analysis/2026-08-22-eng377-splitter-before-after.md`): 43 phantom sentence flags removed,
+ * Counted across all 1,756 current production outputs before ENG-377 merged: 43 phantom sentence flags removed,
  * 5 genuine paragraph flags newly surfaced, net enforceable violations −10, all on one workspace.
  */
 export const CONSTRAINT_ENFORCEMENT_VERSION = 5

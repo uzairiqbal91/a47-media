@@ -23,7 +23,7 @@
  *   SUPABASE_DB_URL          production DSN (already present)
  *   SUPABASE_STAGING_DB_URL  staging-branch DSN (Supabase dashboard -> branch -> Connect)
  *
- * Plan: docs/plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md (U3)
+ * Historical plan: preview smoke-test enablement in Linear and git history (U3).
  */
 
 import { config } from 'dotenv'

@@ -1,8 +1,8 @@
 /**
  * ENG-313 — measure the §15 judge against planted violations on real prose.
  *
- * Protocol: `docs/analysis/2026-08-24-eng313-judge-calibration-prereg.md`, committed BEFORE this
- * script existed. Pass marks fixed there: false alarms ≤ 5%, catches ≥ 90%, both required.
+ * The ENG-313 preregistration was committed before this script existed and remains recoverable
+ * from git history. Its fixed pass marks are false alarms ≤ 5% and catches ≥ 90%, both required.
  *
  * ─── Why matched pairs ───
  *
@@ -110,7 +110,7 @@ async function main() {
   const args = process.argv.slice(2)
   const limit = Number(args.find((a) => a.startsWith('--limit='))?.split('=')[1] ?? 12)
   const out = args.find((a) => a.startsWith('--out='))?.split('=')[1]
-    ?? 'docs/analysis/2026-08-24-eng313-judge-calibration-raw.json'
+    ?? '/tmp/eng313-judge-calibration-raw.json'
 
   const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -266,7 +266,7 @@ async function main() {
   const catchRate = decidable.length ? caught / decidable.length : null
 
   const summary = {
-    prereg: 'docs/analysis/2026-08-24-eng313-judge-calibration-prereg.md',
+    prereg: 'ENG-313 preregistration (git history)',
     ranAt: new Date().toISOString(),
     pairsAttempted: pairs.length,
     pairsDecidable: decidable.length,

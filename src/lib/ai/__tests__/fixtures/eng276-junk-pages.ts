@@ -3,7 +3,7 @@
  *
  * These are not invented fixtures. Both strings are the page text this pipeline actually fetched,
  * judged, persisted and cited, lifted byte-for-byte from the ENG-274 labelling sheet
- * (`docs/analysis/2026-08-09-eng274-labelling-sheet.md`, entries S1/google.com and
+ * (ENG-274's historical labelling sheet, entries S1/google.com and
  * S1/finance.yahoo.com). AE1 and AE2 are the promise that these two cannot recur, and a promise
  * tested against a paraphrase is a promise about the paraphrase.
  *

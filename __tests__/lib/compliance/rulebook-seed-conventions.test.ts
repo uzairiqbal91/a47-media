@@ -174,7 +174,7 @@ describe('staged regulator rulebooks', () => {
     it('is listed in the source register', () => {
       const key = file.match(/_rulebook_([A-Z0-9-]+)\.sql$/)?.[1]
       expect(key).toBeTruthy()
-      const register = readFileSync(join(process.cwd(), 'docs/reference/compliance-rulebooks.md'), 'utf8')
+      const register = readFileSync(join(process.cwd(), 'supabase/prepared/compliance-rulebooks.md'), 'utf8')
       expect(register).toContain(`\`${key}\``)
     })
   })

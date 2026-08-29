@@ -152,7 +152,7 @@ describe('<ClientTile />', () => {
   })
 
   it('R25 — no segment of the production bar is rust', () => {
-    // Rust is reserved for the one "needs you" signal on this page (DESIGN.md §1.2). A rust segment
+    // Rust is reserved for the one "needs you" signal on this page. A rust segment
     // here would put rust on every tile, which is rust nowhere.
     const { container } = render(<ClientTile client={client()} />)
     const bar = container.querySelector('[aria-hidden="true"].flex.h-1\\.5')

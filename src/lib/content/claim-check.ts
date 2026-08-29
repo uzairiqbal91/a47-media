@@ -295,7 +295,7 @@ export function buildVerifiedSet(sources: Source[], budget: number): VerifiedSet
       //
       // Numbering off the caller's array makes `[n]` and `n.` the same referent by construction, which
       // is the precondition for ever validating a marker at all
-      // (`docs/analysis/2026-08-18-eng287-attribution-investigation.md`, R1).
+      // (ENG-287 attribution investigation, R1; recoverable from git history).
       //
       // This is PREVENTION, and deliberately the no-op-shaped fix: when every source carries an excerpt
       // — all 73 current live outputs, measured 2026-08-18 — filtered position and array position are

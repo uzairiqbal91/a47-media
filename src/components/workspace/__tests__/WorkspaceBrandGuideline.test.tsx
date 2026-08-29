@@ -236,7 +236,7 @@ describe('copy honesty (R2 · R7 · KTD2)', () => {
   }
 
   it('no string promises the output will obey the guideline', () => {
-    // CONCEPTS.md, "Red line": a red line is honoured 4 times in 7. Promising compliance refiles
+    // A red line is honoured 4 times in 7. Promising compliance refiles
     // this ticket after the first miss, which is why the copy says the guideline is HANDED to the
     // writer. "Given to", not "will follow".
     for (const [name, text] of Object.entries(ALL)) {

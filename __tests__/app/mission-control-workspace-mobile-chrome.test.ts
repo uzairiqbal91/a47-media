@@ -166,7 +166,7 @@ describe('MobileTabBar — the property that keeps it out of flex flow', () => {
   })
 
   it('is hidden from the desktop breakpoint up, where the sidebar takes over', () => {
-    // The two must never render together (DESIGN.md §7.4 gives them the same z-index rung).
+    // The two must never render together because they share the same z-index rung.
     expect(source).toMatch(/lg:hidden/)
   })
 })

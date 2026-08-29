@@ -8,7 +8,7 @@
  * nothing: no row is given a `writing_rule_status`, and the forward-only decision (KD3) is why —
  * flagging already-published pieces would surface a badge on work nobody can act on any more.
  *
- * Plan: docs/plans/2026-08-21-1537-fix-eng371-requirements-check-never-runs-plan.md (U5, KTD7)
+ * Historical plan: ENG-371 in Linear and git history (U5, KTD7).
  *
  * ── Usage ──
  *   npx tsx scripts/eng371-writing-rule-breach-report.ts

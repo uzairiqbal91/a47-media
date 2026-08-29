@@ -3,7 +3,7 @@
  *
  * This is one of two deliberate exceptions to the repo's "all AI via OpenRouter" rule (Seedream via
  * BytePlus/Ark is the other). Going direct means `GEMINI_API_KEY` is the credential and a provider
- * error arrives as Google wrote it, rather than reshaped by a gateway. See `docs/ARCHITECTURE.md`.
+ * error arrives as Google wrote it, rather than reshaped by a gateway.
  */
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
 

@@ -16,12 +16,12 @@ import { cn } from '@/lib/utils'
  *   partial  → muted "can't count what needs you", and STILL a link — whatever did load is worth
  *              seeing, and the fold says so itself.
  *
- * This is the one rust thing on the page (DESIGN.md §1.2). The Add client button is ink for exactly
+ * This is the one rust thing on the page. The Add client button is ink for exactly
  * that reason: if two things on a screen are rust, one of them is wrong.
  */
 /**
  * This line sits inline in a sentence, so the tap target has to be built rather than inherited: a
- * 16px-tall run of underlined text is not something a thumb can hit (R20 / DESIGN.md §14). It is
+ * 16px-tall run of underlined text is not something a thumb can hit (R20). It is
  * the page's PRIMARY call to action — the one route from "12 need you" to the work — which makes it
  * the last control on the page that should be hard to press.
  */

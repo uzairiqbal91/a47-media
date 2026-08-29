@@ -388,7 +388,7 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // SO THE DEBT WAS ANSWERED WITH A COUNT, NOT AN ARGUMENT. The obligation exists because a
     // change can ENLARGE the population reaching the claim check having been rewritten (ENG-268:
     // 4 more pieces in 30). Measured across all 424 measurable current production outputs before
-    // this merged — `docs/analysis/2026-08-22-eng377-splitter-before-after.md`, §5, on the
+    // this merged — ENG-377's recorded before/after measurement, §5, on the
     // persisted body as the proxy for a fresh writer output:
     //
     //     rows going CLEAN → non-clean (the loop would newly call the model):   1

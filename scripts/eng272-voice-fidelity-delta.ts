@@ -1,8 +1,8 @@
 /**
  * ENG-272 — voice fidelity AFTER enforcement: did the rewriter's edits move the voice?
  *
- * Pre-registration: `docs/analysis/2026-08-22-voice-fidelity-postenforcement-prereg.md` (BINDING —
- * the corpus rules, decision rule, both void conditions and the low-power branch live there).
+ * The binding preregistration is recoverable from ENG-272's git history; it fixes the corpus
+ * rules, decision rule, both void conditions, and the low-power branch.
  * Predecessor instrument: `scripts/voice-fidelity-baseline.ts` (ENG-255), from which the sealed-key
  * / budget-ledger / fingerprint-binding mechanics are inherited.
  *

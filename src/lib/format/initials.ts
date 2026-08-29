@@ -1,5 +1,5 @@
 /**
- * Two-letter initials for an avatar fallback (DESIGN.md §6.2).
+ * Two-letter initials for the shared avatar fallback.
  *
  * `.filter(Boolean)` is the part worth keeping: `' Acme Media'.split(/\s+/)` yields a leading empty
  * string, and `''[0]` is `undefined`, so an unfiltered version renders "UM" — or "undefined" sliced

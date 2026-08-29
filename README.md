@@ -8,7 +8,7 @@ The **agentic newsroom for digital publishers**. A47 runs a publisher's content 
 
 **Stack**: Next.js 16 (App Router) + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **New here?** Read **[CLAUDE.md](CLAUDE.md)** first — it carries the critical gotchas and patterns. For the domain glossary see **[CONCEPTS.md](CONCEPTS.md)**, and for the design system see **[DESIGN.md](DESIGN.md)**.
+> **New here?** Read **[CLAUDE.md](CLAUDE.md)** first for critical gotchas, then use **[docs/README.md](docs/README.md)** as the documentation map.
 
 ---
 
@@ -29,7 +29,7 @@ Node 24.x. Deployed on Vercel (team `a47-media`, project `a47-newsroom-platform-
 
 ## 🧭 Product Shape
 
-A47 is **two products sharing one editorial design system** (see [DESIGN.md](DESIGN.md)):
+A47 is **two products sharing one editorial design language**:
 
 - **Marketing site** (`src/app/(marketing)/**`) — serves `a47media.com`: homepage, how-it-works, solutions, customers, company, investors, legal.
 - **Product** — gated behind auth, split into two tiers by the `publishers.is_staff` flag (dashboard-consolidation refactor, Jul 2026 — the old `full_platform_access` flag is dormant):
@@ -103,16 +103,14 @@ stitch-worker/              # video-stitch worker (multi-scene assembly) — sep
 remotion/                   # shared Remotion compositions
 
 docs/
-├── plans/                  # dated implementation plans (living documents)
-├── solutions/              # searchable problem writeups (YAML frontmatter by category)
-├── reference/              # model pricing, API contracts
-└── archive/                # historical reference (may be outdated)
+├── engineering/            # current architecture and engineering references
+├── solutions/              # searchable problem writeups (plugin-managed)
+├── README.md               # documentation map and lifecycle policy
+└── catalog.json            # machine-readable canonical document catalog
 
-CLAUDE.md    # AI assistant context + critical gotchas (authoritative, actively maintained)
-CONCEPTS.md  # domain glossary
-PRODUCT.md   # product/brand/voice brief
-DESIGN.md    # master design system (single source of truth for UI)
-README.md    # this file
+AGENTS.md     # repository guidance for coding agents
+CLAUDE.md     # critical implementation gotchas
+README.md     # this file
 ```
 
 **Key conventions**:
@@ -285,19 +283,15 @@ This project uses [Every's Compound Engineering](https://every.to/guides/compoun
 
 **Actively maintained**:
 1. **[CLAUDE.md](CLAUDE.md)** — AI assistant context, critical gotchas, project patterns (authoritative).
-2. **[CONCEPTS.md](CONCEPTS.md)** — domain glossary (entities, processes, status concepts).
-3. **[DESIGN.md](DESIGN.md)** — master design system (single source of truth for UI).
-4. **[docs/README.md](docs/README.md)** — current documentation map and lifecycle policy.
-5. **[docs/solutions/](docs/solutions/)** — searchable problem writeups by category.
-
-**Historical reference** (`docs/archive/`) — may be outdated; the codebase + CLAUDE.md are the current source of truth.
+2. **[docs/README.md](docs/README.md)** — current documentation map and lifecycle policy.
+3. **[docs/engineering/](docs/engineering/)** — current architecture and engineering references.
+4. **[docs/solutions/](docs/solutions/)** — searchable problem writeups by category.
 
 ---
 
 ## 🤝 Support
 
 - **Project context & patterns**: [CLAUDE.md](CLAUDE.md)
-- **Domain vocabulary**: [CONCEPTS.md](CONCEPTS.md)
 - **Technical issues**: open a GitHub issue or ask the team.
 
 **License**: Private and proprietary.

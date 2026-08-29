@@ -56,7 +56,7 @@ export function ClientActionsMenu({
             type="button"
             variant="ghost"
             size="icon"
-            // 44px on touch (R20 / DESIGN.md §14); back to the 32px icon button from `lg`, where a
+            // 44px on touch (R20); back to the 32px icon button from `lg`, where a
             // pointer does not need the margin. The UNPREFIXED size is the one a phone gets, so it
             // has to be the large one.
             className="h-11 w-11 lg:h-8 lg:w-8 text-muted-foreground hover:text-foreground"

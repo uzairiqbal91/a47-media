@@ -37,7 +37,7 @@ export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
   const pathname = usePathname()
 
   return (
-    // Hidden below `lg`, where `MobileTabBar` takes its place (ENG-436 / DESIGN.md §14). It is
+    // Hidden below `lg`, where `MobileTabBar` takes its place (ENG-436). It is
     // `hidden lg:flex`, not `lg:flex` appended to `flex`: two display utilities on one element leave
     // the winner to source order in the stylesheet, which is not a rule anyone can read.
     <aside className="hidden lg:flex w-[260px] min-w-[260px] bg-secondary flex-col h-full border-r border-sidebar-border">
