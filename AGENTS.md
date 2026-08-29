@@ -34,6 +34,8 @@ Follow [docs/README.md](./docs/README.md) for the document lifecycle. Keep `AGEN
 
 Archive material retained only for historical reference; delete obsolete material that has no record value. Do not add completed plans, brainstorms, todos, evaluations, reports, exports, or superseded specs to the active docs tree. The only exception is an artifact an open Linear issue still needs as its source of truth.
 
+Superpowers and similar planning workflows may create temporary plans and specs under `docs/superpowers/**` on non-main working branches. These artifacts may be committed while actively used for execution, but they are branch-local workflow state, not canonical repository documentation. Remove them before a PR is marked ready or merged into `main`. Transfer durable task context to Linear and durable engineering knowledge to `docs/engineering/**` or `docs/solutions/**`.
+
 ## Do not confuse
 
 | Repo | Use for |
