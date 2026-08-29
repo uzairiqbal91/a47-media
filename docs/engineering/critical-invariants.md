@@ -1,6 +1,6 @@
 # Critical Engineering Invariants
 
-**Status:** Current cross-cutting safety reference  
+**Status:** Current cross-cutting safety reference
 **Last reviewed:** August 29, 2026
 
 This document records engineering hazards that are difficult to infer from one implementation site. Read the relevant section before changing database access, authorization, publishing, source handling, writing constraints, durable agent effects, media billing, or deployment boundaries.

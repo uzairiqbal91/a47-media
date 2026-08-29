@@ -55,6 +55,9 @@ vi.mock('@/lib/content/hero-image', () => ({
   })),
   applyHeroWatermark: vi.fn(async (bytes: Uint8Array) => bytes),
 }))
+vi.mock('@/lib/content/source-image', () => ({
+  resolveSourceImageUrl: vi.fn(async () => null),
+}))
 vi.mock('@/lib/content/guideline-check-pass', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/content/guideline-check-pass')>()),
   runGuidelineCheckPass: vi.fn(),

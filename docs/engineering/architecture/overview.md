@@ -1,6 +1,6 @@
 # System Architecture
 
-**Status:** Current system context  
+**Status:** Current system context
 **Last reviewed:** August 24, 2026
 
 This document explains boundaries that span multiple parts of the repository. Code, database schemas, and tests remain authoritative for routes, provider capabilities, model identifiers, pricing, environment variables, and implementation details.

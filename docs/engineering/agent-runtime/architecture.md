@@ -1,6 +1,6 @@
 # Agent Runtime Architecture
 
-**Status:** Current architectural contract  
+**Status:** Current architectural contract
 **Last reviewed:** August 24, 2026
 
 The agency operating workbench uses Vercel Workflow DevKit for durable agent execution. This runtime is separate from the consumer generation platform, although approved tools may reuse existing generation services.
