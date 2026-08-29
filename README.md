@@ -98,10 +98,6 @@ src/
 │   └── supabase/           # RLS-aware server + browser clients, createServiceClient
 └── types/                  # TypeScript types by domain
 
-worker/                     # VPS video worker (Express + FFmpeg + Remotion overlays + DashScope) — separate deploy
-stitch-worker/              # video-stitch worker (multi-scene assembly) — separate deploy
-remotion/                   # shared Remotion compositions
-
 docs/
 ├── engineering/            # current architecture and engineering references
 ├── solutions/              # searchable problem writeups (plugin-managed)

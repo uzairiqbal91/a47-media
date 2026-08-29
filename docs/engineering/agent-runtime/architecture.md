@@ -166,7 +166,6 @@ Use the current routing code and evaluation commands for exact labels and behavi
 
 ```bash
 npm run eval:agent-media-routing
-npm run eval:agent-video-routing
 ```
 
 ## Operational reference

@@ -125,7 +125,7 @@ Provider identifiers, prices, rate limits, and credit amounts are intentionally 
 
 ## Media processing
 
-The Next.js application owns request validation, generation records, billing, provider submission, media processing, and status APIs. Shared compositions remain under `remotion/`.
+The Next.js application owns request validation, generation records, billing, provider submission, media processing, and status APIs.
 
 Provider media must pass the repository’s network allowlists, content-security policy, storage, and reconciliation rules. Do not treat a successful HTTP status as proof of a successful provider job when the provider contract includes body-level status codes.
 
