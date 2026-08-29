@@ -24,7 +24,9 @@ export async function POST(
     // Get current status, the instruction, and the legacy completeness/lens-archive fields in one query.
     const { data: existing, error: fetchError } = await client
       .from('automations')
-      .select('status, selection_criteria, format_spec_id, lens_id, lenses (archived_at)')
+      .select(
+        'status, selection_criteria, format_spec_id, lens_id, lenses (archived_at), client_workspaces (archived_at)',
+      )
       .eq('id', id)
       .single()
 
@@ -42,6 +44,22 @@ export async function POST(
     // both can be paused AND resumed (the old gate required format+lens, which permanently trapped
     // every new agent-driven automation in `paused` — there is no lens/format picker anymore).
     if (newStatus === 'active') {
+      // An ARCHIVED workspace's automations stay off. The DB trigger (20260830_01) paused them at the
+      // moment of archiving; without this, the toggle would hand that pause straight back — and the
+      // scheduler's own archived-workspace filter would then leave the automation reading "active"
+      // while never running, which is worse than refusing. Same shape as the archived-lens refusal below.
+      const workspaceData = existing.client_workspaces as
+        | { archived_at: string | null }
+        | { archived_at: string | null }[]
+        | null
+      const workspaceRecord = Array.isArray(workspaceData) ? workspaceData[0] : workspaceData
+      if (workspaceRecord?.archived_at) {
+        return NextResponse.json(
+          { error: 'Cannot activate: this client workspace has been archived. Unarchive the client first.' },
+          { status: 400 }
+        )
+      }
+
       const instruction =
         typeof (existing.selection_criteria as { instruction?: unknown } | null)?.instruction === 'string'
           ? ((existing.selection_criteria as { instruction: string }).instruction).trim()
