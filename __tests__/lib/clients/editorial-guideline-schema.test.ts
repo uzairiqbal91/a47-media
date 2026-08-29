@@ -51,6 +51,15 @@ const EXPECTED_SPEC_FIELD_KEYS: ReadonlyArray<string> = [
   'section_15.recurring_operational_rules',
   'section_15.red_lines',
   'section_17.competitors',
+  // ENG-421 U11 (R17a) — how those competitors publish. Listed here like every other field; what
+  // makes it different is its reader, asserted separately below.
+  'section_17.competitor_patterns',
+  // ENG-404 U10 — §18 company facts. Listed here like every other field so that adding or removing
+  // one still reds this test; what makes them different is their READER, asserted separately.
+  'section_20.products',
+  'section_20.key_people',
+  'section_20.history',
+  'section_20.milestones',
 ]
 
 function specFieldKeys(): string[] {
@@ -62,12 +71,12 @@ function specFieldKeys(): string[] {
 // ────────────────────────────────────────────────────────────
 
 describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
-  it('carries EXACTLY the fifteen wired field keys — deleting or adding one reds this test', () => {
+  it('carries EXACTLY the twenty wired field keys — deleting or adding one reds this test', () => {
     // Sorted compare, so a reorder in either list is not a failure but a membership change is.
     expect([...specFieldKeys()].sort()).toEqual([...EXPECTED_SPEC_FIELD_KEYS].sort())
   })
 
-  it('spans exactly the seven sections those fields live in', () => {
+  it('spans exactly the eight sections those fields live in', () => {
     expect(EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)).toEqual([
       'section_3',
       'section_4',
@@ -76,6 +85,9 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
       'section_14',
       'section_15',
       'section_17',
+      // ENG-404 U10 — company facts. Facts about the client, not editorial policy about their
+      // content, and the only section whose fields reach a prompt through their own resolver.
+      'section_20',
     ])
   })
 
@@ -92,21 +104,43 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
     }
   })
 
-  it('routes every field through the generation view — there is exactly one consumer', () => {
-    // A second `via` appearing here means a second consumer exists, which changes what
-    // `buildGenerationViewSpec` may filter and what approval's snapshot has to carry. It should
-    // not slip in as a one-line edit.
+  it('routes every field through a DECLARED consumer — a new one cannot slip in', () => {
+    // This asserted a single consumer (`generation_view`) until ENG-404 U10 added the second one the
+    // evidence map's own docblock anticipated. The assertion is not relaxed to "any string": the
+    // point was never that there is exactly one consumer, it was that a consumer cannot arrive
+    // without being declared.
+    // ENG-421 U11 added `human_review` — a field that reaches no model at all, only the document a
+    // person reads and confirms. A fourth `via` still reds this test.
+    const DECLARED_CONSUMERS = new Set(['generation_view', 'confirmed_facts', 'human_review'])
     for (const [key, evidence] of Object.entries(WIRED_FIELD_EVIDENCE)) {
-      expect(evidence.via, key).toBe('generation_view')
+      expect(DECLARED_CONSUMERS.has(evidence.via), `${key} via=${evidence.via}`).toBe(true)
+    }
+  })
+
+  it('company facts are read ONLY through the confirmed-facts resolver', () => {
+    // The whole safety property of §18 in one assertion. Routing a fact field through the
+    // generation view would put every researched claim — confirmed or not — into the writer's
+    // prompt, because that view is marker-blind (KTD8, KD8).
+    for (const [key, evidence] of Object.entries(WIRED_FIELD_EVIDENCE)) {
+      if (!key.startsWith('section_20.')) continue
+      expect(evidence.via, key).toBe('confirmed_facts')
     }
   })
 
   it('matches GENERATION_VIEW_FIELD_KEYS exactly — every retained field reaches the agent', () => {
     // THE admission rule as of 2026-08-10: a field survives only if the writer agent is given it
     // as context. The lists stay separate so a must-not-reach-the-agent field is still expressible
-    // (§6's voice constraints were one), but this equality means such an exception can only be
-    // written on purpose — never arrived at by adding a field to the form and forgetting the view.
-    expect([...specFieldKeys()].sort()).toEqual([...GENERATION_VIEW_FIELD_KEYS].sort())
+    // (§6's voice constraints were one), and ENG-404 U10 wrote exactly such an exception: §18's
+    // company facts reach the agent through the confirmed-facts resolver instead, because the
+    // generation view is marker-blind and would render unconfirmed claims.
+    //
+    // The equality therefore holds over the fields that are NOT explicitly routed elsewhere — which
+    // keeps the original property intact: forgetting to add a new field to the view still reds
+    // this, because a field with no evidence entry at all fails the assertions above.
+    const generationViewSpecKeys = [...specFieldKeys()].filter(
+      (k) => WIRED_FIELD_EVIDENCE[k]?.via === 'generation_view',
+    )
+    expect(generationViewSpecKeys.sort()).toEqual([...GENERATION_VIEW_FIELD_KEYS].sort())
   })
 })
 
@@ -131,6 +165,9 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — structure', () => {
       '14',
       '15',
       '17',
+      // 20, not 18: §18's key still exists in 13 stored payloads (audience research, deleted by
+      // ENG-241), and reusing the number would have made company facts read that stale data.
+      '20',
     ])
   })
 

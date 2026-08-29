@@ -42,11 +42,22 @@ function mockFetch() {
                 style_reference_asset_ids: body.style_reference_asset_ids,
                 style_reference_slide_count: body.style_reference_slide_count,
                 style_reference_complete: body.style_reference_complete,
+                style_reference_kind: body.style_reference_kind,
+                style_reference_assignments: body.style_reference_assignments,
               }
             : { success: true, is_usable: body.is_usable },
         ),
         { status: 200 },
       )
+    }
+    if (method === 'POST' && u.endsWith('/brand-kit/style-analysis')) {
+      return new Response(JSON.stringify({
+        status: 'ready',
+        profile: {
+          layoutAnalysisVersion: 6,
+          referenceAnalysis: { slides: [{ components: [{ role: 'headline' }] }] },
+        },
+      }), { status: 200 })
     }
     if (method === 'DELETE') {
       return new Response(JSON.stringify({ success: true }), { status: 200 })
@@ -63,6 +74,62 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('BrandSources management (U6)', () => {
+  it('no longer offers Website — that field moved to Basics (ENG-404 R16) — and never offered YouTube', async () => {
+    // Rewritten, not deleted: this case used to prove Website was offered HERE and that its ingest
+    // was browser-free. The field moved to the Basics step so a client's URL is typed once and both
+    // the colours ingest and the fact research read the same value; two boxes for one URL is how
+    // they end up pointing at different sites. The browser-free-ingest half of the old assertion
+    // moved with it, to OnboardingBasicsStep.test.tsx.
+    global.fetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/brand-kit')) {
+        return new Response(JSON.stringify({ brandKit: { id: 'kit-1' } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: null }), { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+    expect(screen.queryByRole('button', { name: 'YouTube' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Website' })).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('https://clientwebsite.com')).not.toBeInTheDocument()
+    // Instagram is untouched — the source picker still works for the channels that stayed.
+    expect(screen.getByRole('button', { name: 'Instagram' })).toBeInTheDocument()
+    expect(
+      screen.getByPlaceholderText('@handle or instagram.com/handle'),
+    ).toBeInTheDocument()
+  })
+
+  it('shows website colours separately from the image-derived palette', async () => {
+    global.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          assets: [],
+          runs: [],
+          visualIdentity: {
+            palette: ['#112233'],
+            website_signal: {
+              url: 'https://example.com',
+              title: 'Example',
+              description: null,
+              colors: ['#aabbcc', '#ddeeff'],
+              fonts: ['Sora'],
+              tokens: { '--brand-primary': '#aabbcc' },
+              extracted_at: '2026-08-17T10:00:00.000Z',
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+
+    await waitFor(() => expect(screen.getByText('Website signal')).toBeInTheDocument())
+    expect(screen.getByLabelText('Website colour #aabbcc')).toBeInTheDocument()
+    expect(screen.getByText('#aabbcc')).toBeInTheDocument()
+    expect(screen.queryByText(/Declared typefaces:/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Sora')).not.toBeInTheDocument()
+  })
+
   it('uploads the primary logo unchanged and labels it as a logo asset', async () => {
     let uploadedForm: FormData | null = null
     global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -254,14 +321,50 @@ describe('BrandSources management (U6)', () => {
                 style_reference_asset_ids: ['a-1'],
                 style_reference_slide_count: 1,
                 style_reference_complete: true,
+                style_reference_kind: 'single_image_seed',
               }),
         ),
       ).toBe(true),
     )
     expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument()
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Selected style' }))
+    expect(screen.getByRole('button', { name: 'Rescan' })).toBeInTheDocument()
+    fireEvent.mouseLeave(screen.getByRole('button', { name: 'Rescan' }))
+    expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument()
+    expect(calls.some((call) =>
+      call.method === 'POST' && call.url.endsWith('/brand-kit/style-analysis'),
+    )).toBe(true)
+    expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.')
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith(
       expect.stringMatching(/single-image style selected/i),
     )
+  })
+
+  it('assigns independent cover and content seeds while declaring an ending fallback', async () => {
+    const { calls } = mockFetch()
+    render(<BrandSources workspaceId={WS} />)
+
+    const cover = await screen.findByRole('combobox', { name: 'Style role for a-1' })
+    fireEvent.change(cover, { target: { value: 'cover' } })
+    await waitFor(() => expect(calls.some((call) =>
+      call.method === 'PATCH' &&
+      (call.body as { style_reference_kind?: string })?.style_reference_kind === 'multi_seed_set'
+    )).toBe(true))
+
+    const content = screen.getByRole('combobox', { name: 'Style role for a-2' })
+    await waitFor(() => expect(content).not.toBeDisabled())
+    fireEvent.change(content, { target: { value: 'content' } })
+    await waitFor(() => expect(calls.some((call) =>
+      call.method === 'PATCH' &&
+      JSON.stringify((call.body as { style_reference_assignments?: unknown }).style_reference_assignments) ===
+        JSON.stringify([
+          { asset_id: 'a-1', slide_class: 'cover' },
+          { asset_id: 'a-2', slide_class: 'content' },
+        ])
+    )).toBe(true))
+
+    expect(screen.getByText(/Missing roles use brand-safe fallback layouts/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rescan styles' })).toBeInTheDocument()
   })
 
   it('the usable toggle PATCHes is_usable and flips the tile optimistically (R17)', async () => {

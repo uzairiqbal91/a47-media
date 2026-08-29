@@ -47,19 +47,22 @@ export function MissionControlHeader({
     : 'U'
 
   return (
-    <header className="bg-card border-b border-black/10 px-8 h-16 flex items-center justify-between flex-shrink-0">
-      <div>
-        <h1 className="font-display text-xl font-bold text-foreground">
+    <header className="bg-card border-b border-black/10 px-4 lg:px-8 h-16 flex items-center justify-between gap-3 flex-shrink-0">
+      {/* `min-w-0` so the title can actually truncate — a flex child defaults to min-content width,
+          which makes `truncate` a no-op and pushes the credits pill and bell off a phone screen. */}
+      <div className="min-w-0">
+        <h1 className="font-display text-xl font-bold text-foreground truncate">
           {displayTitle}
         </h1>
+        {/* The subtitle is context, not navigation. Below `sm` the row needs the height more. */}
         {subtitle && (
-          <p className="text-xs text-muted-foreground font-sans">
+          <p className="hidden sm:block text-xs text-muted-foreground font-sans truncate">
             {subtitle}
           </p>
         )}
       </div>
 
-      <div className="flex items-center gap-5">
+      <div className="flex shrink-0 items-center gap-3 lg:gap-5">
         <div
           className="flex items-center gap-1.5 px-3 py-1.5 bg-background rounded-lg text-xs"
           aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}

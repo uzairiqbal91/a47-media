@@ -199,6 +199,13 @@ export const AI_VIDEO_MODELS = {
     requiresReferences: false as const,
     supportsMultimodalRefs: true,
     supportsFirstLastFrame: true,
+    // BytePlus rejects an explicit ratio on strict-frame generation (a request pinning
+    // first_frame and/or last_frame) with InvalidParameter.TaskTypeConstraint — the output
+    // must inherit the frame's aspect ratio, so `adaptive` is the only accepted value.
+    // ENG-356: nine live 9:16 first+last requests failed this way before it was declared here.
+    // Config-driven (R12) rather than a modelId comparison, so the dated provider id above
+    // stays the single place it is written and a second constrained model is one line here.
+    strictFrameRatio: 'adaptive',
     options: {
       ratio: {
         label: 'Aspect Ratio',
@@ -1201,6 +1208,75 @@ export function isSeedance2(modelId: string): boolean {
     || modelId === 'seedance-2-0-fast'
     || modelId === 'seedance-2-0-mini'
     || modelId === 'seedance-2-5'
+}
+
+// ============================================================
+// Strict-frame ratio constraint (ENG-356)
+// ============================================================
+//
+// ONE predicate, read by every layer that touches the ratio: the generator form (to show the
+// value that will actually be used), the API route (so the persisted `options.ratio` matches
+// what went over the wire) and the provider client (the choke point every submit passes
+// through). Two copies of this rule WILL drift — the first draft of this fix carried a
+// mode-based client copy alongside the role-based server one, and they already disagreed for a
+// first/last-frame request with no frames uploaded.
+
+/** Reference roles that pin a frame, and so lock the output's aspect ratio at the provider. */
+const STRICT_FRAME_ROLES: readonly string[] = ['first_frame', 'last_frame']
+
+/**
+ * True when the request pins a frame, in EITHER slot.
+ *
+ * Wider than the nine first+last failures that opened ENG-356, and deliberately so — BytePlus
+ * names the wider rule in its own rejection, verified live against the failing payload on
+ * 2026-08-20: "For first-frame or first-last-frame generation, the output ratio follows the
+ * first-frame image." So first-frame-only (ordinary image-to-video) is constrained too, and
+ * narrowing this to the first+last combination would leave that shape broken. `last_frame` is
+ * included because the picker fills each slot independently, making a last-frame-only request
+ * reachable; BytePlus does not name that shape, and forcing the inherited ratio on it is the
+ * safe side of an untested boundary.
+ */
+export function hasStrictFrameReference(references: ReadonlyArray<{ role?: string }> | undefined): boolean {
+  return (references ?? []).some(reference => STRICT_FRAME_ROLES.includes(reference.role ?? ''))
+}
+
+/**
+ * The ratio a model forces on strict-frame generation, or undefined when it accepts an explicit
+ * one. Takes EITHER a registry key ('seedance-2-5') or the provider-side model id
+ * ('dreamina-seedance-2-5-...'), because the provider client only ever sees the latter.
+ */
+export function getStrictFrameRatio(modelId: string): string | undefined {
+  const entry = AI_VIDEO_MODELS[modelId as ModelId]
+  if (entry && 'strictFrameRatio' in entry && typeof entry.strictFrameRatio === 'string') {
+    return entry.strictFrameRatio
+  }
+  for (const model of Object.values(AI_VIDEO_MODELS)) {
+    if ('strictFrameRatio' in model && typeof model.strictFrameRatio === 'string' && model.modelId === modelId) {
+      return model.strictFrameRatio
+    }
+  }
+  return undefined
+}
+
+/**
+ * The ratio this model will actually be given a frame-pinned request — the forced value, or
+ * undefined when the caller's own choice stands. Callers that render a control use this to show
+ * the truth; callers that build a payload use `resolveStrictFrameRatio`.
+ */
+export function lockedRatioForReferences(
+  modelId: string,
+  references: ReadonlyArray<{ role?: string }> | undefined,
+): string | undefined {
+  return hasStrictFrameReference(references) ? getStrictFrameRatio(modelId) : undefined
+}
+
+/** The ratio to submit: the model's forced strict-frame value, else the requested one. Idempotent. */
+export function resolveStrictFrameRatio(
+  modelId: string,
+  requestedRatio: string,
+  references: ReadonlyArray<{ role?: string }> | undefined,
+): string {
+  return lockedRatioForReferences(modelId, references) ?? requestedRatio
 }
 
 export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {

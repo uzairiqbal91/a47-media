@@ -3,7 +3,9 @@ import sharp from 'sharp'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import {
   buildCarouselAiGuidanceContract,
+  buildCarouselAiRawReferencePrompt,
   buildCarouselAiReferencePrompt,
+  CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import {
@@ -19,10 +21,14 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   CAROUSEL_AI_MAX_CONCURRENCY,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
+  DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
+  DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
   carouselAiPerSlideBudgetMs,
+  type CarouselAiReferenceMode,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
 import {
@@ -38,6 +44,21 @@ const HEIGHT = 1350
 // Five bounded workers keep even the 20-slide input ceiling inside a 300s request while avoiding
 // an unbounded provider burst. Each worker reuses the shared generated-graphic ladder below.
 
+/**
+ * Parse an in-memory image without running a multi-megabyte payload through a greedy regexp.
+ * Generated fallback assets can be several MB; prefix/index parsing is constant-stack and keeps
+ * malformed data inside the per-slide recovery boundary below.
+ */
+function dataImagePayload(value: string): string | null {
+  if (!value.startsWith('data:image/')) return null
+  const separator = value.indexOf(',')
+  if (separator < 0 || !/;base64$/i.test(value.slice(0, separator))) return null
+  // Buffer's base64 decoder accepts ASCII whitespace, so avoid scanning/copying a potentially
+  // multi-megabyte payload merely to normalize line wrapping.
+  const payload = value.slice(separator + 1)
+  return payload.length > 0 ? payload : null
+}
+
 export async function materializeResolvedContentReferences(params: {
   runId: string
   variantId: string
@@ -48,11 +69,11 @@ export async function materializeResolvedContentReferences(params: {
     const resolved = slide.resolvedImageUrl?.trim()
     if (!resolved) return undefined
     if (/^https?:\/\//i.test(resolved)) return resolved
-    const match = /^data:image\/[a-z0-9.+-]+;base64,(.+)$/i.exec(resolved)
-    if (!match) return undefined
 
     try {
-      const png = await sharp(Buffer.from(match[1], 'base64')).png().toBuffer()
+      const payload = dataImagePayload(resolved)
+      if (!payload) return undefined
+      const png = await sharp(Buffer.from(payload, 'base64')).png().toBuffer()
       const path = `CarouselVariants/${params.runId}/${params.variantId}/references/slide-${index + 1}-content.png`
       const { error } = await params.client.storage.from('A47').upload(path, png, {
         contentType: 'image/png',
@@ -88,11 +109,16 @@ export async function renderAiReferenceCarouselForRun(params: {
   expectedWorkspaceId?: string | null
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
+  referenceMode?: CarouselAiReferenceMode
 }): Promise<RenderAiReferenceCarouselResult> {
   const context = await loadHtmlCarouselContext(
     params.runId,
     params.serviceClient,
     params.expectedWorkspaceId,
+    // Content-asset fallbacks here are only REFERENCES into the whole-slide manifest — generate
+    // them with single-rung Seedream Lite instead of the auto ladder, whose GPT-Image-2 first rung
+    // timed out on 5/5 attempts (~45s each, serial) in the 2026-08-14 live probe.
+    { contentAssetModel: 'seedream' },
   )
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
@@ -110,24 +136,33 @@ export async function renderAiReferenceCarouselForRun(params: {
     return { ok: false, rendered: 0, total: context.input.slides.length, imageUrls: [], error: 'Workspace is required' }
   }
 
+  const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
+  const promptVersion = referenceMode === 'raw'
+    ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
+    : CAROUSEL_AI_REFERENCE_PROMPT_VERSION
   const variant = await createCarouselRenderVariant({
     client: params.serviceClient,
     contentOutputId: context.input.contentOutputId,
     runId: params.runId,
     clientWorkspaceId: workspaceId,
     method: 'ai_reference',
-    promptVersion: CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+    promptVersion,
   })
   const urls = new Array<string>(context.input.slides.length).fill('')
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
   const models = new Set<string>()
   let manifests: CarouselReferenceManifest[] = []
-  const requestedModel = params.imageModel ?? DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+  const requestedModel = params.imageModel ?? (
+    referenceMode === 'raw'
+      ? DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL
+      : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+  )
   const typographyMode = params.typographyMode ?? DEFAULT_CAROUSEL_TYPOGRAPHY_MODE
   const perSlideBudgetMs = carouselAiPerSlideBudgetMs(
     context.input.slides.length,
     requestedModel,
   )
+  let setupStage = 'materialize_content_references'
   try {
     const contentReferenceUrls = await materializeResolvedContentReferences({
       runId: params.runId,
@@ -135,38 +170,51 @@ export async function renderAiReferenceCarouselForRun(params: {
       slides: context.input.slides,
       client: params.serviceClient,
     })
+    setupStage = 'build_reference_manifests'
     manifests = await buildCarouselReferenceManifests({
       client: params.serviceClient,
       input: context.input,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
       contentReferenceUrls,
+      mode: referenceMode,
     })
+    setupStage = 'render_slides'
     let nextIndex = 0
     const renderNext = async (): Promise<void> => {
       while (nextIndex < context.input.slides.length) {
         const index = nextIndex++
         const slide = context.input.slides[index]
         const manifest = manifests[index]
-        const typographyResolution = resolveCarouselHeadingTypography({
-          input: context.input,
-          slide,
-          mode: typographyMode,
-        })
-        const guidance = buildCarouselAiGuidanceContract({
-          input: context.input,
-          slide,
-          typographyResolution,
-        })
-        try {
-          // Reuse the production graphic tool. The carousel default is explicit Seedream Pro;
-          // operators may still select the shared automatic provider ladder in the UI.
-          const result = await generateGraphicImage({
-            prompt: buildCarouselAiReferencePrompt({
+        const typographyResolution = referenceMode === 'structured'
+          ? resolveCarouselHeadingTypography({
               input: context.input,
               slide,
-              manifest,
-              guidance,
-            }),
+              mode: typographyMode,
+            })
+          : undefined
+        const guidance = typographyResolution
+          ? buildCarouselAiGuidanceContract({
+              input: context.input,
+              slide,
+              typographyResolution,
+            })
+          : undefined
+        try {
+          // Reuse the production graphic tool. Raw whole-slide defaults to GPT Image 2; operators
+          // can still choose another explicit provider or the shared fallback ladder in the UI.
+          const result = await generateGraphicImage({
+            prompt: referenceMode === 'raw'
+              ? buildCarouselAiRawReferencePrompt({
+                  input: context.input,
+                  slide,
+                  manifest,
+                })
+              : buildCarouselAiReferencePrompt({
+                  input: context.input,
+                  slide,
+                  manifest,
+                  guidance,
+                }),
             model: requestedModel,
             aspectRatio: '4:5',
             seedreamSize: `${WIDTH}x${HEIGHT}`,
@@ -205,8 +253,9 @@ export async function renderAiReferenceCarouselForRun(params: {
             fell_back_from: result.fellBackFrom,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
             reference_trace: result.referenceTrace,
-            guidance_contract: guidance,
-            typography_resolution: typographyResolution,
+            ...(guidance ? { guidance_contract: guidance } : {}),
+            ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+            reference_mode: referenceMode,
           }
         } catch (error) {
           slideMetadata[index] = {
@@ -216,8 +265,9 @@ export async function renderAiReferenceCarouselForRun(params: {
             error: error instanceof Error ? error.message : String(error),
             requested_model: requestedModel,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-            guidance_contract: guidance,
-            typography_resolution: typographyResolution,
+            ...(guidance ? { guidance_contract: guidance } : {}),
+            ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+            reference_mode: referenceMode,
           }
         }
       }
@@ -229,6 +279,14 @@ export async function renderAiReferenceCarouselForRun(params: {
     )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
+    console.error('[ai-reference-carousel] setup failed', {
+      runId: params.runId,
+      variantId: variant.id,
+      stage: setupStage,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+      message,
+      stack: error instanceof Error ? error.stack : undefined,
+    })
     const failed = await completeCarouselRenderVariant({
       client: params.serviceClient,
       variantId: variant.id,
@@ -242,13 +300,17 @@ export async function renderAiReferenceCarouselForRun(params: {
         reasonCodes: ['ai_reference_setup_failed'],
         safeSummary: 'AI-reference rendering could not prepare its selected references.',
         error: message,
+        stage: setupStage,
       },
       renderMetadata: {
         renderer: 'ai_reference',
         version: 1,
-        prompt_version: CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+        prompt_version: promptVersion,
+        generation_strategy: referenceMode === 'raw' ? 'raw_reference_first' : 'structured_reference',
+        guidance_mode: referenceMode,
         expected_count: context.input.slides.length,
         error: message,
+        error_stage: setupStage,
       },
     })
     return {
@@ -289,15 +351,37 @@ export async function renderAiReferenceCarouselForRun(params: {
     renderMetadata: {
       renderer: 'ai_reference',
       version: 1,
-      prompt_version: CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
-      typography_mode: typographyMode,
+      prompt_version: promptVersion,
+      generation_strategy: referenceMode === 'raw' ? 'raw_reference_first' : 'structured_reference',
+      guidance_mode: referenceMode,
+      ...(referenceMode === 'structured' ? { typography_mode: typographyMode } : {}),
       width: WIDTH,
       height: HEIGHT,
       expected_count: context.input.slides.length,
       style_reference_asset_ids: context.styleReferenceAssetIds,
-      reference_policy: 'layout_style_content_workspace_logo_max_4_brand_isolated',
+      reference_policy: referenceMode === 'raw'
+        ? 'raw_style_content_workspace_logo_brand_isolated'
+        : 'layout_style_content_workspace_logo_max_4_brand_isolated',
       brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
       content_reference_policy: 'reuse_resolved_real_or_ai_asset',
+      // ENG-409 — the subject/event contract and the per-position photo decision. The HTML renderer
+      // writes these through `saveSlideUrls`, which this path does not call; without them an
+      // ai_reference variant exports by array position, which is the bug the manifest exists to end.
+      subject_requirements: context.subjectRequirements.map((requirement) => ({
+        position: requirement.position,
+        kind: requirement.kind,
+        protected_entities: requirement.protectedEntities,
+        requires_exact_event: requirement.requiresExactEvent,
+        event_label: requirement.eventLabel,
+        reason_codes: requirement.reasonCodes,
+      })),
+      semantic_image_assignments: serializeCarouselSemanticAssignments(context.semanticAssignments),
+      image_matcher: {
+        model: context.imageMatch.model,
+        status: context.imageMatch.status,
+        error: context.imageMatch.error,
+        gate_results: context.imageMatch.gateResults,
+      },
       generation_tool: 'generateGraphicImage',
       requested_model: requestedModel,
       provider_ladder: requestedModel !== 'auto'

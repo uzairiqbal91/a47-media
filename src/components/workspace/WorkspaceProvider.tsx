@@ -10,6 +10,15 @@ export interface WorkspaceContextValue {
   stats: WorkspaceContentStats | null
   /** The current viewer's display name — labels their own optimistic chat bubble (R11). */
   viewerName?: string | null
+  /**
+   * Is this viewer staff? Resolved once by the workspace layout's `is_staff` RPC.
+   *
+   * Required rather than optional on purpose: the layout admits a workspace OWNER through the
+   * owner-bound RLS fast path, and an owner is frequently not staff. An optional flag reads as
+   * `undefined` at any call site that forgets it, which is falsy here but silently unchecked at the
+   * type level — a required boolean makes every render site state the answer.
+   */
+  isStaffViewer: boolean
   /** Bumped by the chat when the agent finishes a turn so the feed refetches without a page refresh. */
   feedRefreshKey: number
   bumpFeedRefresh: () => void
@@ -61,11 +70,13 @@ export function WorkspaceProvider({
   workspace,
   stats,
   viewerName,
+  isStaffViewer,
   children,
 }: {
   workspace: WorkspaceWithRelations
   stats: WorkspaceContentStats | null
   viewerName?: string | null
+  isStaffViewer: boolean
   children: React.ReactNode
 }) {
   const [feedRefreshKey, setFeedRefreshKey] = useState(0)
@@ -172,6 +183,7 @@ export function WorkspaceProvider({
         workspace,
         stats,
         viewerName,
+        isStaffViewer,
         feedRefreshKey,
         bumpFeedRefresh,
         pendingGeneration,

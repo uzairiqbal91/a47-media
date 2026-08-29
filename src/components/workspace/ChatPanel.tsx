@@ -2,7 +2,6 @@
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
-import { getToolName, isToolUIPart } from 'ai'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
 import {
@@ -41,6 +40,8 @@ import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
 import {
   uiMessagesToChatMessages,
+  CONTENT_PRODUCING_TOOLS,
+  settleRunningToolParts,
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
@@ -131,8 +132,12 @@ function formatRelativeTime(dateStr: string): string {
  */
 const MAX_STREAM_REATTACHES = 5
 
-/** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
-const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'render_video', 'generate_video'])
+export const ACTIVE_TASK_POLL_MS = 8_000
+export const ACTIVE_TASK_GONE_POLLS = 2
+const DEAD_TURN_NOTICE =
+  "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
+const SLOW_TURN_NOTICE =
+  "This turn is taking too long. If the article already appeared in the feed, it's saved — you can keep going."
 
 interface PendingAttachment {
   id: string
@@ -293,7 +298,7 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
 }
 
 export function ChatPanel() {
-  const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const { workspace, viewerName, bumpFeedRefresh, feedRefreshKey, setPendingGeneration, setActiveConversationId } = useWorkspace()
   /**
    * ENG-214 — the rendered list is composed, not owned:
    *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
@@ -315,6 +320,8 @@ export function ChatPanel() {
   const [jumpNote, setJumpNote] = useState<string | null>(null)
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
+  const activeTaskRef = useRef(activeTask)
+  activeTaskRef.current = activeTask
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   /**
@@ -363,6 +370,7 @@ export function ChatPanel() {
   const reattachCountRef = useRef(0)
   /** `handleTurnFinish` is defined above `loadActiveTask` and needs to call it. */
   const loadActiveTaskRef = useRef<((conversationId: string) => Promise<void>) | null>(null)
+  const deadTurnHandledRef = useRef(false)
 
   const transport = useMemo(() => {
     // Captured, then compared against the ref: a response for a chat the operator has already
@@ -450,6 +458,22 @@ export function ChatPanel() {
     }
   }, [workspace.id])
 
+  const settleDeadTurn = useCallback((notice: string) => {
+    if (deadTurnHandledRef.current) return
+    deadTurnHandledRef.current = true
+    const chat = chatRef.current
+    if (chat) {
+      const next = settleRunningToolParts(chat.messages, 'all-failed')
+      if (next !== chat.messages) chat.setMessages(next)
+      void chat.stop()
+    }
+    resumeAbortRef.current?.abort()
+    resumeAbortRef.current = null
+    setActiveTask(null)
+    setPendingGeneration(false)
+    appendNote(notice)
+  }, [appendNote, setPendingGeneration])
+
   const handleTurnFinish = useCallback(async (
     { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
   ) => {
@@ -473,9 +497,14 @@ export function ChatPanel() {
       // So re-attach. If the task is still running we get a fresh stream for its remaining time; if
       // it finished while we were disconnected, `loadActiveTask` finds no active task, clears the
       // spinner, and pulls the persisted messages in. Bounded, because a re-attach that cannot stop
-      // is a poll: five reconnections cover ~25 minutes, far past any real turn, and a task stuck
-      // beyond that is the reaper's problem rather than this component's.
-      if (reattachCountRef.current >= MAX_STREAM_REATTACHES) return
+      // is a poll: five reconnections cover ~25 minutes, far past any real turn. Past that bound a
+      // still-running spinner is the hang. A `waiting` turn ending its stream is the wait-card path.
+      if (reattachCountRef.current >= MAX_STREAM_REATTACHES) {
+        if (activeTaskRef.current?.status !== 'waiting') {
+          settleDeadTurn(SLOW_TURN_NOTICE)
+        }
+        return
+      }
       reattachCountRef.current += 1
       const conversation = conversationIdRef.current
       if (conversation) void loadActiveTaskRef.current?.(conversation)
@@ -485,7 +514,7 @@ export function ChatPanel() {
     bumpFeedRefresh()
     refreshConversationsRef.current?.()
     await refreshPersistedMessages()
-  }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration])
+  }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
   const chat = useChat({
     id: chatKey,
@@ -519,7 +548,7 @@ export function ChatPanel() {
   /**
    * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
    * (Thinking… → TOOL_LABELS → Writing…). Mid-stream client retry stays deferred;
-   * see historical implementation record in Git § ENG-24.
+   * see docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md § ENG-24.
    */
   const activityLabel = useMemo(() => {
     let runningToolLabel: string | null = null
@@ -550,15 +579,82 @@ export function ChatPanel() {
     if (chat.status === 'streaming') setActiveTask(promoteDispatchingTask)
   }, [chat.status])
 
-  // Feed placeholder, derived rather than toggled: true exactly while a content-producing tool runs.
+  // Feed placeholder follows the visible steps, not the SDK's leftover `input-available` parts.
   useEffect(() => {
-    const generating = chat.messages.some((message) => message.parts.some((part) => (
-      isToolUIPart(part)
-      && CONTENT_PRODUCING_TOOLS.has(getToolName(part))
-      && (part.state === 'input-streaming' || part.state === 'input-available')
-    )))
+    const generating = messages.some((message) => {
+      if (message.messageType !== 'tool_group') return false
+      const steps = (message.metadata?.steps as ToolGroupStep[] | undefined) ?? []
+      return steps.some((step) => (
+        step.status === 'running' && CONTENT_PRODUCING_TOOLS.has(step.toolName)
+      ))
+    })
     setPendingGeneration(generating)
-  }, [chat.messages, setPendingGeneration])
+  }, [messages, setPendingGeneration])
+
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
+
+  // Hung open streams never fire onFinish. Do not call loadActiveTask here — that aborts a live resume.
+  useEffect(() => {
+    if (!conversationId) return
+    let cancelled = false
+    let misses = 0
+    let seenTaskId: string | null = null
+    const poll = async () => {
+      if (cancelled) return
+      if (!streamingRef.current && !activeTaskRef.current) return
+      try {
+        const response = await fetch(
+          `/api/agent/${workspace.id}/conversations/${conversationId}/active-task`,
+        )
+        if (!response.ok || cancelled) return
+        const body = await response.json() as {
+          task?: unknown
+          latest?: { id?: string; status?: string } | null
+        }
+        const snapshot = snapshotFromActiveTask(body)
+        if (snapshot) {
+          misses = 0
+          seenTaskId = snapshot.taskId
+          return
+        }
+        if (!seenTaskId && !activeTaskRef.current?.taskId) return
+        misses += 1
+        if (misses < ACTIVE_TASK_GONE_POLLS) return
+        const latestStatus = body.latest?.status
+        if (latestStatus === 'completed' || latestStatus === 'cancelled') {
+          cancelled = true
+          resumeAbortRef.current?.abort()
+          resumeAbortRef.current = null
+          void chatRef.current?.stop()
+          setActiveTask(null)
+          setPendingGeneration(false)
+          void refreshPersistedMessages()
+          return
+        }
+        cancelled = true
+        settleDeadTurn(DEAD_TURN_NOTICE)
+      } catch {
+        // Next tick retries.
+      }
+    }
+    const timer = setInterval(() => { void poll() }, ACTIVE_TASK_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [conversationId, workspace.id, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
+
+  // A feed INSERT while a producing tool is still spinning: the piece landed, the stream never said so.
+  const seenFeedKeyRef = useRef(feedRefreshKey)
+  useEffect(() => {
+    if (feedRefreshKey === seenFeedKeyRef.current) return
+    seenFeedKeyRef.current = feedRefreshKey
+    const chat = chatRef.current
+    if (!chat) return
+    const next = settleRunningToolParts(chat.messages, 'oldest-content-done')
+    if (next !== chat.messages) chat.setMessages(next)
+  }, [feedRefreshKey])
 
   const detachCurrentStream = useCallback(() => {
     streamScopeRef.current += 1
@@ -639,6 +735,7 @@ export function ChatPanel() {
     // Opening a conversation is a human deciding to watch it — a fresh allowance, including after
     // `detachCurrentStream` spent the previous one on the way out of the last conversation.
     reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
     void loadActiveTask(conversationId)
   }, [conversationId, loadActiveTask])
 
@@ -664,6 +761,8 @@ export function ChatPanel() {
       current.forEach(revokeBlobPreview)
       return []
     })
+    reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
 
     try {
       const res = await fetch(
@@ -937,6 +1036,7 @@ export function ChatPanel() {
 
     // A new turn gets its own re-attach allowance; the previous turn's spend must not shorten it.
     reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
   }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
 

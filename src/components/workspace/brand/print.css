@@ -1,0 +1,97 @@
+/*
+ * ENG-421 U9 (R25 · KTD8) — the Brand Book's print stylesheet.
+ *
+ * Sibling of `src/app/dashboard/clients/print.css`, and deliberately a separate file: that one is
+ * scoped to `.printable-lens` and carries rules about a lens's blockquote appendices. Sharing it
+ * would have meant one stylesheet answering to two documents with different page furniture.
+ *
+ * Everything here is scoped by class, so importing it from the component is safe — no element
+ * selector leaks into the app.
+ */
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  /*
+   * The workspace layout clips at the viewport (`flex h-screen overflow-hidden` + an
+   * `overflow-y-auto` main). At print time that captures ONE SCREEN and silently drops the rest of
+   * the document — a four-chapter book printing as one page. Releasing the clipping ancestors is
+   * what makes multi-page printing work at all, and the body modifier keeps it scoped to this page.
+   */
+  body.brand-book-print-mode,
+  body.brand-book-print-mode > div,
+  body.brand-book-print-mode > div > div,
+  body.brand-book-print-mode main {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  .printable-brand-book {
+    background: white !important;
+    color: black !important;
+  }
+
+  .printable-content {
+    max-width: none !important;
+    padding: 0.75in !important;
+  }
+
+  /* Margins live here so the browser dialog does not double them onto our padding. */
+  @page {
+    size: A4;
+    margin: 0;
+  }
+
+  /* Each chapter starts a page. A book whose chapters run into each other reads as a long memo,
+     and the chapter boundary is the thing that makes this a book (KD2). */
+  .brand-book-chapter {
+    page-break-before: always;
+    page-break-inside: auto;
+  }
+
+  /* …except the cover, which IS the first page. */
+  .brand-book-cover {
+    page-break-after: always;
+  }
+
+  h1,
+  h2,
+  h3 {
+    page-break-after: avoid;
+  }
+
+  table,
+  blockquote {
+    page-break-inside: avoid;
+  }
+
+  .print-footer {
+    page-break-before: avoid;
+  }
+
+  /*
+   * Colour swatches are the one place this document CANNOT afford the browser's default
+   * background-stripping: a colour chapter that prints as empty outlines has lost its content.
+   */
+  .printable-brand-book span[style*='background'] {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+/* On screen too, so the preview matches the PDF the reader ends up with. */
+.printable-content {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 11pt;
+  line-height: 1.55;
+}
+
+.printable-brand-book h1,
+.printable-brand-book h2 {
+  font-family: 'Inter', system-ui, sans-serif;
+}

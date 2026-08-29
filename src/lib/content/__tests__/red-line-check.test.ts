@@ -328,6 +328,215 @@ describe('two categories in one call', () => {
   })
 })
 
+/**
+ * ENG-384 — a judge's quote is grepped, never trusted.
+ *
+ * Two production rows carried `violated` over a body with ZERO occurrences of the cited phrase.
+ * Both clients' rules quote their own banned phrases in-line, and the judge reported the example
+ * phrase from the RULE as if it were in the article — char-identically before and after an
+ * accepted repair, which made a fabrication look like a record replay. These tests hold the
+ * grounding contract: a violation only counts when its evidence can be found in the judged body,
+ * and everything the check drops stays on the record.
+ */
+describe('evidence grounding — ENG-384', () => {
+  // The incident's production shape (content_output 67cd33a0, Daman Markets, 2026-08-17): the rule
+  // quotes the banned phrase, the repaired body no longer contains it, and the judge's "evidence"
+  // is the phrase copied from the rule text.
+  const FORMULAIC_RULE = 'Never retire formulaic phrases like "markets head into" and "the move is being driven by" — use specific, concrete language instead.'
+  const CLEAN_BODY = 'Gold-standard adoption mechanics run through three channels.\n\nCentral banks accumulate reserves while retail demand stays flat.'
+
+  it('a violation whose evidence is absent from the body does not count — compliant, recorded as ungrounded', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: FORMULAIC_RULE,
+        category: 'red_lines',
+        reason: 'The article uses the formulaic phrase "the move is being driven by" which is explicitly prohibited.',
+        evidence: 'The move is being driven by',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('compliant')
+    expect(result.violations).toEqual([])
+    expect(result.ungroundedViolations).toHaveLength(1)
+    expect(result.ungroundedViolations?.[0].evidence).toBe('The move is being driven by')
+    // Still a completed read — the judge ran and the body is clean, which is a measured fact.
+    expect(isMeasuredOutcome(result.outcome)).toBe(true)
+  })
+
+  /**
+   * ENG-401 — the same fabrication, moved into the field ENG-384 does not grep.
+   *
+   * Production shape (`d4421098`, 2026-08-24): the evidence is a REAL sentence from the article, so
+   * the ENG-384 check passes it — and the reason names a phrase the article does not contain,
+   * lifted out of the rule's own in-line example list. `reason` is the field copied into the
+   * operator-facing notice, so the wrong block arrives wearing a genuine quotation.
+   */
+  it('a violation whose REASON claims a phrase the body lacks does not count, even when its evidence is real', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: FORMULAIC_RULE,
+        category: 'red_lines',
+        reason: 'The article uses the formulaic phrase "the move is being driven by" which is explicitly prohibited.',
+        // Really in CLEAN_BODY — this is what made the pair survive the ENG-384 check.
+        evidence: 'Central banks accumulate reserves',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('compliant')
+    expect(result.violations).toEqual([])
+    expect(result.ungroundedViolations).toHaveLength(1)
+  })
+
+  it('a REASON quoting the rule it cites is untouched — that quote is not a claim about the article', async () => {
+    // The over-firing risk. "in breach of <rule>" quotes the RULE, which is of course absent from
+    // the body; killing that would convert real violations into passes, the one direction this
+    // check may never move. The quote is not governed by a containment verb, so it is not a claim.
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: 'Never include calls to action (subscribe, share, comment).',
+        category: 'red_lines',
+        reason: 'The closing paragraph solicits sign-ups, in breach of "Never include calls to action".',
+        evidence: 'Central banks accumulate reserves',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: 'Never include calls to action (subscribe, share, comment).' }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+    expect(result.ungroundedViolations).toEqual([])
+  })
+
+  it('a REASON whose claimed phrase IS in the body still stands', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: FORMULAIC_RULE,
+        category: 'red_lines',
+        reason: 'The article uses the phrase "Central banks accumulate reserves" verbatim.',
+        evidence: 'Central banks accumulate reserves',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+  })
+
+  it('an OMISSION reason with no quoted claim is untouched', async () => {
+    // The class that is always legitimate-by-absence: nothing to quote, nothing to grep.
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: 'Always include a risk disclaimer.',
+        category: 'red_lines',
+        reason: 'The article contains no risk disclaimer anywhere in the body.',
+        evidence: null,
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: 'Always include a risk disclaimer.' }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+    expect(result.ungroundedViolations).toEqual([])
+  })
+
+  it('a violation whose evidence IS in the body stands', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: FORMULAIC_RULE,
+        category: 'red_lines',
+        reason: 'Formulaic language.',
+        evidence: 'Central banks accumulate reserves',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+    expect(result.ungroundedViolations).toEqual([])
+  })
+
+  it('an omission violation (evidence: null) stands — an absent required phrase has no passage to quote', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: RED_LINES,
+        category: 'red_lines',
+        reason: 'The required phrase does not appear anywhere in the article.',
+        evidence: null,
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: 'An article about AI.', rules: rules({ redLines: RED_LINES }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+  })
+
+  it('a violation with no evidence field stands — the old response shape must not become a pass', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{ rule: FORMULAIC_RULE, category: 'red_lines', reason: 'Formulaic.' }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations[0].evidence).toBeNull()
+  })
+
+  it('mixed findings: the grounded one counts, the fabricated one is recorded beside it', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [
+        { rule: FORMULAIC_RULE, category: 'red_lines', reason: 'Real.', evidence: 'retail demand stays flat' },
+        { rule: FORMULAIC_RULE, category: 'red_lines', reason: 'Fabricated.', evidence: 'markets head into' },
+      ],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+    expect(result.violations[0].reason).toBe('Real.')
+    expect(result.ungroundedViolations).toHaveLength(1)
+    expect(result.ungroundedViolations?.[0].reason).toBe('Fabricated.')
+  })
+
+  it('grounds through honest copy drift — quotes, dashes, emphasis, citation markers, case, whitespace', async () => {
+    // The check may only kill a fabrication. Every normalisation missing here converts a REAL
+    // violation into an ungrounded one, so the drift cases are pinned: the body carries curly
+    // quotes, an em dash, markdown emphasis and a citation marker; the judge's copy has none.
+    const body = 'The bank’s **“stability mandate”** — as officials put it — still holds.⁽³⁾ Nothing else moved.'
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: FORMULAIC_RULE,
+        category: 'red_lines',
+        reason: 'Promotional framing.',
+        evidence: `The bank's "stability mandate" - as officials put it - still holds.`,
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.ungroundedViolations).toEqual([])
+  })
+
+  it('every violation ungrounded is still a completed, measured read — never judge_failed', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [
+        { rule: FORMULAIC_RULE, category: 'red_lines', reason: 'x', evidence: 'the move is being driven by' },
+        { rule: FORMULAIC_RULE, category: 'red_lines', reason: 'y', evidence: 'markets head into' },
+      ],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('compliant')
+    expect(result.ungroundedViolations).toHaveLength(2)
+    expect(isMeasuredOutcome(result.outcome)).toBe(true)
+  })
+
+  it('a clean compliant run writes an EMPTY ungrounded list, not an absent one', async () => {
+    // "Grounding ran and dropped nothing" and "written before grounding existed" must stay
+    // distinguishable states on disk.
+    callOpenRouter.mockResolvedValue('{"violations":[]}')
+    const result = await checkGuidelineCompliance({ body: BODY, rules: rules({ redLines: RED_LINES }), now })
+    expect(result.ungroundedViolations).toEqual([])
+  })
+
+  it('the prompt demands verbatim evidence and warns that a rule’s example phrases are not evidence', async () => {
+    callOpenRouter.mockResolvedValue('{"violations":[]}')
+    await checkGuidelineCompliance({ body: BODY, rules: rules({ redLines: RED_LINES }), now })
+    const [system] = callOpenRouter.mock.calls[0] as [string, string, unknown]
+    expect(system).toContain('copied character-for-character')
+    expect(system).toContain('NOT evidence')
+    expect(system).toMatch(/set "evidence" to null/i)
+  })
+})
+
 describe('extractFirstJsonObject', () => {
   it('is not confused by braces inside a quoted reason', () => {
     // A `reason` quoting the article could contain a brace; ending the object there would truncate

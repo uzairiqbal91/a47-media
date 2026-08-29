@@ -31,6 +31,9 @@ import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
+import { resolveRunLanguage, type RunLanguageRow } from '@/lib/i18n/resolve-run-language'
+import { WriterInputCollector, hashPromptBlock } from '@/lib/agent/writer-input-manifest'
+import { recordWriterInputs } from '@/lib/agent/writer-input-recorder'
 import {
   normalizeSources,
   appendFootnoteToTextContent,
@@ -52,13 +55,32 @@ import {
 } from '@/lib/automation/article-text-format'
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import {
+  buildArticleRequirementsCheck,
   readerFacingProseIsPreserved,
   validateArticleLength,
   validateArticleRequirements,
   withoutOpeningSummaryForRepairParity,
   type ArticleLengthViolation,
   type ArticleRequirementViolation,
+  type ArticleRequirementsCheckRecord,
+  type ArticleRequirementsRefusalArm,
 } from '@/lib/content/article-requirements'
+import {
+  isMissingArticleRequirementsColumn,
+  type ArticleRequirementsStatus,
+} from '@/lib/content/article-requirements-flag'
+import {
+  isMissingWritingRuleColumn,
+  type WritingRuleCheck,
+  type WritingRuleStatus,
+} from '@/lib/content/writing-rule-flag'
+import {
+  buildUncheckedWritingRuleCheck,
+  buildWritingRuleCheck,
+  countIndependentSources,
+  countWritingRuleViolations,
+} from '@/lib/content/writing-rule-count'
+import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
@@ -109,7 +131,12 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // (ENG-179) — it is only needed at render time, and keeping it here would leave one more await on
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
-import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
+import {
+  readFormatIntent,
+  clampSlideCount,
+  operatorDirectionBlock,
+  CRAFT_PRECEDENCE_SENTENCE,
+} from '@/lib/content/format-intent'
 import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
@@ -191,6 +218,17 @@ const ARTICLE_REQUIREMENTS_REPAIR_SYSTEM = `You are a copy editor for a digital 
 // instead of silently truncating the claims the repair is required to preserve.
 const REPAIR_DOCUMENT_CHARS_PER_WRITER_TOKEN = 8
 
+/**
+ * The one repair attempt's prompt.
+ *
+ * ─── WHY IT ASKS FOR A SPLIT FIRST (ENG-326 KTD5) ───
+ *
+ * The acceptance gate is `readerFacingProseIsPreserved`, which joins reader-facing blocks before
+ * comparing — so a PURE PARAGRAPH SPLIT (same words, one more break) passes it AND clears the word
+ * cap. The prompt used to say only "change only what is necessary", which elicited rewording every
+ * time, and rewording is precisely what the gate refuses. That is why Daman's repair went 0 for 3
+ * while a legal repair existed for every one of the three: nothing ever asked for it.
+ */
 function articleRequirementsRepairPrompt(input: {
   body: string
   requirements: ArticleRequirements
@@ -203,6 +241,14 @@ function articleRequirementsRepairPrompt(input: {
 ${input.requirements.openingSummary.enabled
     ? `- Begin with exactly ${input.requirements.openingSummary.bulletCount} top-level unordered summary bullets before the first prose paragraph.\n- Each opening-summary bullet is at most ${input.requirements.openingSummary.maxWordsPerBullet} words.`
     : '- No opening summary is required.'}
+
+## HOW TO FIX AN OVERLONG PARAGRAPH
+- SPLIT IT. Insert a paragraph break at a sentence boundary and change NOT ONE WORD. Keep every
+  sentence exactly as written, in the same order; add only the break.
+- Split again if one break is not enough. Two short paragraphs of the author's own words are the
+  correct repair; a rewritten paragraph is not.
+- Reword ONLY where a split cannot satisfy the rule — an over-length summary bullet, which is a
+  single sentence and cannot be broken in two.
 
 ## REQUIRED PRESERVATION
 - Preserve the protected topic exactly: ${input.protectedTopic}
@@ -447,7 +493,10 @@ export async function generateStoryboardForRun(
   // text because the column measures ARTICLES; applying it to a carousel or a podcast would be the
   // same category error in the other direction. When nothing is left the field is dropped: a model
   // asked for a length with no answer available will supply one, and the only fix is to stop asking.
-  const storyboardLensLength = articleLengthPhrase(storyboardConstraints.targetArticleWords)
+  const storyboardLensLength = articleLengthPhrase(
+    storyboardConstraints.targetArticleWords,
+    storyboardConstraints.articleLength ?? null,
+  )
   const targetLength =
     intentLength
     || specDetails.duration
@@ -479,7 +528,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 Output Format Specification:
 **FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
 Format Name: ${format.spec_name}
-Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
+Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${storyboardIntent?.instructions ? `\nOperator Direction (how to write it — follow this): ${storyboardIntent.instructions} ${CRAFT_PRECEDENCE_SENTENCE}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
 Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
 
 IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
@@ -706,6 +755,9 @@ export async function generateContentForRun(
       ),
       news!runs_news_id_fkey (
         id, title, search_keyword, summary, deep_research_article, image_scrape_url, sources, source_type
+      ),
+      client_workspaces!runs_client_workspace_id_fkey (
+        content_language, content_languages
       )
     `)
     .eq('id', runId)
@@ -805,11 +857,68 @@ export async function generateContentForRun(
    * one judgement is two things to drift, and the one a client can edit must not be either of them.
    */
   let guidelineVerdict: GuidelineVerdict | undefined
+  /**
+   * ENG-372 — WHY the §15 check did not run, when it did not.
+   *
+   * A NULL `guideline_verdict` meant four different things and no stored field told them apart:
+   * the row predates the feature, the format is not article text, the body was unresolved, or the
+   * workspace switch was off. The last of those left only a `console.warn`, and serverless log
+   * retention does not span the fortnight anyone asks about — so "why is this piece unjudged?"
+   * cost ENG-368 a three-table join plus a git-history lookup.
+   *
+   * Set at each of the three places the check declines to enter, and written on the SAME insert as
+   * the verdict. `undefined` means the check ran: verdict and reason are complementary, never both
+   * present. A NULL verdict with no reason then becomes a genuine anomaly instead of the normal case.
+   *
+   * ⚠ DIAGNOSTIC ONLY, exactly like the ENG-326 columns below — read by the coverage report and by
+   * nothing else. It must never join a gate-read select list.
+   */
+  let guidelineSkipReason: 'not_article_format' | 'body_unresolved' | 'enforcement_disabled' | undefined
   let guidelineCheckRecord: GuidelineCheckRecord | undefined
   /** The EXACT text the verdict was made about — the hash's input (KTD13). */
   let guidelineJudgedBody: string | undefined
   /** Deterministic length violations, folded into the chat notice beside the judged ones. */
   let guidelineLengthViolations: ArticleLengthViolation[] = []
+  /**
+   * ENG-326 (KTD1) — the article-requirements arm's outcome, travelling exactly like the §15
+   * verdict above: one variable per column, assigned where the arm's THROWS used to be, joined to
+   * `insertPayload` in the same block as `guideline_verdict`.
+   *
+   * `undefined` means the arm never ran (an unarmed or legacy client). The keys then stay absent
+   * from the insert and the columns stay NULL — no sentinel value, matching the §15 arm's
+   * absent-verdict semantics. A NULL is "never checked", which is the truth for every client whose
+   * migrated constraint group is incomplete.
+   *
+   * ⚠ NON-GATING BY CONSTRUCTION (KTD3, R8). Read by the content feed and by nothing else.
+   */
+  let articleRequirementsStatus: ArticleRequirementsStatus | undefined
+  let articleRequirementsCheck: ArticleRequirementsCheckRecord | undefined
+  /**
+   * Did the arm find NO resolvable article body? Then the §15 judge is skipped (KTD7).
+   *
+   * Deliberately NOT `articleRequirementsStatus === 'unchecked'`: the arm also records `unchecked`
+   * when it throws with a perfectly readable body, and that piece still deserves a §15 verdict.
+   * What must not happen is the judge hashing an EMPTY body — that mints a verdict the future
+   * publish gate (#586) would refuse with no body to clear it against.
+   */
+  let articleRequirementsBodyUnresolved = false
+  /** Did the §15 arm's accepted repair replace the body the requirements arm judged? (KTD8) */
+  let guidelineRepairReplacedBody = false
+  /**
+   * ENG-371 (KTD1) — the writing-rule count, travelling the same way, on its own pair of columns.
+   *
+   * A SECOND pair rather than more values on the ENG-326 status, because the two arms answer
+   * different questions for different populations. That arm counts paragraph words and the opening
+   * summary, and only for a workspace whose lens confirmation covers the newer five-control set —
+   * `article_requirements_status` is NULL on 1,739 of the 1,740 current outputs. This one counts
+   * words per sentence, sentences per paragraph and independent sources, for every workspace that
+   * confirmed them, on whichever confirmation generation it holds.
+   *
+   * `undefined` means no rule was confirmed, so nothing was counted; the keys stay absent and the
+   * columns stay NULL. ⚠ NON-GATING BY CONSTRUCTION (KTD1, R4).
+   */
+  let writingRuleStatus: WritingRuleStatus | undefined
+  let writingRuleCheck: WritingRuleCheck | undefined
 
   const rawMetadata = run.metadata && typeof run.metadata === 'object' && !Array.isArray(run.metadata)
     ? run.metadata as Record<string, unknown>
@@ -934,6 +1043,8 @@ export async function generateContentForRun(
         carouselBrand?.visualIdentity?.style_reference_slide_count,
       selectedReferenceComplete:
         carouselBrand?.visualIdentity?.style_reference_complete,
+      selectedReferenceKind:
+        carouselBrand?.visualIdentity?.style_reference_kind,
       requestedSlideCount,
       requestedSlideCountSource: intent?.slides
         ? 'operator_request'
@@ -952,7 +1063,9 @@ export async function generateContentForRun(
     // #369: the operator's free-form request, folded in as extra guidance on top
     // of the fixed carousel schema (the schema is non-negotiable — the native
     // renderer needs headline+body per slide).
-    const carouselFormatGuidance = intent ? `## REQUESTED STYLE\n${intent.description}\n\n` : ''
+    const carouselFormatGuidance = intent
+      ? `## REQUESTED STYLE\n${intent.description}\n${operatorDirectionBlock(intent)}\n`
+      : ''
     const selectedStyleRule = styleContract.source === 'selected_style'
       ? styleContract.reasonCode === 'partial_style_reference_adapted'
         ? `- The selected carousel reference is partial (${styleContract.selectedReferenceCount} of ${styleContract.referenceSlideCount} positions available). Use the available palette, typography, spacing, and semantic role evidence, and extrapolate missing positions. Do not claim exact position mapping.`
@@ -981,7 +1094,7 @@ ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 {
   "slides": [ {
     "headline": "copy that follows this position's exact headline contract",
-    "highlight_phrase": "an exact 1-4 word substring of headline to render in the brand accent",
+    "highlight_phrase": "an exact 1-4 word substring of headline to render in the detected semantic emphasis colour",
     "body": "copy that follows this position's exact body contract"
   } ],
   "caption": "post caption: a hook line, then 3-6 relevant hashtags"
@@ -994,7 +1107,7 @@ Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story; only make it a call to action when the selected reference style actually contains a CTA/outro.
 ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
-- Every highlight_phrase must occur verbatim inside its headline and identify the phrase carrying the hook.
+- Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
@@ -1157,7 +1270,7 @@ ${selectedStyleRule}
     // this block layers the operator's free-form request + duration as extra
     // guidance in the user prompt. Empty for legacy runs.
     const intentStyleBlock = intent
-      ? `\n## REQUESTED FORMAT & STYLE\n${intent.description}${intent.seconds ? ` (aim for about ${intent.seconds} seconds)` : ''}\n`
+      ? `\n## REQUESTED FORMAT & STYLE\n${intent.description}${intent.seconds ? ` (aim for about ${intent.seconds} seconds)` : ''}\n${operatorDirectionBlock(intent)}`
       : ''
 
     // ── ENG-275: EVERY text writer reads the evidence it will be judged against ────────────────────
@@ -1232,12 +1345,21 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // carries per-section word budgets, so "no fixed length" was overridden by an outline the
       // writer treated as the spec. Saying NOTHING leaves the storyboard as the only voice on
       // length, which is honest, and the storyboard no longer invents one (see its own comment).
-      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords)
+      //
+      // The CONFIRMED band is passed because it is what the finished piece is counted against
+      // (`articleBand` below, at the guideline check). Instructing a ±25% range and judging a ±15%
+      // one is two derivations of the same length disagreeing, which manufactures violations the
+      // writer was never asked to avoid.
+      const confirmedBand = writerConstraints.articleLength ?? null
+      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords, confirmedBand)
+      const hasConfirmedBand = confirmedBand?.min != null || confirmedBand?.max != null
       const operatorWords = operatorWordTarget(intent)
       const lengthLine = operatorWords
         ? `Target length: about ${operatorWords} words.`
         : lensLengthPhrase
-          ? `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
+          ? hasConfirmedBand
+            ? `Target length: ${lensLengthPhrase} — the length this publication requires, and the piece is checked against it.`
+            : `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
           : ''
 
       // The run already paid for angle selection + an intent-aware storyboard
@@ -1271,6 +1393,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 ## REQUESTED FORMAT
 ${intent.description}
 ${lengthLine}
+${operatorDirectionBlock(intent)}
 ${redLinesPromptBlock(brandContext)}
 ---
 
@@ -1697,111 +1820,179 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
-    // Confirmed article requirements are a persistence gate, not prompt-only guidance. This runs
-    // after every existing body mutator, while the body is still free of the appended Sources
-    // footnote, so the validator judges the exact article prose and the subsequent source append
-    // cannot move a closing list or inflate a paragraph count.
+    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // CONFIRMED ARTICLE REQUIREMENTS — one repair attempt, then SAVE AND FLAG (ENG-326 · R1–R5).
+    //
+    // This runs after every existing body mutator, while the body is still free of the appended
+    // Sources footnote, so the validator judges the exact article prose and the subsequent source
+    // append cannot move a closing list or inflate a paragraph count. That ordering is unchanged.
+    //
+    // ⚠ NOTHING IN THIS BLOCK MAY END THE RUN (R1). It used to end the run four ways, and on
+    // 2026-08-17 it destroyed three of Daman Markets' articles in thirteen minutes: their house
+    // style exceeds the paragraph cap they had just confirmed, so every generation entered the
+    // repair loop, the repair reworded, and `readerFacingProseIsPreserved` — which demands the same
+    // words — refused it. A refused repair is now a saved piece with a flag on it; the ORIGINAL
+    // body ships, violations and all, and an operator is asked to look (KD3: it blocks nothing).
+    //
+    // The §15 neighbour below has had this disposition since it shipped; this is the same rule
+    // applied to the older arm, not a new policy. `docs/solutions/conventions/
+    // a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md` is the postmortem.
+    // ─────────────────────────────────────────────────────────────────────────────────────────
     if (isScalarArticleTextFormat && writerConstraints.articleRequirements) {
-      const resolvedBody = resolveArticleBody(parsed)
-      if (!resolvedBody) {
-        const writerDiagnostics = {
-          ...(writerDiagnosticsMetadata ?? {}),
-          validation: { articleRequirements: 'failed' },
-        }
-        writerDiagnosticsMetadata = writerDiagnostics
-        await persistWriterDiagnostics(writerDiagnostics)
-        throw new Error('Article could not be generated to the approved requirements')
-      }
-
       const requirements = writerConstraints.articleRequirements
-      const originalBody = resolvedBody.body
-      const initialViolations = validateArticleRequirements(originalBody, requirements)
-      if (initialViolations.length === 0) {
-        writerDiagnosticsMetadata = {
-          ...(writerDiagnosticsMetadata ?? {}),
-          validation: {
-            ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-            articleRequirements: 'passed',
-          },
-        }
-      } else {
-        const repairPrompt = articleRequirementsRepairPrompt({
-          body: originalBody,
-          requirements,
-          violations: initialViolations,
-          protectedTopic,
-          documentMaxChars: maxTokens * REPAIR_DOCUMENT_CHARS_PER_WRITER_TOKEN,
-        })
-        const repair = await callOpenRouterWithFinishReason(
-          ARTICLE_REQUIREMENTS_REPAIR_SYSTEM,
-          repairPrompt,
-          {
-            temperature: 0,
-            maxTokens,
-            timeout: 240_000,
-          },
-        )
-        if (repair.finishReason !== 'stop') {
-          const writerDiagnostics = {
-            ...(writerDiagnosticsMetadata ?? {}),
-            validation: {
-              ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-              articleRequirements: 'failed',
-            },
-          }
-          writerDiagnosticsMetadata = writerDiagnostics
-          await persistWriterDiagnostics(writerDiagnostics)
-          throw new Error(`Article requirements repair was truncated (finish reason: ${repair.finishReason ?? 'missing'})`)
-        }
-
-        const repairedBody = repair.content
-        const repairedContent = replaceArticleBody(parsed, resolvedBody, repairedBody)
-        const remainingViolations = validateArticleRequirements(repairedBody, requirements)
-        const proseIsPreserved = readerFacingProseIsPreserved(originalBody, repairedBody)
-        // Before the canonical append exists, a repair may not carry any marker variant in any
-        // rendered field. The final pre-append assertion below repeats this after every mutator.
-        const repairCarriesSourcesMarker = hasUntrustedSourcesMarker(repairedContent)
-        const genericRegressions = furnitureRegressions(originalBody, repairedBody)
-          .filter((regression) => (
-            !requirements.openingSummary.enabled
-            || (regression !== 'list-items' && regression !== 'headings')
-          ))
-        const bodyForRepairParity = requirements.openingSummary.enabled
-          ? withoutOpeningSummaryForRepairParity
-          : (body: string) => body
-        const residualRegressions = furnitureRegressions(
-          bodyForRepairParity(originalBody),
-          bodyForRepairParity(repairedBody),
-        )
+      const noteRequirementsValidation = (value: 'passed' | 'corrected' | 'failed') => {
+        // The run-side diagnostic vocabulary is UNCHANGED (three values, same strings). The
+        // piece-side record below is the new, finer statement; `runs.metadata` stays what it was so
+        // nothing reading the old key has to learn a fourth word.
         const writerDiagnostics = {
           ...(writerDiagnosticsMetadata ?? {}),
           validation: {
             ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-            articleRequirements: remainingViolations.length === 0
-              && proseIsPreserved
-              && !repairCarriesSourcesMarker
-              && genericRegressions.length === 0
-              && residualRegressions.length === 0
-              ? 'corrected'
-              : 'failed',
+            articleRequirements: value,
           },
         }
         writerDiagnosticsMetadata = writerDiagnostics
-        if (
-          remainingViolations.length > 0
-          || !proseIsPreserved
-          || repairCarriesSourcesMarker
-          || genericRegressions.length > 0
-          || residualRegressions.length > 0
-        ) {
-          await persistWriterDiagnostics(writerDiagnostics)
-          throw new Error(
-            repairCarriesSourcesMarker
-              ? 'Article requirements repair contained an unverified Sources block'
-              : 'Article could not be generated to the approved requirements without changing verified claims',
-          )
+        return writerDiagnostics
+      }
+      // Held outside the try so the belt below can tell "the repair call died after we found
+      // violations" (the body ships with known violations → repair_failed) from "we never got that
+      // far" (nothing is known about the body → unchecked).
+      let initialViolations: ArticleRequirementViolation[] = []
+      try {
+        const resolvedBody = resolveArticleBody(parsed)
+        if (!resolvedBody) {
+          // R4 / KTD7 — the writer's output has no article body to read, so no rule can be checked.
+          // The piece is saved AS PARSED and flagged `unchecked`. This throw site is the one that
+          // discarded a piece over a SHAPE problem, having checked nothing at all.
+          await persistWriterDiagnostics(noteRequirementsValidation('failed'))
+          articleRequirementsBodyUnresolved = true
+          articleRequirementsStatus = 'unchecked'
+          articleRequirementsCheck = buildArticleRequirementsCheck({
+            status: 'unchecked',
+            describesBody: 'unresolved',
+            failureReason: 'the writer output had no resolvable article body',
+          })
+        } else {
+          const originalBody = resolvedBody.body
+          initialViolations = validateArticleRequirements(originalBody, requirements)
+          if (initialViolations.length === 0) {
+            noteRequirementsValidation('passed')
+            articleRequirementsStatus = 'passed'
+            articleRequirementsCheck = buildArticleRequirementsCheck({
+              status: 'passed',
+              describesBody: 'original',
+            })
+          } else {
+            const repairPrompt = articleRequirementsRepairPrompt({
+              body: originalBody,
+              requirements,
+              violations: initialViolations,
+              protectedTopic,
+              documentMaxChars: maxTokens * REPAIR_DOCUMENT_CHARS_PER_WRITER_TOKEN,
+            })
+            const repair = await callOpenRouterWithFinishReason(
+              ARTICLE_REQUIREMENTS_REPAIR_SYSTEM,
+              repairPrompt,
+              {
+                temperature: 0,
+                maxTokens,
+                timeout: 240_000,
+              },
+            )
+            if (repair.finishReason !== 'stop') {
+              // A cut-off response is not a candidate — there is nothing complete to judge. The
+              // ORIGINAL body ships; the partial text is stored so the next reader can see whether
+              // the model was on track or nowhere near it.
+              await persistWriterDiagnostics(noteRequirementsValidation('failed'))
+              articleRequirementsStatus = 'repair_failed'
+              articleRequirementsCheck = buildArticleRequirementsCheck({
+                status: 'repair_failed',
+                describesBody: 'original',
+                initialViolations,
+                refusedBy: ['truncated_repair'],
+                repairFinishReason: repair.finishReason ?? 'missing',
+                refusedCandidate: repair.content ?? null,
+              })
+            } else {
+              const repairedBody = repair.content
+              const repairedContent = replaceArticleBody(parsed, resolvedBody, repairedBody)
+              const remainingViolations = validateArticleRequirements(repairedBody, requirements)
+              const proseIsPreserved = readerFacingProseIsPreserved(originalBody, repairedBody)
+              // Before the canonical append exists, a repair may not carry any marker variant in any
+              // rendered field. The final pre-append assertion below repeats this after every mutator.
+              const repairCarriesSourcesMarker = hasUntrustedSourcesMarker(repairedContent)
+              const genericRegressions = furnitureRegressions(originalBody, repairedBody)
+                .filter((regression) => (
+                  !requirements.openingSummary.enabled
+                  || (regression !== 'list-items' && regression !== 'headings')
+                ))
+              const bodyForRepairParity = requirements.openingSummary.enabled
+                ? withoutOpeningSummaryForRepairParity
+                : (body: string) => body
+              const residualRegressions = furnitureRegressions(
+                bodyForRepairParity(originalBody),
+                bodyForRepairParity(repairedBody),
+              )
+              // Every arm that refused, named — not one reason code for five different findings.
+              const refusedBy: ArticleRequirementsRefusalArm[] = [
+                ...(remainingViolations.length > 0 ? ['remaining_violations' as const] : []),
+                ...(proseIsPreserved ? [] : ['fidelity' as const]),
+                ...(repairCarriesSourcesMarker ? ['sources_marker' as const] : []),
+                ...(genericRegressions.length > 0 ? ['generic_regressions' as const] : []),
+                ...(residualRegressions.length > 0 ? ['residual_regressions' as const] : []),
+              ]
+              const repairDiagnostics = noteRequirementsValidation(
+                refusedBy.length === 0 ? 'corrected' : 'failed',
+              )
+              if (refusedBy.length > 0) {
+                // KEEP THE ORIGINAL BODY. `parsed` is deliberately not touched here — the
+                // assignment below is the only place a repaired body ever ships, and a
+                // marker-carrying candidate in particular must never reach the payload.
+                await persistWriterDiagnostics(repairDiagnostics)
+                articleRequirementsStatus = 'repair_failed'
+                articleRequirementsCheck = buildArticleRequirementsCheck({
+                  status: 'repair_failed',
+                  describesBody: 'original',
+                  initialViolations,
+                  remainingViolations,
+                  refusedBy,
+                  repairFinishReason: repair.finishReason ?? null,
+                  refusedCandidate: repairedBody,
+                })
+              } else {
+                articleRequirementsStatus = 'repaired'
+                articleRequirementsCheck = buildArticleRequirementsCheck({
+                  status: 'repaired',
+                  describesBody: 'repaired',
+                  initialViolations,
+                  repairFinishReason: repair.finishReason ?? null,
+                })
+                parsed = repairedContent as typeof parsed
+              }
+            }
+          }
         }
-        parsed = repairedContent as typeof parsed
+      } catch (error) {
+        // ⚠ THE BELT, and it must RECORD rather than merely swallow — the same rule the §15 catch
+        // below carries. Reachable ways in: the repair call throwing (a provider outage), and
+        // `ArticleRequirementsParseError` from markdown the lexer cannot read. Both used to end the
+        // run, and R1 admits no exception: a bad minute at the provider must not cost an article.
+        //
+        // NOT reachable from here: the mixed-migrated-group corruption throw (KD7). That fires in
+        // `lens-writer-constraints.ts` while the constraints are being resolved, long before this
+        // block, and refusing to run on corrupt configuration stays correct.
+        const message = error instanceof Error ? error.message : String(error)
+        console.error('[article-requirements] check did not complete', { runId, error: message })
+        const failedAfterFindingViolations = initialViolations.length > 0
+        articleRequirementsStatus = failedAfterFindingViolations ? 'repair_failed' : 'unchecked'
+        articleRequirementsCheck = buildArticleRequirementsCheck({
+          status: articleRequirementsStatus,
+          describesBody: 'original',
+          initialViolations,
+          refusedBy: ['arm_failed'],
+          failureReason: `the requirements arm threw: ${message.slice(0, 300)}`,
+        })
+        await persistWriterDiagnostics(noteRequirementsValidation('failed'))
       }
     }
 
@@ -1815,15 +2006,31 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // shipping body, so a verdict about any earlier text would make every clearance a version
     // mismatch and no blocked piece could ever be unblocked.
     //
-    // NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above throws on a
-    // bad repair; this one keeps the original body and carries a `violated` verdict forward. The
+    // WHY THE `unchecked` PATH SKIPS IT ENTIRELY (ENG-326 KTD7). When the requirements arm above
+    // could not resolve an article body, `resolveArticleBody` here returns nothing either, and the
+    // judge would be handed the empty string. That mints a verdict — and a hash over an empty body —
+    // that the future publish gate (#586) refuses with nothing to clear it against. No body, no
+    // judgement: the piece is saved carrying `unchecked` and a NULL verdict, which publishes.
+    //
+    // NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above now shares
+    // that disposition; this one keeps the original body and carries a `violated` verdict forward. The
     // outer try/catch is the second belt behind `checkGuidelineCompliance`'s never-throws contract
     // and `repairGuidelineViolations`'s: a judge outage costs a record, never an article.
     // ─────────────────────────────────────────────────────────────────────────────────────────
-    if (isArticleTextFormat) {
+    // ENG-372 — each arm of this condition records WHY it declined, so a NULL verdict is never
+    // silent. Ordered to match the condition: a non-article format is the reason even when the body
+    // is also unresolved, because the check would not have entered on format alone.
+    if (!isArticleTextFormat) {
+      guidelineSkipReason = 'not_article_format'
+    } else if (articleRequirementsBodyUnresolved) {
+      guidelineSkipReason = 'body_unresolved'
+    }
+
+    if (isArticleTextFormat && !articleRequirementsBodyUnresolved) {
       try {
         const enforcementLive = isGuidelineEnforcementEnabledForWorkspace(run.client_workspace_id ?? null)
         if (!enforcementLive) {
+          guidelineSkipReason = 'enforcement_disabled'
           // KTD6 — the flag gates the JUDGE, the REPAIR and the BLOCK together. Gating only the
           // block would leave a falsely-flagged article still being rewritten by a model with no
           // operator lever. Logged so a fleet-wide disablement is visible rather than inferred
@@ -1867,6 +2074,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
 
           if (pass.bodyChanged && resolvedForJudge) {
             parsed = replaceArticleBody(parsed, resolvedForJudge, pass.body) as typeof parsed
+            // ENG-326 KTD8 — this arm's accepted repair REPLACES the body the requirements arm
+            // already stamped, so that stamp is now about prose that is not shipping. Re-counted
+            // below, outside this try, so a lexer error there cannot be mistaken for a judge failure.
+            guidelineRepairReplacedBody = true
           }
           guidelineVerdict = pass.verdict
           guidelineCheckRecord = pass.record
@@ -1910,8 +2121,127 @@ Transform this storyboard into publish-ready content that matches the creator's 
           preRepair: null,
           repair: null,
           unenforcedCountable: [],
+          lengthViolations: [],
           judgedAt: failedAt,
         }
+      }
+    }
+
+    // ─── ENG-326 KTD8 — THE STAMP FOLLOWS THE SHIPPING BODY ───
+    //
+    // The §15 arm above may have accepted a repair, which REPLACES the body this run's requirements
+    // arm already judged. Two ways that makes the stamp a lie, both silent: a `passed` stamp
+    // describing prose that no longer ships, and a §15 rewrite that newly breaks the paragraph cap
+    // with no badge anywhere. So re-count — deterministic, no model call, no second repair — and
+    // downgrade if the shipping prose violates a confirmed rule.
+    //
+    // Only a DOWNGRADE. A §15 repair that happens to fix a violation does not earn a `repaired`
+    // stamp: nothing was repaired for the requirements' sake, and the flag exists to ask for a look,
+    // never to hand out a clean bill.
+    if (
+      guidelineRepairReplacedBody
+      && articleRequirementsStatus !== undefined
+      && articleRequirementsStatus !== 'unchecked'
+      && writerConstraints.articleRequirements
+    ) {
+      try {
+        const shippingBody = resolveArticleBody(parsed)?.body ?? ''
+        const recounted = validateArticleRequirements(shippingBody, writerConstraints.articleRequirements)
+        const baseRecord = articleRequirementsCheck
+        if (recounted.length > 0) {
+          articleRequirementsStatus = 'repair_failed'
+          articleRequirementsCheck = buildArticleRequirementsCheck({
+            status: 'repair_failed',
+            describesBody: 'guideline_repaired',
+            initialViolations: baseRecord?.initialViolations ?? [],
+            remainingViolations: recounted,
+            refusedBy: [
+              ...(baseRecord?.refusedBy ?? []),
+              'guideline_repair_broke_rule',
+            ],
+            repairFinishReason: baseRecord?.repairFinishReason ?? null,
+            refusedCandidate: baseRecord?.refusedCandidate ?? null,
+            failureReason: baseRecord?.failureReason ?? null,
+            checkedAt: baseRecord?.checkedAt,
+          })
+        } else if (baseRecord) {
+          // Status stands, but the record must say WHICH body it describes — otherwise the next
+          // reader compares a stamp against prose it was never made about.
+          articleRequirementsCheck = { ...baseRecord, describesBody: 'guideline_repaired' }
+        }
+      } catch (error) {
+        // A lexer failure here costs the re-count, never the piece. The stamp keeps its earlier
+        // value and says plainly that it describes the pre-§15 body.
+        const message = error instanceof Error ? error.message : String(error)
+        console.error('[article-requirements] post-§15 re-count did not complete', { runId, error: message })
+      }
+    }
+
+    // ─── ENG-371 — THE WRITING-RULE COUNT, ON THE BODY THAT ACTUALLY SHIPS (KTD2, KTD3) ───
+    //
+    // HERE, and not at the writer's return, because five things can still rewrite the body after
+    // the writer hands it over: the enforcement loop, the anti-slop filter, the ENG-326 repair, the
+    // §15 replacement folded in immediately above — and, a few lines below, the canonical Sources
+    // footnote, whose outlet lines would inflate a paragraph-sentence count against a rule they are
+    // not prose for. This is the last point at which the string in hand is the string that ships.
+    //
+    // TWO INDEPENDENT GATES, because the two rules are confirmed in two different places. The caps
+    // live on `lens_versions` and are only this client's rule when `provenance === 'confirmed'` —
+    // an unconfirmed workspace resolves to HOUSE numbers, not to nulls, so a presence check would
+    // hold thirteen clients to a limit none of them agreed to (AE2). The §9 source minimum lives on
+    // the approved guideline and is only this client's rule when a human confirmed the FIELD; the
+    // seeded `2` is the seeder's suggestion (KTD5). Either gate alone is enough to write a record;
+    // both closed leaves both columns absent, which reads as "never counted" everywhere.
+    //
+    // ⚠ MEASUREMENT ONLY. The one guarded fix attempt already happened, upstream, in the existing
+    // `enforceConstraints` loop (KTD4) — and only where its own switch is on for this workspace.
+    // Nothing here repairs, replaces or refuses: on 2026-08-17 a length arm that REFUSED destroyed
+    // three of this very client's articles in thirteen minutes. A breach flags and ships (R4).
+    if (isTextFormat) {
+      const capsConfirmed = writerConstraints.provenance === 'confirmed'
+      // Never throws; a guideline outage costs the source half of the count, never the article.
+      const sourceMinimum = await readConfirmedSourceMinimum(run.client_workspace_id ?? '', client)
+      if (capsConfirmed || sourceMinimum !== null) {
+        // The same discriminator the KTD8 block resolves: both values describe the shipping body,
+        // and this one says the §15 repair is what produced it. Without it, a later reader cannot
+        // tell a writer's own breach from one the repair introduced.
+        const describesBody = guidelineRepairReplacedBody ? 'guideline_repaired' : 'shipping'
+        const countedBody = resolveArticleBody(parsed)?.body ?? ''
+        if (!countedBody) {
+          writingRuleCheck = buildUncheckedWritingRuleCheck({
+            failureReason: 'no article body resolved from the writer payload',
+            describesBody: 'unresolved',
+          })
+        } else {
+          try {
+            writingRuleCheck = buildWritingRuleCheck({
+              capsCounted: capsConfirmed,
+              // `writerConstraints.constraints` — the SAME per-artifact resolution the writer
+              // prompt and the enforcement loop consume. Never a second `resolveWriterConstraints`
+              // call: the writer and the counter disagreeing about a client's limit is the
+              // two-formula failure ENG-317 already paid for once.
+              violations: capsConfirmed
+                ? countWritingRuleViolations(countedBody, writerConstraints.constraints)
+                : [],
+              // `provenanceSources` is the SAME array persisted as `insertPayload.sources` below;
+              // `insertPayload` itself does not exist yet at this seam.
+              sourceCount: sourceMinimum === null ? null : countIndependentSources(provenanceSources),
+              sourceMinimum,
+              describesBody,
+            })
+          } catch (error) {
+            // A lexer failure costs the count, never the piece — and it is RECORDED rather than
+            // dropped, so "nobody confirmed a rule", "the code is not deployed" and "the count
+            // threw" stay three distinguishable states on disk (the ENG-269 lesson).
+            const message = error instanceof Error ? error.message : String(error)
+            console.error('[writing-rule] count did not complete', { runId, error: message })
+            writingRuleCheck = buildUncheckedWritingRuleCheck({
+              failureReason: `the count threw: ${message.slice(0, 300)}`,
+              describesBody,
+            })
+          }
+        }
+        writingRuleStatus = writingRuleCheck.status
       }
     }
 
@@ -2013,15 +2343,209 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.guideline_check = guidelineCheckRecord ?? null
   }
 
-  // Insert content output
-  const { data: insertedRow, error: contentError } = await client
+  // ENG-372 — the complement of the verdict, on the same insert. Written ONLY when the check did
+  // not run, so the two are never both present and a row can always answer "judged, or why not".
+  if (guidelineVerdict === undefined && guidelineSkipReason !== undefined) {
+    insertPayload.guideline_skip_reason = guidelineSkipReason
+  }
+
+  // ─── ENG-326 — the requirements outcome, on the SAME insert (KTD1) ───
+  //
+  // ⚠ NON-GATING BY CONSTRUCTION, AND DELIBERATELY SO (KTD3, R8). These two columns are read by the
+  // content feed and by NOTHING else. They must never be added to `verify-ownership.ts`'s two
+  // gate-read select lists, to the publish route's select, or to the `gateReadFiles` array in
+  // `src/lib/automation/__tests__/pipeline-content-class.test.ts`. A future sweep that "adds the new
+  // columns to both lists like content_class and guideline_verdict" would turn a request for a human
+  // look into a publish refusal — the exact opposite of KD3, and unclearable, since no clearance
+  // path exists for this flag.
+  //
+  // Absent keys, not a sentinel: an unarmed or legacy client leaves the columns NULL, which reads as
+  // "never checked" everywhere.
+  if (articleRequirementsStatus !== undefined) {
+    insertPayload.article_requirements_status = articleRequirementsStatus
+    insertPayload.article_requirements_check = articleRequirementsCheck ?? null
+  }
+
+  // ─── ENG-371 — the writing-rule count, on the SAME insert (KTD1) ───
+  //
+  // ⚠ THE SAME NON-GATING RULE AS THE PAIR ABOVE, AND FOR THE SAME REASON (R4). These two columns
+  // are read by the content feed and by NOTHING else. They must never be added to
+  // `verify-ownership.ts`'s two gate-read select lists, to the publish route's select, or to the
+  // `gateReadFiles` array in `src/lib/automation/__tests__/pipeline-content-class.test.ts`.
+  // `content_class` and `guideline_verdict` carry the OPPOSITE instruction, and a sweep that treats
+  // all four pairs alike would turn "a human should read this piece" into a publish refusal with no
+  // clearance path — `flagged` has no route back to `passed` except a body edit, which nulls it.
+  //
+  // Absent keys, not a sentinel: a workspace that confirmed no cap and no source minimum leaves the
+  // columns NULL, which reads as "never counted" everywhere.
+  if (writingRuleStatus !== undefined) {
+    insertPayload.writing_rule_status = writingRuleStatus
+    insertPayload.writing_rule_check = writingRuleCheck ?? null
+  }
+
+  // ─── ENG-404 U3 — the piece's LANGUAGE, recorded at creation (R3, R28) ───
+  //
+  // One language per piece, written where the piece is written. Before this, nothing on this path
+  // recorded a language at all and compliance intake stamped `'en'` onto every regulated piece
+  // seconds later — which is how a Malay client's regulated articles were all filed as English.
+  //
+  // `resolveRunLanguage` prefers what the caller stamped on the run (chat callers resolve their own
+  // language, including an explicit operator choice) and otherwise derives it from the workspace,
+  // with chat-vs-pipeline origin taken from server-owned run state. `null` — a run with no client
+  // workspace — leaves the key absent, exactly as today.
+  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
+  if (recordedLanguage) insertPayload.language = recordedLanguage
+
+  // ─── ENG-404 U6 (R9, R10, R12; KTD5) — record WHICH versioned inputs fed this piece ───
+  //
+  // Built here, from the values this stage already resolved, rather than re-derived afterwards. A
+  // second derivation of "which lens version fed this piece" can disagree with the one that fed it,
+  // and a record that can disagree with reality is worse than no record — it is the invisible-
+  // dead-edit problem wearing a badge that says it is fixed.
+  //
+  // References and hashes only, never the prompt text. `guidelineSha256` is already computed above
+  // for the diagnostics block: the guideline row MUTATES IN PLACE, so its version id alone cannot
+  // tell an operator whether the text that fed this piece is the text sitting there now.
+  const writerInputs = new WriterInputCollector('pipeline_writer')
+  if (run.lens_versions) {
+    // PostgREST returns an embedded one-to-one either as an object or as a single-element array
+    // depending on how the relationship is inferred; handle both rather than guessing.
+    const lvRaw = run.lens_versions as unknown
+    const lv = (Array.isArray(lvRaw) ? lvRaw[0] : lvRaw) as
+      | { id?: string; version_number?: number; created_at?: string }
+      | null
+    writerInputs.record({
+      section: 'house_lens',
+      label: 'House Lens (run-pinned version)',
+      sourceTable: 'lens_versions',
+      sourceId: lv?.id ?? null,
+      version: lv?.version_number ?? null,
+      savedAt: lv?.created_at ?? null,
+    })
+  } else {
+    writerInputs.absent('house_lens', 'House Lens')
+  }
+  if (guidelineMarkdown) {
+    writerInputs.record({
+      section: 'editorial_guideline',
+      label: 'Editorial guideline',
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      contentHash:
+        typeof guideline?.sha256 === 'string'
+          ? guideline.sha256
+          : hashPromptBlock(guidelineMarkdown),
+    })
+  } else {
+    // An explicit absence, not a null-version entry. "No guideline fed this piece" and "a guideline
+    // fed it and we lost the version" must never render the same.
+    writerInputs.absent('editorial_guideline', 'Editorial guideline')
+  }
+  // ENG-404 U11 — the facts block was pinned onto the run at prepare, so the record describes what
+  // this piece was actually written from rather than what the guideline says now.
+  const pinnedFacts = (generationContext as { confirmedFacts?: { block?: string; rendered?: number; totalConfirmed?: number } })
+    .confirmedFacts
+  if (pinnedFacts?.block) {
+    writerInputs.record({
+      section: 'confirmed_facts',
+      label: `Confirmed company facts (${pinnedFacts.rendered ?? 0} of ${pinnedFacts.totalConfirmed ?? 0})`,
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      contentHash: hashPromptBlock(pinnedFacts.block),
+    })
+  } else {
+    writerInputs.absent('confirmed_facts', 'Confirmed company facts')
+  }
+  if (recordedLanguage) {
+    writerInputs.record({
+      section: 'language',
+      label: 'Language settings',
+      sourceTable: 'client_workspaces',
+      sourceId: run.client_workspace_id ?? null,
+      contentHash: hashPromptBlock(recordedLanguage),
+    })
+  }
+
+  // Insert content output.
+  //
+  // R14 / KTD4 — the migration is applied BY HAND by a human, so both orders happen: apply-then-merge
+  // (intended) and merge-then-apply (an accident this has to survive). If the two ENG-326 columns do
+  // not exist yet, PostgREST refuses the WHOLE insert — so drop those two keys and retry once. The
+  // piece is worth more than the flag; losing the flag for one generation is a warning line, losing
+  // the article is the defect this plan exists to end. Any other error rethrows exactly as before.
+  const firstInsert = await client
     .from('content_outputs')
     .insert(insertPayload)
     .select('id')
     .single()
+  let insertedRow = firstInsert.data
+  let contentError = firstInsert.error
+
+  if (
+    contentError
+    && insertPayload.article_requirements_status !== undefined
+    && isMissingArticleRequirementsColumn(contentError)
+  ) {
+    console.warn(
+      '[generateContentForRun] article_requirements_* columns are missing — saving without the '
+      + `requirements flag (apply supabase/migrations/20260818_content_output_article_requirements_flag.sql): ${contentError.message}`,
+      { runId, status: articleRequirementsStatus },
+    )
+    delete insertPayload.article_requirements_status
+    delete insertPayload.article_requirements_check
+    const retriedInsert = await client
+      .from('content_outputs')
+      .insert(insertPayload)
+      .select('id')
+      .single()
+    insertedRow = retriedInsert.data
+    contentError = retriedInsert.error
+  }
+
+  // ENG-371 — the same tolerance for the same reason, and DELIBERATELY A SECOND BLOCK rather than
+  // one retry that drops all four keys. The two migrations are applied by hand on two different
+  // days, so "the ENG-326 columns exist and the ENG-371 columns do not" is a real state; a single
+  // retry keyed on either error would silently throw away a flag whose column was present. Each
+  // predicate matches only its OWN column names, so an error naming neither pair still rethrows.
+  if (
+    contentError
+    && insertPayload.writing_rule_status !== undefined
+    && isMissingWritingRuleColumn(contentError)
+  ) {
+    console.warn(
+      '[generateContentForRun] writing_rule_* columns are missing — saving without the writing-rule '
+      + `count (apply supabase/migrations/20260821_content_output_writing_rule_flag.sql): ${contentError.message}`,
+      { runId, status: writingRuleStatus },
+    )
+    delete insertPayload.writing_rule_status
+    delete insertPayload.writing_rule_check
+    const retriedInsert = await client
+      .from('content_outputs')
+      .insert(insertPayload)
+      .select('id')
+      .single()
+    insertedRow = retriedInsert.data
+    contentError = retriedInsert.error
+  }
 
   if (contentError || !insertedRow) {
     throw new Error(`Failed to save content: ${contentError?.message}`)
+  }
+
+  // ENG-404 U6 — write the record, AFTER the piece is safely persisted and never blocking it.
+  //
+  // A piece that was written is worth more than a note about how it was written: `recordWriterInputs`
+  // retries once and then swallows with a loud log, and the panel shows an explicit
+  // "recording failed" state for that piece. Making generation depend on an observability write
+  // would turn a reporting outage into a content outage.
+  if (run.client_workspace_id) {
+    await recordWriterInputs({
+      client,
+      workspaceId: run.client_workspace_id as string,
+      runId,
+      contentOutputId: insertedRow.id as string,
+      manifest: writerInputs.build(),
+    })
   }
 
   // ENG-126 U9/R17 — persist the filtered-at marker and the change record onto `runs.metadata`.

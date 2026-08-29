@@ -461,23 +461,39 @@ describe('canonical PCM WAV helpers', () => {
     expect(() => concatenateWavBuffers([pcmWav(), duplicateData])).toThrow(/duplicate data/i)
   })
 
-  it('rejects a chunk physically present outside the declared RIFF boundary', () => {
+  // The parser is strict about FORMAT and tolerant about LENGTH. Bytes past the declared RIFF end are
+  // outside the file by definition, and every real WAV reader ignores them — refusing them would fail
+  // a generation the user has already been charged for over a header quirk that costs nothing.
+  it('ignores a chunk sitting entirely outside the declared RIFF boundary', () => {
     const outsideRiff = appendRiffChunk(pcmWav(), 'JUNK', new Uint8Array([1, 2, 3, 4]), false)
-    expect(() => parsePcmWav(outsideRiff)).toThrow(/RIFF/i)
+    expect(parsePcmWav(outsideRiff)).toMatchObject({ audioFormat: 1, dataOffset: 44 })
   })
 
-  it('rejects trailing structural bytes outside the declared RIFF boundary', () => {
+  it('ignores trailing structural bytes outside the declared RIFF boundary', () => {
     const wav = pcmWav()
     const withTrailingBytes = new Uint8Array(wav.byteLength + 4)
     withTrailingBytes.set(new Uint8Array(wav))
     writeFourCc(withTrailingBytes, wav.byteLength, 'JUNK')
-    expect(() => parsePcmWav(withTrailingBytes.buffer)).toThrow(/RIFF/i)
+    expect(parsePcmWav(withTrailingBytes.buffer)).toMatchObject({ audioFormat: 1, dataOffset: 44 })
   })
 
-  it('validates malformed single-buffer concatenation input', () => {
+  it('uses the frames actually present when a data chunk declares more than the buffer holds', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const truncated = pcmWav({ dataBytes: 4 })
     new DataView(truncated).setUint32(40, 8, true)
-    expect(() => concatenateWavBuffers([truncated])).toThrow(/truncated/i)
+
+    // A streaming provider writes its length before it knows it. Clamp to what arrived — but SAY so,
+    // otherwise a provider that starts truncating everything looks like a healthy day.
+    expect(parsePcmWav(truncated)).toMatchObject({ dataSize: 4 })
+    expect(concatenateWavBuffers([truncated]).byteLength).toBe(48)
+    expect(warn).toHaveBeenCalled()
+  })
+
+  it('still rejects a data chunk whose declared length leaves no whole frame', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const empty = pcmWav({ dataBytes: 0 })
+    new DataView(empty).setUint32(40, 64, true)
+    expect(() => parsePcmWav(empty)).toThrow(/no complete audio frame/i)
   })
 
   it('canonicalizes one valid WAV while preserving its duration and audio bytes', () => {

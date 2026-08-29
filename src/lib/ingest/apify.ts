@@ -74,6 +74,11 @@ export interface StartedRun {
   actorId: string
 }
 
+function canReceiveApifyWebhook(webhookUrl: string): boolean {
+  const hostname = new URL(webhookUrl).hostname.toLowerCase()
+  return hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '::1'
+}
+
 const INSTAGRAM_RESERVED_PATHS = new Set([
   'accounts',
   'explore',
@@ -131,19 +136,24 @@ export function normalizeInstagramProfileUrl(sourceRef: string): string {
 export async function startIngest(input: StartIngestInput): Promise<StartedRun> {
   const client = apifyClient()
   const actorId = ACTORS[input.sourceType]
+  const webhookOptions = canReceiveApifyWebhook(input.webhookUrl)
+    ? {
+        webhooks: [
+          {
+            eventTypes: ['ACTOR.RUN.SUCCEEDED', 'ACTOR.RUN.FAILED', 'ACTOR.RUN.TIMED_OUT', 'ACTOR.RUN.ABORTED'] as const,
+            requestUrl: input.webhookUrl,
+            headersTemplate: JSON.stringify({ 'x-apify-secret': input.webhookSecret }),
+          },
+        ],
+      }
+    : {}
 
   const run = await client.actor(actorId).start(buildActorInput(input), {
     // OUR timeout, not the actor's seven-day default.
     timeout: RUN_TIMEOUT_SECS,
     // THE cost cap. `maxItems` does nothing on PAY_PER_EVENT actors.
     maxTotalChargeUsd: MAX_CHARGE_USD,
-    webhooks: [
-      {
-        eventTypes: ['ACTOR.RUN.SUCCEEDED', 'ACTOR.RUN.FAILED', 'ACTOR.RUN.TIMED_OUT', 'ACTOR.RUN.ABORTED'],
-        requestUrl: input.webhookUrl,
-        headersTemplate: JSON.stringify({ 'x-apify-secret': input.webhookSecret }),
-      },
-    ],
+    ...webhookOptions,
   })
 
   return { externalRunId: run.id, actorId }

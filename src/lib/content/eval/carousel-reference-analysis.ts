@@ -1,7 +1,11 @@
 import sharp from 'sharp'
 import { z } from 'zod'
 
-import { callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
+import {
+  callOpenRouterVision,
+  GEMINI_FLASH_LATEST_MODEL,
+  parseAIResponse,
+} from '@/lib/ai/openrouter'
 
 const evidenceSchema = z.object({
   source: z.enum(['pixel_segmentation', 'ocr_geometry', 'vision_classification', 'reconciled']),
@@ -14,6 +18,18 @@ const boxSchema = z.object({
   y: z.number().min(0).max(1),
   width: z.number().positive().max(1),
   height: z.number().positive().max(1),
+})
+
+const textColorSemanticsSchema = z.object({
+  baseColor: z.string().regex(/^#[0-9a-f]{6}$/i),
+  emphasisColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  emphasisMode: z.enum(['none', 'word', 'phrase', 'line', 'mixed']).default('none'),
+  confidence: z.number().min(0).max(1),
+  observedRuns: z.array(z.object({
+    text: z.string().min(1).max(300),
+    color: z.string().regex(/^#[0-9a-f]{6}$/i),
+    role: z.enum(['base', 'emphasis']),
+  })).max(16).default([]).catch([]),
 })
 
 export const referenceBackgroundTreatmentSchema = z.object({
@@ -29,6 +45,7 @@ export const referenceBackgroundTreatmentSchema = z.object({
 })
 
 const referenceComponentSchema = z.object({
+  componentId: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/).optional().catch(undefined),
   role: z.enum([
     'media',
     'headline',
@@ -55,7 +72,50 @@ const referenceComponentSchema = z.object({
     'cta',
     'generic',
   ]).optional(),
+  contentSemantic: z.object({
+    kind: z.enum([
+      'person_portrait',
+      'person_name',
+      'job_title',
+      'organization_name',
+      'product_name',
+      'event_name',
+      'event_label',
+      'date',
+      'time',
+      'location',
+      'statistic',
+      'quotation',
+      'topic',
+      'cta_copy',
+      'source_attribution',
+      'legal_disclaimer',
+      'generic',
+    ]),
+    intent: z.enum(['identify', 'inform', 'qualify', 'promote', 'act', 'attribute']).optional(),
+    entityType: z.enum(['person', 'organization', 'product', 'event', 'place']).optional(),
+    canonicalValue: z.string().trim().min(1).max(300).optional(),
+    relations: z.array(z.object({
+      type: z.enum([
+        'depicts',
+        'identifies',
+        'has_title',
+        'title_of',
+        'belongs_to',
+        'qualifies',
+        'date_of',
+        'time_of',
+        'location_of',
+        'calls_to_action_for',
+        'attributed_to',
+      ]),
+      targetComponentId: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    })).max(6).default([]).catch([]),
+  }).optional().catch(undefined),
   fillColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  fillMode: z.enum(['solid', 'outline']).optional(),
+  strokeColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  strokeWidthPx: z.number().min(0).max(32).optional(),
   opacity: z.number().min(0).max(1).optional(),
   cornerRadiusPx: z.number().min(0).max(160).optional(),
   gradientDirection: z.enum(['top_to_bottom', 'bottom_to_top']).optional(),
@@ -66,6 +126,8 @@ const referenceComponentSchema = z.object({
   lineCount: z.number().int().min(0).max(20).optional(),
   wordCount: z.number().int().min(0).max(160).optional(),
   textPresent: z.boolean().optional(),
+  /** Exact visible copy for audit only; generation never reuses these words. */
+  text: z.string().max(500).optional(),
   typography: z.object({
     family: z.enum(['sans', 'condensed_sans', 'serif', 'monospace']),
     sizePx: z.number().min(10).max(180),
@@ -74,12 +136,14 @@ const referenceComponentSchema = z.object({
     letterSpacingEm: z.number().min(-0.12).max(0.3).default(0),
     color: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
   }).optional(),
+  colorSemantics: textColorSemanticsSchema.optional().catch(undefined),
 })
 
 export const referenceSlideAnalysisSchema = z.object({
   version: z.literal(1),
   position: z.number().int().positive(),
   status: z.enum(['analysed', 'analysis_failed']),
+  slideClass: z.enum(['cover', 'content', 'closing']).optional(),
   slideType: z.enum([
     'image_only',
     'full_bleed_overlay',
@@ -240,19 +304,44 @@ const visionComponentSchema = referenceComponentSchema.omit({ evidence: true }).
   confidence: z.number().min(0).max(1),
 })
 
-const visionSlideSchema = z.object({
+const visionSlideInputSchema = z.object({
   slideType: referenceSlideAnalysisSchema.shape.slideType,
-  components: z.array(z.unknown()).transform((components) =>
-    components.flatMap((component) => {
-      const parsed = visionComponentSchema.safeParse(component)
-      return parsed.success ? [parsed.data] : []
-    }),
-  ),
+  slideClass: z.enum(['cover', 'content', 'closing']).optional(),
+  components: z.array(z.unknown()),
   warnings: z.array(z.string()).default([]),
 })
 
-export function parseVisionSlideAnalysis(input: unknown): z.infer<typeof visionSlideSchema> {
-  return visionSlideSchema.parse(input)
+type VisionComponent = z.infer<typeof visionComponentSchema>
+
+function parseVisionComponents(components: unknown[]): {
+  components: VisionComponent[]
+  invalidCount: number
+} {
+  const parsedComponents = components.flatMap((component) => {
+    const result = visionComponentSchema.safeParse(component)
+    return result.success ? [result.data] : []
+  })
+  return {
+    components: parsedComponents,
+    invalidCount: components.length - parsedComponents.length,
+  }
+}
+
+export function parseVisionSlideAnalysis(input: unknown): {
+  slideType: ReferenceSlideAnalysis['slideType']
+  slideClass?: 'cover' | 'content' | 'closing'
+  components: VisionComponent[]
+  warnings: string[]
+} {
+  const parsed = visionSlideInputSchema.parse(input)
+  const { components, invalidCount } = parseVisionComponents(parsed.components)
+  return {
+    ...parsed,
+    components,
+    warnings: invalidCount > 0
+      ? [...parsed.warnings, `invalid_components_dropped:${invalidCount}`]
+      : parsed.warnings,
+  }
 }
 
 const TEXT_ROLES = new Set<ReferenceSlideAnalysis['components'][number]['role']>([
@@ -380,6 +469,7 @@ export async function extractOcrTextComponents(
     )
   return mergeAdjacentOcrParagraphs(paragraphs.map((paragraph) => ({
     role: inferOcrTextRole(paragraph.text),
+    text: paragraph.text.trim().replace(/\s+/g, ' '),
     box: clampBox({
       x: paragraph.bbox.x0 / width,
       y: paragraph.bbox.y0 / height,
@@ -397,7 +487,16 @@ export async function extractOcrTextComponents(
   })))
 }
 
-function reconcileOcrText(
+function isStrongOcrRecoveryCandidate(
+  component: ReferenceSlideAnalysis['components'][number],
+): boolean {
+  return component.evidence.confidence >= 0.75 &&
+    component.box.width >= 0.18 &&
+    component.box.height >= 0.035 &&
+    (component.wordCount ?? 0) >= 2
+}
+
+export function reconcileOcrText(
   visionComponents: ReferenceSlideAnalysis['components'],
   ocrComponents: ReferenceSlideAnalysis['components'],
 ): ReferenceSlideAnalysis['components'] {
@@ -409,12 +508,11 @@ function reconcileOcrText(
   if (visionText.length === 0) {
     return [
       ...nonText,
-      ...ocrComponents.filter((component) =>
-        component.box.width >= 0.2 || component.box.height >= 0.04,
-      ),
+      ...ocrComponents.filter(isStrongOcrRecoveryCandidate),
     ]
   }
 
+  const matchedOcr = new Set<ReferenceSlideAnalysis['components'][number]>()
   const assignments = new Map<number, Array<{
     component: ReferenceSlideAnalysis['components'][number]
     iou: number
@@ -425,9 +523,10 @@ function reconcileOcrText(
         index,
         candidate,
         iou: intersectionOverUnion(ocr.box, candidate.box),
-      }))
+    }))
       .sort((a, b) => b.iou - a.iou)[0]
     if (!semantic || semantic.iou < 0.05) continue
+    matchedOcr.add(ocr)
     assignments.set(semantic.index, [
       ...(assignments.get(semantic.index) ?? []),
       { component: ocr, iou: semantic.iou },
@@ -469,7 +568,32 @@ function reconcileOcrText(
       },
     }
   })
-  return [...nonText, ...reconciled]
+  const recovered = ocrComponents
+    .filter((component) => !matchedOcr.has(component))
+    .filter(isStrongOcrRecoveryCandidate)
+    .filter((component) => visionText.every(
+      (candidate) => intersectionOverUnion(component.box, candidate.box) < 0.05,
+    ))
+    .map((component) => ({
+      ...component,
+      evidence: {
+        ...component.evidence,
+        note: 'OCR recovery added text omitted by Gemini; role remains OCR-inferred.',
+      },
+    }))
+  return [...nonText, ...reconciled, ...recovered]
+}
+
+function needsOcrRecovery(
+  vision: Pick<ReturnType<typeof parseVisionSlideAnalysis>, 'slideType' | 'warnings'>,
+  components: ReferenceSlideAnalysis['components'],
+): boolean {
+  if (vision.warnings.some((warning) => warning.startsWith('invalid_components_dropped:'))) {
+    return true
+  }
+  if (vision.slideType === 'image_only') return false
+  const roles = new Set(components.map((component) => component.role))
+  return !roles.has('headline')
 }
 
 function refineMediaFromTextPanel(
@@ -718,12 +842,24 @@ const VISION_SYSTEM = `You analyse exactly one Instagram carousel slide.
 Return one JSON object in exactly this schema:
 {
   "slideType": "image_only|full_bleed_overlay|image_text_split|portrait_inset|text_only|figure|screenshot|quote|cover|cta|unknown",
+  "slideClass": "cover|content|closing",
   "components": [{
+    "componentId": "speaker_name",
     "role": "media|headline|body|figure|screenshot|document|logo|pill|divider|progress|footer|background_panel|gradient|decoration",
     "box": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
     "confidence": 0.0,
     "semantic": "date_badge|photo_overlay|brand_mark|source_footer|cta|generic",
+    "contentSemantic": {
+      "kind": "person_portrait|person_name|job_title|organization_name|product_name|event_name|event_label|date|time|location|statistic|quotation|topic|cta_copy|source_attribution|legal_disclaimer|generic",
+      "intent": "identify|inform|qualify|promote|act|attribute",
+      "entityType": "person|organization|product|event|place",
+      "canonicalValue": "normalized meaning when visible",
+      "relations": [{"type": "depicts|identifies|has_title|title_of|belongs_to|qualifies|date_of|time_of|location_of|calls_to_action_for|attributed_to", "targetComponentId": "another_component_id"}]
+    },
     "fillColor": "#c33436",
+    "fillMode": "solid|outline",
+    "strokeColor": "#c33436",
+    "strokeWidthPx": 2,
     "opacity": 0.55,
     "cornerRadiusPx": 4,
     "gradientDirection": "top_to_bottom|bottom_to_top",
@@ -732,7 +868,9 @@ Return one JSON object in exactly this schema:
     "align": "left|center|right",
     "uppercase": false,
     "lineCount": 1,
+    "wordCount": 4,
     "textPresent": true,
+    "text": "exact visible words",
     "typography": {
       "family": "sans|condensed_sans|serif|monospace",
       "sizePx": 31,
@@ -740,22 +878,39 @@ Return one JSON object in exactly this schema:
       "lineHeight": 1.3,
       "letterSpacingEm": 0,
       "color": "#ffffff"
+    },
+    "colorSemantics": {
+      "baseColor": "#ffffff",
+      "emphasisColor": "#e6bd32",
+      "emphasisMode": "none|word|phrase|line|mixed",
+      "confidence": 0.9,
+      "observedRuns": [{"text": "exact visible run", "color": "#e6bd32", "role": "base|emphasis"}]
     }
   }],
   "warnings": []
 }
 Use a JSON object for every box, never an array. Use only the listed snake_case enum values.
+Give every detected component a short unique componentId. contentSemantic describes what the
+component means, independently from its visual role. For example, a headline can also be a
+person_name, and a body block can be that person's job_title. Link related components by id: a
+portrait depicts a person_name; a job_title is title_of that person; dates, times, locations and
+CTAs point to the event or subject they qualify. Use canonicalValue only for meaning visibly
+supported by the pixels. Do not guess an identity, relationship, date, place, or organization.
 Detect semantic components and their normalized boxes (0..1 relative to the full slide). Do not
 invent text blocks. If the slide is only a photograph, return image_only with one media component.
 Distinguish charts/figures, screenshots/documents, logos, pills, dividers and progress dots. Omit
 text-only properties from non-text components. A visible date label must be a pill component with
-semantic date_badge, its exact box, fillColor, text typography, locale, and dateFormat. A coloured
+semantic date_badge, its exact box, fillMode, fillColor or strokeColor/strokeWidthPx, text typography, locale, and dateFormat. A coloured
 or dark translucent layer over a photograph must be a gradient or decoration component with
 semantic photo_overlay, its exact box, fillColor, opacity, and gradientDirection. Do not merge a
 photo overlay with a separate lower text panel. Text components must say whether pixels contain
-text, their alignment, case, observed line count, and estimated typography at the original
+text, include the exact visible words, their alignment, case, observed line and word counts, and
+estimated typography at the original
 1080x1350 canvas size. Estimate the visible font class, pixel size, weight, line height, tracking,
-and text color from the actual pixels; do not substitute a generic design-system value. A source,
+and text color from the actual pixels; do not substitute a generic design-system value. When one
+text component visibly uses more than one colour, set typography.color to its base colour and add
+colorSemantics with the base, semantic emphasis colour, emphasis granularity, and exact observed
+colour runs. Do not treat anti-aliasing, shadows, outlines, or compression noise as emphasis. A source,
 credit, or attribution line is a footer component with semantic source_footer only when those
 pixels are visibly present. Do not infer a footer from slide position, empty space, a progress
 indicator, a logo, or a CTA. This is analysis of existing pixels, not a
@@ -770,10 +925,10 @@ export async function analyseReferenceSlide(params: {
     measureReferenceMediaBox(params.buffer).catch(() => null),
     measureInsetFrameBox(params.buffer).catch(() => null),
   ])
-  const ocrComponents = params.ocrWorker
-    ? await extractOcrTextComponents(params.buffer, params.ocrWorker).catch(() => [])
-    : []
   if (!process.env.OPENROUTER_API_KEY?.trim()) {
+    const ocrComponents = params.ocrWorker
+      ? await extractOcrTextComponents(params.buffer, params.ocrWorker).catch(() => [])
+      : []
     return {
       version: 1,
       position: params.position,
@@ -800,23 +955,79 @@ export async function analyseReferenceSlide(params: {
       .resize({ width: 768, height: 960, fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 84 })
       .toBuffer()
-    const raw = await callOpenRouterVision(
-      VISION_SYSTEM,
-      [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
-      `Analyse slide ${params.position}. Return slideType, components, and warnings.`,
-      { temperature: 0, maxTokens: 1800, timeout: 90_000 },
-    )
-    const vision = parseVisionSlideAnalysis(parseAIResponse(raw))
+    let vision: ReturnType<typeof parseVisionSlideAnalysis> | null = null
+    let visionError: unknown = null
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const raw = await callOpenRouterVision(
+          VISION_SYSTEM,
+          [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
+          attempt === 0
+            ? `Analyse slide ${params.position}. Return slideType, slideClass, components, and warnings.`
+            : `Retry slide ${params.position}. The prior response was not valid JSON. Return one compact, complete JSON object only.`,
+          // Explicit Gemini for measurement (2026-08-17): this call produces the per-position slot
+          // layouts that copy contracts and render guidance consume — the vision default (Maverick)
+          // was inherited from document parsing, not chosen for spatial precision.
+          {
+            temperature: 0,
+            // Semantic relationships plus exact visible copy can exceed the earlier 4.2k cap and
+            // truncate JSON. The cap is a ceiling, not a requested output size.
+            maxTokens: 6500,
+            timeout: 90_000,
+            model: GEMINI_FLASH_LATEST_MODEL,
+            responseFormat: { type: 'json_object' },
+          },
+        )
+        vision = parseVisionSlideAnalysis(parseAIResponse(raw))
+        if (attempt > 0) vision.warnings.push(`vision_json_retry_succeeded:${attempt}`)
+        break
+      } catch (error) {
+        visionError = error
+      }
+    }
+    if (!vision) throw visionError ?? new Error('Gemini returned no valid slide analysis')
     let components: ReferenceSlideAnalysis['components'] = vision.components.map(
       ({ confidence, ...component }) => ({
-      ...component,
-      box: clampBox(component.box),
-      evidence: {
-        source: 'vision_classification' as const,
-        confidence,
-      },
+        ...component,
+        box: clampBox(component.box),
+        evidence: {
+          source: 'vision_classification' as const,
+          confidence,
+        },
       }),
     )
+    let ocrComponents: ReferenceSlideAnalysis['components'] = []
+    if (params.ocrWorker && needsOcrRecovery(vision, components)) {
+      let ocrFailed = false
+      try {
+        ocrComponents = await extractOcrTextComponents(params.buffer, params.ocrWorker)
+      } catch (error) {
+        ocrFailed = true
+        // TRUNCATED, and that is load-bearing. `carousel-style-profile.ts:407` types this array as
+        // `z.string().max(120)`, and this is the only warning in this file built from an arbitrary
+        // error message — every other one interpolates a number or a fixed token.
+        //
+        // ENG-427 hotfix, prod 2026-08-28. The OCR preflight's reason names every missing runtime
+        // file, which runs to several hundred characters. Before that guard existed the OCR call
+        // HUNG, so this line never ran; once it degraded properly the long reason landed here, blew
+        // the 120-char cap, and Zod rejected the whole `referenceSequence` — turning a handled
+        // degrade into a failed carousel. Two runs died this way at 03:29 and 03:34 before it was
+        // caught. A diagnostic must never be able to fail the thing it is diagnosing.
+        vision.warnings.push(
+          `ocr_recovery_failed:${error instanceof Error ? error.message : String(error)}`.slice(0, 120),
+        )
+      }
+      if (!ocrFailed) {
+        const beforeRecovery = components.length
+        components = reconcileOcrText(components, ocrComponents)
+        const recoveredCount = Math.max(0, components.length - beforeRecovery)
+        vision.warnings.push(
+          recoveredCount > 0
+            ? `ocr_recovery_applied:${recoveredCount}`
+            : 'ocr_recovery_found_no_usable_text',
+        )
+      }
+    }
     const visionMediaIndex = components.findIndex((component) => component.role === 'media')
     if (
       measuredMedia &&
@@ -841,9 +1052,18 @@ export async function analyseReferenceSlide(params: {
         `low_confidence_pixel_media_not_applied:${measuredMedia.confidence.toFixed(2)}`,
       )
     }
-    components = reconcileOcrText(components, ocrComponents)
     components = refineMediaFromTextPanel(components)
-    if (ocrComponents.length === 0) vision.warnings.push('ocr_found_no_text_regions')
+    if (components.length === 0) {
+      return {
+        version: 1,
+        position: params.position,
+        status: 'analysis_failed',
+        slideClass: vision.slideClass,
+        slideType: vision.slideType,
+        components: [],
+        warnings: [...vision.warnings, 'no_valid_components'],
+      }
+    }
     let slideType = inferSlideTypeFromGeometry(vision.slideType, components)
     if (slideType === 'portrait_inset' && measuredInset) {
       const insetConfidence = measuredInset.confidence ?? 0
@@ -884,6 +1104,7 @@ export async function analyseReferenceSlide(params: {
       version: 1,
       position: params.position,
       status: 'analysed',
+      slideClass: vision.slideClass,
       slideType,
       components,
       backgroundTreatment,

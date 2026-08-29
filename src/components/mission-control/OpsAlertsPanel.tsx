@@ -25,8 +25,26 @@ function formatWhen(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
-export function OpsAlertsPanel({ initial }: { initial: OpsAlertList }) {
-  const [alerts, setAlerts] = useState(initial.alerts)
+export function OpsAlertsPanel({
+  initial,
+  alerts,
+  onAlertsChange,
+}: {
+  initial: OpsAlertList
+  /**
+   * ENG-436 — the alert list, owned by the CALLER.
+   *
+   * It has to live above this component because the launchpad mounts the panel inside a Radix
+   * accordion, and Radix unmounts closed content. With the list in local state, collapsing the fold
+   * threw away every ack and resolve the operator had just made and re-seeded from the page-load
+   * snapshot: reopening the fold showed resolved alerts as Open again.
+   *
+   * `initial` is still passed because `initial.totals` carries the pre-cap counts, which the live
+   * list cannot reconstruct.
+   */
+  alerts: OpsAlert[]
+  onAlertsChange: (next: OpsAlert[]) => void
+}) {
   const [busyId, setBusyId] = useState<string | null>(null)
   const totals = initial.totals
 
@@ -44,7 +62,7 @@ export function OpsAlertsPanel({ initial }: { initial: OpsAlertList }) {
         toast.error(data.error || 'Failed to update the alert')
         return
       }
-      setAlerts((prev) => prev.map((a) => (a.id === alert.id ? { ...a, status: data.status } : a)))
+      onAlertsChange(alerts.map((a) => (a.id === alert.id ? { ...a, status: data.status } : a)))
       toast.success(action === 'ack' ? 'Acknowledged' : 'Resolved')
     } catch {
       // A rejected fetch (offline, aborted) must surface, not vanish with the button stuck busy.

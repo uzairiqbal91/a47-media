@@ -1,14 +1,87 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
+  ensureCarouselCategoryFallbacks,
   carouselStyleProfileSchema,
   measureCarouselCoverBuffer,
+  isCarouselStyleProfileReady,
   normalizeCarouselReferenceSequence,
+  resolveCarouselReferenceEntry,
   sanitizeCarouselStyleVisionOutput,
+  withWebsitePaletteEvidence,
 } from '@/lib/content/carousel-style-profile'
 import sharp from 'sharp'
 
 describe('carouselStyleProfileSchema', () => {
+  it('keeps website CSS at 20% evidence behind a selected style and uses it fully as fallback', () => {
+    const websiteSignal = {
+      website_signal: {
+        colors: ['#1b365d', '#e5bd30', '#f5f5f5'],
+      },
+    }
+    const websiteOnly = withWebsitePaletteEvidence(
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+      websiteSignal,
+    )
+    expect(websiteOnly.colors).toEqual({
+      background: '#1b365d',
+      foreground: '#f5f5f5',
+      accent: '#e5bd30',
+    })
+    expect(websiteOnly.semanticStyleSystem?.paletteGroups).toEqual([
+      expect.objectContaining({ source: 'website', authorityWeight: 1 }),
+    ])
+
+    const selected = withWebsitePaletteEvidence(
+      {
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+        colors: { background: '#071b3d', foreground: '#ffffff', accent: '#ffc400' },
+      },
+      {
+        ...websiteSignal,
+        style_reference_asset_ids: ['38af71a3-ed1d-4446-8a01-09049d722590'],
+      },
+    )
+    expect(selected.colors).toEqual({
+      background: '#071b3d',
+      foreground: '#ffffff',
+      accent: '#ffc400',
+    })
+    expect(selected.semanticStyleSystem?.paletteGroups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: 'selected_reference', authorityWeight: 0.8 }),
+      expect.objectContaining({ source: 'website', authorityWeight: 0.2 }),
+    ]))
+  })
+
+  it('only treats a fully analysed profile for the exact selected assets as ready', () => {
+    const assetId = '38af71a3-ed1d-4446-8a01-09049d722590'
+    const profile = carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      layoutAnalysisVersion: 9,
+      referenceAssetIds: [assetId],
+      referenceCount: 1,
+      referenceSequence: [{
+        position: 1,
+        archetypeId: 'cover',
+        slideClass: 'cover',
+        layout: {
+          headlineSlot: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].slots.headline,
+          overlayTreatments: [],
+          source: 'reconciled_component_analysis',
+          confidence: 0.9,
+          warnings: [],
+        },
+      }],
+    })
+
+    expect(isCarouselStyleProfileReady(profile, [assetId])).toBe(true)
+    expect(isCarouselStyleProfileReady(profile, ['5d6c9486-2a89-4b23-9042-813e4cb94f9b'])).toBe(false)
+    expect(isCarouselStyleProfileReady({
+      ...profile,
+      referenceSequence: [{ position: 1, archetypeId: 'cover', slideClass: 'cover' }],
+    }, [assetId])).toBe(false)
+  })
+
   it('preserves the full selected carousel count when vision returns a sampled sequence', () => {
     const profile = normalizeCarouselReferenceSequence({
       ...DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -24,7 +97,42 @@ describe('carouselStyleProfileSchema', () => {
     expect(profile.referenceSequence[15]).toEqual({
       position: 16,
       archetypeId: 'text-editorial',
+      slideClass: 'content',
     })
+  })
+
+  it('adds role-correct content and ending fallbacks when the scan only returns a cover', () => {
+    const profile = ensureCarouselCategoryFallbacks(carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slideArchetypes: [DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0]],
+    }))
+
+    expect(profile.slideArchetypes.map((archetype) => archetype.role)).toEqual(expect.arrayContaining([
+      'cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta',
+    ]))
+  })
+
+  it('reuses an explicitly assigned content seed for every middle slide', () => {
+    const profile = carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'multi_seed_set',
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'cover' },
+        { position: 2, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 3, archetypeId: 'close-cta', slideClass: 'closing' },
+      ],
+    })
+
+    expect(resolveCarouselReferenceEntry(profile, {
+      position: 4,
+      kind: 'news',
+      styleArchetypeRole: 'photo_explainer',
+    })?.position).toBe(2)
+    expect(resolveCarouselReferenceEntry(profile, {
+      position: 5,
+      kind: 'close',
+      styleArchetypeRole: 'close_cta',
+    })?.position).toBe(3)
   })
 
   it('clamps vision measurements instead of discarding an otherwise valid profile', () => {
@@ -62,16 +170,46 @@ describe('carouselStyleProfileSchema', () => {
     expect(parsed.referenceSequence).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.referenceSequence)
   })
 
-  it('invalidates cached version-15 profiles', () => {
+  it('normalizes Gemini generic sans into the supported body-sans category', () => {
+    const sanitized = sanitizeCarouselStyleVisionOutput({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      heading: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.heading, family: 'sans' },
+    })
+
+    expect(carouselStyleProfileSchema.parse(sanitized).heading.family).toBe('body_sans')
+  })
+
+  it('normalizes Gemini middle alignment into the supported center value', () => {
+    const sanitized = sanitizeCarouselStyleVisionOutput({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((archetype, index) =>
+        index === 0
+          ? {
+              ...archetype,
+              slots: {
+                ...archetype.slots,
+                headline: { ...archetype.slots.headline, verticalAlign: 'middle' },
+              },
+            }
+          : archetype,
+      ),
+    })
+
+    expect(
+      carouselStyleProfileSchema.parse(sanitized).slideArchetypes[0].slots.headline.verticalAlign,
+    ).toBe('center')
+  })
+
+  it('invalidates cached version-16 profiles', () => {
     expect(carouselStyleProfileSchema.safeParse({
       ...DEFAULT_CAROUSEL_STYLE_PROFILE,
-      version: 15,
+      version: 16,
     }).success).toBe(false)
   })
 
   it('keeps measured layout values inside safe render bounds', () => {
     const parsed = carouselStyleProfileSchema.parse({
-      version: 16,
+      version: 17,
       paletteAnalysisVersion: 2,
       colors: { background: '#050505', foreground: '#ffffff', accent: '#00b889' },
       cover: {
@@ -165,7 +303,7 @@ describe('carouselStyleProfileSchema', () => {
     expect(DEFAULT_CAROUSEL_STYLE_PROFILE.middle.gradientAnchorXPercent).toBe(58)
     expect(DEFAULT_CAROUSEL_STYLE_PROFILE.middle.copyCapacity.headlineTargetLines).toBe(2)
     expect(DEFAULT_CAROUSEL_STYLE_PROFILE.middle.copyCapacity.bodyTargetLines).toBe(4)
-    expect(DEFAULT_CAROUSEL_STYLE_PROFILE.version).toBe(16)
+    expect(DEFAULT_CAROUSEL_STYLE_PROFILE.version).toBe(17)
     expect(DEFAULT_CAROUSEL_STYLE_PROFILE.paletteAnalysisVersion).toBe(2)
     expect(DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((archetype) => archetype.role)).toEqual([
       'cover',
@@ -174,6 +312,42 @@ describe('carouselStyleProfileSchema', () => {
       'screenshot_card',
       'close_cta',
     ])
+  })
+
+  it('classifies reference slides as cover, content, or closing from their detected archetype', () => {
+    const profile = normalizeCarouselReferenceSequence({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'content' },
+        { position: 2, archetypeId: 'photo-explainer', slideClass: 'cover' },
+        { position: 3, archetypeId: 'close-cta', slideClass: 'content' },
+      ],
+    }, 3)
+
+    expect(profile.referenceSequence.map((slide) => slide.slideClass)).toEqual([
+      'cover',
+      'content',
+      'closing',
+    ])
+  })
+
+  it('uses a one-image content seed for only the first generated content slide', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'single_image_seed' as const,
+      referenceCount: 1,
+      referenceSequence: [{
+        position: 1,
+        archetypeId: 'text-editorial',
+        slideClass: 'content' as const,
+      }],
+    }
+
+    expect(resolveCarouselReferenceEntry(profile, { position: 1, kind: 'cover' })).toBeUndefined()
+    expect(resolveCarouselReferenceEntry(profile, { position: 2, kind: 'news' }))
+      .toEqual(profile.referenceSequence[0])
+    expect(resolveCarouselReferenceEntry(profile, { position: 3, kind: 'news' })).toBeUndefined()
+    expect(resolveCarouselReferenceEntry(profile, { position: 5, kind: 'close' })).toBeUndefined()
   })
 
   it('measures centered cover copy independently from an incorrect vision alignment', async () => {

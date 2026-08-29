@@ -34,6 +34,8 @@ function makeClient(
   b.from = (t: string) => { table = t; return b }
   b.select = () => b
   b.eq = () => b
+  // ENG-334: the pre-selected-article lookup now applies the editorial / own-publisher filter.
+  b.or = () => b
   b.is = () => b
   b.maybeSingle = async () => {
     if (table === 'editorial_guidelines' && opts.guidelineThrows) throw opts.guidelineThrows
@@ -144,6 +146,9 @@ describe('prepareRun — ad_hoc_references carriage', () => {
       generation_context: {
         protectedTopic: 'T',
         researchPosture: 'current_news',
+          // ENG-404 U11 — the confirmed-facts block is pinned onto the run at prepare, so a piece is
+          // written against the fact sheet as it stood at that moment. `null` = nothing confirmed.
+          confirmedFacts: null,
         editorialGuideline: null,
       },
     })
@@ -156,6 +161,9 @@ describe('prepareRun — ad_hoc_references carriage', () => {
       generation_context: {
         protectedTopic: 'T',
         researchPosture: 'current_news',
+          // ENG-404 U11 — the confirmed-facts block is pinned onto the run at prepare, so a piece is
+          // written against the fact sheet as it stood at that moment. `null` = nothing confirmed.
+          confirmedFacts: null,
         editorialGuideline: null,
       },
     })
@@ -172,6 +180,9 @@ describe('prepareRun — ad_hoc_references carriage', () => {
       generation_context: {
         protectedTopic: 'T',
         researchPosture: 'current_news',
+          // ENG-404 U11 — the confirmed-facts block is pinned onto the run at prepare, so a piece is
+          // written against the fact sheet as it stood at that moment. `null` = nothing confirmed.
+          confirmedFacts: null,
         editorialGuideline: null,
       },
     })
@@ -189,11 +200,17 @@ describe('prepareRun — ad_hoc_references carriage', () => {
 
     expect(inserted).toHaveLength(1)
     expect(inserted[0]).toEqual(expect.objectContaining({
-      brand_context_cache: `## APPROVED EDITORIAL GUIDELINE\n\n${guideline.markdown}`,
+      // ENG-404 U9 dropped "APPROVED" from this heading: the writer reads the CURRENT SAVED
+      // guideline, which may never have been signed off, so asserting approval to the model would
+      // be the system telling the writer something it knows is not necessarily true.
+      brand_context_cache: `## EDITORIAL GUIDELINE\n\n${guideline.markdown}`,
       metadata: expect.objectContaining({
         generation_context: {
           protectedTopic: topic,
           researchPosture: 'evergreen',
+          // ENG-404 U11 — the confirmed-facts block is pinned onto the run at prepare, so a piece is
+          // written against the fact sheet as it stood at that moment. `null` = nothing confirmed.
+          confirmedFacts: null,
           editorialGuideline: {
             versionId: guideline.id,
             sha256: createHash('sha256').update(guideline.markdown).digest('hex'),

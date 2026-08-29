@@ -1,5 +1,9 @@
 import { z } from 'zod'
 
+import { recencyWindowReportSchema } from '@/lib/agent/recency-window-fields'
+import { sourceQualityReportSchema } from '@/lib/agent/source-quality-fields'
+
+import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import type { AgentToolName } from './tool-registry-types'
 
 const checkpointId = z.string().trim().min(1).max(500)
@@ -37,6 +41,21 @@ export const INTENTIONAL_CHECKPOINT_STRIP_KEYS: ReadonlySet<string> = new Set([
 
 const pipelineCheckpoint = <T extends z.ZodRawShape>(shape: T) => z.object(shape)
 
+/**
+ * ENG-334 — the rescue that fired at `prepare`, carried on the durable checkpoint so `finalize`,
+ * eight operations later, can disclose it to the model.
+ *
+ * DECLARED, not stripped: this schema's default parse deletes undeclared keys silently (see the
+ * block above), so leaving it out would drop the correction between the two operations and leave the
+ * model reporting a piece built from an article it never named. Optional so a run recorded before
+ * this change replays unchanged.
+ */
+const articleIdRescueCheckpoint = z.object({
+  reason: z.enum(ARTICLE_ID_RESCUE_REASONS),
+  suppliedArticleId: checkpointId.nullable(),
+  articleId: checkpointId,
+})
+
 const skippedArtifactCheckpoint = z.union([
   pipelineCheckpoint({
     runId: checkpointId,
@@ -61,6 +80,7 @@ const carouselArtifactCheckpoint = z.union([
     runId: checkpointId,
     contentOutputId: checkpointId,
     skipped: z.literal(true),
+    qa: carouselQaSummaryCheckpoint.optional(),
   }),
 ])
 
@@ -73,15 +93,32 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       articleId: checkpointId,
       sourceIds: checkpointIdList,
       researchPosture: researchPosture.optional(),
+      // ENG-335 — OPTIONAL for replay compatibility, exactly as `researchPosture` above it is: a
+      // `research` checkpoint written before this field existed must still replay into
+      // `persist_article`, or an in-flight turn dies on a field it never wrote. This schema is
+      // `.strict()`, so the field ALSO has to be declared here in the same change that writes it.
+      recency: recencyWindowReportSchema.optional(),
+      // ENG-276 R11 — declared on BOTH checkpoints, following the `recency` precedent directly above:
+      // `research` WRITES it and `persist_article` REBUILDS from it, and a field missing from either
+      // strict schema is deleted between the two while the prompt keeps pointing at it.
+      sourceQuality: sourceQualityReportSchema.optional(),
+      /** The run's searched-slot target, carried so the replayed note can size "thin" correctly. */
+      searchFillTarget: z.number().int().min(0).max(50).optional(),
     }).strict(),
     persist_article: z.object({
       articleId: checkpointId,
       researchPosture: researchPosture.optional(),
+      recency: recencyWindowReportSchema.optional(),
+      sourceQuality: sourceQualityReportSchema.optional(),
+      searchFillTarget: z.number().int().min(0).max(50).optional(),
     }).strict(),
   },
   search_articles: {},
   generate_full_pipeline: {
-    prepare: pipelineCheckpoint({ runId: checkpointId }),
+    prepare: pipelineCheckpoint({
+      runId: checkpointId,
+      articleIdRescue: articleIdRescueCheckpoint.optional(),
+    }),
     'generate-angles': pipelineCheckpoint({
       runId: checkpointId,
       angleIds: checkpointIdList.min(1),
@@ -119,6 +156,8 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
     }).strict(),
   },
   get_workspace_status: {},
+  // ENG-404 U8 — a pure read with no operationKeys, like get_workspace_status.
+  get_writer_inputs: {},
   review_content: {
     review_status: z.object({
       contentOutputId: checkpointId,

@@ -52,7 +52,6 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
       const parsed = schemas[operationKey]!.safeParse(value)
       expect(parsed.success, `${operationKey}: ${JSON.stringify(parsed.error?.issues)}`).toBe(true)
 
-      // Working payloads stay out of the durable checkpoint — strip, don't reject.
       expect(parsed.data).not.toHaveProperty('storyboardData')
       expect(parsed.data).not.toHaveProperty('contentData')
       expect(parsed.data).not.toHaveProperty('gatedForApproval')
@@ -72,12 +71,41 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
         ).toBe(true)
       }
 
-      // Projection must also succeed — this is the path markSucceeded takes.
       expect(() => registration.operationCheckpoints[operationKey]!.renderSafeCheckpoint(value))
         .not.toThrow()
       const rendered = registration.operationCheckpoints[operationKey]!.renderSafeCheckpoint(value)
       expect(Object.keys(rendered).length).toBeGreaterThan(0)
     }
+  })
+
+  /**
+   * ENG-334 — the rescue rides from `prepare` to `finalize` on the checkpoint, and the default parse
+   * DELETES anything it does not declare. `content.test.ts` mocks this seam entirely, so a strip here
+   * would surface as "the model was never told which article the piece came from" in production and
+   * nowhere in the suite. This is the un-mocked round trip.
+   */
+  it('carries the article-id rescue through the real prepare checkpoint projection', () => {
+    const value = {
+      runId: 'run-1',
+      articleIdRescue: {
+        reason: 'wrong_id',
+        suppliedArticleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f22',
+        articleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+      },
+    }
+
+    const parsed = TOOL_OPERATION_CHECKPOINT_SCHEMAS.generate_full_pipeline.prepare!.parse(value)
+    expect(parsed).toEqual(value)
+
+    const rendered = registration.operationCheckpoints.prepare!.renderSafeCheckpoint(value)
+    expect(rendered).toMatchObject({ articleIdRescue: { articleId: value.articleIdRescue.articleId } })
+  })
+
+  it('still accepts a prepare checkpoint recorded before the rescue existed', () => {
+    const parsed = TOOL_OPERATION_CHECKPOINT_SCHEMAS.generate_full_pipeline.prepare!.parse({
+      runId: 'run-1',
+    })
+    expect(parsed).toEqual({ runId: 'run-1' })
   })
 
   it('retains bounded carousel QA evidence in the render checkpoint', () => {
@@ -103,4 +131,19 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
       qa: value.qa,
     })
   })
+
+  it('accepts a render-carousel checkpoint with qa omitted', () => {
+    const parsed = TOOL_OPERATION_CHECKPOINT_SCHEMAS.generate_full_pipeline['render-carousel']!.safeParse({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      artifactId: 'content-1',
+    })
+    expect(parsed.success).toBe(true)
+    expect(parsed.data).toEqual({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      artifactId: 'content-1',
+    })
+  })
+
 })

@@ -41,6 +41,7 @@ function record(over: Partial<GuidelineCheckRecord> = {}): GuidelineCheckRecord 
     preRepair: null,
     repair: null,
     unenforcedCountable: [],
+    lengthViolations: [],
     judgedAt: '2026-08-17T00:00:00.000Z',
     ...over,
   }
@@ -177,6 +178,69 @@ describe('per-rule and per-workspace grouping (R16)', () => {
   })
 })
 
+describe('the word band is measured, and kept OUT of the block rate (ENG-327, warn decision)', () => {
+  const over = (actual: number, max: number) =>
+    record({ lengthViolations: [{ code: 'article_words_over' as const, actual, max }] })
+  const under = (actual: number, min: number) =>
+    record({ lengthViolations: [{ code: 'article_words_under' as const, actual, min }] })
+
+  it('a piece over the cap with a clean judge verdict is COMPLIANT and flagged, not blocked', () => {
+    // The live symptom this kills: MENA Fintech read 75% blocked on three pieces the judge had
+    // passed `compliant`. The pieces were genuinely long; the rate was describing the wrong thing.
+    const report = buildGuidelineReport([row('compliant', over(749, 400)), row('compliant', over(420, 400))])[0]
+    expect(report.violated).toBe(0)
+    expect(report.blockRate).toBe(0)
+    expect(report.lengthFlagged).toBe(2)
+    expect(report.lengthOver).toBe(2)
+    expect(report.worstOverBy).toBe(349)
+  })
+
+  it('a length miss never appears in the per-rule BLOCK table — it blocks nothing', () => {
+    const report = buildGuidelineReport([row('compliant', over(749, 400))])[0]
+    expect(report.rules).toEqual([])
+  })
+
+  it('over and under are counted apart — they call for opposite corrections', () => {
+    const report = buildGuidelineReport([
+      row('compliant', over(900, 800)),
+      row('compliant', under(400, 600)),
+    ])[0]
+    expect(report.lengthOver).toBe(1)
+    expect(report.lengthUnder).toBe(1)
+    expect(report.worstOverBy).toBe(100)
+    expect(report.worstUnderBy).toBe(200)
+  })
+
+  it('reports NULL, not 0, for a miss that never happened', () => {
+    const report = buildGuidelineReport([row('compliant', over(900, 800))])[0]
+    expect(report.worstOverBy).toBe(100)
+    // "no piece ran short" and "the worst shortfall was 0 words" are different facts.
+    expect(report.worstUnderBy).toBeNull()
+  })
+
+  it('counts the band miss on a piece that is ALSO prose-blocked, without double-counting the block', () => {
+    // The two findings are independent: this piece is refused for its prose and separately runs
+    // long. Counting only blocked rows, or only clean ones, would lose one of them.
+    const report = buildGuidelineReport([
+      row('violated', record({
+        final: judged({ outcome: 'violated', violations: [violation('R1')] }),
+        lengthViolations: [{ code: 'article_words_over', actual: 900, max: 800 }],
+      })),
+    ])[0]
+    expect(report.violated).toBe(1)
+    expect(report.rules.map((r) => r.rule)).toEqual(['R1'])
+    expect(report.lengthFlagged).toBe(1)
+  })
+
+  it('a pre-2026-08-22 record without the stored measure contributes no length count', () => {
+    const legacy = record()
+    delete (legacy as { lengthViolations?: unknown }).lengthViolations
+    const report = buildGuidelineReport([row('compliant', legacy)])[0]
+    expect(report.lengthFlagged).toBe(0)
+    expect(report.worstOverBy).toBeNull()
+  })
+})
+
 describe('the operator disposition turns a rate into a diagnosis (U7 → U10)', () => {
   it('counts each disposition, per workspace', () => {
     const report = buildGuidelineReport(
@@ -276,5 +340,82 @@ describe('loadMutedGuidelineRules fails toward BLOCKING', () => {
       from: () => ({ select: () => ({ eq: () => ({ gte: async () => ({ data: rows, error: null }) }) }) }),
     } as never
     await expect(loadMutedGuidelineRules(ok, WS)).resolves.toEqual(new Set(['R1']))
+  })
+})
+
+/**
+ * ENG-372 — an unjudged piece says WHY it was unjudged.
+ *
+ * `gateDisabled` counted every NULL verdict and its comment called them "almost always because
+ * KTD6's flag was off". That inference was wrong at scale: ENG-368 spent a three-table join
+ * discovering 135 of them were free-form text runs the FORMAT check declined, on requests described
+ * as "Blog post about Reid Hoffman…" — articles by any reading. The reason is now on the row.
+ */
+describe('ENG-372 — the skip reason behind an unjudged piece', () => {
+  function skipped(reason: GuidelineReportRow['guideline_skip_reason']): GuidelineReportRow {
+    return { ...row(null, null), guideline_skip_reason: reason }
+  }
+
+  it('reports each recorded reason separately instead of one flag-was-off bucket', () => {
+    const [ws] = buildGuidelineReport([
+      skipped('not_article_format'),
+      skipped('not_article_format'),
+      skipped('body_unresolved'),
+      skipped('enforcement_disabled'),
+    ])
+
+    expect(ws.skipReasons).toEqual({
+      notArticleFormat: 2,
+      bodyUnresolved: 1,
+      enforcementDisabled: 1,
+      unrecorded: 0,
+    })
+  })
+
+  it('keeps the four reasons summing to gateDisabled, so neither can drift', () => {
+    const [ws] = buildGuidelineReport([
+      skipped('not_article_format'),
+      skipped('enforcement_disabled'),
+      row(null, null), // pre-column row: no reason recorded
+      row('compliant'),
+    ])
+
+    const s = ws.skipReasons
+    expect(s.notArticleFormat + s.bodyUnresolved + s.enforcementDisabled + s.unrecorded)
+      .toBe(ws.gateDisabled)
+    // The judged row is not a skip.
+    expect(ws.gateDisabled).toBe(3)
+  })
+
+  it('reports a pre-column row as UNRECORDED rather than guessing a cause', () => {
+    // Rows created before 2026-08-23 are deliberately not backfilled: inferring per-row history
+    // from data that cannot distinguish the four causes is the defect this column exists to end.
+    // Counting them as `enforcement_disabled` would recreate exactly the wrong inference.
+    const [ws] = buildGuidelineReport([row(null, null), row(null, null)])
+
+    expect(ws.skipReasons.unrecorded).toBe(2)
+    expect(ws.skipReasons.enforcementDisabled).toBe(0)
+  })
+
+  it('never records a reason for a piece that WAS judged — the two are complementary', () => {
+    const [ws] = buildGuidelineReport([row('compliant'), row('violated')])
+
+    expect(ws.gateDisabled).toBe(0)
+    expect(ws.skipReasons).toEqual({
+      notArticleFormat: 0,
+      bodyUnresolved: 0,
+      enforcementDisabled: 0,
+      unrecorded: 0,
+    })
+  })
+
+  it('leaves the block rate untouched — a skip is not a pass and not a block', () => {
+    const withSkips = buildGuidelineReport([
+      row('compliant'), row('violated'), skipped('not_article_format'), skipped('body_unresolved'),
+    ])[0]
+    const withoutSkips = buildGuidelineReport([row('compliant'), row('violated')])[0]
+
+    expect(withSkips.blockRate).toBe(withoutSkips.blockRate)
+    expect(withSkips.measured).toBe(withoutSkips.measured)
   })
 })

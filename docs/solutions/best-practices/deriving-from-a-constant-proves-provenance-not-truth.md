@@ -1,7 +1,7 @@
 ---
 title: "Deriving a fact from a constant proves provenance, not truth"
 date: "2026-07-25"
-last_updated: "2026-08-04"
+last_updated: "2026-08-26"
 category: "best-practices"
 module: "src/lib/help/knowledge-facts.ts, src/lib/ai/ai-image-models.ts, src/app/api/ai-images/route.ts, src/lib/ai/ai-voice-models.ts"
 problem_type: "best_practice"
@@ -37,16 +37,23 @@ related_components:
 > state of the rebuild branch — a historical anchor, not a commit to check out. Prefer the PR
 > numbers (#443, #410) as the durable references; commit SHAs can be rewritten by later history
 > rewrites, and `src/lib/help/` does not exist in checkouts predating the merge.
+>
+> **Re-anchored 2026-08-26.** Every `file:line` below was re-verified against `main` after PR #674
+> and corrected where it had drifted. Two citations did not survive: the `help-prompts.test.ts`
+> example was deleted with its file, and the voice **billing floor** in §5 was superseded. Both are
+> marked in place rather than removed — the events still happened, and the lessons still hold.
 
 ## Context
 
 PR #443 (ENG-124) rebuilt the Help Assistant's knowledge. What it replaced was a single hard-coded 138-line prompt string with no mechanical link to the app it described, so every product change since ~March 2026 had silently invalidated part of it. The pre-rebuild string opened with `SEEDANCE HACKATHON (March 28, 2026):` and told users "New hackathon accounts start with 240 credits"; it described a `CONTENT CREATION (6-Step Wizard ...)` that is now a redirect, told users to "Upload Figma templates via the community plugin" after that surface was retired, offered Seedance 1.5 (hidden in the registry), and labelled `Standard: 600 credits for $110 ... Most Popular` when `PRICING_TIERS` flags Pro.
 
-The rebuild's stated design rule is in the new module's header (`src/lib/help/knowledge-facts.ts:9`):
+The rebuild's stated design rule is in the new module's header (`src/lib/help/knowledge-facts.ts:4`,
+reworded since PR #443 — it no longer contains the "no parallel registry" clause this doc originally
+quoted, though the rule is unchanged):
 
-> Every renderer here reads a constant that ALREADY drives the UI. There is no parallel registry — that would recreate the same bug at one remove.
+> Every renderer here reads a constant that already drives the UI. A price change in `PRICING_TIERS` or a new entry in `AI_VIDEO_MODELS` flows into the static Help page without a second content registry.
 
-and the rule for contributors (`src/lib/help/knowledge-facts.ts:14`):
+and the rule for contributors (`src/lib/help/knowledge-facts.ts:9`):
 
 > Import the fact; never transcribe it. If you type a number, you have written the next bug.
 
@@ -82,9 +89,9 @@ const cap = maxCharsFor(ILMU_TTS_MODEL)
 expect(estimateSynthesisMs(ILMU_TTS_MODEL, cap)).toBeLessThan(SYNTHESIS_BUDGET_MS)
 ```
 
-`maxCharsFor` (`ai-voice-models.ts:262`) and `estimateSynthesisMs` (`:225`) are exact inverses, so
+`maxCharsFor` (`ai-voice-models.ts:394`) and `estimateSynthesisMs` (`:357`) are exact inverses, so
 every model constant cancels and the assertion reduces to comparing `1 / SYNTHESIS_SAFETY_MARGIN` —
-**0.6896** at the shipped margin of 1.45 (`:55`) — against 1. A fixed threshold on a fixed number:
+**0.6896** at the shipped margin of 1.45 (`:67`) — against 1. A fixed threshold on a fixed number:
 independent of the cap, the budget, and every measured constant. It catches none of the three
 mutations its docstring names.
 
@@ -97,18 +104,18 @@ So extend step 3's question. Beyond *do both sides read the same constant?*, ask
 
 When the answer is yes, assert something the derivation cannot produce:
 
-- **Prove the derivation responds.** `deriveMaxChars(model, budgetMs)` (`:243`) takes the budget as an
+- **Prove the derivation responds.** `deriveMaxChars(model, budgetMs)` (`:375`) takes the budget as an
   argument *so that a test can vary it*: a 4× budget must buy a ~4× cap. Replace the derivation with
   a hardcoded number and that fails.
 - **Assert an external constraint with independent literals on each side.**
   `ROUTE_MAX_DURATION_S * 1000 - SYNTHESIS_BUDGET_MS >= REFUND_HEADROOM_MS`. `REFUND_HEADROOM_MS`
-  (`:46`) exists as a named constant only so the invariant has something to be asserted *against*.
+  (`:58`) exists as a named constant only so the invariant has something to be asserted *against*.
 - **Read production source when the value cannot be imported.** `maxDuration` must be a literal for
   Next.js to read it statically, so the test `readFileSync`s `route.ts` and compares the captured
   literal. (Use `resolve(process.cwd(), …)`; under vitest's jsdom transform `import.meta.url` is not
   a `file:` URL and `readFileSync` rejects it.)
 
-The tell is usually already in the file. `src/lib/ai/ai-image-models.ts` exported `maxReferenceImagesFor(model: ImageModelId)` at line 113 — a three-branch per-model cap helper, twenty lines below `MAX_BATCH_SIZE` at line 93. When a module already contains one `xFor(variant)` helper, treat every remaining bare `MAX_*` in it as a candidate.
+The tell is usually already in the file. `src/lib/ai/ai-image-models.ts` exported `maxReferenceImagesFor(model: ImageModelId)` — then a three-branch per-model cap helper, now four (`:140`) — a short way below the bare `MAX_BATCH_SIZE` (`:106`). When a module already contains one `xFor(variant)` helper, treat every remaining bare `MAX_*` in it as a candidate.
 
 That pattern was not a missing idea. It was introduced five days earlier by PR #410 (Seedream 5.0 Pro), whose own change description names the rationale — `maxReferenceImagesFor()` (single source of truth for per-model ref caps: 14 / 10 / 10) — and that same PR edited the AI-images route's import block, adding the helper while leaving `MAX_BATCH_SIZE` beside it as a flat constant. (session history) **A partially applied convention is more dangerous than an absent one:** the presence of `maxReferenceImagesFor` a few lines up is exactly what makes a bare `MAX_BATCH_SIZE` look like a settled global.
 
@@ -121,14 +128,14 @@ export function renderImageCosts(): string {
 }
 ```
 
-This satisfies every rule the module states. It imports; it transcribes nothing; the number is `MAX_BATCH_SIZE`. It is also false for one of the three models in `AI_IMAGE_MODELS`, because the route that enforces the cap read the constant through a conditional (`src/app/api/ai-images/route.ts:129` at `471b17b6`, the state this PR inherited):
+This satisfies every rule the module states. It imports; it transcribes nothing; the number is `MAX_BATCH_SIZE`. It is also false for one of the three models `AI_IMAGE_MODELS` held at the time (there are four now), because the route that enforces the cap read the constant through a conditional (`src/app/api/ai-images/route.ts:129` at `471b17b6`, the state this PR inherited):
 
 ```ts
 const maxBatch = isGpt ? 1 : MAX_BATCH_SIZE
 const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
 ```
 
-**After** — the helper, placed next to `maxReferenceImagesFor` (`src/lib/ai/ai-image-models.ts:107`):
+**After** — the helper, placed next to `maxReferenceImagesFor` (now `src/lib/ai/ai-image-models.ts:134`):
 
 ```ts
 /** Per-model batch cap — single source of truth for route validation, UI gating, and help content.
@@ -139,7 +146,11 @@ export function maxBatchFor(model: ImageModelId): number {
 }
 ```
 
-and the renderer, which now enumerates the variants that differ instead of quoting the ceiling alone (`src/lib/help/knowledge-facts.ts:147`):
+That is the PR #443 body. As of PR #674 the predicate names two models and the docstring carries the
+production evidence for why — `return model === 'gpt-image-2' || model === 'nano-banana-pro' ? 1 : MAX_BATCH_SIZE`.
+Read [why that second name took a production incident to arrive](../logic-errors/deriving-the-exception-downstream-leaves-it-hardcoded-upstream.md).
+
+and the renderer, which now enumerates the variants that differ instead of quoting the ceiling alone (`src/lib/help/knowledge-facts.ts:142`):
 
 ```ts
 export function renderImageCosts(): string {
@@ -154,20 +165,37 @@ export function renderImageCosts(): string {
 
 The enumeration matters more than the helper. Hardcoding "except GPT Image 2" would have been correct today and wrong at the next model. Deriving the exception list from `maxBatchFor` over the registry keys means a fourth model with a different cap names itself in the help text with no content edit — which is the property the whole rebuild was for, now applied to the exception rather than only to the rule.
 
+> **That prediction resolved on 2026-08-25, and split.** A fourth model (Nano Banana Pro) arrived in
+> PR #674. The renderer behaved exactly as designed — it named the new exception with no content
+> edit — and the quantity pills (§3 below) sized themselves from the helper with no edit either.
+> `maxBatchFor` itself did not: it still read `=== 'gpt-image-2'`, so the new model silently
+> inherited the batch of 4 and shipped a limit that can strand a paid row permanently. **The
+> sentence above is about the renderer; the same reasoning was never applied to the predicate the
+> renderer reads.** Deriving downstream made the wrong value consistent across every surface rather
+> than absent — which is this doc's own thesis, arriving one layer up from where it was applied.
+> Full account: [Deriving the exception downstream leaves it hardcoded upstream](../logic-errors/deriving-the-exception-downstream-leaves-it-hardcoded-upstream.md).
+
 ## Why This Matters
 
 "It came from a constant" feels like proof because it eliminates the failure mode everyone is looking for. Hand-copied facts rot when the source changes; a reference cannot rot that way. So the reviewer's attention goes to *is this imported?* and stops there, and a sentence whose number is right but whose **scope** is wrong sails through — it has the exact surface signature of a correct one.
 
-The scope error is also invisible at the renderer. Nothing at `src/lib/help/knowledge-facts.ts:156` says `MAX_BATCH_SIZE` is Seedream-only; the name says the opposite. The evidence is in a different file, in a ternary, in a route. A rebuild that touches thirty renderers is not going to open thirty enforcement sites unless the practice says to.
+The scope error is also invisible at the renderer. Nothing at `src/lib/help/knowledge-facts.ts:151` says `MAX_BATCH_SIZE` is Seedream-only; the name says the opposite. The evidence is in a different file, in a ternary, in a route. A rebuild that touches thirty renderers is not going to open thirty enforcement sites unless the practice says to.
 
-And the guard suite is orthogonal to it by construction. `src/lib/ai/__tests__/help-prompts.test.ts:87` opens a family named *"derivation, not transcription"*, and its assertion (lines 105-106) is:
+And the guard suite is orthogonal to it by construction. `src/lib/ai/__tests__/help-prompts.test.ts:87` — **since deleted; quoted from history, see the note below** — opened a family named *"derivation, not transcription"*, whose assertion was:
 
 ```ts
 expect(selfServe).toContain(block)
 expect(staff).toContain(block)
 ```
 
-where `block` is `renderImageCosts()` (line 92). That asserts the prompt contains whatever the renderer emitted. It is equally true when the renderer emits a lie. The unit test one level down (`src/lib/help/__tests__/knowledge-facts.test.ts:109`) is no better:
+where `block` is `renderImageCosts()`. That asserts the prompt contains whatever the renderer emitted. It is equally true when the renderer emits a lie.
+
+*(That file was deleted in `a64411da` "feat: unify dashboard media archive" and no test named
+"derivation, not transcription" exists on `main` today — the snippet above is quoted from history,
+not from the tree. The example is retained because it is the clearer of the two illustrations; the
+one below is live and makes the same point.)*
+
+The unit test one level down (`src/lib/help/__tests__/knowledge-facts.test.ts:107`) is no better:
 
 ```ts
 it('states the per-image cost and batch cap from their constants', () => {
@@ -179,7 +207,21 @@ it('states the per-image cost and batch cap from their constants', () => {
 
 Both sides of that comparison come from the same constant, so it is a tautology with respect to the bug. It passed on the false sentence and it passes on the corrected one, unchanged. This is the same shape as [a structural test guard that greps for a helper name](structural-test-guards-that-match-the-import-not-the-call.md): the assertion observes a proxy — *the number is the constant* — instead of the thing, *the number is what the user will get*.
 
-Worth stating plainly: at `origin/main` no test imports `maxBatchFor`. The correctness of the help sentence is now **structural** — the renderer and the route call the same helper, so they cannot disagree — not test-enforced. A test that fixes a model and asserts the help text agrees with `maxBatchFor` for it would close that, and is the natural follow-up.
+Worth stating plainly: when this was written, no test imported `maxBatchFor` at `origin/main`. The
+correctness of the help sentence was **structural** — the renderer and the route call the same
+helper, so they cannot disagree — not test-enforced, and this section named closing that as the
+natural follow-up.
+
+**It stayed open for a month and the gap is what shipped.** A refresh on 2026-08-04 re-checked this
+exact claim, confirmed it still held, and recorded the doc as accurate — which it was. A claim of the
+form *nothing tests this*, re-verified as still true, is an unmitigated risk being confirmed rather
+than a document being validated. Twenty-one days later the untested helper handed a new model the
+wrong cap.
+
+As of PR #674 a test does import it — `__tests__/components/ai-images/image-prompt-bar-batch-clamp.test.tsx:13`
+pins the studio's submitted quantity against `maxBatchFor(model)`, and
+`__tests__/api/ai-images-route.test.ts` pins the route's clamp and the credit charge. The follow-up
+this section named is closed.
 
 ## When to Apply
 
@@ -192,7 +234,7 @@ Worth stating plainly: at `origin/main` no test imports `maxBatchFor`. The corre
 
 Four sites read this one quantity, and each got it wrong differently — which is the point. Two open-coded the branch, one omitted it, and one hedged around it. All "after" citations are `origin/main` (PR #443, merge `e437b8da`).
 
-**1. The route — the actual enforcement** (`src/app/api/ai-images/route.ts:130`):
+**1. The route — the actual enforcement** (now `src/app/api/ai-images/route.ts:145`):
 
 ```ts
 // before
@@ -213,7 +255,7 @@ while the route returns one image. After, the same renderer emits the exception 
 - AI Image: 1 credit per image, up to 4 images per batch (GPT Image 2: 1 per request)
 ```
 
-**3. The studio UI** (`src/components/ai-images/ImagePromptBar.tsx:396`) — the quantity pills:
+**3. The studio UI** (now `src/components/ai-images/ImagePromptBar.tsx:431`) — the quantity pills:
 
 ```tsx
 // before
@@ -222,7 +264,13 @@ while the route returns one image. After, the same renderer emits the exception 
 {Array.from({ length: maxBatchFor(model) }, (_, i) => i + 1).map(n => (
 ```
 
-Note the third site was already *behaviourally* correct: an outer `{model === 'gpt-image-2' ? ...}` at line 390 swaps the pill row for the copy "Generates 1 image per request", so no user ever saw four pills for GPT. That is why it went unnoticed — a fourth open-coded branch was compensating for the third. The pills now derive their count regardless, so the compensating branch is no longer load-bearing for correctness.
+Note the third site was already *behaviourally* correct: an outer `{model === 'gpt-image-2' ? ...}` (now `:425`) swaps the pill row for the copy "Generates 1 image per request", so no user ever saw four pills for GPT. That is why it went unnoticed — a fourth open-coded branch was compensating for the third. The pills now derive their count regardless, so the compensating branch is no longer load-bearing for correctness.
+
+That claim was tested by events. When Nano Banana Pro was capped at 1 (PR #674), it fell to the pill
+branch rather than the open-coded GPT branch, and rendered a single pill from the derived count with
+no edit — the compensating branch was indeed not load-bearing. What the derived count could **not**
+do was notice that the value it was deriving had never been set for that model. A derived consumer
+inherits its source's correctness, including its absence.
 
 **4. The FAQ answer** (`src/lib/help/faq-entries.ts:81`) — the one place the fix did *not* switch to the helper. It still imports `MAX_BATCH_SIZE` and hedges in prose instead:
 
@@ -238,7 +286,7 @@ with a comment explaining why: the prose is the general case, and the per-model 
 Two instances in one PR, both green the whole time, both found by review rather than by the suite.
 
 **The cap.** At the measured speed (`realtimeFactor: 2.4`, `wordsPerMinute: 153`, `charsPerWord: 6` —
-`ai-voice-models.ts:111-113`) a 10,000-character script needs ~272s of provider time. One attempt is
+now `ai-voice-models.ts:131-133`) a 10,000-character script needs ~272s of provider time. One attempt is
 capped at 240s (`FETCH_TIMEOUT_MS`, `ilmu-tts.ts:28`) and the synthesis budget is 240s, so the
 advertised maximum could not complete — and because the whole invocation is capped at 300s
 (`route.ts:12`), which must also cover the deduct, the upload, the finalize *and the refund on the
@@ -257,7 +305,11 @@ error path*, a killed invocation stranded the charge. The derived cap computes t
 the guard green too. The one thing that moved either assertion was `SYNTHESIS_SAFETY_MARGIN` — the
 guard measured that constant and nothing else.
 
-**The billing floor**, which had already reached users. `billableWords` (`:201`) exists because
+**The billing floor**, which had already reached users. *(Superseded: AI Voice was repriced to a pure
+character measure in PR #660 — `billableCharacters` (`:331`) against a per-model `charsPerCredit`
+(`:125`), and neither `billableWords` nor `MIN_CHARS_PER_BILLABLE_WORD` exists on `main` today. The
+account below is history, and the change went the way this lesson points: the word unit was removed
+from the charge entirely rather than floored.)* `billableWords` existed because
 `countWords` splits on whitespace, so a spaceless or CJK script was one word — one credit — for a
 full-length synthesis billed to us per input character out of a shared prepaid pool. The floor was
 right in intent and wrong in units: it reused `charsPerWord: 6`, an **English timing measurement**, as
@@ -277,8 +329,8 @@ exercised the property its name claimed.
 Both fixes point the same way. The replacement billing guard asserts
 `billableWords(text) === countWords(text)` across Bahasa Melayu, English news register, Manglish and
 short-word samples, with **no formula in sight**, plus that every sample's chars-per-word stays under
-the floor. And the two constants are now separate — `MIN_CHARS_PER_BILLABLE_WORD = 12` (`:71`) is
-deliberately not `charsPerWord`, with a docstring saying why. **A number measured for timing, sizing,
+the floor. And the two constants were then separated — `MIN_CHARS_PER_BILLABLE_WORD = 12` was deliberately not
+`charsPerWord`, with a docstring saying why (both since removed by the PR #660 repricing above). **A number measured for timing, sizing,
 or capacity that starts governing money or access is its own smell; the units are the tell.**
 
 Two further notes for anyone re-deriving this. The vacuous cap guard never landed in git — it was a
@@ -289,6 +341,7 @@ codified in `CONCEPTS.md`, applied to a guard whose vacuity no amount of reading
 
 ## Related Lessons
 
+- [Deriving the exception downstream leaves it hardcoded upstream](../logic-errors/deriving-the-exception-downstream-leaves-it-hardcoded-upstream.md) — the sequel, and the case this doc predicted. The guidance here was applied to the renderer and not to `maxBatchFor` itself; a fourth model then inherited the default, stranding paid rows. Read together: this doc says *check the enforcement site behind the constant*, that one says *the enforcement site is itself a constant someone has to remember to set, so make forgetting a compile error.*
 - [Structural test guards that match the import, not the call](structural-test-guards-that-match-the-import-not-the-call.md) — the sibling failure: a check that verifies a proxy for the property instead of the property itself. Different mechanics (regex/mock binding vs. constant scoping), same meta-lesson.
 - [Carousel content transform: triple synchronized sites](../code-quality/carousel-content-transform-triple-synchronized-sites.md) — the inverse failure in the same single-source-of-truth family. There the shared source was *absent* and logic was copy-pasted; here a shared source existed and was correctly referenced, and the gap was that its scope did not cover every consumer's actual constraint.
 - [A budget checked between awaits does not bound the call](../conventions/a-budget-checked-between-awaits-does-not-bound-the-call.md) — why the PR #492 cap mattered at all. On a deduct-first path a vacuous guard leaves the stranded-charge window unmonitored, not merely untested.

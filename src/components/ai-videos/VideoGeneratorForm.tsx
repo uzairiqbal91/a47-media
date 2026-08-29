@@ -9,7 +9,7 @@ import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -77,6 +77,22 @@ function carryOverOptions(
 export function mediaReferencesBlockEnhance(modelId: ModelId, references: UploadedReference[]): boolean {
   const hasVideoOrAudio = references.some(reference => reference.type === 'video' || reference.type === 'audio')
   return hasVideoOrAudio && modelId !== 'seedance-2-5'
+}
+
+/**
+ * The ratio this request will actually be submitted with when the model forces one, else
+ * undefined (the user picks). PRESENTATIONAL ONLY — the form does not rewrite the payload; the
+ * API route and the provider client apply the same shared rule, so there is exactly one copy of
+ * it. Keyed on the uploaded references, never on the picker MODE: "first & last frame" selected
+ * with nothing uploaded submits a plain text-to-video request, which is not frame-constrained.
+ */
+export function lockedRatioForRequest(modelId: ModelId, references: UploadedReference[]): string | undefined {
+  return lockedRatioForReferences(modelId, references)
+}
+
+/** True when a first frame is actually present — the caption must not promise one that is not. */
+export function requestHasFirstFrame(references: UploadedReference[]): boolean {
+  return references.some(reference => reference.role === 'first_frame')
 }
 
 // ── Main Component ───────────────────────────────────────────
@@ -164,6 +180,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   // Model capability flags — declared early so handlers below can reference them
   const isSeedance = selectedModelId === 'seedance-1-5'
   const isSeedance2Model = isSeedance2(selectedModelId)
+  const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
   const isR2V = 'requiresReferences' in modelConfig && modelConfig.requiresReferences === true
   const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
@@ -489,6 +506,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     }
 
     const submitOptions: Record<string, unknown> = { ...options }
+
+    // No ratio override here on purpose. The strict-frame ratio rule lives server-side (the API
+    // route normalizes before persisting, the provider client backstops every other caller), so
+    // the client sends what the user chose and the one authoritative copy of the rule decides.
 
     // Media fields are rebuilt only from the currently visible controls below. This prevents
     // a retry or previous mode from submitting hidden uploads that the user cannot inspect.
@@ -1138,13 +1159,23 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         )}
 
         {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
-        {hasRatio && (
+        {hasRatio && (lockedRatio ? (
+          <div className="flex items-center justify-between">
+            <div>
+              <label className="text-xs text-muted-foreground">Aspect ratio</label>
+              <p className="text-[10px] text-muted-foreground/60">
+                {requestHasFirstFrame(s2References) ? 'Follows the first frame' : 'Follows the uploaded frame'}
+              </p>
+            </div>
+            <span className="text-xs font-medium text-foreground capitalize">{lockedRatio}</span>
+          </div>
+        ) : (
           <RatioSelector
             option={modelOptions.ratio}
             value={String(options.ratio ?? modelOptions.ratio.default)}
             onChange={(v) => handleOptionChange('ratio', v)}
           />
-        )}
+        ))}
 
         {/* Duration — Omni decides its own length (~10s), so show it as info, not a slider */}
         {hasDuration && isGoogleModel && (

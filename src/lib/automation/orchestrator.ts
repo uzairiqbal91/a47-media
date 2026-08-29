@@ -22,12 +22,20 @@ import {
 } from './pipeline'
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
+import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import { readFormatIntent, type FormatIntent } from '@/lib/content/format-intent'
-
-// ─── Types ───
+import {
+  DEFAULT_CAROUSEL_RENDER_METHOD,
+  readFormatIntent,
+  type FormatIntent,
+} from '@/lib/content/format-intent'
+// ENG-334 — the accessibility predicate and the self-correcting not-found text live with the
+// rescue helper so this lookup and the rescue probe can never disagree about what "accessible"
+// means. A miss at one layer that resolves at the other would silently skip the rescue.
+import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
+import { articleHasSources } from '@/lib/content/sources'
 
 export interface PrepareRunInput {
   publisherId: string
@@ -56,16 +64,47 @@ export interface PrepareRunInput {
    * `{bucket}/{path}` strings ALREADY validated against `clientWorkspaceId` by the caller
    * (`resolveWorkspaceReferences`). Stamped onto `runs.metadata.ad_hoc_references` — the render
    * context is rebuilt from the run by `runId`, so an in-memory param would be dropped; the run
-   * row is the carriage. The read side re-validates (`sanitizeAdHocReferencePaths`) because
-   * `runs.metadata` is client-writable under `runs_update_own` RLS.
+   * row is the carriage. The read side still re-validates (`sanitizeAdHocReferencePaths`) —
+   * defence in depth, kept deliberately.
+   *
+   * (This comment used to say `runs.metadata` is client-writable under `runs_update_own`. It is
+   * not, any more: the run-generation-context guard rejects a non-service write to `metadata` with
+   * 42501, on INSERT as well as UPDATE — see `__tests__/integration/runs-generation-context-guard.test.ts`.
+   * The re-validation stays regardless; a second check on a prompt-reaching value is cheap.)
    */
   adHocReferences?: string[]
+  /**
+   * ENG-404 U3 (R3, R28) — the ONE language this piece is written in, already resolved by the
+   * caller through `resolveGenerationLanguage` (the caller is the only party that knows whether
+   * this run is chat- or pipeline-origin). Stamped onto `runs.metadata.language`, which is
+   * server-managed — a forged client write to `runs.metadata` is refused with 42501, pinned by
+   * `runs-generation-context-guard.test.ts`. The writer seam reads it back and records it on
+   * `content_outputs.language`.
+   *
+   * Absent means "the caller did not resolve one": the writer seam then derives it from the
+   * workspace, so no path is left recording a language nobody chose.
+   */
+  language?: string
 }
 
 export interface RunGenerationContext {
   protectedTopic: string
   researchPosture: ResearchPosture
   editorialGuideline: { versionId: string; sha256: string; markdown: string } | null
+  /**
+   * ENG-404 U11 (R18; KD8, KTD6) — the CONFIRMED company facts, already rendered and already
+   * wrapped in the untrusted-content delimiters.
+   *
+   * Resolved ONCE here, at prepare, from the same guideline version `editorialGuideline` came from,
+   * and pinned onto the run. Resolving it again at the writer would be a second read of a document
+   * that can change between the two: a piece would then be written against a fact sheet that never
+   * existed at any single moment. Pinning it also means the writer-inputs record describes what the
+   * piece was actually written from, which is the whole point of recording it.
+   *
+   * `null` when nothing is confirmed — never an empty string, which a reader could mistake for a
+   * client who has confirmed that they have no facts.
+   */
+  confirmedFacts: { block: string; totalConfirmed: number; rendered: number } | null
 }
 
 /**
@@ -206,7 +245,7 @@ export interface RenderCarouselOperationInput extends PostContentOperationInput 
 
 export type ArtifactOperationOutput =
   | { runId: string; contentOutputId: string; artifactId: string; qa?: CarouselQaSummary }
-  | { runId: string; contentOutputId: string; skipped: true }
+  | { runId: string; contentOutputId: string; skipped: true; qa?: CarouselQaSummary }
 
 export interface SynthesizeAudioOperationInput extends PostContentOperationInput {
   isAudio: boolean
@@ -327,7 +366,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
-      const method = intent?.carouselRenderMethod ?? 'html_css'
+      const method = intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD
       const render = await renderCarouselVariantsForRun({
         runId,
         client,
@@ -336,10 +375,26 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       })
       if (render.ok) {
         console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} carousel slides with ${method} for run ${runId}`)
-        return { runId, contentOutputId, artifactId: contentOutputId, qa: render.qa }
+        return {
+          runId,
+          contentOutputId,
+          artifactId: contentOutputId,
+          ...(render.qa ? { qa: render.qa } : {}),
+        }
       }
       console.error(`[Orchestrator] carousel render failed for run ${runId}: ${render.error}`)
-      return { runId, contentOutputId, skipped: true }
+      return {
+        runId,
+        contentOutputId,
+        skipped: true,
+        qa: render.qa ?? {
+          status: 'failed',
+          renderedCount: render.rendered,
+          expectedCount: render.total,
+          reasonCodes: ['render_failed'],
+          safeSummary: 'Carousel content was saved, but its image render failed. Retry rendering from the saved draft.',
+        },
+      }
     },
     async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio }) {
       if (!isAudio) return { runId, contentOutputId, skipped: true }
@@ -349,20 +404,9 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
   }
 }
 
-// ─── prepareRun() ───
-
 /**
  * Prepares a pipeline run: validates lens, selects article, creates run record,
  * fetches brand context. Used by both executeAutomation() and agent tool executors.
- *
- * Handles:
- * - Stale run cleanup (if automationId provided)
- * - In-progress guard (if automationId provided)
- * - Lens validation and loading
- * - Article selection (or accepts pre-selected article)
- * - Duplicate article guard (if automationId provided)
- * - Run record creation
- * - Brand context caching
  */
 export async function prepareRun(
   input: PrepareRunInput,
@@ -381,9 +425,9 @@ export async function prepareRun(
     clientWorkspaceId,
     conversationId,
     adHocReferences,
+    language,
   } = input
 
-  // If automation-scoped, clean up stale runs and check for in-progress
   if (automationId) {
     const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
     await client
@@ -453,7 +497,6 @@ export async function prepareRun(
   // a row that omits the column rather than falling back and looking fine.
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
-  // Select or validate article
   let article: {
     news_id: string
     title: string
@@ -463,18 +506,43 @@ export async function prepareRun(
   }
 
   if (articleNewsId) {
-    // Pre-selected article — validate it exists
+    // Pre-selected article — validate it exists AND that this publisher may use it.
+    //
+    // ENG-334 (R10/KTD7): the accessibility filter is new here. This lookup was a bare
+    // `.eq('news_id', …)`, so an article sitting in another client's private workspace resolved
+    // perfectly well and got generated from — the media path has always applied this predicate, and
+    // the two disagreeing is also what would let an article the rescue probe scored as a MISS
+    // resolve one layer later, silently skipping the rescue. Both agent callers pass the acting
+    // user as `publisherId`; the automation path reaches articles through `selectionCriteria`, not
+    // this branch, so no non-agent surface changes.
     const { data: existingArticle, error: articleError } = await client
       .from('news')
-      .select('news_id, title, summary, search_keyword, research_posture')
+      // ENG-298 R7: `sources, source_type` join the projection for the sourced-ness refusal below.
+      .select('news_id, title, summary, search_keyword, research_posture, sources, source_type')
       .eq('news_id', articleNewsId)
+      .or(accessibleArticleFilter(publisherId))
       .single()
 
     if (articleError && !isNoRowsError(articleError)) {
       throw new PrepareRunReadError('Article could not be read; retry the run')
     }
     if (!existingArticle) {
-      throw new Error(`Article not found: ${articleNewsId}`)
+      // ENG-334 (R7): the bare `Article not found: <id>` gave the model nothing to act on, so in the
+      // incident it retried the identical mistyped id twice and then told the operator it was "a
+      // backend issue". Nothing was down. This message names the recovery instead.
+      throw new Error(articleNotFoundGuidance(articleNewsId))
+    }
+    // ENG-298 R7/KTD2 — the TEXT half of the by-ID refusal, deliberately in THIS branch only.
+    //
+    // This branch runs once, at run CREATION, before the `runs` row is inserted and before any
+    // credit is spent. `pipeline.ts` re-fetches the article at every stage and regeneration
+    // traverses those fetches — putting the refusal there would retroactively brick pre-ship runs,
+    // which is exactly the grandfather R7 promises. The seam matters more than the predicate here.
+    if (
+      existingArticle.source_type === 'editorial'
+      && !articleHasSources((existingArticle as { sources?: unknown }).sources)
+    ) {
+      throw new Error(unsourcedArticleGuidance(articleNewsId))
     }
     article = existingArticle
   } else if (selectionCriteria) {
@@ -488,7 +556,6 @@ export async function prepareRun(
     throw new Error('Either articleNewsId or selectionCriteria is required')
   }
 
-  // Duplicate guard (automation only)
   if (automationId) {
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
     const { count: duplicateCount } = await client
@@ -530,14 +597,41 @@ export async function prepareRun(
         markdown: guidelineResult.guideline.markdown,
       }
     : null
+  // ENG-404 U11 — resolved from the SAME payload the guideline markdown above came from, through
+  // the one resolver the chat prompt also uses (KTD6). Only human-confirmed facts survive it.
+  const resolvedFacts = resolveConfirmedFacts(guidelineResult.guideline?.payload ?? null)
   const generationContext: RunGenerationContext = {
     protectedTopic,
     researchPosture,
     editorialGuideline,
+    confirmedFacts: resolvedFacts.block
+      ? {
+          block: resolvedFacts.block,
+          totalConfirmed: resolvedFacts.totalConfirmed,
+          rendered: resolvedFacts.rendered,
+        }
+      : null,
   }
-  const brandContext = editorialGuideline
-    ? `## APPROVED EDITORIAL GUIDELINE\n\n${editorialGuideline.markdown}`
-    : ''
+  // ENG-404 U9 — "APPROVED" was dropped from this heading because it is no longer true: the writer
+  // reads the CURRENT SAVED guideline, which may never have been signed off. A heading asserting
+  // approval to the model would be the system telling the writer something the system knows is not
+  // necessarily so.
+  //
+  // ENG-404 U11 — the confirmed facts ride the SAME cached block. One place to append, and the
+  // three writer branches (text, carousel, audio) all read `brand_context_cache` — wiring three
+  // prompt sites individually is how one of them gets missed.
+  const brandContextParts: string[] = []
+  if (editorialGuideline) {
+    brandContextParts.push(`## EDITORIAL GUIDELINE\n\n${editorialGuideline.markdown}`)
+  }
+  if (resolvedFacts.block) {
+    brandContextParts.push(
+      `## CONFIRMED FACTS ABOUT THIS CLIENT\n\n`
+      + `A human has confirmed each of these. Treat them as true, and do not state anything about `
+      + `this client that is not here.\n\n${resolvedFacts.block}`,
+    )
+  }
+  const brandContext = brandContextParts.join('\n\n')
 
   const runInsert: Record<string, unknown> = {
     publisher_id: publisherId,
@@ -560,6 +654,10 @@ export async function prepareRun(
   const metadata: Record<string, unknown> = { generation_context: generationContext }
   if (formatIntent) metadata.format_intent = formatIntent
   if (adHocReferences && adHocReferences.length > 0) metadata.ad_hoc_references = adHocReferences
+  // ENG-404 U3 — the resolved language rides the same server-managed metadata seam as the format
+  // intent, for the same reason: the writer seam rebuilds its context from the run by runId, so an
+  // in-memory parameter would not survive the durable step boundary.
+  if (language) metadata.language = language
   runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client
@@ -587,13 +685,8 @@ export async function prepareRun(
   }
 }
 
-// ─── routeByFormat() ───
-
 /**
- * Runs the full content generation pipeline for a prepared run:
- * angles → best angle → storyboard → content → graphics / TTS audio
- *
- * Returns the generated content data and metadata.
+ * Runs the full content generation pipeline for a prepared run.
  */
 export async function routeByFormat(
   runId: string,

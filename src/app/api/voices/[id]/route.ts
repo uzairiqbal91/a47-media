@@ -1,12 +1,22 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { deleteDashScopeVoice, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
-import { mapStudioClonedVoice, type StudioClonedVoiceServerRow } from '@/lib/ai/voice-clones'
+import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
+import {
+  mapStudioClonedVoice,
+  type StudioClonedVoiceServerRow,
+  type VoiceCloneProviderAdapter,
+} from '@/lib/ai/voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
 
 const MAX_NAME_LENGTH = 100
+// `provider_adapter` is load-bearing twice over, and omitting it fails SILENTLY both times: DELETE
+// would post the legacy `{action:'delete'}` payload at a Qwen-Audio voice (which wants
+// `{action:'delete_voice', voice_id}`) and strand the row in `deleting` forever, and
+// `mapStudioClonedVoice` would report `requiresStatusRefresh: false` on a PATCH, stopping the
+// library's /refresh polling for a clone that is still registering.
 const CLONE_SELECT = [
-  'id', 'publisher_id', 'name', 'status', 'dashscope_voice_id', 'ref_audio_path',
+  'id', 'publisher_id', 'name', 'status', 'provider_adapter', 'provider_status',
+  'dashscope_voice_id', 'ref_audio_path',
   'ref_audio_bucket',
   'voice_clone_billing_id',
   'sample_duration_seconds', 'credits_charged', 'credits_refunded', 'error_code', 'created_at',
@@ -14,6 +24,8 @@ const CLONE_SELECT = [
 
 type CloneRow = StudioClonedVoiceServerRow & {
   publisher_id: string
+  provider_adapter: VoiceCloneProviderAdapter
+  provider_status?: string | null
   dashscope_voice_id: string | null
   ref_audio_path: string | null
   ref_audio_bucket?: string | null
@@ -103,7 +115,7 @@ export async function DELETE(
 
   if (voice.dashscope_voice_id) {
     try {
-      await deleteDashScopeVoice(voice.dashscope_voice_id)
+      await getDashScopeVoiceCloneAdapter(voice.provider_adapter).deleteVoice(voice.dashscope_voice_id)
     } catch (error) {
       if (!isDashScopeVoiceNotFound(error)) {
         console.error(`[voices] provider delete failed for clone ${id}:`, error)

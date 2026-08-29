@@ -63,8 +63,13 @@ describe('buildAgentSystemPrompt — video steering (U5)', () => {
     // The old guidance listed video as a modality and told the model to use "video" for media.
     expect(prompt).not.toContain('text / carousel / video')
     expect(prompt).not.toContain('"video"/"audio"')
-    // The narrowed modality list is present.
-    expect(prompt).toContain('text / carousel / image / audio')
+    // ENG-343 restated this list as `text | carousel | image | audio` so the prompt, the tool
+    // description and the serialized schema state the modality set in ONE form. The old
+    // slash-separated assertion is kept above as a negative and re-stated below in the new form —
+    // dropping the positive one entirely would leave only negatives, which pass just as happily
+    // when the list is missing altogether.
+    expect(prompt).toContain('text | carousel | image | audio')
+    expect(prompt).not.toMatch(/text \| carousel \| video/)
     expect(prompt).toContain('generate_full_pipeline does NOT make videos')
   })
 
@@ -74,6 +79,8 @@ describe('buildAgentSystemPrompt — video steering (U5)', () => {
     expect(prompt).toMatch(/storyboard/i)
     expect(prompt).toMatch(/approv/i)
     expect(prompt).toMatch(/nothing .* rendered or charged|nothing is rendered or charged|nothing has been rendered or charged/i)
+    expect(prompt).toMatch(/auto-routes to a single scene or a reviewable multi-scene STORYBOARD/)
+    expect(prompt).not.toMatch(/talking-head AVATAR/)
     expect(prompt).toMatch(/NEVER say a video has been created|never claim a finished video|Do not describe a script or a storyboard as a completed video/i)
   })
 })

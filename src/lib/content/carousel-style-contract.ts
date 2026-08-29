@@ -1,4 +1,4 @@
-import { clampSlideCount } from '@/lib/content/format-intent'
+import { clampSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES } from '@/lib/content/format-intent'
 import type { CarouselFidelityMode } from '@/lib/content/format-intent'
 
 export type CarouselStyleContractReason =
@@ -8,6 +8,8 @@ export type CarouselStyleContractReason =
   | 'selected_style_count_override_confirmed'
   | 'brand_adapted_acknowledgement_missing'
   | 'partial_style_reference_adapted'
+  | 'single_image_seed_adapted'
+  | 'requested_count_exceeded_supported_max'
   | 'no_selected_style_count'
 
 export interface CarouselStyleContract {
@@ -25,13 +27,20 @@ export interface CarouselStyleContract {
   warning: string | null
 }
 
-const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
+/**
+ * Exported so the agent output contract can be proven to carry every reason a contract can hold —
+ * `tool-output-contracts` enumerates them STRICTLY, and a code it omits fails the whole
+ * `generate_full_pipeline` output union rather than degrading (ENG-427).
+ */
+export const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
   'selected_style_slide_count_enforced',
   'selected_style_count_defaulted',
   'selected_style_count_matches',
   'selected_style_count_override_confirmed',
   'brand_adapted_acknowledgement_missing',
   'partial_style_reference_adapted',
+  'single_image_seed_adapted',
+  'requested_count_exceeded_supported_max',
   'no_selected_style_count',
 ])
 
@@ -82,21 +91,95 @@ export function readCarouselStyleContract(value: unknown): CarouselStyleContract
   }
 }
 
+/**
+ * Operator-facing title for the slide-count notice. QA-022 (2026-08-13): with ZERO selected
+ * references the old UI still titled the badge "Exact reference slide count" — the fidelity-mode
+ * name — over a preset default of 7 that had silently replaced the operator's request. The title
+ * must never claim a reference that does not exist.
+ */
+export function carouselStyleContractTitle(contract: CarouselStyleContract): string {
+  if (contract.source !== 'selected_style') {
+    return contract.requestedSlideCountSource === 'operator_request'
+      ? 'Requested slide count'
+      : 'Default slide count'
+  }
+  if (contract.referenceComplete === false) return 'Partial reference style'
+  if (contract.fidelityMode === 'brand_adapted') return 'Brand-adapted slide count'
+  return 'Exact reference slide count'
+}
+
 export function readCarouselStyleContractFromCopy(copy: unknown): CarouselStyleContract | null {
   if (!copy || typeof copy !== 'object' || Array.isArray(copy)) return null
   return readCarouselStyleContract((copy as Record<string, unknown>).style_contract)
 }
 
-export function resolveCarouselStyleContract(input: {
+export interface CarouselStyleContractInput {
   selectedReferenceAssetIds?: unknown
   selectedReferenceSlideCount?: unknown
   selectedReferenceComplete?: unknown
+  selectedReferenceKind?: unknown
   requestedSlideCount: number
   requestedSlideCountSource?: CarouselStyleContract['requestedSlideCountSource']
   fidelityMode?: CarouselFidelityMode
   mismatchAcknowledged?: boolean
-}): CarouselStyleContract {
-  const requestedSlideCount = clampSlideCount(input.requestedSlideCount)
+}
+
+/**
+ * ENG-427 — bound the REQUESTED count to what a `format_specs` preset can actually serve.
+ *
+ * Applied HERE rather than at the two agent intake seams because this is the one place every
+ * downstream consumer reads its count from: `automation/pipeline.ts` uses `styleContract.slideCount`
+ * for the copy prompt, for the "EXACTLY N slide(s)" rule, AND for the `parsed.slides.length !==
+ * slideCount` assertion that THROWS. Demanding a count no preset can fill is therefore not a
+ * cosmetic mismatch — it is a hard step failure that the workflow engine retries at the 300s
+ * ceiling until the turn's 30-minute budget is gone.
+ *
+ * Applied ABOVE the branches, not inside them, and that is load-bearing: `single_image_seed_adapted`
+ * and `selected_style_count_override_confirmed` both return `requestedSlideCount` AS the resolved
+ * `slideCount`, so a per-branch clamp would leave two live paths still able to demand 13.
+ *
+ * Reference-derived counts are deliberately untouched — they come from `selectedReferenceSlideCount`
+ * and are bounded by the render band, because a 12-slide reference has real per-slide evidence.
+ */
+export function resolveCarouselStyleContract(
+  input: CarouselStyleContractInput,
+): CarouselStyleContract {
+  const renderableSlideCount = clampSlideCount(input.requestedSlideCount)
+  const supportedSlideCount = Math.min(renderableSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES)
+  const contract = resolveAgainstSelectedStyle(input, supportedSlideCount)
+  if (supportedSlideCount === renderableSlideCount) return contract
+
+  /**
+   * Never clamp silently. QA-022 was this same shape — a preset default of 7 quietly replacing the
+   * operator's stated count — and the fix was to make the number they actually get visible. The
+   * agent is instructed to relay `carouselStyleContract.warning` verbatim, so this sentence is how
+   * "you asked for 13, you are getting 10" reaches a human.
+   *
+   * The reason code is only overridden when nothing else claims it. With a selected style the
+   * existing code (a partial reference, an unacknowledged override) explains more about the count
+   * the operator got than the ceiling does, so it keeps its code and the notice leads its warning.
+   */
+  const notice =
+    `A ${renderableSlideCount}-slide carousel was requested, but ${MAX_REQUESTED_CAROUSEL_SLIDES} `
+    + `slides is the most any available carousel format supports. Generated `
+    + `${supportedSlideCount} slide(s) instead.`
+  return {
+    ...contract,
+    reasonCode: contract.source === 'request_or_preset'
+      ? 'requested_count_exceeded_supported_max'
+      : contract.reasonCode,
+    // Bounded to the 1,000 chars both output layers declare. The strict layer REJECTS an over-long
+    // warning rather than truncating it, and a rejected contract is one the agent never sees at
+    // all — the same all-or-nothing failure the reasonCode enum has. The notice leads, so a future
+    // longer branch warning loses its tail instead of costing the operator the count notice.
+    warning: (contract.warning ? `${notice} ${contract.warning}` : notice).slice(0, 1_000),
+  }
+}
+
+function resolveAgainstSelectedStyle(
+  input: CarouselStyleContractInput,
+  requestedSlideCount: number,
+): CarouselStyleContract {
   const requestedSlideCountSource = input.requestedSlideCountSource ?? 'operator_request'
   const requestedFidelityMode = input.fidelityMode ?? 'exact_reference'
   const selectedIds = Array.isArray(input.selectedReferenceAssetIds)
@@ -116,10 +199,38 @@ export function resolveCarouselStyleContract(input: {
   const referenceComplete = typeof input.selectedReferenceComplete === 'boolean'
     ? input.selectedReferenceComplete
     : null
+  const explicitReferenceKind = input.selectedReferenceKind === 'single_image_seed'
+    || input.selectedReferenceKind === 'complete_carousel'
+    || input.selectedReferenceKind === 'partial_carousel'
+    ? input.selectedReferenceKind
+    : null
+  const referenceKind = explicitReferenceKind
+    ?? (selectedReferenceCount === 1 && referenceSlideCount === 1
+      ? 'single_image_seed'
+      : null)
 
   if (selectedReferenceCount > 0) {
     const resolvedReferenceSlideCount = clampSlideCount(referenceSlideCount)
     const countMismatch = resolvedReferenceSlideCount !== requestedSlideCount
+
+    if (referenceKind === 'single_image_seed' && countMismatch) {
+      return {
+        slideCount: requestedSlideCount,
+        requestedSlideCount,
+        requestedSlideCountSource,
+        source: 'selected_style',
+        selectedReferenceCount,
+        referenceSlideCount,
+        referenceComplete,
+        fidelityMode: 'brand_adapted',
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'single_image_seed_adapted',
+        warning:
+          `One selected image is being used as a design seed for ${requestedSlideCount} slides. `
+          + `One matching slide can follow its layout; the remaining ${requestedSlideCount - 1} slide(s) use derived cover, content, or closing layouts.`,
+      }
+    }
 
     if (referenceComplete === false) {
       return {

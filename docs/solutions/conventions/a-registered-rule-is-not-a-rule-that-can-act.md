@@ -35,6 +35,23 @@ detect-only because they were scored against a contaminated human corpus, and th
 **learned classification**. A rule that *counts* words in a sentence has no corpus and so no
 false-positive rate to inherit.
 
+**⚠ That licensing argument was falsified on 2026-08-21.** A counting rule has no *learned*
+corpus, but it inherits the false-positive rate of the primitive it counts over. `splitSentences`
+(`src/lib/content/slop/sentences.ts`) used to end a sentence only where the terminator was
+immediately followed by whitespace, so a client whose confirmed house style puts a citation marker
+after the full stop had three compliant sentences measured as one long violation — and the live
+rewriter edited their prose on it. See
+[an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md](an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md).
+
+**That splitter bug is FIXED (Linear ENG-377, shipped 2026-08-22)** — the boundary now consumes a
+superscript marker run, and the change shipped behind a counted production before/after
+([`docs/analysis/2026-08-22-eng377-splitter-before-after.md`](../../analysis/2026-08-22-eng377-splitter-before-after.md)).
+**The falsification is not withdrawn by the fix.** What was falsified is the class of argument —
+"it counts, therefore it has no false-positive rate" — and that stays false with a correct splitter,
+because the next wrong boundary buys the same wrong edits. The rest of this document — the three
+inertness mechanisms and the enumeration check — stands unchanged. The code carrying the same claim
+(`src/lib/content/slop/config.ts`, the `detectOnly` block) was corrected in the same change.
+
 What did not survive was the claim that flipping the switch would *do* anything. Review found that of
 the four rules the exemption would have enabled, **exactly one could act**. The PR would have shipped
 the precise failure the exemption was written to prevent — the unit looking done while doing nothing —
@@ -74,7 +91,7 @@ actionable.
 that default false:
 
 ```ts
-// src/lib/lens/writer-constraints.ts:640
+// src/lib/lens/writer-constraints.ts:736 (HOUSE_DEFAULT_CONSTRAINTS, :733)
 forbidBodyQuestions: false,
 forbidBodyExclamations: false,
 ```
@@ -84,9 +101,9 @@ Both rules return `[]` unconditionally at those defaults.
 **3. Nothing supplies the values that would switch them on.** The rules read per-client thresholds
 from a `lensConstraints` field threaded through `filterText`. At ENG-245, grepping the tree for that
 field returned `config.ts`, `filter.ts`, `lens-constraints-rules.ts` and its test — and no production
-caller; `pipeline.ts` did not pass it. (CLOSED by ENG-250: `src/lib/automation/pipeline.ts:1005` now
+caller; `pipeline.ts` did not pass it. (CLOSED by ENG-250: `src/lib/automation/pipeline.ts:1604` now
 passes `lensConstraints: writerConstraints.constraints` on the text arm, from the one per-artifact
-`resolveWriterConstraints` resolution, and `pipeline-slop-filter.test.ts:171` pins the forward. The
+`resolveWriterConstraints` resolution, and `pipeline-slop-filter.test.ts:211` pins the forward. The
 grep is still the check; it just returns a caller now.)
 
 ### The root cause of the missed check

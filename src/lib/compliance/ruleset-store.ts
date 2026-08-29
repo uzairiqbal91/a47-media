@@ -70,9 +70,32 @@ async function loadRulesetWithRules(
 }
 
 /**
+ * No A47 baseline rulebook exists for the jurisdiction a workspace is configured with.
+ *
+ * ENG-404 U4 — typed rather than a bare `Error`, because this is an OPERATOR-actionable
+ * configuration state, not an internal failure. It used to surface as a raw 500 at the gate: the
+ * one regulated workspace in production had a hand-typed jurisdiction ("United Arab Emirates (UAE)
+ * Mainland") that matched no rulebook, so every submit and approve for it 500'd with nothing to
+ * read. Its own type lets the gate map it to a 409 with a message naming the jurisdiction and
+ * pointing at the client's compliance settings.
+ *
+ * The dropdown introduced in the same unit makes this state unreachable for anything configured
+ * from now on — a pair only appears once its approved baseline exists. This stays because a
+ * rulebook can be superseded or un-approved AFTER a workspace is pointed at it.
+ */
+export class MissingBaselineRulesetError extends Error {
+  jurisdiction: string;
+  constructor(jurisdiction: string) {
+    super(`no A47 baseline ruleset configured for jurisdiction ${jurisdiction}`);
+    this.name = 'MissingBaselineRulesetError';
+    this.jurisdiction = jurisdiction;
+  }
+}
+
+/**
  * Resolve the effective ruleset for a workspace + jurisdiction: A47 baseline tightened by any
  * current per-workspace override. Throws ComplianceOverrideError if an override illegally
- * relaxes a non-overridable baseline rule.
+ * relaxes a non-overridable baseline rule, or MissingBaselineRulesetError when no baseline exists.
  */
 export async function loadResolvedRuleset(
   client: DbClient,
@@ -81,7 +104,7 @@ export async function loadResolvedRuleset(
 ): Promise<ResolvedRuleset> {
   const baseline = await loadRulesetWithRules(client, jurisdiction, null);
   if (!baseline) {
-    throw new Error(`no A47 baseline ruleset configured for jurisdiction ${jurisdiction}`);
+    throw new MissingBaselineRulesetError(jurisdiction);
   }
   const override = await loadRulesetWithRules(client, jurisdiction, workspaceId);
 

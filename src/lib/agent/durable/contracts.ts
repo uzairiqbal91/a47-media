@@ -5,16 +5,39 @@ export const AGENT_RUNTIME = 'workflow-agent-v1' as const
 
 export type AgentTurnWorkflowInput = Readonly<{ taskId: string }>
 
-export type AgentTaskStatus =
-  | 'queued'
-  | 'dispatching'
-  | 'running'
-  | 'waiting'
-  | 'cancelling'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'needs_reconciliation'
+/**
+ * Every status an agent task can hold, as a VALUE the type is derived from — so a status can never
+ * exist in the union without also being enumerable at runtime.
+ *
+ * ENG-427 is why this is a const and not just a type. `reap-stranded-tasks` filtered `agent_tasks`
+ * on `['pending', 'processing', 'executing']` — statuses left over from the request-bound
+ * `runAgentLoop` the durable runtime replaced. Nothing wrote them, nothing held them, and a query
+ * matching zero rows never errors, so the sweep silently did nothing for weeks while its docblock
+ * advertised a live backstop and the cron's `ok` flag was computed from it. Nothing could have
+ * failed, because the list was a string array no type checked and no test enumerated.
+ */
+export const AGENT_TASK_STATUSES = [
+  'queued',
+  'dispatching',
+  'running',
+  'waiting',
+  'cancelling',
+  'completed',
+  'failed',
+  'cancelled',
+  'needs_reconciliation',
+] as const
+
+export type AgentTaskStatus = typeof AGENT_TASK_STATUSES[number]
+
+/** Statuses a task never leaves. Everything else is somebody's responsibility to settle. */
+export const TERMINAL_AGENT_TASK_STATUSES = ['completed', 'failed', 'cancelled'] as const
+
+export type TerminalAgentTaskStatus = typeof TERMINAL_AGENT_TASK_STATUSES[number]
+
+export function isTerminalAgentTaskStatus(status: AgentTaskStatus): status is TerminalAgentTaskStatus {
+  return (TERMINAL_AGENT_TASK_STATUSES as readonly string[]).includes(status)
+}
 
 export type AgentWaitReason = 'approval' | 'external_job' | 'user_input'
 

@@ -15,14 +15,36 @@ import {
   type BrandResearchResult,
 } from '@/lib/clients/brand-research-engine'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
+import { researchAndMergeCompanyFacts } from '@/lib/clients/company-facts-merge'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
+import { regenerateEditorialGuideline } from '@/lib/clients/guideline-regeneration'
+import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 
 /**
- * Brand deep-research — the staff-triggered, bounded, poll-based multi-source pass (O5, §D).
+ * The Refresh — ENG-421 U11 (R17, R17a; KD5) — and the ONLY way deep research ever runs.
+ *
+ * ─── One press, two legs ───
+ *
+ * R17 makes this one action, not two controls: it RE-READS THE CURRENT LENS (rebuilding the
+ * rulebook from the voice as it stands today) and then runs deep research on top of the rebuild.
+ * The order is load-bearing. Research findings land `INFERRED_NEEDS_VALIDATION`, and a regeneration
+ * carries forward only CONFIRMED research (KTD5) — so research-then-rebuild would destroy
+ * everything the sweep just paid for, silently, every time.
+ *
+ * KD5 is the other half of the same decision: an ordinary lens save regenerates from stored inputs
+ * and spends nothing on search. Research is expensive and its answers age slowly; tying it to every
+ * edit would bill a client's competitive landscape for a typo fix.
+ *
+ * ─── Declines are recorded (R17) ───
+ *
+ * A sweep that changes nothing is a legitimate outcome, and it used to be indistinguishable from a
+ * sweep that enriched everything: same status, same empty `error`. `decline_reason` names it, so an
+ * operator pressing Refresh twice can tell "there is nothing new" from "this has been broken for a
+ * month".
  *
  * POST kicks a run and returns immediately with a run id (fire-and-forget via `after()`, the same
- * pattern the reel routes use); GET polls the latest run. The work — competitor / audience /
- * positioning search + synthesis + merge into §17.competitors — happens AFTER the response so it
+ * pattern the reel routes use); GET polls the latest run. The work happens AFTER the response so it
  * survives the 300s ceiling and a closed tab (the GET poll surfaces the result). Implemented on
  * Vercel async/poll, NOT the deferred durable runtime.
  *
@@ -62,7 +84,7 @@ type MergeOutcome = 'merged' | 'no_changes' | 'no_guideline' | 'cas_miss'
  * Instead: leave `is_approved` and the approved `rendered_markdown` snapshot alone. The agent keeps
  * reading the last human-approved text (no blind window), the new findings land in `json_payload`
  * flagged for validation and show up in the Brand tab, and bumping `version` past
- * `version_at_approval` lights the "Edited since approval — re-approve to update the agent"
+ * `version_at_approval` lights the "Recent changes are awaiting approval"
  * indicator so a human knows there is research to review. Approval re-renders and publishes it.
  *
  * For an unapproved DRAFT (the normal onboarding path) the render still refreshes — same rule as
@@ -142,6 +164,82 @@ async function mergeResearchIntoCurrentGuideline(
   return 'merged'
 }
 
+/**
+ * Leg 1 of the Refresh (R17): rebuild the rulebook from the voice as it stands right now.
+ *
+ * Goes through the SAME `regenerateEditorialGuideline` the lens-saved workflow and the generate
+ * route use, so a Refresh and a save cannot produce different documents from the same lens.
+ *
+ * Never throws. A rebuild that could not run leaves the previous version in place, and the research
+ * below still merges onto it — a client keeping last week's rulebook plus this week's research is a
+ * worse outcome than both, and a better one than losing the run.
+ */
+async function rebuildFromCurrentLens(
+  client: SupabaseClient,
+  workspaceId: string,
+  actorUserId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try {
+    const lensRef = await findWorkspaceMasterLensId(client, workspaceId)
+    if (!lensRef.ok || !lensRef.lensId) return { ok: false, reason: 'no_master_lens' }
+
+    const resolution = await resolveApprovedLensVersion(client, lensRef.lensId)
+    if (resolution.outcome !== 'definitive') return { ok: false, reason: `lens_${resolution.outcome}` }
+
+    const markdown = getMasterLensMarkdown(resolution.version)
+    if (!markdown) return { ok: false, reason: 'lens_has_no_markdown' }
+
+    const { data: workspaceRow } = await client
+      .from('client_workspaces')
+      .select('name, am_user_id, editorial_owner_name, interview_date, primary_beats')
+      .eq('id', workspaceId)
+      .maybeSingle()
+    const workspace = workspaceRow as {
+      name: string
+      am_user_id: string | null
+      editorial_owner_name: string | null
+      interview_date: string | null
+      primary_beats: string[] | null
+    } | null
+    if (!workspace) return { ok: false, reason: 'workspace_read_failed' }
+
+    const rebuilt = await regenerateEditorialGuideline(client, {
+      workspaceId,
+      masterLensMarkdown: markdown,
+      createdByUserId: actorUserId,
+      clientMetadata: {
+        name: workspace.name,
+        am_user_id: workspace.am_user_id,
+        editorial_owner_name: workspace.editorial_owner_name,
+        interview_date: workspace.interview_date,
+        primary_beats: workspace.primary_beats ?? [],
+      },
+      carryConfirmedResearch: true,
+      trigger: 'operator',
+    })
+
+    return rebuilt.status === 'ok' ? { ok: true } : { ok: false, reason: rebuilt.status }
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * WHY a completed run changed nothing (R17).
+ *
+ * The two answers an operator most needs to tell apart are "there is nothing new out there" and
+ * "you have already confirmed all of this by hand" — the second is the steady state after one
+ * review and would otherwise read, forever, as a dead button.
+ */
+function declineReason(result: BrandResearchResult): string {
+  if (result.capped) return 'cost_capped'
+  if (result.sources.length === 0) return 'no_sources'
+  if (result.findings.competitors.length === 0 && result.findings.competitorPatterns.length === 0) {
+    return 'no_new_findings'
+  }
+  return 'already_confirmed'
+}
+
 export async function POST(_req: NextRequest, { params }: Params) {
   const { workspaceId } = await params
 
@@ -159,11 +257,26 @@ export async function POST(_req: NextRequest, { params }: Params) {
   }
   const client = session.client
 
-  // Research merges INTO the guideline — one must exist first (generated by the pipeline).
-  const currentVersion = await getCurrentGuidelineVersion(client, { workspaceId })
-  if (!currentVersion) {
+  // ─── The precondition is a LENS, not a guideline (ENG-421 U11 / R17) ───
+  //
+  // It used to demand an existing guideline, which refused exactly the state the Rules chapter's
+  // empty state sends an operator here to fix: "Refresh above builds them from this client's
+  // voice." Leg 1 of the Refresh IS the build — it regenerates from the current lens — so a
+  // workspace with a voice and no rules is the case this button most needs to serve.
+  //
+  // A workspace with no LENS is genuinely refused: there is nothing to build from, and research
+  // would have nowhere to merge into.
+  const lensRef = await findWorkspaceMasterLensId(client, workspaceId)
+  const hasLens =
+    lensRef.ok
+    && lensRef.lensId !== null
+    && (await resolveApprovedLensVersion(client, lensRef.lensId)).outcome === 'definitive'
+  if (!hasLens) {
     return NextResponse.json(
-      { error: 'no_guideline', detail: 'Generate the editorial guideline before running research.' },
+      {
+        error: 'no_master_lens',
+        detail: 'Build and apply this client’s voice guide before refreshing their rules.',
+      },
       { status: 400 },
     )
   }
@@ -198,9 +311,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
   const runId = (run as { id: string }).id
 
   // `primary_beats` was read here to build a fourth "recent coverage" search query. That query is
-  // gone with the rest of the non-competitor sweep, so the workspace read narrows to the name.
-  const workspace = session.workspace as { name: string }
+  // gone with the rest of the non-competitor sweep, so the workspace read narrowed to the name —
+  // and widened again by one for ENG-404: the company-facts pass searches the client's own site,
+  // which is what makes its results about THIS company rather than about the name.
+  const workspace = session.workspace as { name: string; website_url: string | null }
   const clientName = workspace.name
+  const websiteUrl = workspace.website_url
 
   // Fire-and-forget: the sweep + merge run AFTER the response returns.
   after(async () => {
@@ -209,13 +325,54 @@ export async function POST(_req: NextRequest, { params }: Params) {
         client,
         hashLockKey(`brand-research:${workspaceId}`),
         async () => {
+          // ─── Leg 1 (R17): re-read the current lens ───
+          //
+          // BEFORE the research, always. A regeneration carries forward only CONFIRMED research
+          // (KTD5), so rebuilding after the merge would throw away the findings this run just paid
+          // for — and it would do it silently, because the rebuild reports success either way.
+          const lensReread = await rebuildFromCurrentLens(client, workspaceId, user.id)
+
           // The `brand_kit_ingest_runs` lookup that used to sit here fetched the client's own
           // website URL to feed the engine's positioning pass. That pass is gone (competitors
           // only, 2026-08-10), so the query went with it rather than staying as a read whose
           // result nothing consumes.
           const result = await runBrandDeepResearch({ clientName })
           const outcome = await mergeResearchIntoCurrentGuideline(client, workspaceId, result)
-          return { result, outcome }
+
+          // ENG-404 U10 — the client's OWN company facts, on the same click and under the same lock.
+          //
+          // Deliberately one button, not two. This sweep already owns the staff gate, the spend cap,
+          // the lock that stops two runs colliding, and the run record the panel polls; a second
+          // "research" control beside it inherited none of that and left an operator guessing which
+          // one to press.
+          //
+          // Its failures are RECORDED, never propagated. The competitor sweep above is what this
+          // run is named for, and losing a completed brand research because a separate fact search
+          // timed out would be the tail wagging the dog. Everything it writes is inert until a human
+          // confirms it, so a missed sweep costs an operator a re-click, not a client anything.
+          let facts: Awaited<ReturnType<typeof researchAndMergeCompanyFacts>> | null = null
+          try {
+            facts = await researchAndMergeCompanyFacts(client, {
+              workspaceId,
+              clientName,
+              websiteUrl: websiteUrl ?? null,
+            })
+            if (facts.status !== 'merged') {
+              console.error('[brand-research] company facts did not merge', {
+                workspaceId,
+                runId,
+                status: facts.status,
+              })
+            }
+          } catch (err) {
+            console.error('[brand-research] company facts threw', {
+              workspaceId,
+              runId,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+
+          return { result, outcome, facts, lensReread }
         },
       )
 
@@ -237,7 +394,10 @@ export async function POST(_req: NextRequest, { params }: Params) {
       // retry would find the same thing, so calling it failed would send staff round a loop that
       // cannot converge. It completes with no error — the panel's copy is written to be true of a
       // sweep that changed nothing as well as one that did.
-      const { result, outcome } = locked.result
+      const { result, outcome, facts, lensReread } = locked.result
+      // Both spends land on the one run row: the operator pressed one button and should see one
+      // cost, not a sweep's cost with a second one invisible behind it.
+      const totalCost = result.costUsd + (facts?.status === 'merged' ? facts.costUsd : 0)
       await client
         .from('brand_research_runs')
         .update({
@@ -248,11 +408,24 @@ export async function POST(_req: NextRequest, { params }: Params) {
               : outcome === 'no_guideline'
                 ? 'no_guideline'
                 : null,
+          // R17. Only ever set on a run that COMPLETED and changed nothing; a failed run's story is
+          // `error`. Recording both would let a reader show a decline reason for an outage.
+          decline_reason: outcome === 'no_changes' ? declineReason(result) : null,
           sources: result.sources,
-          cost_usd: result.costUsd,
+          cost_usd: totalCost,
           completed_at: new Date().toISOString(),
         })
         .eq('id', runId)
+
+      if (!lensReread.ok) {
+        // Not fatal, and not silent. The research still merged onto the version that was there; the
+        // operator asked for a rebuild too and did not get one.
+        console.error('[brand-research] the lens re-read leg did not complete', {
+          workspaceId,
+          runId,
+          reason: lensReread.reason,
+        })
+      }
     } catch (err) {
       console.error('[brand-research] run failed', { workspaceId, runId, error: (err as Error).message })
       await client
@@ -285,13 +458,39 @@ export async function GET(_req: NextRequest, { params }: Params) {
     return staffSessionErrorResponse(session)
   }
 
-  const { data: run } = await session.client
+  // ─── The migration-order guard ───
+  //
+  // `decline_reason` was applied to prod on 2026-08-26 (`migrations/20260826_03_*`), so this
+  // fallback should never fire there. It stays because a select naming a column the database does
+  // not have 400s the WHOLE request — which would leave the Refresh control unable to show ANY
+  // prior run, including failures. That is the failure mode on any environment restored from an
+  // older snapshot, and a missing column should cost the decline reason, not the whole poll.
+  const COLUMNS = 'id, status, sources, cost_usd, error, created_at, completed_at'
+  let run: Record<string, unknown> | null = null
+  const withDecline = await session.client
     .from('brand_research_runs')
-    .select('id, status, sources, cost_usd, error, created_at, completed_at')
+    .select(`${COLUMNS}, decline_reason`)
     .eq('client_workspace_id', workspaceId)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle()
+
+  if (withDecline.error) {
+    console.warn(
+      '[brand-research] decline_reason unavailable — is this database behind migrations/20260826_03_brand_research_decline_reason.sql?',
+      { workspaceId, error: withDecline.error.message },
+    )
+    const fallback = await session.client
+      .from('brand_research_runs')
+      .select(COLUMNS)
+      .eq('client_workspace_id', workspaceId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    run = (fallback.data as Record<string, unknown> | null) ?? null
+  } else {
+    run = (withDecline.data as Record<string, unknown> | null) ?? null
+  }
 
   if (!run) return NextResponse.json({ run: null })
 

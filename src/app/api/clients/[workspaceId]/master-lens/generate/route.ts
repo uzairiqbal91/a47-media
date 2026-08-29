@@ -5,14 +5,8 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator'
-import {
-  markMasterDefinitive,
-  WORKSPACE_UNLOCK_FAILURE_KIND,
-  type DefinitiveResult,
-} from '@/lib/clients/master-lens-definitive'
-import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
-import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
+import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 
 /**
  * POST /api/clients/[workspaceId]/master-lens/generate
@@ -22,8 +16,9 @@ import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
  * `lens_type = 'master'`, and supersedes any in-flight non-Definitive draft.
  *
  * The Master Lens is the writer agent's voice anchor for autonomous
- * publishing — the AM reviews + marks it Definitive via the
- * `/definitive` route before the writer is unblocked.
+ * publishing. Generating it is NOT what unblocks the writer: under ENG-421
+ * KTD3 the onboarding receipt promotes and takes the workspace live, and a
+ * live workspace promotes on save through the lens-saved workflow.
  *
  * Auth: staff via `createStaffWorkspaceClient`. Body: none.
  *
@@ -70,9 +65,6 @@ export async function POST(_req: NextRequest, { params }: Params) {
     interview_date: string | null
     primary_beats: string[] | null
     next_refresh_due: string | null
-    // Read here, at the top of the handler, so the auto-promotion gate below sees the workspace's
-    // live-ness as it was BEFORE this request generated or promoted anything.
-    onboarding_status: string | null
   }
 
   // Resolve AM name (best-effort — null if not set).
@@ -156,90 +148,32 @@ export async function POST(_req: NextRequest, { params }: Params) {
       )
     }
 
-    // Set by the auto-promotion below when it runs. `undefined` means it did not run — a distinct
-    // fact from "it ran and did not unlock", which the banner needs to tell apart.
-    let promotion: DefinitiveResult | undefined
-    // …and a third fact: it ran and THREW, so `promotion` is undefined for a reason that is the
-    // opposite of benign. Tracked separately so the response can tell those two apart.
-    let promotionThrew = false
+    // ─── ENG-421 U2 / KTD3 (R29): generation does NOT take the workspace live ───
+    //
+    // This handler used to auto-promote a freshly generated Master Lens whenever the workspace was
+    // not live yet, and promotion is what flips `onboarding_status` and stamps `onboarded_at`. So a
+    // robot finishing its work opened the workspace, before any human had read a word of it.
+    //
+    // Go-live is now the receipt's single act (R19): the operator reads the plain-English summary
+    // of everything A47 learned, presses "Looks right — apply", and THAT stamps the record. The
+    // recovery states and `WORKSPACE_UNLOCK_FAILURE_KIND` alerts around `markMasterDefinitive`
+    // still exist — they moved to the receipt orchestration with the promotion itself.
 
-    // ─── Auto-promote the freshly-generated Master Lens (KD11) ───
+    // ─── ENG-404 U12 (R20, R24; KD12): review the Lens we just generated ───
     //
-    // The operator never touches the Definitive gate by hand during onboarding: generating the lens
-    // promotes it, and under U9a promotion is what takes the workspace live (R15).
+    // Fires for EVERY generated Master Lens, promoted or not — the review reads the version by id,
+    // and a draft that is about to be promoted is exactly when a contradiction is cheapest to fix.
     //
-    // AUTO-PROMOTION IS FOR WORKSPACES THAT ARE NOT LIVE YET, AND ONLY THOSE. Promotion moves the
-    // writer agent's autonomous-publishing anchor, so for a client that is already live it is a
-    // decision an operator makes explicitly, via the /definitive route and its confirm dialog. This
-    // is `notLiveYet`, captured from the session row read at the TOP of this handler — before
-    // anything in this request mutates it.
-    //
-    // An earlier revision asked `workspaceHasCurrentDefinitiveMasterVersion` instead, to avoid
-    // reading a column that promotion writes. That predicate cannot answer this question here: by
-    // the time it runs, `generateMasterLensForClient` has already cleared `is_current` on every
-    // prior version and inserted the new one with `is_definitive: false`
-    // (`src/lib/clients/lens-persistence.ts:137,173`), so `is_definitive AND is_current` matches
-    // nothing for ANY workspace. The gate was unsatisfiable, which made every re-generate — for a
-    // live client too — silently re-promote.
-    //
-    // The self-reference the earlier revision feared is real but harmless: a live workspace whose
-    // lens is re-generated does hold a version that is Definitive but not current. This comment
-    // used to add "and the editorial-guideline generate route does refuse that state" — that is no
-    // longer true. R38 · ENG-256 moved that route onto `resolveApprovedLensVersion`, which is
-    // deliberately currency-independent precisely because `is_current AND is_definitive` matched
-    // ZERO rows in exactly this window. So the state is not refused anywhere, and the wedge is
-    // doubly non-existent rather than merely survivable. The original reason still stands on its
-    // own: `MasterLensStep` renders the "Mark as Definitive" submit block for any displayed version
-    // that is not Definitive — recovery is one explicit click, which is exactly the review step a
-    // live client's voice anchor should require.
-    const notLiveYet = !isWorkspaceUnlocked(workspace.onboarding_status)
-    if (notLiveYet) {
-      try {
-        if (!workspace.am_user_id) {
-          // The Definitive RPC hard-requires an AM. This error was previously unchecked, so a
-          // failure here surfaced later as an unexplained `no_am` promotion.
-          const { error: amErr } = await session.client
-            .from('client_workspaces')
-            .update({ am_user_id: user.id })
-            .eq('id', workspaceId)
-            .is('am_user_id', null)
-          if (amErr) {
-            console.error('[master-lens/generate] AM auto-assign failed', {
-              workspaceId,
-              error: amErr.message,
-            })
-          }
-        }
-        promotion = await markMasterDefinitive(session.client, {
-          workspaceId,
-          lensId: result.lensId,
-          targetVersionId: result.versionId,
-          changedByUserId: user.id,
-        })
-        if (promotion.status !== 'ok' && promotion.status !== 'already_definitive') {
-          // Was a console.warn. Promotion is now what takes a client live, so a silent failure
-          // leaves the workspace locked with nothing anywhere to say why.
-          await reportOpsAlert(session.client, {
-            kind: WORKSPACE_UNLOCK_FAILURE_KIND,
-            dedupeKey: workspaceId,
-            message: `Master Lens generated but auto-promotion returned "${promotion.status}" — the workspace is not live`,
-            context: { workspaceId, lensId: result.lensId, status: promotion.status },
-          }).catch(() => {})
-        }
-      } catch (err) {
-        // A promotion hiccup must not lose the generated lens — but it must not be invisible either,
-        // and it must not read as a benign skip on the way out. `promotion` is still undefined here,
-        // so without this the 201 below would report `not_applicable` — the same value it uses for
-        // "already live" — for a workspace that is locked and alerting.
-        promotionThrew = true
-        await reportOpsAlert(session.client, {
-          kind: WORKSPACE_UNLOCK_FAILURE_KIND,
-          dedupeKey: workspaceId,
-          message: `Master Lens generated but auto-promotion threw — the workspace is not live: ${(err as Error).message}`,
-          context: { workspaceId, lensId: result.lensId },
-        }).catch(() => {})
-      }
-    }
+    // Enqueue only. The review runs on Opus 5 across four documents and this handler has already
+    // spent most of its 300s budget synthesising; running it inline would turn a slow advisory check
+    // into a lost Lens. `enqueueLensReview` never throws, so nothing below this line can fail
+    // because of it.
+    await enqueueLensReview({
+      workspaceId,
+      lensId: result.lensId,
+      lensVersionId: result.versionId,
+      trigger: 'auto',
+    })
 
     // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
     return NextResponse.json(
@@ -247,16 +181,10 @@ export async function POST(_req: NextRequest, { params }: Params) {
         lens_id: result.lensId,
         version_id: result.versionId,
         version_number: result.versionNumber,
-        // U9a / R32. Reported for completeness and deliberately NOT the load-bearing failure signal:
-        // the completion banner derives its state server-side, so nothing breaks if a caller ignores
-        // this. No client reads it today — the two surfaces that DO branch on `unlock`
-        // (`DefinitiveConfirmDialog`, `WorkspaceCompletionBanner`) both call the /definitive route,
-        // not this one.
-        //
-        // Three states, three values: an outcome when promotion ran; `'failed'` when it threw (an
-        // ops alert has been raised); `'not_applicable'` only when it did not run at all, which for
-        // this route means the workspace was already live.
-        unlock: promotion?.unlock ?? (promotionThrew ? 'failed' : 'not_applicable'),
+        // ENG-421 KTD3: this route never promotes, so it never unlocks. The key is kept, and
+        // pinned to the one value it can now truthfully carry, because dropping it would read to a
+        // caller as "the field is missing" rather than "generation does not do this any more".
+        unlock: 'not_applicable' as const,
         json_payload: result.jsonPayload,
         master_lens_md: result.masterLensMd,
       },

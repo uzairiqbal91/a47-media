@@ -13,13 +13,35 @@
  *     quietly-incrementing resolved row is invisible). An 'acked' row stays acked. The reopen is
  *     CAS'd on `status` so a concurrent ack/resolve between the read and the write can't be lost;
  *     a persistent flip-storm force-reopens after bounded retries — a live problem MUST be visible.
- *   - Returns whether an alert write durably landed. Existing fire-and-forget callers may ignore it;
- *     leased callers use false to release their claim for retry.
+ *
+ * ENG-298 (KTD4) adds two things a caller that must ACT on the alert needs, and neither changes the
+ * contract above:
+ *   - The return value NAMES the outcome (inserted / bumped / reopened / dropped). Every caller
+ *     before this ignored it, and "did this alert already exist?" was unanswerable — which is
+ *     exactly the question a reconciler ("has a ticket been filed for this yet?") has to ask.
+ *   - Bump and reopen MERGE the new context over the stored one instead of replacing it. Replacing
+ *     was harmless while nothing but the reporter wrote context; the moment a caller stores a
+ *     durable fact there (the filed Linear issue id), a wholesale replace silently forgets it on
+ *     the next recurrence and files a duplicate ticket every day.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 /** Bounded CAS retries for the reopen before falling back to an unconditional force-reopen. */
 const CAS_REOPEN_RETRIES = 3
+
+/**
+ * What the upsert actually did. `dropped` covers every best-effort swallow (missing table, read
+ * failure, insert failure) — a caller must never read it as "the alert is live".
+ */
+export type OpsAlertOutcome = 'inserted' | 'bumped' | 'reopened' | 'dropped'
+
+export interface OpsAlertResult {
+  outcome: OpsAlertOutcome
+  /** The alert row's id, when one is known. Null on a drop. */
+  alertId: string | null
+  /** The context AS STORED after this call — the merge result, so a caller can read its own keys back. */
+  context: Record<string, unknown>
+}
 
 export interface OpsAlertReport {
   /** Alert class — `refund_failure`, `slide_render_failure`, … (no DB CHECK; evolving vocabulary). */
@@ -32,10 +54,19 @@ export interface OpsAlertReport {
   context?: Record<string, unknown>
 }
 
+const DROPPED: OpsAlertResult = { outcome: 'dropped', alertId: null, context: {} }
+
+/** The stored context, narrowed. A non-object jsonb value is treated as absent, never spread. */
+function storedContext(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
 export async function reportOpsAlert(
   serviceClient: SupabaseClient,
   report: OpsAlertReport,
-): Promise<boolean> {
+): Promise<OpsAlertResult> {
   try {
     const nowIso = new Date().toISOString()
 
@@ -43,16 +74,21 @@ export async function reportOpsAlert(
       status === 'resolved' ? { status: 'open', resolved_by: null, resolved_at: null } : {}
 
     const bumpExisting = async (
-      existing: { id: string; occurrence_count: number | null; status?: string | null },
+      existing: { id: string; occurrence_count: number | null; status?: string | null; context?: unknown },
       depth = 0,
-    ): Promise<boolean> => {
+    ): Promise<OpsAlertResult> => {
+      // MERGE, never replace (ENG-298 KTD4): the incoming keys win, and anything a caller stored on
+      // an earlier firing — the Linear issue id, its last filing failure — survives the recurrence.
+      // Replacing here would make the reconciler file a fresh ticket every single day.
+      const mergedContext = { ...storedContext(existing.context), ...(report.context ?? {}) }
+      const reopened = (existing.status ?? 'open') === 'resolved'
       const { data: updated, error: updateError } = await serviceClient
         .from('ops_alerts')
         .update({
           occurrence_count: (existing.occurrence_count ?? 1) + 1,
           last_seen_at: nowIso,
           message: report.message,
-          context: report.context ?? {},
+          context: mergedContext,
           ...reopenPatch(existing.status),
         })
         .eq('id', existing.id)
@@ -60,7 +96,7 @@ export async function reportOpsAlert(
         .select('id')
       if (updateError) {
         console.error('[reportOpsAlert] alert update failed:', updateError.message)
-        return false
+        return DROPPED
       }
       if ((updated?.length ?? 0) === 0) {
         // Status changed under us. Re-read + re-apply against the fresh snapshot, bounded. On a
@@ -68,29 +104,35 @@ export async function reportOpsAlert(
         // (unconditional by id): a still-live problem MUST be visible.
         if (depth < CAS_REOPEN_RETRIES) {
           const { data: fresh } = await readExisting()
-          return fresh ? bumpExisting(fresh, depth + 1) : false
-        } else {
-          const { error: forceError } = await serviceClient
-            .from('ops_alerts')
-            .update({
-              occurrence_count: (existing.occurrence_count ?? 1) + 1,
-              last_seen_at: nowIso,
-              message: report.message,
-              context: report.context ?? {},
-              ...reopenPatch(existing.status),
-            })
-            .eq('id', existing.id)
-          if (forceError) console.error('[reportOpsAlert] alert force-reopen failed:', forceError.message)
-          return !forceError
+          if (fresh) return await bumpExisting(fresh, depth + 1)
+          return DROPPED
+        }
+        const { error: forceError } = await serviceClient
+          .from('ops_alerts')
+          .update({
+            occurrence_count: (existing.occurrence_count ?? 1) + 1,
+            last_seen_at: nowIso,
+            message: report.message,
+            context: mergedContext,
+            ...reopenPatch(existing.status),
+          })
+          .eq('id', existing.id)
+        if (forceError) {
+          console.error('[reportOpsAlert] alert force-reopen failed:', forceError.message)
+          return DROPPED
         }
       }
-      return true
+      return {
+        outcome: reopened ? 'reopened' : 'bumped',
+        alertId: existing.id,
+        context: mergedContext,
+      }
     }
 
     const readExisting = () =>
       serviceClient
         .from('ops_alerts')
-        .select('id, occurrence_count, status')
+        .select('id, occurrence_count, status, context')
         .eq('kind', report.kind)
         .eq('dedupe_key', report.dedupeKey)
         .maybeSingle()
@@ -99,19 +141,20 @@ export async function reportOpsAlert(
     if (readError) {
       // Missing table (pre-DDL) lands here too — one log line, never a throw.
       console.error('[reportOpsAlert] alert read failed (alert dropped):', readError.message)
-      return false
+      return DROPPED
     }
 
     if (existing) {
-      return bumpExisting(existing)
+      return await bumpExisting(existing)
     }
 
-    const { error: insertError } = await serviceClient.from('ops_alerts').insert({
+    const insertContext = report.context ?? {}
+    const { data: insertedRows, error: insertError } = await serviceClient.from('ops_alerts').insert({
       kind: report.kind,
       dedupe_key: report.dedupeKey,
       message: report.message,
-      context: report.context ?? {},
-    })
+      context: insertContext,
+    }).select('id')
     if (insertError) {
       // Unique-violation = a concurrent reporter won the insert — re-read and fold into its row
       // (through the same bump, so even a just-resolved row reopens correctly).
@@ -119,19 +162,21 @@ export async function reportOpsAlert(
         const { data: winner, error: retryError } = await readExisting()
         if (retryError || !winner) {
           console.error('[reportOpsAlert] alert race-retry failed:', retryError?.message ?? 'row vanished')
-          return false
-        } else {
-          return bumpExisting(winner)
+          return DROPPED
         }
-      } else {
-        console.error('[reportOpsAlert] alert insert failed (alert dropped):', insertError.message)
-        return false
+        return await bumpExisting(winner)
       }
+      console.error('[reportOpsAlert] alert insert failed (alert dropped):', insertError.message)
+      return DROPPED
     }
-    return true
+    return {
+      outcome: 'inserted',
+      alertId: (insertedRows?.[0] as { id?: string } | undefined)?.id ?? null,
+      context: insertContext,
+    }
   } catch (err) {
     // Absolute backstop: alerting must never break (or mask) the calling path.
     console.error('[reportOpsAlert] threw (alert dropped):', err instanceof Error ? err.message : err)
-    return false
+    return DROPPED
   }
 }

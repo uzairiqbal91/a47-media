@@ -64,10 +64,11 @@ The gate was refusing the exact operation it exists to license.
 > says how to narrow them without deleting detection.
 >
 > **Recurrence in a different gate (2026-08-17).** The same shape appeared on the
-> confirmed-article-requirements arm, where the consequence is worse because that caller throws
-> instead of keeping the original:
+> confirmed-article-requirements arm, where the consequence was worse because that caller threw
+> instead of keeping the original — three client articles destroyed:
 > [`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](../conventions/a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
-> The shape is not confined to this loop.
+> That caller was fixed the same evening (PR #596) and now keeps the original like this one; the
+> shape is not confined to this loop, and the fix does not retire the question below.
 
 ## The two lessons
 
@@ -85,11 +86,17 @@ keys on?* If yes, the safe direction is not the broad extractor.
 
 **And ask a second question, because the first is not sufficient.** "A refusal ships the original"
 is a claim about the **caller's failure branch**, not about the gate — and it is only true where the
-caller actually keeps the original. On this loop it does. On a sibling gate in the same pipeline it
-does not: the confirmed-article-requirements arm (`src/lib/automation/pipeline.ts:1704`) **throws**
-when its repair fails the acceptance predicate, and a throw there destroys the generated article.
-On 2026-08-17 that cost three real client articles. Same shape, opposite blast radius — see
+caller actually keeps the original. On this loop it always did. On a sibling gate in the same pipeline
+it did not: the confirmed-article-requirements arm **threw** when its repair failed the acceptance
+predicate, and a throw there destroyed the generated article. On 2026-08-17 that cost three real client
+articles. Same shape, opposite blast radius — see
 [`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](../conventions/a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
+
+That arm was fixed the same evening (PR #596): it now keeps the original body and records a status,
+which is this rule's second condition being satisfied rather than argued away. The rule is what
+survives — the arm had passed a reading of the *gate* for six weeks while failing at the *caller*, and
+only reading the `else` branch tells those apart. How the fix was built:
+[`an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md`](../conventions/an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md).
 
 So the fail-safe argument has two conditions, and a broad extractor is only defensible when both
 hold: the false alarms are uncorrelated with the repair, **and** the caller keeps the original when

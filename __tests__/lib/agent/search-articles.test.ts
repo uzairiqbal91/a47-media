@@ -34,6 +34,13 @@ interface NewsRow {
   date: string
   source_type: string
   publisher_id: string | null
+  /**
+   * ENG-298 R1 — the search returns SOURCED articles only, so every fixture row here declares its
+   * sources. The sourced-only behaviour has its own suite
+   * (`__tests__/lib/agent/search-articles-sourcing.test.ts`); these rows carry one source so the
+   * filter/paging concerns this file owns stay the only variable.
+   */
+  sources: unknown
 }
 
 function escapeRegex(s: string): string {
@@ -55,6 +62,42 @@ function ilikeToRegex(pattern: string): RegExp {
     else re += escapeRegex(c)
   }
   return new RegExp('^' + re + '$', 'i')
+}
+
+/**
+ * ENG-336 — a stand-in for `search_tsv @@ websearch_to_tsquery('english', …)`.
+ *
+ * Deliberately crude, and the crudeness is the point: it models the TWO properties the change turns
+ * on, and nothing else it cannot honestly reproduce.
+ *
+ *  1. LEXEMES, not substrings — a term matches a whole word. This is what stops `DAP` matching
+ *     `HKDAP`, the false positive the ticket named.
+ *  2. AND across terms — `websearch_to_tsquery` conjoins, so adding a word narrows. The old
+ *     `ilike` path ORed them, which is how "AI regulation" matched 21,694 of 30,258 production rows.
+ *
+ * It does NOT reproduce Postgres's real English stemmer (only a plural fold), its stop-word list, or
+ * `search_tsv`'s A/B/C weighting — none of which change whether a row matches, only its rank, and
+ * this executor orders by date rather than rank. A test that depended on real stemming would be
+ * lying about what this fake can prove; the production behaviour was measured directly against the
+ * corpus and those figures are in the executor's comment.
+ */
+function lexemes(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).map((w) =>
+    w.replace(/ies$/, 'y').replace(/(?<=.{3})(es|s)$/, ''),
+  )
+}
+
+function textSearchMatches(query: string, row: NewsRow): boolean {
+  const searchable = [
+    row.title,
+    row.summary ?? '',
+    (row as unknown as { category?: string }).category ?? '',
+    ((row as unknown as { topic_tags?: string[] }).topic_tags ?? []).join(' '),
+  ].join(' ')
+  const have = new Set(lexemes(searchable))
+  const want = lexemes(query)
+  // An empty tsquery matches nothing in Postgres; the executor guards that case before calling.
+  return want.length > 0 && want.every((term) => have.has(term))
 }
 
 /** Evaluate one `col.op.value` PostgREST condition against a row. */
@@ -90,10 +133,23 @@ function makeClient(fixture: NewsRow[]): SupabaseClient {
       // news
       const orGroups: string[][] = []
       let gteVal: string | null = null
+      let ftsQuery: string | null = null
+      let ftsColumn: string | null = null
+      let ftsOptions: { type?: string; config?: string } | null = null
       const b: Record<string, unknown> = {}
       b.select = () => b
       b.or = (expr: string) => {
         orGroups.push(expr.split(','))
+        return b
+      }
+      // ENG-336 — the keyword filter is now full-text and arrives on its OWN call, exactly like the
+      // privacy `.or()`. Recorded separately so the AND-combination below is real: a textSearch
+      // folded into the privacy disjunction would leak a foreign publisher's article, which is the
+      // footgun this file exists to guard.
+      b.textSearch = (col: string, query: string, opts?: { type?: string; config?: string }) => {
+        ftsColumn = col
+        ftsQuery = query
+        ftsOptions = opts ?? null
         return b
       }
       b.gte = (_col: string, val: string) => {
@@ -101,15 +157,24 @@ function makeClient(fixture: NewsRow[]): SupabaseClient {
         return b
       }
       b.order = () => b
-      b.limit = () => b
       // capture for assertions
-      ;(b as Record<string, unknown>).__state = { orGroups, get gteVal() { return gteVal } }
-      b.then = (resolve: (v: unknown) => unknown) => {
+      ;(b as Record<string, unknown>).__state = {
+        orGroups,
+        get gteVal() { return gteVal },
+        get ftsQuery() { return ftsQuery },
+        get ftsColumn() { return ftsColumn },
+        get ftsOptions() { return ftsOptions },
+      }
+      // ENG-298 R1/KTD1 — the executor pages with `.range()` now (it filters unsourced rows in app
+      // code and keeps reading until it has ten sourced matches), so the mock answers ranges.
+      b.range = (from: number, to: number) => {
         const rows = fixture.filter((row) => {
           if (gteVal && row.date < gteVal) return false
+          // The keyword filter AND-combines with every `.or()` group — it never joins one.
+          if (ftsQuery !== null && !textSearchMatches(ftsQuery, row)) return false
           return orGroups.every((group) => group.some((cond) => condMatches(cond, row)))
         })
-        return resolve({ data: rows.slice(0, 10), error: null })
+        return Promise.resolve({ data: rows.slice(from, to + 1), error: null })
       }
       return b
     },
@@ -119,6 +184,7 @@ function makeClient(fixture: NewsRow[]): SupabaseClient {
 beforeEach(() => vi.clearAllMocks())
 
 const TODAY = new Date().toISOString()
+const SOURCED = [{ url: 'https://reuters.com/a' }]
 
 describe('search_articles — light robust search', () => {
   it('matches an article whose query words are split across title and summary (fails title-only)', async () => {
@@ -130,6 +196,7 @@ describe('search_articles — light robust search', () => {
         date: TODAY,
         source_type: 'editorial',
         publisher_id: null,
+        sources: SOURCED,
       },
     ]
     const res = await executeAgentTool(
@@ -155,6 +222,7 @@ describe('search_articles — light robust search', () => {
         date: TODAY,
         source_type: 'user',
         publisher_id: 'someone-else',
+        sources: SOURCED,
       },
     ]
     const res = await executeAgentTool(
@@ -178,6 +246,7 @@ describe('search_articles — light robust search', () => {
         date: TODAY,
         source_type: 'user',
         publisher_id: USER_ID,
+        sources: SOURCED,
       },
     ]
     const res = await executeAgentTool(
@@ -190,11 +259,16 @@ describe('search_articles — light robust search', () => {
     expect((res.data as { articles: Array<{ id: string }> }).articles.map((a) => a.id)).toEqual(['mine'])
   })
 
-  it('escapes %/_ so they stay literal (no accidental wildcard / injection)', async () => {
+  it('a metacharacter in the query narrows the search, and can never widen it', async () => {
+    // ENG-336 — this used to assert that `%` and `_` were ESCAPED before reaching an `ilike`
+    // pattern, where an unescaped `%` matched every row. There is no `ilike` any more, so the
+    // mechanism is gone; the property it protected is not, and is worth keeping under the new one.
+    // `websearch_to_tsquery` treats punctuation as a separator rather than an operator, so `50%`
+    // searches for the lexeme `50` — it cannot become a wildcard, and it cannot inject a filter.
     const fixture: NewsRow[] = [
-      // Should NOT match "50%" — the % must be literal, not a wildcard that matches everything.
-      { news_id: 'wild', title: 'plain title', summary: 'plain summary', date: TODAY, source_type: 'editorial', publisher_id: null },
-      { news_id: 'lit', title: 'Up 50% today', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null },
+      // Must NOT come back for a `50%` query: nothing in it says 50.
+      { news_id: 'wild', title: 'plain title', summary: 'plain summary', date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
+      { news_id: 'lit', title: 'Up 50% today', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
     ]
     const res = await executeAgentTool(
       'search_articles',
@@ -204,6 +278,41 @@ describe('search_articles — light robust search', () => {
       makeClient(fixture),
     )
     const ids = (res.data as { articles: Array<{ id: string }> }).articles.map((a) => a.id)
-    expect(ids).toEqual(['lit']) // only the literal "50%" row; the escaped % did not match everything
+    // Only the row that actually says 50. If `%` widened the match, `plain` would be here too.
+    expect(ids).toEqual(['lit'])
+  })
+
+  it('adding a word NARROWS the result — the AND semantics the ilike path inverted', async () => {
+    // The measured heart of ENG-336. Under `ilike` ANY-token, a second word could only ever ADD
+    // rows: "AI regulation" matched 21,694 of 30,258 production rows, because every article
+    // mentioning AI *or* regulation qualified. Under `websearch_to_tsquery` both terms are required.
+    const fixture: NewsRow[] = [
+      { news_id: 'both', title: 'AI regulation advances in Brussels', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
+      { news_id: 'ai-only', title: 'AI adoption climbs among Gulf banks', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
+      { news_id: 'reg-only', title: 'Banking regulation tightens', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
+    ]
+
+    const one = await executeAgentTool('search_articles', { keywords: 'regulation' }, WORKSPACE_ID, USER_ID, makeClient(fixture))
+    const two = await executeAgentTool('search_articles', { keywords: 'AI regulation' }, WORKSPACE_ID, USER_ID, makeClient(fixture))
+
+    const ids = (r: typeof one) => (r.data as { articles: Array<{ id: string }> }).articles.map((a) => a.id)
+    expect(ids(one).sort()).toEqual(['both', 'reg-only'])
+    expect(ids(two)).toEqual(['both'])
+    expect(ids(two).length).toBeLessThan(ids(one).length)
+  })
+
+  it('matches whole words, so DAP does not find HKDAP', async () => {
+    // The exact false positive ENG-336 named. Verified against production the same day: a `DAP`
+    // search matched 570 editorial rows under `ilike` and 1 under full-text, and the row below is
+    // the real headline that made the ticket's point.
+    const fixture: NewsRow[] = [
+      { news_id: 'hkdap', title: 'HashKey Exchange tests HKDAP stablecoin for insurance payments', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
+      { news_id: 'dap', title: "Malaysia's DAP Votes to Remain in Unity Government", summary: null, date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
+    ]
+
+    const res = await executeAgentTool('search_articles', { keywords: 'DAP' }, WORKSPACE_ID, USER_ID, makeClient(fixture))
+
+    const ids = (res.data as { articles: Array<{ id: string }> }).articles.map((a) => a.id)
+    expect(ids).toEqual(['dap'])
   })
 })

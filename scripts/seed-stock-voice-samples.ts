@@ -20,7 +20,7 @@ import {
   type VoiceModelConfig,
   type VoiceModelVoice,
 } from '../src/lib/ai/ai-voice-models'
-import { synthesizeSpeech } from '../src/lib/ai/dashscope-tts'
+import { QWEN_TTS_VOICES, synthesizeSpeech, type QwenTTSVoice } from '../src/lib/ai/dashscope-tts'
 import { ilmuSynthesize } from '../src/lib/ai/ilmu-tts'
 
 config({ path: '.env.local' })
@@ -43,6 +43,10 @@ interface StockVoiceSample {
   instructionsPrompt: string
 }
 
+function isQwenStockVoice(voiceId: string): voiceId is QwenTTSVoice {
+  return QWEN_TTS_VOICES.some((candidate) => candidate.id === voiceId)
+}
+
 interface SampleAdapter {
   synthesize(voice: VoiceModelVoice): Promise<StockVoiceSample>
 }
@@ -61,6 +65,13 @@ const SAMPLE_ADAPTERS: Partial<Record<StockVoiceProvider, SampleAdapter>> = {
   },
   dashscope: {
     async synthesize(voice) {
+      // `VoiceModelVoice.id` is a plain string but `synthesizeSpeech` takes the QWEN_TTS_VOICES union.
+      // Check rather than cast: this seeder walks whatever the registry holds, so a voice that has
+      // drifted out of the DashScope catalog must stop here, not reach the provider as a paid request
+      // for a voice that does not exist.
+      if (!isQwenStockVoice(voice.id)) {
+        throw new Error(`Voice ${voice.id} is not in QWEN_TTS_VOICES — refusing to synthesize a preview`)
+      }
       const result = await synthesizeSpeech({
         text: DASHSCOPE_SAMPLE_TEXT,
         voice: voice.id,

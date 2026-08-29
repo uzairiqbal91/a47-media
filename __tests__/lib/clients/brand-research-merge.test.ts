@@ -6,9 +6,12 @@
  * overwrite a `confirmed` field. Empty findings must never blank an existing field.
  *
  * ENG-241 cut this from five written findings to one. Differentiation, category conventions,
- * audience, platform mix and the §19 source union lost their fields, so the assertions here now
- * check that the merge WRITES NOTHING for them — the engine still produces them, and writing them
- * anywhere would only create keys the saver drops. `reportHomelessFindings` logs the waste.
+ * audience, platform mix and the §19 source union lost their fields, so the assertions here check
+ * that the merge WRITES NOTHING for them.
+ *
+ * ENG-421 U11 (R17a) added the second: how those competitors publish. It obeys the same three
+ * rules — marker diff, never blank on empty, never clobber a confirmation — which is why it is
+ * asserted alongside rather than in a suite of its own.
  */
 import { describe, it, expect } from 'vitest'
 import { mergeDeepResearchIntoGuideline } from '@/lib/clients/guideline-research'
@@ -18,7 +21,10 @@ import type {
   EditorialGuidelineFieldValueWithMarker,
 } from '@/lib/clients/editorial-guideline-types'
 
-const FINDINGS: BrandResearchFindings = { competitors: ['Bernama', 'Utusan'] }
+const FINDINGS: BrandResearchFindings = {
+  competitors: ['Bernama', 'Utusan'],
+  competitorPatterns: ['Bernama — daily wire copy, few explainers'],
+}
 function basePayload(
   overrides: Record<string, EditorialGuidelineFieldValueWithMarker> = {},
 ): EditorialGuidelinePayload {
@@ -58,9 +64,52 @@ describe('mergeDeepResearchIntoGuideline', () => {
     // through the research path, where the schema's survivor pin would never see them.
     const { payload: merged } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS)
 
-    expect(Object.keys(merged.sections.section_17.fields)).toEqual(['section_17.competitors'])
+    expect(Object.keys(merged.sections.section_17.fields).sort()).toEqual([
+      'section_17.competitor_patterns',
+      'section_17.competitors',
+    ])
     expect(merged.sections.section_18).toBeUndefined()
     expect(merged.sections.section_19).toBeUndefined()
+  })
+
+  it('seeds §17.competitor_patterns as INFERRED_NEEDS_VALIDATION (R17a)', () => {
+    const { payload: merged } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS)
+
+    const patterns = field(merged, 'section_17.competitor_patterns')
+    expect(patterns.value).toEqual(['Bernama — daily wire copy, few explainers'])
+    expect(patterns.marker).toBe('INFERRED_NEEDS_VALIDATION')
+  })
+
+  it('never clobbers a CONFIRMED publishing-pattern list', () => {
+    const confirmed = basePayload({
+      'section_17.competitor_patterns': {
+        value: ['Checked by hand'],
+        marker: 'confirmed by AM',
+      },
+    })
+
+    const { payload: merged, wroteFields } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS)
+
+    expect(field(merged, 'section_17.competitor_patterns').value).toEqual(['Checked by hand'])
+    expect(wroteFields).toEqual(['section_17.competitors'])
+  })
+
+  it('an empty pattern sweep never blanks an existing list', () => {
+    const existing = basePayload({
+      'section_17.competitor_patterns': {
+        value: ['Something previously found'],
+        marker: 'INFERRED_NEEDS_VALIDATION',
+      },
+    })
+
+    const { payload: merged } = mergeDeepResearchIntoGuideline(existing, {
+      competitors: [],
+      competitorPatterns: [],
+    })
+
+    expect(field(merged, 'section_17.competitor_patterns').value).toEqual([
+      'Something previously found',
+    ])
   })
 
   it('NEVER overwrites a human-confirmed field', () => {
@@ -84,7 +133,7 @@ describe('mergeDeepResearchIntoGuideline', () => {
   })
 
   it('empty findings never blank an existing field', () => {
-    const empty: BrandResearchFindings = { competitors: [] }
+    const empty: BrandResearchFindings = { competitors: [], competitorPatterns: [] }
     const before = basePayload({
       'section_17.competitors': { value: ['KeepMe'], marker: 'INFERRED' },
     })
@@ -100,15 +149,15 @@ describe('mergeDeepResearchIntoGuideline', () => {
    * and "the payload changed" were the same statement and the caller could bump `version` on a
    * successful CAS alone. Narrowing to one finding broke that silently: both remaining guards
    * decline in ordinary operation, and the route then bumped `version` past `version_at_approval`
-   * on a byte-identical payload — lighting "Edited since approval" and asking a human to re-approve
+   * on a byte-identical payload — lighting "Recent changes are awaiting approval" and asking a human to re-approve
    * a zero-byte diff. These pin the distinction that stops it.
    */
   describe('wroteFields — the caller must be able to tell a no-op merge from a real one', () => {
-    const EMPTY_FINDINGS: BrandResearchFindings = { competitors: [] }
+    const EMPTY_FINDINGS: BrandResearchFindings = { competitors: [], competitorPatterns: [] }
 
-    it('reports the field it wrote', () => {
+    it('reports every field it wrote', () => {
       const { wroteFields } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS)
-      expect(wroteFields).toEqual(['section_17.competitors'])
+      expect(wroteFields).toEqual(['section_17.competitors', 'section_17.competitor_patterns'])
     })
 
     it('is EMPTY when the sweep found no competitors', () => {
@@ -116,9 +165,12 @@ describe('mergeDeepResearchIntoGuideline', () => {
       expect(wroteFields).toEqual([])
     })
 
-    it('is EMPTY when §17 is already human-confirmed — the steady state after one review', () => {
+    it('is EMPTY when ALL of §17 is already human-confirmed — the steady state after one review', () => {
+      // Both fields, deliberately. Confirming only the competitor list still leaves a real write
+      // for the patterns, and reporting that as a no-op would skip a row update that should happen.
       const confirmed = basePayload({
         'section_17.competitors': { value: ['HandPickedCo'], marker: 'confirmed by AM' },
+        'section_17.competitor_patterns': { value: ['Checked'], marker: 'confirmed by AM' },
       })
       const { wroteFields } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS)
       expect(wroteFields).toEqual([])

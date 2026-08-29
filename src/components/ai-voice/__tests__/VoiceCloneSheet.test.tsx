@@ -21,6 +21,34 @@ class FakeAudio {
   pause = mockAudioPause
 }
 
+/**
+ * jsdom has no Web Audio at all, and `browser-pcm-wav` decodes EVERY sample — uploaded or recorded —
+ * through it. Without this stub every path past sample selection throws before the language selector
+ * renders, so the whole suite fails on an error that has nothing to do with what it is testing.
+ * 20s at 24kHz mono sits inside VOICE_CLONE_MIN_SECONDS..MAX_SECONDS so validation passes.
+ */
+const FAKE_DECODE_RATE = 24_000
+
+class FakeAudioContext {
+  /** What the decoder reports. Set per-test where the assertion is about the measured duration. */
+  static durationSeconds = 20
+  static closed = 0
+  async decodeAudioData(_data: ArrayBuffer): Promise<AudioBuffer> {
+    const frames = Math.round(FakeAudioContext.durationSeconds * FAKE_DECODE_RATE)
+    const channel = new Float32Array(frames)
+    return {
+      sampleRate: FAKE_DECODE_RATE,
+      numberOfChannels: 1,
+      length: frames,
+      duration: FakeAudioContext.durationSeconds,
+      getChannelData: () => channel,
+    } as unknown as AudioBuffer
+  }
+  async close() {
+    FakeAudioContext.closed += 1
+  }
+}
+
 class FakeMediaRecorder {
   static supported = new Set(['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'])
   static instances: FakeMediaRecorder[] = []
@@ -130,6 +158,7 @@ async function goToReview(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+  vi.stubGlobal('AudioContext', FakeAudioContext)
   vi.stubGlobal('Audio', FakeAudio)
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
@@ -141,6 +170,8 @@ beforeEach(() => {
     .mockReturnValueOnce(CLONE_ID)
     .mockReturnValue(SECOND_CLONE_ID)
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, { voice: voice() })))
+  FakeAudioContext.durationSeconds = 20
+  FakeAudioContext.closed = 0
   FakeMediaRecorder.instances = []
   FakeMediaRecorder.supported = new Set(['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'])
   FakeMediaRecorder.throwOnConstruct = false
@@ -312,6 +343,7 @@ describe('VoiceCloneSheet capture', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Record at least 10 seconds')
     expect(screen.getByText('Step 2 of 3')).toBeVisible()
 
+    FakeAudioContext.durationSeconds = 60
     await user.click(screen.getByRole('button', { name: 'Record' }))
     await act(async () => vi.advanceTimersByTimeAsync(60_000))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -516,7 +548,11 @@ describe('VoiceCloneSheet create contract', () => {
     expect(form.get('languageHint')).toBe('en')
     expect(form.get('ref_text')).toBe('Hello newsroom.')
     expect(form.get('audio')).toBeInstanceOf(File)
-    expect([...form.keys()].sort()).toEqual(['audio', 'clone_id', 'languageHint', 'name', 'ref_text'])
+    // An UPLOAD carries a measured duration too (`inspectBrowserVoiceSample`), and the route stores it
+    // as the display duration — it is not recording-only.
+    expect([...form.keys()].sort()).toEqual(
+      ['audio', 'clone_id', 'languageHint', 'name', 'ref_text', 'sample_duration_seconds'],
+    )
   })
 
   it('asks for the language spoken in the recording and sends the selected Bahasa Melayu hint', async () => {
@@ -553,8 +589,12 @@ describe('VoiceCloneSheet create contract', () => {
     mockGetUserMedia.mockResolvedValue(stream)
     renderSheet()
     await goToCapture(user)
+    // The wall-clock timer (30s) and the decoder (12s) deliberately DISAGREE. The timer only gates
+    // the min/max check; the duration that is SUBMITTED must come from decoding the captured audio.
+    // Making them equal would let a regression that submits `elapsedRef` pass unnoticed.
+    FakeAudioContext.durationSeconds = 12
     await user.click(screen.getByRole('button', { name: 'Record' }))
-    await act(async () => vi.advanceTimersByTimeAsync(12_000))
+    await act(async () => vi.advanceTimersByTimeAsync(30_000))
     await user.click(screen.getByRole('button', { name: 'Stop recording' }))
     await user.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
 
@@ -603,7 +643,7 @@ describe('VoiceCloneSheet create contract', () => {
     await waitFor(() => expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome }))
   })
 
-  it('reports a late network ambiguity and reopens with clean state', async () => {
+  it('reopens itself after a late network ambiguity and offers a same-id Retry', async () => {
     const user = userEvent.setup()
     const onCreateFinished = vi.fn()
     let rejectRequest!: (reason: unknown) => void
@@ -611,12 +651,40 @@ describe('VoiceCloneSheet create contract', () => {
     renderSheet({ onCreateFinished })
     await goToReview(user)
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     await act(async () => rejectRequest(new TypeError('connection lost')))
+
     expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' })
-    await user.click(screen.getByRole('button', { name: 'Open clone sheet' }))
-    expect(screen.getByLabelText(/voice name/i)).toHaveValue('')
-    expect(screen.queryByText(/maya\.mp3/i)).not.toBeInTheDocument()
+    // The optimistic close means NOTHING else has told the user this did not land, so the sheet has to
+    // come back by itself — otherwise the ambiguity copy and the Retry button below are dead code.
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm the result/i)
+    // The sample stays locked: an ambiguous attempt must be retried with the SAME id, not a new one.
+    expect(screen.getByRole('button', { name: /remove sample/i })).toBeDisabled()
+
+    vi.mocked(fetch).mockResolvedValue(response(200, { voice: voice() }))
+    await user.click(screen.getByRole('button', { name: 'Retry “Maya” — 2 credits' }))
+
+    const retryForm = vi.mocked(fetch).mock.calls[1]?.[1]?.body as FormData
+    expect(retryForm.get('clone_id')).toBe(CLONE_ID)
+  })
+
+  it('reopens with an unlocked sample after a definitive failure so a different sample can be chosen', async () => {
+    const user = userEvent.setup()
+    vi.mocked(fetch).mockResolvedValue(
+      response(422, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'validation' }) }),
+    )
+    renderSheet()
+    await goToReview(user)
+
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
+
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    expect(screen.getByRole('alert')).toBeVisible()
+    // A definitive failure releases the attempt — the next try is a fresh clone id, so the button is
+    // "Create", not "Retry", and the sample can be swapped.
+    expect(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' })).toBeInTheDocument()
   })
 
   it('maps a successful safe response, closes, cleans up, and reports completion', async () => {

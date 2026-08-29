@@ -82,10 +82,10 @@ system" cluster is unshipped. A read inside unshipped code is not evidence of wi
 unshipped code reading a field.
 
 The live visual path never touched the guideline at all. `brand_kits.visual_identity` is written by
-the ingest (`src/lib/ingest/store-visual-identity.ts:66-69`) and read by two modules that do have
+the ingest (`src/lib/ingest/store-visual-identity.ts:103`) and read by two modules that do have
 callers: `loadClientImageBranding` (`src/lib/content/client-image-branding.ts:42`, selecting
-`visual_identity` at `:59`), imported by `src/lib/brand/brand-identity.ts:32`; and `buildVisualBrief`
-(`src/lib/brand/brand-brief.ts:73-91`), imported by `src/lib/automation/pipeline.ts:52`. §16 was a
+`visual_identity` at `:59`), imported by `src/lib/brand/brand-identity.ts:38`; and `buildVisualBrief`
+(`src/lib/brand/brand-brief.ts:73-91`), imported by `src/lib/automation/pipeline.ts:107`. §16 was a
 second copy of the same vision-pass output, stored for an audience of zero.
 
 ### The answer was already written down, in this repo, four days earlier
@@ -169,7 +169,27 @@ the walk terminates in a test, you have found a contract with no supplier.
 2. A read site plus a throw — *feels* strongest, is not. A throw proves the author expected the
    field; it proves nothing about execution.
 3. A passing unit test — no stronger. See below.
-4. **The importer list terminating in a live entry point — decisive.**
+4. **The importer list terminating in a live entry point — decisive**, for the question this
+   ladder asks.
+
+That question is "**is this read reached?**", and the ladder is complete for it and for nothing
+else. Three adjacent questions look like this one and take different evidence, so name which you are
+answering before you climb:
+
+- *Does anything ever satisfy the condition the live caller keys on?* A path can be wired and have
+  zero production executions — see the pre-fill note under Why This Matters, and record **what
+  would arm it** beside any "wired" finding.
+- *Which code path produces the state that value is in?* Readers cannot answer this at any rung.
+  Grep the **write** sites of the columns, excluding tests, and trace each to an entry point:
+  [a fixture that constructs a state never names the path that produces it](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md).
+- *What downstream behaviour silently degrades when this write never happens?* The ladder is
+  entirely read-side, and answering it can point the wrong way: an importer walk on a stamping
+  helper with no callers returns the definition line alone — correct, and it argues for **deleting**
+  the helper when the right move was **wiring** it, because no rung asks what depends on the write.
+  In ENG-404 a confirmation timestamp nothing wrote left a comparator returning `0` for every pair,
+  so a documented "keep the most recent" cap silently became "keep whatever order the object
+  iterates in":
+  [a comparator keyed on a field nothing writes returns a plausible wrong order](a-comparator-keyed-on-a-field-nothing-writes-returns-a-plausible-wrong-order.md).
 
 **Zeroth-order rule: check whether the question was already answered.** Before re-deriving a
 settled-looking answer from the code, grep `docs/plans/` and `docs/solutions/` for the decision. The
@@ -357,11 +377,11 @@ Verdict: **§16 has no live reader**. Correct.
 
 The same walk on the brand-kit path terminates in live entry points rather than a test:
 
-- Write: `src/lib/ingest/store-visual-identity.ts:66-69` — `.from('brand_kits').update({ visual_identity: identity, … })`
+- Write: `src/lib/ingest/store-visual-identity.ts:103` — `.from('brand_kits').update({ visual_identity: identity, … })`
 - Read 1: `src/lib/content/client-image-branding.ts:59` — `.select('visual_identity')`, inside
-  `loadClientImageBranding` (`:42`), imported by `src/lib/brand/brand-identity.ts:32`
+  `loadClientImageBranding` (`:42`), imported by `src/lib/brand/brand-identity.ts:38`
 - Read 2: `src/lib/brand/brand-brief.ts:73-91` — `buildVisualBrief` consumes `palette`, `mood`,
-  `photography_style`, `composition`, imported by `src/lib/automation/pipeline.ts:52`
+  `photography_style`, `composition`, imported by `src/lib/automation/pipeline.ts:107`
 
 Same concept, two storage locations. One had a supplier and consumers; the other had a throw and a
 paragraph in `CLAUDE.md`.

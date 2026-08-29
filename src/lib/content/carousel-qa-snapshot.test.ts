@@ -144,6 +144,50 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[1]).toMatchObject({ status: 'failed', rendered: false })
   })
 
+  it('surfaces a refused named-person photo on the operator QA record', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-person-gate',
+      contentOutputId: 'output-person-gate',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          asset_type: 'ai_fallback',
+          reason_code: 'exact_person_photo_unavailable',
+        }],
+      },
+    })
+    expect(snapshot.slides[0].reasonCodes).toEqual(expect.arrayContaining([
+      'ai_fallback_used',
+      'exact_person_photo_unavailable',
+    ]))
+  })
+
+  it('flags an unusable uploaded heading face from layout metrics', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-3',
+      contentOutputId: 'output-3',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        layout_metrics: [{
+          ...baseMetadata.layout_metrics[0],
+          headingFontLoaded: false,
+          uploadedFont: 'unusable',
+        }],
+      },
+    })
+    expect(snapshot.reasonCodes).toEqual(expect.arrayContaining([
+      'heading_font_not_loaded',
+      'uploaded_heading_font_unusable',
+    ]))
+  })
+
   it('reads only a valid versioned snapshot from carousel render metadata', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-1', contentOutputId: 'output-1', phase: 'complete', expectedSlideCount: 1,

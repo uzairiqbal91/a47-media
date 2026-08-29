@@ -1,6 +1,11 @@
 import { z } from 'zod'
 
+import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
+import { SOURCE_CLASSES } from '@/lib/content/sources'
+import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
+import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -11,6 +16,10 @@ const sourceOutputSchema = z.looseObject({
   url: z.string(),
   title: z.string().optional(),
   source_name: z.string().optional(),
+  // ENG-276 R7/KTD7 — declared HERE and in the safe projection below, following the `published_date`
+  // precedent. This layer is loose, so the field would survive it either way; the SAFE layer is
+  // strict and would delete it, and a field that reaches only one of the two never reaches the model.
+  source_class: z.enum(SOURCE_CLASSES).optional(),
 })
 const statusValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const looseStatusObject = z.record(z.string(), statusValue)
@@ -25,6 +34,12 @@ const carouselStyleContractOutputSchema = z.object({
   fidelityMode: z.enum(['exact_reference', 'brand_adapted']),
   countMismatch: z.boolean(),
   exactPositionMapping: z.boolean(),
+  // Every member of `CarouselStyleContractReason` must appear here. This enum is the STRICT layer;
+  // the safe projection below types `reasonCode` as a plain status string, so a code missing HERE
+  // alone fails the whole `generate_full_pipeline` output union and the model gets nothing.
+  // `single_image_seed_adapted` was already missing when ENG-427 added its own code — a
+  // single-image-seed carousel could not report its contract at all. `carousel-style-contract`'s
+  // own test asserts these two lists agree.
   reasonCode: z.enum([
     'selected_style_slide_count_enforced',
     'selected_style_count_defaulted',
@@ -32,9 +47,50 @@ const carouselStyleContractOutputSchema = z.object({
     'selected_style_count_override_confirmed',
     'brand_adapted_acknowledgement_missing',
     'partial_style_reference_adapted',
+    'single_image_seed_adapted',
+    'requested_count_exceeded_supported_max',
     'no_selected_style_count',
   ]),
   warning: z.string().max(1_000).nullable(),
+})
+
+/**
+ * ENG-335 R12 — the per-run recency window the model reads.
+ *
+ * Declared once and used by both contract layers below, so the two cannot drift into disagreeing
+ * about which fields survive — the exact failure mode this pair of layers keeps producing.
+ */
+const recencyWindowOutputSchema = z.object({
+  requested_days: z.number().nullable(),
+  effective_days: z.number().nullable(),
+  widened: z.boolean(),
+  newest_source_date: z.string().nullable(),
+  posture: z.enum(['evergreen', 'current_news']),
+  forced_news: z.boolean(),
+  note: z.string().max(8_000),
+})
+
+/**
+ * ENG-276 R8/R11 — the per-run source-quality report the model reads.
+ *
+ * Declared once and used by both contract layers below, so the two cannot drift into disagreeing
+ * about which fields survive — the exact failure mode this pair of layers keeps producing.
+ */
+const sourceQualityOutputSchema = z.object({
+  dropped_count: z.number(),
+  reasons: z.array(z.enum(SOURCE_DROP_REASONS)),
+  refill_ran: z.boolean(),
+  refill_skipped_no_budget: z.boolean(),
+  final_searched_count: z.number(),
+  note: z.string().max(8_000),
+})
+
+const articleIdRescueOutputSchema = z.object({
+  corrected: z.literal(true),
+  reason: z.enum(ARTICLE_ID_RESCUE_REASONS),
+  suppliedArticleId: z.string().nullable(),
+  articleId: z.string(),
+  note: z.string().max(8_000),
 })
 
 function outputSchema<D extends z.ZodTypeAny>(
@@ -56,6 +112,28 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     summary: z.string(),
     source_count: z.number().int().nonnegative(),
     sources: z.array(sourceOutputSchema),
+    // ENG-335 R12 — the window report, declared HERE and in `TOOL_SAFE_OUTPUT_CONTRACTS` below. A
+    // field in only one of the two is deleted before the model sees it while the prompt keeps
+    // pointing at it; that is how the queued-graphic markers went missing.
+    //
+    // Optional because a durable replay of a `research` checkpoint written before the field existed
+    // legitimately carries no window — not because the block is sometimes uninteresting.
+    recency: recencyWindowOutputSchema.optional(),
+    // ENG-276 R11 — same pairing rule as `recency` above: declared HERE and in
+    // `TOOL_SAFE_OUTPUT_CONTRACTS` below, or the model never sees it. Optional for the same reason
+    // too — a durable replay of a `research` checkpoint written before the field existed carries no
+    // report, which is not the same as a run that dropped nothing.
+    source_quality: sourceQualityOutputSchema.optional(),
+    // ENG-335 KD8 / KTD9 — the five advisory fields BOTH producers have always emitted and both
+    // contract layers have always stripped, while three separate prompt rules pointed at them by
+    // name ("REPORT BOTH HALVES", the `unverified_reason` rule, KTD21's thin-read metadata). The
+    // recency block would have joined them silently; co-fixing them is the same one-line change in
+    // the same two places.
+    read_urls: z.array(z.string()).optional(),
+    unread_urls: z.array(z.string()).optional(),
+    thin_urls: z.array(z.string()).optional(),
+    unverified_reason: z.string().optional(),
+    unverified_note: z.string().optional(),
   })),
   search_articles: outputSchema(z.object({
     articles: z.array(z.looseObject({
@@ -63,14 +141,31 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       title: z.string(),
       summary: z.string().nullish(),
       date: z.string().nullish(),
+      // ENG-336 — the links the agent pins into research_topic. Declared in BOTH layers, per the
+      // note below: without this the array is stripped and a library hit is unusable, which is the
+      // state that made the library not worth searching in the first place.
+      source_urls: z.array(z.string()).optional(),
     })),
     count: z.number().int().nonnegative(),
+    // ENG-298 R1/AE7 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Each layer strips
+    // what it was not told about, so a block declared in only one of the two is deleted before the
+    // model reads it, while the tool description keeps pointing at it (the ENG-217 failure).
+    sourcing: z.object({
+      excluded_unsourced: z.number().int().nonnegative(),
+      scanned: z.number().int().nonnegative(),
+      exhausted: z.boolean(),
+      note: z.string(),
+    }).optional(),
+    // ENG-336 — same two-layer rule as `sourcing` above.
+    next_step: z.object({
+      chainable: z.number().int().nonnegative(),
+      note: z.string(),
+    }).optional(),
   })),
   generate_full_pipeline: outputSchema(z.object({
     runId: z.string(),
     format: z.string(),
     reviewStatus: z.string(),
-    confidenceScore: z.number(),
     article: z.string(),
     gatedForApproval: z.boolean(),
     // ENG-179 U5 / ENG-217 — the queued-graphic honesty markers. Both producers
@@ -83,6 +178,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
+    articleIdRescue: articleIdRescueOutputSchema.optional(),
+    // ENG-217 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Finalize emits this when
+    // carousel QA is available (or a synthetic unknown summary when it is not); either layer alone
+    // strips it before the model sees it.
+    carouselQa: carouselQaSummarySchema.optional(),
   })),
   edit_carousel_image: outputSchema(z.object({
     contentOutputId: z.string(),
@@ -102,6 +202,24 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       status: z.string(),
     })),
   })),
+  // ENG-404 U8 (R29) — what the writer reads, mirroring the operator's panel. `entries` are loose
+  // because the manifest gains sections over time (confirmed facts land in U10) and a strict shape
+  // here would reject a payload the panel renders fine.
+  get_writer_inputs: outputSchema(z.object({
+    inputs: z.array(z.looseObject({
+      section: z.string(),
+      label: z.string(),
+      present: z.boolean(),
+      state: z.enum(['live', 'not_live', 'awaiting_first_use', 'rebuilding', 'absent']),
+    })),
+    lastGeneration: z.looseObject({
+      runId: z.string(),
+      recordedAt: z.string(),
+      entries: z.array(z.looseObject({ section: z.string(), present: z.boolean() })),
+    }).nullable(),
+    hasNotLiveInput: z.boolean(),
+    pendingFactsAwaitingConfirmation: z.number().nullable(),
+  })),
   review_content: outputSchema(z.object({
     contentOutputId: z.string(),
     action: z.enum(['approve', 'reject']),
@@ -114,6 +232,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       title: z.string(),
       format: z.string(),
       status: z.string(),
+      // ENG-427 Defect 2 — declared HERE and in the safe projection below. This layer is loose so
+      // the field would survive it either way; the SAFE layer is strict and deletes what it does not
+      // declare, and a field that reaches only one of the two never reaches the model. That is
+      // exactly how the queued-graphic markers went missing while the prompt pointed at them.
+      fromThisConversation: z.boolean().optional(),
     })),
     count: z.number().int().nonnegative(),
   })),
@@ -296,12 +419,47 @@ const safeSource = safeObject({
   url: safeUrl,
   title: safeOptional(safeShortText),
   source_name: safeOptional(safeShortText),
+  // ENG-335 KTD9 — the source's OWN publish date. It has always been produced (`research-topic.ts`
+  // carries it through to the citation-only projection) and always deleted here, which made the
+  // prompt's standing rule — "describe it as recent only when source dates support that claim" —
+  // literally unsatisfiable: the model was told to check dates it could not see. Adding it costs one
+  // short string per source and is the whole reason the recency block can be trusted downstream.
+  published_date: safeOptional(safeShortText),
+  // ENG-276 R7/KTD7 — the structured label, so the model can tell the operator "one of these is the
+  // company's own announcement" instead of presenting five sources as five independent reports. A
+  // closed enum rather than `safeShortText`: the value is server-derived, and validating it as the
+  // enum is what keeps a hand-edited legacy row from rendering an unknown class into a reply.
+  source_class: safeOptional(safeValue(z.enum(SOURCE_CLASSES))),
 })
+
+/** The window report's safe shape — the strict twin of `recencyWindowOutputSchema` (R12/KTD7). */
+const safeRecencyWindow = safeObject({
+  requested_days: safeNullable(safeNumber),
+  effective_days: safeNullable(safeNumber),
+  widened: safeBoolean,
+  newest_source_date: safeNullable(safeShortText),
+  posture: safeValue(z.enum(['evergreen', 'current_news'])),
+  forced_news: safeBoolean,
+  note: safeText,
+})
+/** The gate report's safe shape — the strict twin of `sourceQualityOutputSchema` (R11/KTD10). */
+const safeSourceQuality = safeObject({
+  dropped_count: safeCount,
+  reasons: safeArray(safeValue(z.enum(SOURCE_DROP_REASONS)), SOURCE_DROP_REASONS.length),
+  refill_ran: safeBoolean,
+  refill_skipped_no_budget: safeBoolean,
+  final_searched_count: safeCount,
+  note: safeText,
+})
+
 const safeArticleSummary = safeObject({
   id: safeId,
   title: safeShortText,
   summary: safeNullish(safeText),
   date: safeNullish(safeStatus),
+  // ENG-336 — capped at the same ceiling `research_topic` accepts, so this layer can never widen a
+  // list past what the next call will take.
+  source_urls: safeOptional(safeArray(safeUrl, RESEARCH_SOURCE_URL_LIMIT)),
 })
 const safeCreator = safeObject({
   id: safeId,
@@ -313,16 +471,21 @@ const safeFeedItem = safeObject({
   summary: safeOptional(safeShortText),
   format: safeStatus,
   status: safeStatus,
-  confidenceScore: safeNullish(safeNumber),
   createdAt: safeNullish(safeStatus),
   creator: safeNullable(safeCreator),
+  /**
+   * ENG-427 Defect 2 — whether THIS conversation produced the row. Optional so a caller with no
+   * conversation context still validates, but the executor always emits it, and emits `false` when
+   * it cannot tell. The prompt's honesty rule is unusable without it: the agent claimed another
+   * chat's carousel as its own precisely because the list could not answer "is this mine?".
+   */
+  fromThisConversation: safeOptional(safeBoolean),
 })
 const safeRecentContent = safeObject({
   id: safeId,
   title: safeShortText,
   format: safeStatus,
   status: safeStatus,
-  confidenceScore: safeNullish(safeNumber),
   createdAt: safeNullish(safeStatus),
   creator: safeNullable(safeCreator),
 })
@@ -357,16 +520,31 @@ const safeVideoSceneDetails = safeObject({
   caption: safeOptional(safeShortText),
   confidence: safeOptional(safeNullable(safeNumber)),
 })
+/**
+ * The safe-projection twin of `articleIdRescueOutputSchema`. Both layers or the field is deleted:
+ * this contract projects first and then re-validates strictly, so a key declared in only one of them
+ * never reaches the model — while the system prompt goes on telling it to relay the field.
+ */
+const safeArticleIdRescueShape = safeObject({
+  corrected: safeValue(z.literal(true)),
+  reason: safeValue(z.enum(ARTICLE_ID_RESCUE_REASONS)),
+  suppliedArticleId: safeNullable(safeId),
+  articleId: safeId,
+  note: safeText,
+})
+
 const safeGenerateVideo: SafeShape = {
   projection: z.discriminatedUnion('route', [
     z.object({
       route: z.literal('single_scene'),
       generationId: safeId.projection,
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
     }),
     z.object({
       route: z.literal('multi_scene'),
       needsReview: z.literal(true),
       contentOutputId: safeId.projection,
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
       sceneCount: safeCount.projection,
       reason: safeShortText.projection,
       message: safeText.projection,
@@ -376,11 +554,13 @@ const safeGenerateVideo: SafeShape = {
     z.object({
       route: z.literal('single_scene'),
       generationId: safeId.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
     }).strict(),
     z.object({
       route: z.literal('multi_scene'),
       needsReview: z.literal(true),
       contentOutputId: safeId.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
       sceneCount: safeCount.strict,
       reason: safeShortText.strict,
       message: safeText.strict,
@@ -395,16 +575,36 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     summary: safeText,
     source_count: safeCount,
     sources: safeArray(safeSource),
+    // ENG-335 — declared here AND in TOOL_OUTPUT_SCHEMAS. This layer projects and then re-validates
+    // strictly, so a field declared in only one of the two is still deleted before the model sees it.
+    recency: safeOptional(safeRecencyWindow),
+    source_quality: safeOptional(safeSourceQuality),
+    read_urls: safeOptional(safeArray(safeUrl, 20)),
+    unread_urls: safeOptional(safeArray(safeUrl, 20)),
+    thin_urls: safeOptional(safeArray(safeUrl, 20)),
+    unverified_reason: safeOptional(safeStatus),
+    unverified_note: safeOptional(safeText),
   })),
   search_articles: safeOutputContract(safeObject({
     articles: safeArray(safeArticleSummary),
     count: safeCount,
+    // ENG-298 R1/AE7 — the sourced-only honesty block; see the note in TOOL_OUTPUT_SCHEMAS above.
+    sourcing: safeOptional(safeObject({
+      excluded_unsourced: safeCount,
+      scanned: safeCount,
+      exhausted: safeBoolean,
+      note: safeText,
+    })),
+    // ENG-336 — declared in BOTH layers, same rule as `sourcing`.
+    next_step: safeOptional(safeObject({
+      chainable: safeCount,
+      note: safeText,
+    })),
   })),
   generate_full_pipeline: safeOutputContract(safeObject({
     runId: safeId,
     format: safeStatus,
     reviewStatus: safeStatus,
-    confidenceScore: safeNumber,
     article: safeText,
     gatedForApproval: safeBoolean,
     // ENG-179 U5 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS. This layer strips on the
@@ -428,6 +628,17 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       reasonCode: safeStatus,
       warning: safeNullable(safeString(1_000)),
     })),
+    articleIdRescue: safeOptional(safeArticleIdRescueShape),
+    // ENG-217 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS. Finalize emits carouselQa; this
+    // layer strips on projection and re-validates strictly, so omitting it deletes the field before
+    // the model reads it.
+    carouselQa: safeOptional(safeObject({
+      status: safeStatus,
+      renderedCount: safeCount,
+      expectedCount: safeCount,
+      reasonCodes: safeArray(safeStatus, 50),
+      safeSummary: safeText,
+    })),
   })),
   edit_carousel_image: safeOutputContract(safeObject({
     contentOutputId: safeId,
@@ -446,6 +657,51 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       published_count: safeNullish(safeCount),
     }),
     recentContent: safeArray(safeRecentContent, 10),
+  })),
+  get_writer_inputs: safeOutputContract(safeObject({
+    inputs: safeArray(
+      safeObject({
+        section: safeStatus,
+        label: safeShortText,
+        present: safeValue(z.boolean()),
+        state: safeValue(z.enum(['live', 'not_live', 'awaiting_first_use', 'rebuilding', 'absent'])),
+        // Operator-authored text reaches the model through these, so they are bounded like every
+        // other free-text field that crosses this seam.
+        stateReason: safeNullish(safeShortText),
+        version: safeNullish(safeCount),
+        savedAt: safeNullish(safeStatus),
+        contentHash: safeNullish(safeStatus),
+        sourceId: safeNullish(safeId),
+        sourceTable: safeNullish(safeStatus),
+      }),
+      40,
+    ),
+    lastGeneration: safeNullable(
+      safeObject({
+        runId: safeId,
+        contentOutputId: safeNullish(safeId),
+        surface: safeStatus,
+        recordedAt: safeStatus,
+        // Carried, not stripped: PARITY with the operator's panel is the point of this tool, and a
+        // payload missing what fed the last piece would let the agent and their screen disagree
+        // about exactly the question both exist to answer. Bounded like every other array here.
+        entries: safeArray(
+          safeObject({
+            section: safeStatus,
+            label: safeShortText,
+            present: safeValue(z.boolean()),
+            version: safeNullish(safeCount),
+            savedAt: safeNullish(safeStatus),
+            contentHash: safeNullish(safeStatus),
+            sourceId: safeNullish(safeId),
+            sourceTable: safeNullish(safeStatus),
+          }),
+          40,
+        ),
+      }),
+    ),
+    hasNotLiveInput: safeValue(z.boolean()),
+    pendingFactsAwaitingConfirmation: safeNullable(safeCount),
   })),
   review_content: safeOutputContract(safeObject({
     contentOutputId: safeId,

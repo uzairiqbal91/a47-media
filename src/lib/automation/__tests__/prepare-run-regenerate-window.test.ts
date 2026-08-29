@@ -68,6 +68,8 @@ function makeClient(
   }
   b.select = () => b
   b.is = () => b
+  // ENG-334: the pre-selected-article lookup now applies the editorial / own-publisher filter.
+  b.or = () => b
   b.eq = (col: string, val: unknown) => {
     filters.push([col, val])
     return b

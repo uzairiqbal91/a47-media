@@ -31,12 +31,31 @@ export interface OpsAlertList {
   alerts: OpsAlert[]
   /** True totals per status BEFORE the cap — a truncated panel must say so. */
   totals: { open: number; acked: number; resolved: number }
+  /**
+   * The alerts could not be read, so zero totals mean "unknown", not "healthy".
+   *
+   * ENG-436 — the same distinction the exception queue's `partial` draws, and for the same reason.
+   * This loader has always swallowed a read failure into an empty list, which was survivable while
+   * the panel simply rendered nothing. It stopped being survivable when the launchpad started
+   * HIDING the whole Platform alerts fold at zero: an outage and a healthy platform became the same
+   * screen, and the reassuring one is the wrong default.
+   */
+  partial: boolean
 }
 
 /** Per-status cap — the panel is a triage surface, not an archive browser. */
 const STATUS_LIMIT = 50
 
-const EMPTY: OpsAlertList = { alerts: [], totals: { open: 0, acked: 0, resolved: 0 } }
+/**
+ * No alerts.
+ *
+ * Deliberately NOT exported, even though `MissionControlDashboard` holds an identical literal. This
+ * module imports `createServiceClient`, which is `server-only`: a client component that imports a
+ * VALUE from here drags this whole file into the browser bundle and the build fails. A `type` import
+ * is erased at compile time and stays safe — which is why the type crossing that boundary is fine
+ * and this constant is not. `tsc --noEmit` does not catch the difference; only the bundler does.
+ */
+const EMPTY: OpsAlertList = { alerts: [], totals: { open: 0, acked: 0, resolved: 0 }, partial: false }
 
 const STATUS_ORDER: OpsAlertStatus[] = ['open', 'acked', 'resolved']
 
@@ -61,11 +80,12 @@ export async function listOpsAlerts(userId: string): Promise<OpsAlertList> {
     ),
   )
 
-  // Pre-DDL window (or any read failure): an empty panel, never a crashed Mission Control page.
+  // Pre-DDL window (or any read failure): an empty panel, never a crashed Mission Control page —
+  // but flagged, so the surface above can say it could not check rather than that all is well.
   const failed = results.find((r) => r.error)
   if (failed?.error) {
     console.error('[ops-alerts] query failed (table missing pre-DDL?):', failed.error.message)
-    return EMPTY
+    return { ...EMPTY, partial: true }
   }
 
   const alerts: OpsAlert[] = results.flatMap((r) =>
@@ -85,6 +105,7 @@ export async function listOpsAlerts(userId: string): Promise<OpsAlertList> {
   )
 
   return {
+    partial: false,
     // Open-first (the Promise.all order), newest last_seen_at first inside each status.
     alerts,
     totals: {

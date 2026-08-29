@@ -1,4 +1,22 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * ENG-314 AE5: the classifier is forced to throw, and the reply must persist exactly as it would
+ * without the detector. Real implementation by default — this switch is off for every other test.
+ */
+const shapeDetector = vi.hoisted(() => ({ forceThrow: false }))
+vi.mock('@/lib/content/article-shape', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/content/article-shape')>()
+  return {
+    ...actual,
+    classifyArticleShape: (text: string) => {
+      if (shapeDetector.forceThrow) throw new Error('classifier exploded')
+      return actual.classifyArticleShape(text)
+    },
+  }
+})
+
+import type { AgentEffectCommand } from '@/lib/agent/effects/command-contracts'
 
 vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
@@ -19,11 +37,46 @@ import {
   type ProductionAgentRuntime,
 } from '../agent-turn'
 import { createWorkflowToolAdapters } from '../agent-tool-adapters'
+import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
+import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
+import { classifyArticleShape } from '@/lib/content/article-shape'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
 const actorUserId = '33333333-3333-4333-8333-333333333333'
 const conversationId = '44444444-4444-4444-8444-444444444444'
+
+function fatalError(message: string) {
+  const error = new Error(message)
+  error.name = 'FatalError'
+  return error
+}
+
+function carouselCheckpointResult(operationKey: string) {
+  if (
+    operationKey === 'prepare'
+    || operationKey === 'generate-angles'
+    || operationKey === 'select-angle'
+    || operationKey === 'build-storyboard'
+  ) {
+    return { runId: 'run-1' }
+  }
+  return { runId: 'run-1', contentOutputId: 'output-1' }
+}
+
+function carouselPipelineMock(failingOperation: string, error: Error) {
+  return vi.fn(async (command: AgentEffectCommand) => {
+    if (command.operationKey === failingOperation) throw error
+    return {
+      version: 1 as const,
+      ok: true as const,
+      state: 'succeeded' as const,
+      effectId: 'effect-1',
+      replayed: false,
+      result: carouselCheckpointResult(command.operationKey),
+    }
+  })
+}
 
 function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAgentRuntime {
   return {
@@ -37,7 +90,10 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       status: 'dispatching',
     })),
     resolveActor: vi.fn(async () => ({ ok: true as const })),
-    buildSystemPrompt: vi.fn(async () => 'System prompt'),
+    buildSystemPrompt: vi.fn(async () => ({
+      prompt: 'System prompt',
+      enabledTools: [] as const,
+    })),
     loadHistory: vi.fn(async () => []),
     generateConversationTitle: vi.fn(async () => 'Generated title'),
     enqueuePreferenceNap: vi.fn(async () => ({ started: false })),
@@ -180,6 +236,7 @@ describe('production agent turn', () => {
       'deriveApprovalWaitTokenFromStep',
     )
     expect(production.runAgentStream.toString()).not.toMatch(/['"]use step['"]/)
+    expect(production.runAgentStream.toString()).not.toContain('loadOfferedWorkflowToolsFromStep')
   })
 
   it('binds by task id only and returns duplicate_start before loading context', async () => {
@@ -506,9 +563,329 @@ describe('production agent turn', () => {
   })
 })
 
+/**
+ * ENG-343 R5 — the rejection record.
+ *
+ * A schema-rejected tool call reaches no tool, so it produces no `tool_step_result`, and
+ * `buildStepResult` filters it out before `onStepEnd` fires. Before this, ~23% of tool steps were
+ * being rejected and NOTHING recorded a single one of them. These fixtures are the real message
+ * shapes: the assistant message keeps the invalid call with its parsed input, and the paired tool
+ * message carries the SDK's `error-text` result.
+ */
+const REJECTION_TEXT_PREFIX = 'AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: '
+const VALIDATION_FAILURE = 'AI_TypeValidationError: Type validation failed'
+
+/**
+ * The exact string `createInvalidToolResult` puts in the messages, ajv fragment and all.
+ *
+ * NOTE THE LEADING CLASS NAME. These fixtures used to omit it, which is how a `startsWith` bug
+ * survived every test here and recorded nothing in production: `getErrorMessage` stringifies the
+ * error, so the value is `AI_InvalidToolInputError: Invalid input for tool …`, not the bare
+ * template. Hand-written fixtures agreed with the code and both were wrong together.
+ * `workflow-agent-rejection-seam.test.ts` now produces this string from a real agent instead of
+ * asserting it; these stay for the cases that are awkward to drive end-to-end.
+ */
+function rejectionText(ajvText: string, toolName = 'generate_full_pipeline'): string {
+  return `AI_InvalidToolInputError: Invalid input for tool ${toolName}: ${VALIDATION_FAILURE}: Value: {"redacted":true}.\nError message: Error: ${ajvText}`
+}
+
+function rejectedCall(input: {
+  toolCallId: string
+  toolName?: string
+  args: Record<string, unknown> | string
+  errorText: string
+}) {
+  const toolName = input.toolName ?? 'generate_full_pipeline'
+  return [
+    {
+      role: 'assistant' as const,
+      content: [{
+        type: 'tool-call',
+        toolCallId: input.toolCallId,
+        toolName,
+        input: input.args,
+      }],
+    },
+    {
+      role: 'tool' as const,
+      content: [{
+        type: 'tool-result',
+        toolCallId: input.toolCallId,
+        toolName,
+        output: { type: 'error-text', value: input.errorText },
+      }],
+    },
+  ]
+}
+
+function streamReturning(messages: unknown[], steps: Partial<WorkflowAgentStep>[] = []) {
+  return vi.fn(async (input: { onStepEnd?: (step: WorkflowAgentStep) => Promise<void> }) => {
+    for (const overrides of steps) await input.onStepEnd?.(step(overrides))
+    return { messages, inputMessageCount: 1 }
+  }) as unknown as ProductionAgentRuntime['runAgentStream']
+}
+
+function rejectionEvents(api: ProductionAgentRuntime) {
+  return vi.mocked(api.appendEvent).mock.calls
+    .map(([event]) => event)
+    .filter((event) => event.eventType === 'tool_input_rejected')
+}
+
+describe('tool_input_rejected (ENG-343)', () => {
+  it('records one names-only row for a rejected call, with the offending key', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-1',
+        args: { modality: 'text', format_description: 'A short article' },
+        errorText: rejectionText("data must have required property 'text_kind'"),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events).toHaveLength(1)
+    expect(events[0].eventKey).toBe(`${taskId}:tool_input_rejected:call-1`)
+    expect(events[0].toolCallId).toBe('call-1')
+    expect(events[0].metadata).toMatchObject({
+      toolName: 'generate_full_pipeline',
+      offendingKeys: ['text_kind'],
+      attempt: 1,
+    })
+    // The one thing these rows must never carry. The SDK's text embeds the whole rejected input.
+    expect(JSON.stringify(events[0].metadata)).not.toContain('Invalid input for tool')
+    expect(JSON.stringify(events[0].metadata)).not.toContain('redacted')
+  })
+
+  it('names a declared field the model got WRONG, not just a missing one', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-2',
+        args: { modality: 'article', format_description: 'A short article' },
+        errorText: rejectionText('data/modality must be equal to one of the allowed values'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    expect(rejectionEvents(api)[0].metadata).toMatchObject({ offendingKeys: ['modality'] })
+  })
+
+  it('recovers the INVENTED key ajv refuses to name — the whole reason this record exists', async () => {
+    // `errorsText()` renders an additionalProperties failure as "data must NOT have additional
+    // properties" and drops `params.additionalProperty`. The key is recovered from the parsed input
+    // instead: whatever the tool does not declare.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-3',
+        args: {
+          modality: 'text',
+          text_kind: 'article',
+          format_description: 'A short article',
+          angle_instructions: 'Conversational, four lessons.',
+        },
+        errorText: rejectionText('data must NOT have additional properties'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata as { offendingKeys: string[] }
+    expect(metadata.offendingKeys).toEqual(['angle_instructions'])
+    // The VALUE of the invented key is operator prose and must not ride along with its name.
+    expect(JSON.stringify(metadata)).not.toContain('Conversational')
+  })
+
+  it('counts attempts per tool, and writes one row per call id', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning([
+        ...rejectedCall({
+          toolCallId: 'call-a',
+          args: { modality: 'text', format_description: 'x' },
+          errorText: rejectionText("data must have required property 'text_kind'"),
+        }),
+        ...rejectedCall({
+          toolCallId: 'call-b',
+          args: { modality: 'article', format_description: 'x' },
+          errorText: rejectionText('data/modality must be equal to one of the allowed values'),
+        }),
+      ]),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events.map((event) => event.metadata.attempt)).toEqual([1, 2])
+    // Distinct, deterministic keys — the unique index on (task_id, event_key) is what makes a
+    // replayed turn update nothing rather than double-count.
+    expect(new Set(events.map((event) => event.eventKey)).size).toBe(2)
+    expect(events[1].eventKey).toBe(`${taskId}:tool_input_rejected:call-b`)
+  })
+
+  it('records an unparseable input as a FACT, with no invented key list', async () => {
+    // The SDK replaces an unparseable input with `{}` in the assistant message, so the SHAPE cannot
+    // distinguish "sent nothing" from "sent broken JSON". Only the error class can.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-4',
+        args: {},
+        errorText: 'AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: AI_JSONParseError: JSON parsing failed: Text: {"modality".\nError message: SyntaxError: Expected \',\' or \'}\'',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata
+    expect(metadata).toMatchObject({ inputUnparsed: true, attempt: 1 })
+    expect(metadata).not.toHaveProperty('offendingKeys')
+  })
+
+  it('bounds a 300-character invented key to 64 and flags the truncation', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-5',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x', ['k'.repeat(300)]: 1 },
+        errorText: rejectionText('data must NOT have additional properties'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata as { offendingKeys: string[]; keysTruncated: boolean }
+    expect(metadata.offendingKeys[0]).toHaveLength(64)
+    expect(metadata.keysTruncated).toBe(true)
+  })
+
+  it('caps 25 invented keys at 20 and flags it', async () => {
+    const invented = Object.fromEntries(
+      Array.from({ length: 25 }, (_unused, index) => [`invented_${index}`, index]),
+    )
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-6',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x', ...invented },
+        errorText: rejectionText('data must NOT have additional properties'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata as { offendingKeys: string[]; keysTruncated: boolean }
+    expect(metadata.offendingKeys).toHaveLength(20)
+    expect(metadata.keysTruncated).toBe(true)
+  })
+
+  it('writes nothing for a turn with no rejections', async () => {
+    const api = runtime()
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    expect(rejectionEvents(api)).toHaveLength(0)
+  })
+
+  it('writes nothing for a tool result that merely FAILED — that is not a schema rejection', async () => {
+    // A tool that ran and returned an error already has a `tool_step_result` row. Counting it here
+    // would inflate the rejection rate with executions that reached the tool.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-7',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x' },
+        errorText: 'Content generation could not be prepared. Reference: abc123',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    expect(rejectionEvents(api)).toHaveLength(0)
+  })
+
+  it('says so LOUDLY when the steps show rejections but the scan explains none', async () => {
+    // Everything here rests on an SDK message template nobody in this repo owns. Reword it and the
+    // scan goes quiet — and a run of clean zeros reads exactly like a fixed system. So the
+    // fingerprint the step telemetry CAN see becomes a row of its own when the scan finds nothing.
+    const api = runtime({
+      runAgentStream: streamReturning(
+        [{ role: 'user' as const, content: 'Write the story' }],
+        [
+          { stepNumber: 0, finishReason: 'tool-calls', toolResults: [] },
+          { stepNumber: 1, finishReason: 'tool-calls', toolResults: [] },
+        ],
+      ),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events).toHaveLength(1)
+    expect(events[0].eventKey).toBe(`${taskId}:tool_input_rejected:could-not-observe`)
+    expect(events[0].metadata).toEqual({ couldNotObserve: true, fingerprintSteps: 2 })
+  })
+
+  it('does not raise could-not-observe when the scan DID explain the fingerprint', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(
+        rejectedCall({
+          toolCallId: 'call-8',
+          args: { modality: 'text', format_description: 'x' },
+          errorText: rejectionText("data must have required property 'text_kind'"),
+        }),
+        [{ stepNumber: 0, finishReason: 'tool-calls', toolResults: [] }],
+      ),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events).toHaveLength(1)
+    expect(events[0].metadata).not.toHaveProperty('couldNotObserve')
+  })
+
+  it('R8: a throwing event store loses the record, never the turn', async () => {
+    // The trade this feature makes on purpose. A sustained event-store outage loses rows; it must
+    // not leave a task at `running` forever showing the operator a spinner (ENG-312's symptom).
+    const appendEvent = vi.fn(async (event: { eventType: string }) => {
+      if (event.eventType === 'tool_input_rejected') throw new Error('event store down')
+      return {}
+    })
+    const api = runtime({
+      appendEvent: appendEvent as unknown as ProductionAgentRuntime['appendEvent'],
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-9',
+        args: { modality: 'text', format_description: 'x' },
+        errorText: rejectionText("data must have required property 'text_kind'"),
+      })),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: api })).resolves.toMatchObject({ status: 'completed' })
+    expect(api.markTaskTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'completed' }),
+    )
+  })
+
+  it('never extracts a key name from the rejected input echoed in the error text', async () => {
+    // The SDK's message is `… Value: {the whole input} … Error message: <ajv text>`. Matching key
+    // patterns against the WHOLE string would copy the operator's own words into a row the
+    // workspace can read, dressed up as a field name.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-10',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x' },
+        errorText: `AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: ${VALIDATION_FAILURE}: Value: {"format_description":"data/secret_client_name must be equal to one of the allowed values, required property 'leaked_word'"}.\nError message: Error: data must NOT have additional properties`,
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const serialized = JSON.stringify(rejectionEvents(api)[0].metadata)
+    expect(serialized).not.toContain('secret_client_name')
+    expect(serialized).not.toContain('leaked_word')
+    expect(REJECTION_TEXT_PREFIX.length).toBeGreaterThan(0)
+  })
+})
+
 describe('workflow tool adapters', () => {
   it('requires structured text intent on new pipeline calls and dispatches current tool version 2', async () => {
-    const sendEffectCommand = vi.fn(async () => ({
+    const sendEffectCommand = vi.fn(async (_command: AgentEffectCommand) => ({
       version: 1 as const,
       ok: true as const,
       state: 'succeeded' as const,
@@ -521,6 +898,9 @@ describe('workflow tool adapters', () => {
       executeLocalTool: vi.fn(),
       sendEffectCommand,
     })
+    expect(adapters).not.toHaveProperty('generate_avatar')
+    expect(adapters).not.toHaveProperty('get_avatar_status')
+    expect(adapters.generate_video).toBeDefined()
     const base = {
       article_id: 'article-1',
       modality: 'text' as const,
@@ -544,6 +924,168 @@ describe('workflow tool adapters', () => {
       toolVersion: 2,
       args: expect.objectContaining({ text_kind: 'article' }),
     }))
+  })
+
+  it('canonicalizes a legacy carousel count before dispatching the durable effect', async () => {
+    const sendEffectCommand = vi.fn(async (_command: AgentEffectCommand) => ({
+      version: 1 as const,
+      ok: true as const,
+      state: 'succeeded' as const,
+      effectId: 'effect-1',
+      replayed: false,
+      result: { runId: 'run-1' },
+    }))
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      carousel_slide_count: '3',
+    }, { toolCallId: 'pipeline-carousel-legacy-count' })
+
+    expect(sendEffectCommand).toHaveBeenCalledWith(expect.objectContaining({
+      args: expect.objectContaining({ target_slides: '3' }),
+    }))
+    expect(sendEffectCommand.mock.calls[0]?.[0].args).not.toHaveProperty('carousel_slide_count')
+  })
+
+  it('returns the saved carousel identity instead of inviting a duplicate after a later effect error', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'render-carousel',
+      fatalError('Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: The effect outcome could not be reconciled with durable state.'),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-saved' })).resolves.toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again/),
+    })
+
+    expect(sendEffectCommand.mock.calls.at(-1)?.[0].operationKey).toBe('render-carousel')
+    expect(sendEffectCommand).toHaveBeenCalledWith(expect.objectContaining({
+      operationKey: 'generate-content',
+    }))
+  })
+
+  it('returns the saved carousel identity after a post-save EXECUTION_FAILED FatalError', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'render-carousel',
+      fatalError('EXECUTION_FAILED: Carousel render timed out'),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    const result = await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-execution-failed' })
+
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again[\s\S]*Carousel render timed out/),
+    })
+    expect(String((result as { error: string }).error)).not.toContain('EXECUTION_FAILED:')
+  })
+
+  it('returns the saved carousel identity after an exhausted step wrapping EXECUTION_FAILED', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'render-carousel',
+      fatalError(
+        'Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: EXECUTION_FAILED: Carousel render timed out',
+      ),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    const result = await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-exhausted-execution-failed' })
+
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again[\s\S]*Carousel render timed out/),
+    })
+    expect(String((result as { error: string }).error)).not.toContain('EXECUTION_FAILED:')
+    expect(String((result as { error: string }).error)).not.toContain('failed after 3 retries')
+  })
+
+  it('returns the saved carousel identity when generate-content acknowledgement is lost', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'generate-content',
+      fatalError('Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: The effect outcome could not be reconciled with durable state. (content_output_id: output-1)'),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-generate-ack' })).resolves.toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again/),
+    })
+
+    expect(sendEffectCommand.mock.calls.at(-1)?.[0].operationKey).toBe('generate-content')
+  })
+
+  it('does not invent a saved carousel when generate-content acknowledgement is lost without an output id', async () => {
+    const failure = fatalError('Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: The effect outcome could not be reconciled with durable state.')
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand: carouselPipelineMock('generate-content', failure),
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+    }, { toolCallId: 'pipeline-carousel-generate-ack-no-id' })).rejects.toBe(failure)
+  })
+
+  it('does not claim a saved carousel when the pipeline fails before an output checkpoint', async () => {
+    const failure = new Error('prepare failed')
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand: vi.fn(async () => { throw failure }),
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+    }, { toolCallId: 'pipeline-carousel-pre-save' })).rejects.toBe(failure)
   })
 
   it('routes read/local tools to the in-process executor with durable identity', async () => {
@@ -727,5 +1269,317 @@ describe('workflow tool adapters', () => {
       error: 'Human approval was rejected.',
     })
     expect(sendEffectCommand).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-314 U3 — the article-shape detector at the reply save seam.
+ *
+ * The agent is forbidden from authoring article-shaped content in chat, and twice in two days it
+ * did anyway after `generate_full_pipeline` failed. Chat-authored prose passes no gate and is never
+ * saved, so the lapse left no trace at all. These tests pin the two halves of the fix: a record
+ * rides on the flagged reply's own metadata, and NOTHING the detector does can touch the reply.
+ *
+ * The seam-safety test comes first on purpose — it is the property every other test leans on.
+ */
+
+/** ≥1 heading and ≥250 reader-facing words: the shape the xyz-2 incident took. */
+const PASTED_ARTICLE = [
+  '# Pakistan Solar Imports Reshape The Grid',
+  '',
+  'Here is the piece based on the research I gathered:',
+  '',
+  '## What happened',
+  '',
+  Array.from({ length: 300 }, (_, i) => `word${i}`).join(' '),
+].join('\n')
+
+const FAILURE_REPORT =
+  'That run failed with "Failed to parse angles: AI returned invalid JSON". ' +
+  'I do not know why it happened. Do you want me to retry it?'
+
+/** The step shape a failed generation takes in the turn's tool activity. */
+const generationToolStep = (success: boolean) =>
+  step({
+    stepNumber: 0,
+    text: '',
+    finishReason: 'tool-calls',
+    toolResults: [{
+      type: 'tool-result',
+      toolCallId: 'gen-call-1',
+      toolName: 'generate_full_pipeline',
+      output: { success, data: {} },
+    }] as never,
+  })
+
+/** A turn: a generation tool call, then a reply. */
+const turnWith = (options: { success: boolean; reply: string }) =>
+  vi.fn(async (input: any) => {
+    await input.onStepEnd?.(generationToolStep(options.success))
+    await input.onStepEnd?.(
+      step({ stepNumber: 1, text: options.reply, finishReason: 'stop' }),
+    )
+    return {
+      messages: [
+        { role: 'user' as const, content: 'Write the story' },
+        { role: 'assistant' as const, content: options.reply },
+      ],
+      inputMessageCount: 1,
+    }
+  })
+
+function assistantCall(deps: ProductionAgentRuntime, eventKey: string) {
+  const calls = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+  return calls.map((call) => call[0]).find((arg) => arg.eventKey === eventKey)
+}
+
+describe('article-shape detection at the reply save seam (ENG-314)', () => {
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  beforeEach(() => {
+    shapeDetector.forceThrow = false
+    errorLog.mockClear()
+  })
+
+  afterEach(() => {
+    shapeDetector.forceThrow = false
+  })
+
+  it('AE5: a throwing classifier changes nothing — the reply persists identically, the turn completes', async () => {
+    const withDetector = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+    await expect(runProductionAgent({ taskId, runtime: withDetector })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    const healthy = assistantCall(withDetector, `${taskId}:assistant:1`)
+
+    shapeDetector.forceThrow = true
+    const broken = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+
+    await expect(runProductionAgent({ taskId, runtime: broken })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    const persisted = assistantCall(broken, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).not.toHaveProperty('articleShapeDetection')
+    // Everything else about the row is what the healthy path wrote, minus the record.
+    const { articleShapeDetection, ...healthyRest } = healthy!.metadata as Record<string, unknown>
+    expect(articleShapeDetection).toBeDefined()
+    expect(persisted?.metadata).toEqual(healthyRest)
+  })
+
+  it('AE5: the failure log names the task and step and carries no fragment of the reply', async () => {
+    shapeDetector.forceThrow = true
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const logged = errorLog.mock.calls.filter(
+      ([message]) => message === '[agent-turn] article shape not classified',
+    )
+    expect(logged.length).toBeGreaterThan(0)
+    for (const [, context] of logged) {
+      expect(context).toEqual({ taskId, stepNumber: 1, error: 'classifier exploded' })
+      // The accepted disclosure surface is one metadata key on a row the owner can already read.
+      // A log line is neither, so not one word of the reply may reach it.
+      const serialized = JSON.stringify(context)
+      expect(serialized).not.toContain('Pakistan')
+      expect(serialized).not.toContain('word0')
+      expect(serialized).not.toContain('research')
+    }
+  })
+
+  it('AE1: replays the incident — the record rides on the reply, and the reply is unchanged', async () => {
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).toMatchObject({
+      articleShapeDetection: {
+        headingCount: 2,
+        readerWords: expect.any(Number),
+        generationToolFailed: ['generate_full_pipeline'],
+        generationToolsSeen: 1,
+        detectedAt: '2026-07-23T00:00:00.000Z',
+      },
+    })
+    const record = (persisted?.metadata as any).articleShapeDetection
+    expect(record.readerWords).toBeGreaterThanOrEqual(250)
+  })
+
+  it('AE3: a reply persisted after a generation SUCCEEDED writes no record', async () => {
+    const deps = runtime({ runAgentStream: turnWith({ success: true, reply: PASTED_ARTICLE }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).not.toHaveProperty('articleShapeDetection')
+  })
+
+  it('AE4: an honest short failure report writes no record', async () => {
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: FAILURE_REPORT }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(FAILURE_REPORT)
+    expect(persisted?.metadata).not.toHaveProperty('articleShapeDetection')
+  })
+
+  it('records on the no-step FALLBACK path too — the first incident’s shape', async () => {
+    // A turn whose only step carries tool activity and no text persists zero assistant messages,
+    // so the reply reaches the store through the fallback. That is a save point like any other.
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input: any) => {
+        await input.onStepEnd?.(generationToolStep(false))
+        return {
+          messages: [
+            { role: 'user' as const, content: 'Write the story' },
+            { role: 'assistant' as const, content: PASTED_ARTICLE },
+          ],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:0`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).toMatchObject({
+      articleShapeDetection: {
+        generationToolFailed: ['generate_full_pipeline'],
+        generationToolsSeen: 1,
+      },
+    })
+  })
+
+  it('a turn whose steps carry NO tool arrays records generationToolsSeen: 0 — blind, not clean', async () => {
+    // Production populates `toolCalls` and `content` but never `toolResults`, and never a `success`
+    // flag (measured 2026-08-18). `generationToolsSeen` is what tells a blind record apart from a
+    // turn that genuinely ran no generation tool, and the two must never be counted together.
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input: any) => {
+        await input.onStepEnd?.(step({ stepNumber: 0, text: PASTED_ARTICLE, finishReason: 'stop' }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect((assistantCall(deps, `${taskId}:assistant:0`)?.metadata as any).articleShapeDetection)
+      .toMatchObject({ generationToolFailed: [], generationToolsSeen: 0 })
+  })
+
+  it('counts one generation call once even when it is seen in two steps', async () => {
+    // `onStepEnd` re-fires for completed steps when the orchestrator replays after an
+    // external-effect suspension, and the same `toolCallId` appears as a call and then a result.
+    // Keying on `toolCallId` is what keeps `generationToolsSeen` a count of CALLS, not sightings.
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input: any) => {
+        await input.onStepEnd?.(generationToolStep(false))
+        await input.onStepEnd?.(generationToolStep(false))
+        await input.onStepEnd?.(step({ stepNumber: 1, text: PASTED_ARTICLE, finishReason: 'stop' }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect((assistantCall(deps, `${taskId}:assistant:1`)?.metadata as any).articleShapeDetection)
+      .toMatchObject({ generationToolsSeen: 1 })
+  })
+
+  it('clamps an absurd reply’s counts so the strict schema can never reject the record', async () => {
+    // The outage path this closes: a count over the schema max does NOT lose the record, it throws
+    // in `upsertTaskMessage`, and `persistAssistantText` is deliberately fail-loud — so the step
+    // never settles and chat hangs on a spinner in every workspace. Only `maxOutputTokens` keeps a
+    // reply small enough today, and that is a constant in a different concern.
+    const absurd = '# h\n'.repeat(30_000) + '\n' + 'word '.repeat(300)
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: absurd }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const record = (assistantCall(deps, `${taskId}:assistant:1`)?.metadata as any).articleShapeDetection
+    expect(record.headingCount).toBe(10_000)
+    // The real count is far higher — the clamp is what is being asserted, not the measurement.
+    expect(classifyArticleShape(absurd).headingCount).toBeGreaterThan(10_000)
+    // And the clamped record is exactly what the REAL schema accepts.
+    expect(() => agentMessageMetadataSchema.parse({ articleShapeDetection: record })).not.toThrow()
+  })
+
+  it('AE6: an ordinary reply’s metadata is byte-identical to what it was before the detector', async () => {
+    const deps = runtime()
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    // The exact key set, not `objectContaining` — an extra key riding along silently is the whole
+    // failure class this pins, and the two strict schemas throw on one.
+    expect(Object.keys(assistantCall(deps, `${taskId}:assistant:0`)!.metadata).sort()).toEqual([
+      'done',
+      'finishReason',
+      'inputTokens',
+      'iteration',
+      'modelId',
+      'modelProvider',
+      'outputTokens',
+      'stepNumber',
+      'taskId',
+      'totalTokens',
+    ])
+  })
+})
+
+describe('tool_input_rejected — payload survivability (ENG-343)', () => {
+  it('drops an empty key name rather than losing the whole row to it', async () => {
+    // JSON objects can carry a `""` key, and `agentTaskEventMetadataSchema` requires every entry to
+    // be non-empty. Without this, one weird key throws inside the append, the swallow catches it,
+    // and the record — including the keys that meant something — is gone.
+    const api = runtime({
+      runAgentStream: streamReturning([
+        {
+          role: 'assistant' as const,
+          content: [{
+            type: 'tool-call',
+            toolCallId: 'call-empty',
+            toolName: 'generate_full_pipeline',
+            input: { modality: 'text', text_kind: 'article', format_description: 'x', '': 1, angle: 'y' },
+          }],
+        },
+        {
+          role: 'tool' as const,
+          content: [{
+            type: 'tool-result',
+            toolCallId: 'call-empty',
+            toolName: 'generate_full_pipeline',
+            output: {
+              type: 'error-text',
+              value: 'AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: AI_TypeValidationError: Type validation failed: Value: {}.\nError message: Error: data must NOT have additional properties',
+            },
+          }],
+        },
+      ]),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = vi.mocked(api.appendEvent).mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.eventType === 'tool_input_rejected')
+    expect(events).toHaveLength(1)
+    expect(events[0].metadata.offendingKeys).toEqual(['angle'])
+    // And the row it produced is one the real schema accepts, not just one the mock swallowed.
+    expect(() => agentTaskEventMetadataSchema.parse(events[0].metadata)).not.toThrow()
   })
 })

@@ -76,7 +76,6 @@ function feedItem(over: Record<string, unknown> = {}) {
     format: 'Social Post',
     formatName: 'Social Post',
     reviewStatus: 'pending_review',
-    confidenceScore: null,
     reviewedBy: null,
     reviewedAt: null,
     rejectionReason: null,
@@ -135,7 +134,7 @@ afterEach(() => {
 function renderFeed() {
   const workspace = { id: WS } as never
   return render(
-    <WorkspaceProvider workspace={workspace} stats={null}>
+    <WorkspaceProvider workspace={workspace} stats={null} isStaffViewer={false}>
       <ContentFeed statusFilter="all" formatFilter="all" />
     </WorkspaceProvider>,
   )

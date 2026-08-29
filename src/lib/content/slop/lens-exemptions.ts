@@ -4,9 +4,21 @@
  *
  * WHY THE DECLARATION LIVES ON THE EDITORIAL GUIDELINE AND NOT ON THE LENS PAYLOAD (KTD7)
  * ---------------------------------------------------------------------------------------
- * The guideline surface already carries an approval workflow, which makes declaring a house style
- * an APPROVED act rather than a config edit. A draft's declaration counts for nothing — the same
- * rule the writer agent lives under.
+ * The guideline surface is the client's own rulebook, which is where a house-style declaration
+ * belongs: it is an editorial statement, not an engine config.
+ *
+ * ⚠ THIS PARAGRAPH USED TO SAY SOMETHING ELSE, AND THE CHANGE IS DELIBERATE (ENG-404 U9 · KD7).
+ * It read: "the guideline surface already carries an approval workflow, which makes declaring a
+ * house style an APPROVED act rather than a config edit. A draft's declaration counts for nothing —
+ * the same rule the writer agent lives under." That rule is gone. The writer now reads the latest
+ * SAVED guideline version, and so does this declaration. An operator who edited a declaration and
+ * did not re-approve used to get no effect and no signal; that silence is the whole reason U9
+ * exists. The reasoning is recorded rather than deleted so a future reader can see that the
+ * approval coupling was removed on purpose, not overlooked.
+ *
+ * What did NOT change: a workspace that has confirmed nothing still gets `HOUSE_DEFAULT_CONSTRAINTS`
+ * (both `forbid*` FALSE). Liveness moves what a client's OWN declaration says; it never holds a
+ * client to a rule it never agreed to.
  *
  * The trade is that no generation seam reads the guideline's structured payload today — the one
  * existing loader (`loadApprovedEditorialGuideline`) selects only the rendered snapshots
@@ -32,7 +44,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { getCurrentApprovedVersion } from '../../clients/editorial-guideline-persistence'
+import { getCurrentLiveVersion } from '../../clients/editorial-guideline-persistence'
 import { PATTERN_IDS, isPatternId, patternById, type PatternId, type Surface } from './catalogue'
 import { SHIPPED_SLOP_CONFIG, patternIdsFor, type SlopFilterConfig } from './config'
 
@@ -131,21 +143,28 @@ export function resolveRuleSet(params: {
 }
 
 /**
- * Load a workspace's declaration from its CURRENT APPROVED guideline version.
+ * Load a workspace's declaration from its CURRENT SAVED guideline version.
  *
  * The workspace id must come from server-owned state — the run or output row's
  * `client_workspace_id` — never from a request field. This function takes an id and a service
  * client and does not authorize; the SEAM authorizes, under `resolveWorkspaceActor()`'s single
  * predicate, before it gets here.
  *
- * A draft's declaration is invisible to this loader by construction: `getCurrentApprovedVersion`
- * only ever returns `is_approved = true` rows.
+ * ─── ENG-404 U9 (KD7, KTD7): this used to read the APPROVED version. It no longer does. ───
+ *
+ * A draft's declaration used to be invisible here by construction, which is the behaviour KD7
+ * deliberately reverses: an operator who edited a declaration and did not re-approve got no effect
+ * and no signal. The declaration now arms from the latest saved version.
+ *
+ * What has NOT changed, and must not: a workspace that has confirmed nothing still gets
+ * `HOUSE_DEFAULT_CONSTRAINTS` (both `forbid*` FALSE). Liveness moves what a client's OWN declaration
+ * says; it never holds a client to a rule it never agreed to.
  */
 export async function loadWorkspaceDeclaration(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<SlopFilterDeclaration> {
-  const version = await getCurrentApprovedVersion(client, { workspaceId })
+  const version = await getCurrentLiveVersion(client, { workspaceId })
   if (!version) return {}
   return parseDeclaration(version.json_payload)
 }

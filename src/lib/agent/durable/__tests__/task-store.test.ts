@@ -11,8 +11,32 @@ const actorUserId = '33333333-3333-4333-8333-333333333333'
 const conversationId = '44444444-4444-4444-8444-444444444444'
 const clientRequestId = '55555555-5555-4555-8555-555555555555'
 
-function clientWithRpc(rpc: ReturnType<typeof vi.fn>): AgentTaskStoreClient {
-  return { rpc, from: vi.fn() } as unknown as AgentTaskStoreClient
+function clientWithRpc(rpc: ReturnType<typeof vi.fn>, from = timezoneStampFrom()): AgentTaskStoreClient {
+  return { rpc, from } as unknown as AgentTaskStoreClient
+}
+
+/**
+ * ENG-335 — a `from()` fake covering the post-create timezone stamp: read `publishers.timezone`,
+ * read the task's input, write it back with the zone beside `message`. `updates` captures what the
+ * stamp wrote so a test can assert on it.
+ */
+function timezoneStampFrom(timezone: string | null = 'Asia/Kuala_Lumpur') {
+  const updates: Array<Record<string, unknown>> = []
+  const from = vi.fn((table: string) => {
+    if (table === 'publishers') {
+      return {
+        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { timezone }, error: null }) }) }),
+      }
+    }
+    return {
+      select: () => ({ eq: () => ({ single: async () => ({ data: { input: { message: 'hello' } }, error: null }) }) }),
+      update: (payload: Record<string, unknown>) => {
+        updates.push(payload)
+        return { eq: async () => ({ error: null }) }
+      },
+    }
+  })
+  return Object.assign(from, { updates })
 }
 
 describe('durable task store', () => {
@@ -198,5 +222,51 @@ describe('durable task store', () => {
     const store = createTaskStore(clientWithRpc(rpc))
 
     await expect(invoke(store)).rejects.toThrow(/database rejected it/)
+  })
+})
+
+describe('workspace timezone stamp (ENG-335 KTD1)', () => {
+  const createdRow = {
+    data: [{ task_id: taskId, conversation_id: conversationId, message_id: 'message-1', created: true }],
+    error: null,
+  }
+
+  it('stamps the publisher timezone onto a NEWLY created turn, beside the message', async () => {
+    const from = timezoneStampFrom('Asia/Kuala_Lumpur')
+    const store = createTaskStore(clientWithRpc(vi.fn().mockResolvedValue(createdRow), from))
+
+    await store.createAgentTurn({ workspaceId, actorUserId, clientRequestId, instruction: 'hello' })
+
+    expect(from.updates).toEqual([{ input: { message: 'hello', timezone: 'Asia/Kuala_Lumpur' } }])
+  })
+
+  it('does NOT re-stamp an idempotent replay — the turn keeps the zone it started in', async () => {
+    const from = timezoneStampFrom('Asia/Kuala_Lumpur')
+    const store = createTaskStore(clientWithRpc(vi.fn().mockResolvedValue({
+      data: [{ task_id: taskId, conversation_id: conversationId, message_id: 'message-1', created: false }],
+      error: null,
+    }), from))
+
+    await store.createAgentTurn({ workspaceId, actorUserId, clientRequestId, instruction: 'hello' })
+
+    expect(from.updates).toEqual([])
+  })
+
+  it('writes nothing when the publisher has no timezone — the window falls back to UTC', async () => {
+    const from = timezoneStampFrom(null)
+    const store = createTaskStore(clientWithRpc(vi.fn().mockResolvedValue(createdRow), from))
+
+    await store.createAgentTurn({ workspaceId, actorUserId, clientRequestId, instruction: 'hello' })
+
+    expect(from.updates).toEqual([])
+  })
+
+  it('a stamp failure never fails the turn', async () => {
+    const exploding = vi.fn(() => { throw new Error('publishers unreachable') }) as never
+    const store = createTaskStore(clientWithRpc(vi.fn().mockResolvedValue(createdRow), exploding))
+
+    await expect(store.createAgentTurn({
+      workspaceId, actorUserId, clientRequestId, instruction: 'hello',
+    })).resolves.toMatchObject({ id: taskId })
   })
 })

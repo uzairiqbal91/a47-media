@@ -23,8 +23,10 @@ Shared authentication, credits, media providers, storage, components, and design
 
 1. [CLAUDE.md](./CLAUDE.md) — critical gotchas (DB, publish gates, sources, media, credits)
 2. [docs/README.md](./docs/README.md) — the small supporting-document map
-3. Repo pick: [.claude/skills/a47-ecosystem/SKILL.md](./.claude/skills/a47-ecosystem/SKILL.md)
-4. [`docs/solutions/`](./docs/solutions/) — Compound Engineering problem writeups; grep before debugging, but do not reorganize this plugin-managed directory
+3. [DESIGN.md](./DESIGN.md) — visual system when touching UI
+4. [docs/TOOL-CATALOG.md](./docs/TOOL-CATALOG.md) — chat-tool catalog, followed by [docs/AGENT-ARCHITECTURE.md](./docs/AGENT-ARCHITECTURE.md)
+5. Repo pick: [.claude/skills/a47-ecosystem/SKILL.md](./.claude/skills/a47-ecosystem/SKILL.md)
+6. [`docs/solutions/`](./docs/solutions/) — Compound Engineering problem writeups; grep before debugging, but do not reorganize this plugin-managed directory
 
 ## Docs policy
 

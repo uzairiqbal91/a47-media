@@ -11,6 +11,7 @@ import { DownloadDocxButton } from '@/components/content-display/DownloadDocxBut
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
 import type { CarouselQaSnapshot, CarouselQaStatus } from '@/lib/content/carousel-qa-snapshot'
 import {
+  carouselStyleContractTitle,
   readCarouselStyleContract,
   type CarouselStyleContract,
 } from '@/lib/content/carousel-style-contract'
@@ -21,8 +22,9 @@ import type {
 } from '@/lib/content/carousel-render-variants'
 import {
   CAROUSEL_AI_IMAGE_MODEL_OPTIONS,
-  DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
+  DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
   carouselAiImageModelLabel,
+  type CarouselAiReferenceMode,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
 import {
@@ -31,7 +33,9 @@ import {
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
+import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
+import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -79,6 +83,65 @@ interface ContentDetail {
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
   videoStatus: string | null
+
+  // ─── ENG-370 — the stored checks the attention panel reads (KTD1) ───────────────────────────
+  //
+  // Every one of these is OPTIONAL on purpose. Each rides a hand-applied migration, so a browser
+  // can legitimately be talking to a deployment that does not send it yet — and a check whose field
+  // is missing must render as nothing at all, never as a pass and never as a violation (R7).
+  createdAt?: string | null
+  /** #399 — a regulated workspace decides through the compliance route; the review call 403s. */
+  regulated?: boolean
+  guidelineVerdict?: string | null
+  guidelineViolations?: GuidelineViolationLine[]
+  /**
+   * Word-band misses — ADVISORY since 2026-08-22, so deliberately NOT in `guidelineViolations`.
+   * Rendered whatever the verdict says, because the verdict no longer mentions them.
+   */
+  guidelineLengthViolations?: { redLine: string; reason: string }[]
+  requirementsStatus?: string | null
+  requirementsCheck?: {
+    status?: string | null
+    initialViolations?: RequirementViolationLine[]
+    remainingViolations?: RequirementViolationLine[]
+    describesBody?: string | null
+    failureReason?: string | null
+  } | null
+  writingRuleStatus?: string | null
+  writingRuleCheck?: {
+    status?: string | null
+    capsCounted?: boolean
+    violations?: WritingRuleViolationLine[]
+    sourceCount?: number | null
+    sourceMinimum?: number | null
+    describesBody?: string | null
+    failureReason?: string | null
+  } | null
+  sourcesGateReason?: string | null
+}
+
+/** One §15 finding: the client's own rule, quoted back, plus the one-sentence reason. */
+interface GuidelineViolationLine {
+  redLine: string
+  reason: string
+  category: string | null
+}
+
+/** One ENG-326 structure finding. Read STRUCTURALLY — it is jsonb, and its shape is versioned. */
+interface RequirementViolationLine {
+  code?: string
+  actual?: number
+  expected?: number
+  index?: number
+  max?: number
+}
+
+/** One ENG-371 cap breach: the rule, the number counted, the client's limit, the offending text. */
+interface WritingRuleViolationLine {
+  rule?: string
+  measured?: number
+  limit?: number
+  text?: string
 }
 
 /**
@@ -88,9 +151,21 @@ interface ContentDetail {
 export function ContentDetailPanel({
   contentOutputId,
   onClose,
+  onReviewChanged,
+  onRequestReject,
 }: {
   contentOutputId: string
   onClose: () => void
+  /**
+   * ENG-370 KTD3 — the panel's approve runs through the SAME state path the card's button uses.
+   *
+   * Without it the feed behind this view keeps the old badge until a refetch, so closing the panel
+   * shows a piece the operator just approved still sitting in "Review needed". One state path, one
+   * answer.
+   */
+  onReviewChanged?: (id: string, reviewStatus: string) => void
+  /** Hands off to the feed's EXISTING rejection-reason dialog rather than growing a second one. */
+  onRequestReject?: (id: string) => void
 }) {
   const [detail, setDetail] = useState<ContentDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -103,6 +178,13 @@ export function ContentDetailPanel({
   function handleClose() {
     if (editDirty && !window.confirm('Discard your unsaved edits?')) return
     onClose()
+  }
+
+  // Mirror the server's answer locally so the panel's own "waiting for a decision" line clears
+  // immediately, and tell the feed so its card agrees.
+  function handleApproved() {
+    setDetail((prev) => (prev ? { ...prev, reviewStatus: 'approved' } : prev))
+    onReviewChanged?.(contentOutputId, 'approved')
   }
 
   useEffect(() => {
@@ -153,6 +235,8 @@ export function ContentDetailPanel({
             detail={detail}
             onEditDirtyChange={setEditDirty}
             onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
+            onApproved={handleApproved}
+            onRequestReject={onRequestReject}
           />
         )}
       </div>
@@ -164,10 +248,14 @@ function DetailBody({
   detail,
   onEditDirtyChange,
   onContentUpdated,
+  onApproved,
+  onRequestReject,
 }: {
   detail: ContentDetail
   onEditDirtyChange: (dirty: boolean) => void
   onContentUpdated: (content: unknown) => void
+  onApproved: () => void
+  onRequestReject?: (id: string) => void
 }) {
   const [editing, setEditing] = useState(false)
   // A different article in the same panel always exits edit mode (and clears the dirty guard).
@@ -244,6 +332,18 @@ function DetailBody({
   const article = resolveArticleBody(detail.content)
   return (
     <div className="max-w-[640px] mx-auto space-y-3">
+      {/* ENG-370 — ABOVE the body, and present in edit mode too: the thing it explains is the thing
+          being edited. No fixed height and no scroll container of its own, so it cannot squeeze the
+          editor's sibling the way a fixed-height panel once did
+          (docs/solutions/ui-bugs/growing-textarea-in-fixed-height-panel-steals-the-sibling-scroll-region.md).
+          Text pieces only: a carousel's coverage is the existing render-details panel, and mounting
+          both would say the same thing twice in two different vocabularies (R3). */}
+      <AttentionPanel
+        detail={detail}
+        onEdit={() => setEditing(true)}
+        onApproved={onApproved}
+        onRequestReject={onRequestReject}
+      />
       {detail.heroImage?.image_url && (
         // Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback.
         /* eslint-disable-next-line @next/next/no-img-element */
@@ -337,36 +437,81 @@ function CarouselDetail({
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
-  const [method, setMethod] = useState<CarouselRenderMethod>('html_css')
-  const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_CAROUSEL_AI_IMAGE_MODEL)
+  const [method, setMethod] = useState<CarouselRenderMethod>(DEFAULT_CAROUSEL_RENDER_METHOD)
+  const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL)
+  const [referenceMode, setReferenceMode] = useState<CarouselAiReferenceMode>('raw')
   const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
   const [variants, setVariants] = useState(renderVariants)
   const [exportingVariant, setExportingVariant] = useState<string | null>(null)
+  const [preparingVariant, setPreparingVariant] = useState<string | null>(null)
   const [partialExportVariants, setPartialExportVariants] = useState<Set<string>>(() => new Set())
+  const [exportReasonCodes, setExportReasonCodes] = useState<Record<string, string[]>>({})
   const [exportClassifications, setExportClassifications] = useState<Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>>({})
+  const [exportPreparations, setExportPreparations] = useState<Record<string, {
+    required: boolean
+    status: string
+    completedSlides: number
+    expectedSlides: number
+  }>>({})
   const [exportFontReports, setExportFontReports] = useState<Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
     requestedSizePx: number; exportSizePx: number; requestedSizePt: number; exportSizePt: number
   }>>>({})
   const selectedExportVariantId = variants.find((variant) => variant.isSelected)?.id
 
+  const preflightCanvaExport = async (variantId: string, retries = 2) => {
+    const endpoint = `/api/content-feed/${contentId}/render-variants/${variantId}/export-canva`
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        const response = await fetch(endpoint)
+        const data = await response.json().catch(() => ({}))
+        const reasonCodes = Array.isArray(data.reasonCodes) ? data.reasonCodes : []
+        const retryableAssetFailure = data.retryableAssetFailure === true
+          && reasonCodes.includes('asset_unresolvable')
+        if (attempt < retries && retryableAssetFailure) {
+          await new Promise((resolve) => window.setTimeout(resolve, 600))
+          continue
+        }
+        return { response, data }
+      } catch (error) {
+        if (attempt >= retries) throw error
+        await new Promise((resolve) => window.setTimeout(resolve, 600))
+      }
+    }
+    throw new Error('Canva export preflight failed')
+  }
+
   useEffect(() => {
     if (!selectedExportVariantId || exportClassifications[selectedExportVariantId]) return
     setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: 'checking' }))
     let cancelled = false
-    fetch(`/api/content-feed/${contentId}/render-variants/${selectedExportVariantId}/export-canva`)
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({}))
+    preflightCanvaExport(selectedExportVariantId)
+      .then(({ response, data }) => {
         if (cancelled) return
         const classification = response.ok && ['layered', 'partial', 'unavailable'].includes(data.classification)
           ? data.classification as 'layered' | 'partial' | 'unavailable'
           : 'unavailable'
         setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: classification }))
+        setExportPreparations((current) => ({
+          ...current,
+          [selectedExportVariantId]: {
+            required: data.requiresPreparation === true,
+            status: typeof data.preparationStatus === 'string' ? data.preparationStatus : 'not_started',
+            completedSlides: Number(data.completedSlides ?? 0),
+            expectedSlides: Number(data.expectedSlides ?? 0),
+          },
+        }))
         if (Array.isArray(data.fonts)) {
           setExportFontReports((current) => ({ ...current, [selectedExportVariantId]: data.fonts }))
         }
         if (classification === 'partial') {
           setPartialExportVariants((current) => new Set(current).add(selectedExportVariantId))
+        }
+        if (Array.isArray(data.reasonCodes)) {
+          setExportReasonCodes((current) => ({
+            ...current,
+            [selectedExportVariantId]: data.reasonCodes.filter((code: unknown) => typeof code === 'string'),
+          }))
         }
       })
       .catch(() => {
@@ -377,13 +522,65 @@ function CarouselDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentId, selectedExportVariantId])
 
+  async function prepareCanvaPptx(variant: CarouselRenderVariant) {
+    setPreparingVariant(variant.id)
+    const endpoint = `/api/content-feed/${contentId}/render-variants/${variant.id}/prepare-canva`
+    try {
+      const started = await fetch(endpoint, { method: 'POST' })
+      const first = await started.json().catch(() => ({}))
+      if (!started.ok) throw new Error(first.error || 'Editable export preparation could not start')
+      setExportPreparations((current) => ({
+        ...current,
+        [variant.id]: {
+          required: true,
+          status: first.status ?? 'queued',
+          completedSlides: Number(first.completedSlides ?? 0),
+          expectedSlides: Number(first.expectedSlides ?? variant.imageUrls.length),
+        },
+      }))
+
+      for (let attempt = 0; attempt < 150; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2_000))
+        const response = await fetch(endpoint)
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.error || 'Editable export status could not be loaded')
+        const status = typeof data.status === 'string' ? data.status : 'failed'
+        setExportPreparations((current) => ({
+          ...current,
+          [variant.id]: {
+            required: !['ready', 'partial'].includes(status),
+            status,
+            completedSlides: Number(data.completedSlides ?? 0),
+            expectedSlides: Number(data.expectedSlides ?? variant.imageUrls.length),
+          },
+        }))
+        if (status === 'failed') throw new Error(data.error || 'Editable export preparation failed')
+        if (status === 'ready' || status === 'partial') {
+          const { data: result } = await preflightCanvaExport(variant.id)
+          const classification = result.classification === 'partial' ? 'partial' : result.classification === 'layered' ? 'layered' : 'unavailable'
+          setExportClassifications((current) => ({ ...current, [variant.id]: classification }))
+          if (classification === 'partial') {
+            setPartialExportVariants((current) => new Set(current).add(variant.id))
+          }
+          toast.success(status === 'ready' ? 'Editable PPTX is ready' : 'Partially editable PPTX is ready for review')
+          return
+        }
+      }
+      throw new Error('Editable export preparation is still running. You can leave this page and check again later.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Editable export preparation failed')
+    } finally {
+      setPreparingVariant(null)
+    }
+  }
+
   async function downloadCanvaPptx(variant: CarouselRenderVariant, allowPartial = false) {
     setExportingVariant(variant.id)
     try {
       const suffix = allowPartial ? '?allowPartial=1' : ''
       const response = await fetch(
         `/api/content-feed/${contentId}/render-variants/${variant.id}/export-canva${suffix}`,
-        { method: 'POST' },
+        { method: 'POST', headers: { Accept: 'application/json' } },
       )
       if (response.status === 409) {
         const data = await response.json().catch(() => ({}))
@@ -393,7 +590,7 @@ function CarouselDetail({
       }
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
-        if (data.classification === 'unavailable') {
+        if (data.classification === 'unavailable' && data.retryableAssetFailure !== true) {
           setExportClassifications((current) => ({ ...current, [variant.id]: 'unavailable' }))
           setPartialExportVariants((current) => {
             const next = new Set(current)
@@ -403,16 +600,32 @@ function CarouselDetail({
         }
         throw new Error(data.error || 'Canva export failed')
       }
-      const blob = await response.blob()
-      const disposition = response.headers.get('content-disposition') ?? ''
-      const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'carousel-canva-editable.pptx'
-      const url = URL.createObjectURL(blob)
+      const contentType = response.headers.get('content-type') ?? ''
+      if (contentType.includes('presentationml.presentation')) {
+        const blob = await response.blob()
+        const disposition = response.headers.get('content-disposition') ?? ''
+        const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'carousel-canva-editable.pptx'
+        const url = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = filename
+        anchor.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+        toast.success('Canva-ready PPTX download started')
+        return
+      }
+      const data = await response.json().catch(() => ({}))
+      if (typeof data.downloadUrl !== 'string' || data.downloadUrl.length === 0) {
+        throw new Error('Canva export download link could not be prepared')
+      }
+      const filename = typeof data.filename === 'string' && data.filename.length > 0
+        ? data.filename
+        : 'carousel-canva-editable.pptx'
       const anchor = document.createElement('a')
-      anchor.href = url
+      anchor.href = data.downloadUrl
       anchor.download = filename
       anchor.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
-      toast.success('Canva-ready PPTX downloaded')
+      toast.success('Canva-ready PPTX download started')
     } catch (exportError) {
       toast.error(exportError instanceof Error ? exportError.message : 'Canva export failed')
     } finally {
@@ -435,7 +648,7 @@ function CarouselDetail({
       const res = await fetch(`/api/content-feed/${contentId}/render-carousel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method, imageModel, typographyMode }),
+        body: JSON.stringify({ method, imageModel, typographyMode, referenceMode }),
       })
       const data = await res.json().catch(() => ({}))
       if (Array.isArray(data.variants)) {
@@ -491,7 +704,7 @@ function CarouselDetail({
   const latestVariants = (['html_css', 'ai_reference'] as StoredCarouselRenderMethod[])
     .map((candidateMethod) => variants.find((variant) => variant.method === candidateMethod))
     .filter((variant): variant is CarouselRenderVariant => Boolean(variant))
-  const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? 'html_css'
+  const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
 
   async function retrySlide(position: number, retryFeedback?: string) {
     setRetryingSlide(position)
@@ -528,7 +741,7 @@ function CarouselDetail({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">Use deterministic layout, reference-guided AI, or render both to compare.</p>
+          <p className="text-[11px] text-muted-foreground">AI whole-slide uses the selected style and article image directly with GPT Image 2. Layered remains available for immediately editable text.</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <select
@@ -538,23 +751,35 @@ function CarouselDetail({
             disabled={renderingAll}
             className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
           >
-            <option value="html_css">HTML/CSS — deterministic</option>
-            <option value="ai_reference">AI + references</option>
+            <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
+            <option value="html_css">Layered — GPT Image 2 + editable text</option>
             <option value="compare">Compare both</option>
           </select>
           {method !== 'html_css' && (
             <>
               <select
-                aria-label="Carousel typography source"
-                value={typographyMode}
-                onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                aria-label="Carousel reference guidance"
+                value={referenceMode}
+                onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
                 disabled={renderingAll}
                 className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
               >
-                <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
-                <option value="force_brand">Use brand fonts</option>
-                <option value="match_reference">Match reference typography</option>
+                <option value="raw">Raw references — no layout scan</option>
+                <option value="structured">Structured — use detected layout</option>
               </select>
+              {referenceMode === 'structured' && (
+                <select
+                  aria-label="Carousel typography source"
+                  value={typographyMode}
+                  onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                  disabled={renderingAll}
+                  className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                >
+                  <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
+                  <option value="force_brand">Use brand fonts</option>
+                  <option value="match_reference">Match reference typography</option>
+                </select>
+              )}
               <select
                 aria-label="Carousel image model"
                 value={imageModel}
@@ -576,7 +801,9 @@ function CarouselDetail({
       </div>
       {method !== 'html_css' && (
         <div className="-mt-4 space-y-0.5 text-right text-[10px] text-muted-foreground">
-          <p>{carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.</p>
+          <p>{referenceMode === 'raw'
+              ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
+              : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
           <p>{imageModel === 'auto'
               ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
               : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
@@ -588,10 +815,14 @@ function CarouselDetail({
           selectingVariant={selectingVariant}
           onSelect={selectVariant}
           exportingVariant={exportingVariant}
+          preparingVariant={preparingVariant}
           partialExportVariants={partialExportVariants}
+          exportReasonCodes={exportReasonCodes}
           exportClassifications={exportClassifications}
+          exportPreparations={exportPreparations}
           exportFontReports={exportFontReports}
           onExport={downloadCanvaPptx}
+          onPrepareExport={prepareCanvaPptx}
         />
       )}
       {styleContract && (
@@ -677,27 +908,44 @@ function CarouselDetail({
   )
 }
 
+function partialExportHint(reasonCodes: string[]): string {
+  if (reasonCodes.length > 0 && reasonCodes.every((reason) => reason === 'workspace_logo_missing')) {
+    return 'No workspace logo to place; other layers stay editable.'
+  }
+  return 'Flattened artwork remains; editable overlays are separate.'
+}
+
 function CarouselVariantComparison({
   variants,
   selectingVariant,
   onSelect,
   exportingVariant,
+  preparingVariant,
   partialExportVariants,
+  exportReasonCodes,
   exportClassifications,
+  exportPreparations,
   exportFontReports,
   onExport,
+  onPrepareExport,
 }: {
   variants: CarouselRenderVariant[]
   selectingVariant: string | null
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
   exportingVariant: string | null
+  preparingVariant: string | null
   partialExportVariants: Set<string>
+  exportReasonCodes: Record<string, string[]>
   exportClassifications: Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>
+  exportPreparations: Record<string, {
+    required: boolean; status: string; completedSlides: number; expectedSlides: number
+  }>
   exportFontReports: Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
     requestedSizePx: number; exportSizePx: number; requestedSizePt: number; exportSizePt: number
   }>>
   onExport: (variant: CarouselRenderVariant, allowPartial?: boolean) => Promise<void>
+  onPrepareExport: (variant: CarouselRenderVariant) => Promise<void>
 }) {
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : 'mx-auto max-w-[520px]'}`}>
@@ -707,6 +955,10 @@ function CarouselVariantComparison({
         const exportClassification = exportClassifications[variant.id] ?? 'checking'
         const exportUnavailable = exportClassification === 'unavailable'
         const exportChecking = exportClassification === 'checking'
+        const preparation = exportPreparations[variant.id]
+        const preparationRequired = variant.method === 'ai_reference' && preparation?.required === true
+        const preparationActive = preparingVariant === variant.id
+          || ['queued', 'analysing', 'cleaning', 'reconstructing'].includes(preparation?.status ?? '')
         const fontMismatch = exportFontReports[variant.id]?.find((font) => !font.match)
         const typographyMode = typeof variant.renderMetadata.typography_mode === 'string'
           ? variant.renderMetadata.typography_mode as CarouselTypographyMode
@@ -720,12 +972,12 @@ function CarouselVariantComparison({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-[13px] font-medium">
-                  {variant.method === 'ai_reference' ? 'AI + selected references' : 'HTML/CSS deterministic'}
+                  {variant.method === 'ai_reference' ? 'AI + selected references' : 'Layered — editable text'}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
                   {variant.method === 'ai_reference'
                     ? 'Whole-slide AI output; verify copy and brand fidelity.'
-                    : 'Structured renderer with measured copy-fit and exact fonts.'}
+                    : 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'}
                 </p>
               </div>
               <span className={`rounded-full border px-2 py-0.5 text-[10px] ${
@@ -754,12 +1006,14 @@ function CarouselVariantComparison({
                 {typographyResolution.fallbackReason && <div>{typographyResolution.fallbackReason.replaceAll('_', ' ')}</div>}
               </div>
             )}
-            <div className="space-y-2">
-              {variant.imageUrls.map((url, index) => (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
-              ))}
-            </div>
+            {!variant.isSelected && (
+              <div className="space-y-2">
+                {variant.imageUrls.map((url, index) => (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
+                ))}
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] text-muted-foreground">
                 Attempt {variant.attemptNumber}{variant.model ? ` · ${variant.model}` : ''}
@@ -771,19 +1025,27 @@ function CarouselVariantComparison({
                     size="sm"
                     variant="outline"
                     className="h-7 text-[11px]"
-                    disabled={exportingVariant !== null || exportUnavailable || exportChecking}
-                    aria-label={exportUnavailable
+                    disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
+                    aria-label={preparationRequired
+                      ? 'Prepare editable PPTX'
+                      : exportUnavailable
                       ? 'PPTX export unavailable'
                       : partialExportVariants.has(variant.id)
                         ? 'Download partially editable PPTX'
                         : 'Download Canva-ready PPTX'}
-                    onClick={() => onExport(variant, partialExportVariants.has(variant.id))}
+                    onClick={() => preparationRequired
+                      ? onPrepareExport(variant)
+                      : onExport(variant, partialExportVariants.has(variant.id))}
                   >
-                    {exportingVariant === variant.id
+                    {exportingVariant === variant.id || preparationActive
                       ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                       : <Download className="mr-1 h-3 w-3" />}
                     {exportChecking
                       ? 'Checking editability…'
+                      : preparationRequired
+                        ? preparationActive
+                          ? `Preparing ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
+                          : 'Prepare editable PPTX'
                       : exportUnavailable
                         ? 'PPTX unavailable'
                         : partialExportVariants.has(variant.id)
@@ -792,7 +1054,7 @@ function CarouselVariantComparison({
                   </Button>
                   {partialExportVariants.has(variant.id) && (
                     <span className="max-w-[210px] text-right text-[10px] leading-tight text-amber-700">
-                      Flattened artwork remains; editable overlays are separate.
+                      {partialExportHint(exportReasonCodes[variant.id] ?? [])}
                     </span>
                   )}
                   {fontMismatch && (
@@ -803,7 +1065,7 @@ function CarouselVariantComparison({
                         : ` · ${fontMismatch.exportSizePx}px = ${fontMismatch.exportSizePt}pt in Canva`}
                     </span>
                   )}
-                  {exportUnavailable && (
+                  {exportUnavailable && !preparationRequired && (
                     <span className="max-w-[210px] text-right text-[10px] leading-tight text-red-700">
                       Required editable assets could not be reconstructed safely.
                     </span>
@@ -829,16 +1091,419 @@ function CarouselVariantComparison({
   )
 }
 
+/* ─────────────────────────────────────────────────────────────────────────────────────────────
+ * ENG-370 — the attention panel.
+ *
+ * WHAT IT IS FOR. When a piece is held back, the reason is already stored in readable English —
+ * the rule broken, the offending sentence quoted, the measure that was exceeded — and until now
+ * the screen threw all of it away. The card showed one fixed sentence ("A member of the A47 team
+ * has to clear it…") and the opened piece showed nothing. A badge that says "fetch a staff member"
+ * cannot tell someone the fix is deleting one sentence.
+ *
+ * WHAT IT IS NOT. It is a DISPLAY over records that already exist. It runs no check, stores no
+ * verdict, and widens nobody's authority: the only two things it can do are open the editor and
+ * call the review endpoint the card buttons already call. Nothing it renders rejects or clears a
+ * piece by itself.
+ *
+ * It follows this file's own carousel pattern deliberately (KTD2): a guidance map from machine
+ * records to operator sentences, and a `<details>` that opens itself when there is something to
+ * say — the same shape as `QA_REASON_GUIDANCE` + `CarouselQaDetails` below.
+ * ─────────────────────────────────────────────────────────────────────────────────────────────*/
+
+/** One unmet check, as the panel says it. */
+interface AttentionLine {
+  key: string
+  /** The rule, in the publication's own words or in plain English. Never a code. */
+  rule: string
+  /** What was found. One sentence. */
+  detail: string
+  /**
+   * The offending text itself — present ONLY when the record confirms it describes the body on
+   * screen (KTD5). A quote from prose that has since been rewritten sends someone hunting for a
+   * sentence that is not there, which is worse than no quote at all.
+   */
+  quote?: string
+  /** Shown in a quote's place when the record cannot vouch for the current text. */
+  changedSince?: boolean
+  /** The ONE thing that resolves this line. */
+  action: string
+}
+
+/** Requirements-record descriptors that describe the body currently on screen (KTD5). */
+const REQUIREMENTS_DESCRIBES_SHIPPING = new Set(['original', 'repaired', 'guideline_repaired'])
+/** ENG-371 descriptors that describe the body currently on screen (KTD5). */
+const WRITING_RULE_DESCRIBES_SHIPPING = new Set(['shipping', 'guideline_repaired'])
+
+/**
+ * The ENG-326 structure checker's codes, in an operator's words (KTD6).
+ *
+ * ⚠ THREE SEPARATE SYSTEMS MEASURE LENGTH HERE and their wording must never be interchangeable:
+ * this one counts the opening summary's shape and words per paragraph; the ENG-317 word band lives
+ * inside the standing-rules record; ENG-371 counts words per sentence and sentences per paragraph.
+ * One system's copy describing another's record would send an operator to edit the wrong thing.
+ */
+const REQUIREMENT_GUIDANCE: Record<string, (v: RequirementViolationLine) => { rule: string; detail: string }> = {
+  opening_summary_missing: () => ({
+    rule: 'Every article opens with a short summary.',
+    detail: 'This one has no opening summary.',
+  }),
+  opening_summary_bullet_count: (v) => ({
+    rule: `The opening summary is set at ${v.expected} bullet points.`,
+    detail: `This one has ${v.actual}.`,
+  }),
+  opening_summary_bullet_words: (v) => ({
+    rule: `Each opening-summary bullet stays under ${v.max} words.`,
+    detail: `Bullet ${(v.index ?? 0) + 1} runs to ${v.actual} words.`,
+  }),
+  paragraph_words: (v) => ({
+    rule: `Paragraphs stay under ${v.max} words.`,
+    detail: `Paragraph ${(v.index ?? 0) + 1} runs to ${v.actual} words.`,
+  }),
+}
+
+/** ENG-371's two counting rules, in an operator's words (KTD6). */
+const WRITING_RULE_GUIDANCE: Record<string, (v: WritingRuleViolationLine) => { rule: string; detail: string }> = {
+  sentence_length: (v) => ({
+    rule: `Sentences stay under ${v.limit} words.`,
+    detail: `One sentence runs to ${v.measured} words.`,
+  }),
+  paragraph_length: (v) => ({
+    rule: `Paragraphs stay under ${v.limit} sentences.`,
+    detail: `One paragraph runs to ${v.measured} sentences.`,
+  }),
+}
+
+/**
+ * Turn the stored records into the lines the panel shows.
+ *
+ * PURE, and ordered hardest-first: the two things that stop a piece publishing, then the two
+ * advisory measurements, then the decision it is waiting on. An operator reading top-down meets the
+ * thing that has to change before the thing that someone merely ought to look at.
+ *
+ * A check with no record contributes NO line. That is the whole of R7 in one rule: this function
+ * cannot manufacture a finding, and it never says "passed" — silence is silence.
+ */
+function buildAttentionLines(
+  detail: ContentDetail,
+  canApprove: boolean,
+  alsoShowingNotChecked: boolean,
+): AttentionLine[] {
+  const lines: AttentionLine[] = []
+  // Per the standing constraint: approving clears the decision the piece is waiting on, NOT the
+  // stored finding. The copy therefore offers approval as a judgement call, never as a fix, and
+  // never promises the card's badge goes away.
+  const orApprove = canApprove ? ', or approve it as OK' : ''
+
+  // ─── 1. The publication's own standing rules ───
+  const violations = detail.guidelineViolations ?? []
+  if (detail.guidelineVerdict === 'violated') {
+    for (const [index, violation] of violations.entries()) {
+      lines.push({
+        key: `guideline-${index}`,
+        rule: violation.redLine,
+        detail: violation.reason,
+        action: `Edit that sentence${orApprove}.`,
+      })
+    }
+    if (violations.length === 0) {
+      // ─── A BLOCK WITH NOTHING NAMED — only reachable on a row from before 2026-08-22 ───
+      //
+      // Two things had to be true for this: the word band used to REFUSE (it now only warns, and
+      // is rendered in its own advisory section below), and until ENG-385 the breach was never
+      // written into the record. So a row reaching here is a legacy length block whose measure was
+      // never stored — the count and the limit genuinely cannot be shown, and this line says so
+      // rather than inventing a number.
+      //
+      // Its own wording, never the structure checker's or the cap counter's — three systems measure
+      // length here and one's copy must never describe another's record (KTD6).
+      lines.push({
+        key: 'guideline-length',
+        rule: 'This piece is outside the article length this publication set.',
+        detail: 'It was measured and did not fit. The count and the limit were not saved alongside the result, so they are not shown here.',
+        action: `Make it shorter or longer${orApprove}.`,
+      })
+    }
+  } else if (detail.guidelineVerdict === 'stale_after_violation') {
+    // The piece broke a rule and was edited afterwards. The RULE is still true; the reason quotes
+    // prose that may no longer exist, so it is withheld (KTD5).
+    const rules = violations.length > 0 ? violations : [{ redLine: 'One of this publication’s standing rules', reason: '', category: null }]
+    for (const [index, violation] of rules.entries()) {
+      lines.push({
+        key: `guideline-stale-${index}`,
+        rule: violation.redLine,
+        detail: 'This piece broke this rule, and its text was edited afterwards. Nobody has read the new version against it.',
+        changedSince: true,
+        action: `Read it through once more${orApprove}.`,
+      })
+    }
+  }
+
+  // ─── 2. Sources ───
+  if (detail.sourcesGateReason) {
+    lines.push({
+      key: 'sources',
+      rule: 'A piece built from research has to carry its sources.',
+      detail: detail.sourcesGateReason,
+      action: 'Make this piece again from its story — editing the text cannot add sources that were never captured.',
+    })
+  }
+
+  // ─── 3. The publication's structure rules (ENG-326) ───
+  const requirements = detail.requirementsCheck
+  if (detail.requirementsStatus === 'unchecked') {
+    lines.push({
+      key: 'requirements-unchecked',
+      rule: 'This publication’s writing rules could not be checked.',
+      detail: 'The article’s text could not be read, so nothing was measured against it. This is not a pass.',
+      action: 'Open it and read it through before it goes out.',
+    })
+  } else if (detail.requirementsStatus === 'repair_failed' && requirements) {
+    const found = (requirements.remainingViolations?.length ? requirements.remainingViolations : requirements.initialViolations) ?? []
+    const describesBody = REQUIREMENTS_DESCRIBES_SHIPPING.has(requirements.describesBody ?? '')
+    for (const [index, violation] of found.entries()) {
+      const guidance = REQUIREMENT_GUIDANCE[violation.code ?? '']
+      if (!guidance) continue // An unknown code invents nothing — better a missing line than a wrong one.
+      const { rule, detail: measured } = guidance(violation)
+      lines.push({
+        key: `requirements-${index}`,
+        rule,
+        detail: measured,
+        changedSince: !describesBody,
+        action: `Edit the piece to bring it inside the rule${orApprove}.`,
+      })
+    }
+  }
+
+  // ─── 4. Sentence and paragraph caps, and the source minimum (ENG-371) ───
+  const writingRule = detail.writingRuleCheck
+  if (detail.writingRuleStatus === 'unchecked') {
+    lines.push({
+      key: 'writing-rule-unchecked',
+      rule: 'The sentence and paragraph counts could not be run on this piece.',
+      detail: 'Nothing was measured, so nothing passed. This is not a pass.',
+      action: 'Read it through before it goes out.',
+    })
+  } else if (detail.writingRuleStatus === 'flagged' && writingRule) {
+    const describesBody = WRITING_RULE_DESCRIBES_SHIPPING.has(writingRule.describesBody ?? '')
+    for (const [index, violation] of (writingRule.violations ?? []).entries()) {
+      const guidance = WRITING_RULE_GUIDANCE[violation.rule ?? '']
+      if (!guidance) continue
+      const { rule, detail: measured } = guidance(violation)
+      lines.push({
+        key: `writing-rule-${index}`,
+        rule,
+        detail: measured,
+        // The quote is the point of storing the text at all — an index alone is not findable.
+        // It is shown only when the record vouches for the body on screen (KTD5).
+        quote: describesBody ? violation.text : undefined,
+        changedSince: !describesBody,
+        action: `Shorten it${orApprove}.`,
+      })
+    }
+    const { sourceCount, sourceMinimum } = writingRule
+    if (typeof sourceCount === 'number' && typeof sourceMinimum === 'number' && sourceCount < sourceMinimum) {
+      lines.push({
+        key: 'writing-rule-sources',
+        rule: `This publication asks for at least ${sourceMinimum} independent sources.`,
+        detail: `This piece cites ${sourceCount}.`,
+        action: `Make it again with wider research${orApprove}.`,
+      })
+    }
+  }
+
+  // ─── 5. The article's length against the band this publication confirmed (ENG-317) ───
+  //
+  // ADVISORY, and placed here deliberately. Until 2026-08-22 a band miss REFUSED the piece and this
+  // read as a blocking reason at the top of the panel. It warns now: a 420-word piece against a
+  // 400-word cap wants trimming, it is not a piece that must not go out. So it sits with the other
+  // two measurements, below everything that genuinely holds publication up.
+  //
+  // Rendered off the STORED measure and never off the verdict — which is the whole point of the
+  // move. Reading `guidelineVerdict === 'violated'` here would have made every one of these lines
+  // vanish the moment length stopped blocking, silently un-warning the operator.
+  for (const [index, line] of (detail.guidelineLengthViolations ?? []).entries()) {
+    lines.push({
+      key: `guideline-length-${index}`,
+      rule: line.redLine,
+      detail: line.reason,
+      action: `Trim or extend it to fit${orApprove}.`,
+    })
+  }
+
+  // ─── 6. The decision the piece is waiting on ───
+  //
+  // ⚠ ONLY when something else is already on the panel. Awaiting review is the NORMAL state of a
+  // fresh draft — most of the live table sits in it — so letting it raise the panel on its own would
+  // put an amber "needs attention" box on almost every piece in the feed. That is the failure this
+  // component's own carousel-badge comment names: two operators reading two identical-looking
+  // warnings learn that one of them can be ignored, and then ignore both.
+  //
+  // Nothing is lost by holding it back. The card already says "Review needed" and already carries
+  // Approve and Reject. What this line adds is CONTEXT — "and it is still waiting on you" beneath
+  // the reasons — which only means anything when there are reasons above it.
+  if (detail.reviewStatus === 'pending_review' && (lines.length > 0 || alsoShowingNotChecked)) {
+    lines.push({
+      key: 'review',
+      rule: 'This piece is waiting for a decision.',
+      detail: 'Nobody has approved or rejected it yet.',
+      action: canApprove
+        ? 'Approve it, or reject it with a reason.'
+        : 'An independent approver decides content on this workspace.',
+    })
+  }
+
+  return lines
+}
+
+function AttentionPanel({
+  detail,
+  onEdit,
+  onApproved,
+  onRequestReject,
+}: {
+  detail: ContentDetail
+  onEdit: () => void
+  onApproved: () => void
+  onRequestReject?: (id: string) => void
+}) {
+  const [approving, setApproving] = useState(false)
+
+  // The panel offers the review flow the viewer ALREADY HOLDS — which means it mirrors the card's
+  // own two rules rather than inventing a third (KTD3):
+  //
+  //  * #399 — the review endpoint 403s a regulated workspace by design, because an independent
+  //    human approver decides there. Hide the buttons rather than let someone click into a dead 403.
+  //  * A piece already approved, rejected or published is not awaiting a decision, so re-offering
+  //    one is a button that does nothing legible. The card does not show it either.
+  //
+  // The action SENTENCES change with the buttons, so the panel never suggests a door that is not
+  // there — "or approve it as OK" on a screen with no approve button is a worse answer than silence.
+  const awaitingDecision = detail.reviewStatus === 'pending_review' || detail.reviewStatus === 'draft'
+  const canApprove = !detail.regulated && awaitingDecision
+  const canReject = !detail.regulated && detail.reviewStatus === 'pending_review'
+
+  // R6 — "not checked" is not a finding, it is the absence of one, and it is only meaningful where
+  // a check was expected. The predicate is shared with the feed card's chip so the two can never
+  // disagree about the same piece. Computed BEFORE the lines because the review-hold line asks
+  // whether the panel is showing anything else at all.
+  const notChecked = guidelineCheckNeverRan({
+    formatCategory: detail.formatCategory,
+    createdAt: detail.createdAt,
+    guidelineVerdict: detail.guidelineVerdict,
+  })
+  const lines = buildAttentionLines(detail, canApprove, notChecked)
+
+  if (lines.length === 0 && !notChecked) return null
+
+  async function approve() {
+    setApproving(true)
+    try {
+      const res = await fetch(`/api/content-feed/${detail.id}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'approve' }),
+      })
+      if (!res.ok) {
+        toast.error((await res.json().catch(() => ({}))).error || 'Could not approve this piece')
+        return
+      }
+      onApproved()
+      // Deliberately does NOT promise the card's badge goes away: approving settles the decision
+      // this piece was waiting on; it does not erase what the check found.
+      toast.success(
+        lines.length > 0 ? 'Approved. What the checks found stays noted on this piece.' : 'Approved.',
+      )
+    } catch {
+      toast.error('Could not approve this piece')
+    } finally {
+      setApproving(false)
+    }
+  }
+
+  return (
+    <details
+      className="rounded-xl border border-amber-300 bg-amber-50/60 p-3 text-[12px] text-amber-950"
+      open={lines.length > 0 || notChecked}
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-medium">
+        <span>What needs attention</span>
+        {lines.length > 0 && (
+          <span className="rounded-full border border-current/20 px-2 py-0.5 text-[10px]">
+            {lines.length} {lines.length === 1 ? 'thing' : 'things'}
+          </span>
+        )}
+      </summary>
+
+      <div className="mt-3 space-y-2">
+        {lines.map((line) => (
+          <div key={line.key} className="rounded-lg bg-white/70 p-3">
+            <p className="font-medium">{line.rule}</p>
+            <p className="mt-0.5 leading-relaxed">{line.detail}</p>
+            {line.quote && (
+              <blockquote className="mt-2 border-l-2 border-current/30 pl-2 italic leading-relaxed">
+                {line.quote}
+              </blockquote>
+            )}
+            {line.changedSince && (
+              <p className="mt-1 text-[11px] opacity-80">
+                The text has changed since this was checked, so the exact wording is not shown.
+              </p>
+            )}
+            <p className="mt-1.5 text-[11px] font-medium opacity-90">{line.action}</p>
+          </div>
+        ))}
+
+        {notChecked && (
+          // The same statement the card's dashed chip makes, for whoever arrived here without
+          // seeing the card. An empty result and a clean result look identical unless one of them
+          // says so out loud.
+          <div className="rounded-lg border border-dashed border-current/40 p-3">
+            <p className="font-medium">Not checked yet</p>
+            <p className="mt-0.5 leading-relaxed">
+              Nobody has checked this piece against the publication’s standing writing rules. It has
+              neither passed nor failed them.
+            </p>
+            <p className="mt-1.5 text-[11px] font-medium opacity-90">Read it through before it goes out.</p>
+          </div>
+        )}
+
+        {/* EXISTING verbs only (KTD3). Edit opens the editor already on this screen; approve and
+            reject call the same review endpoint the feed card's buttons call. No new authority is
+            created here, and rejecting hands off to the feed's existing reason dialog rather than
+            growing a second one. */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button size="sm" variant="outline" className="text-[11px] h-7 px-3" onClick={onEdit}>
+            <Pencil className="mr-1 h-3 w-3" />
+            Edit the piece
+          </Button>
+          {canApprove && (
+            <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving} onClick={approve}>
+              {approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
+              Approve as OK
+            </Button>
+          )}
+          {canReject && onRequestReject && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-[11px] h-7 px-3"
+              disabled={approving}
+              onClick={() => onRequestReject(detail.id)}
+            >
+              Reject
+            </Button>
+          )}
+        </div>
+      </div>
+    </details>
+  )
+}
+
 function CarouselStyleContractNotice({ contract }: { contract: CarouselStyleContract }) {
-  const adapted = contract.fidelityMode === 'brand_adapted'
   const tone = contract.warning
     ? 'border-amber-300 bg-amber-50 text-amber-950'
     : 'border-emerald-200 bg-emerald-50 text-emerald-950'
-  const title = contract.referenceComplete === false
-    ? 'Partial reference style'
-    : adapted
-      ? 'Brand-adapted slide count'
-      : 'Exact reference slide count'
+  const title = carouselStyleContractTitle(contract)
 
   return (
     <div className={`rounded-xl border p-3 text-[12px] ${tone}`}>
@@ -935,6 +1600,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   vision_matcher_unavailable: {
     label: 'Image matching was unavailable',
     detail: 'The visual matching step could not score the available images for this render.',
+  },
+  exact_person_photo_unavailable: {
+    label: 'Named-person photo was refused',
+    detail: 'A researched photo was available but could not be used because it did not show the named person, or identity could not be confirmed.',
+  },
+  exact_event_photo_unavailable: {
+    label: 'Exact-event photo was refused',
+    detail: 'A researched photo was available but could not be used because it did not show the specific event named on this slide.',
   },
   research_source_limit_exhausted: {
     label: 'Research image limit reached',

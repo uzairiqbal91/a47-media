@@ -1,11 +1,12 @@
 /**
  * Validates the article-only requirements that a staff member confirmed for the pinned lens
- * version. The writer receives the same requirements in its prompt; this is the persistence gate
- * that refuses a response which did not follow them.
+ * version. The writer receives the same requirements in its prompt; this used to be a persistence
+ * gate that REFUSED a response which did not follow them — ENG-326 turned it into a record.
  */
 import { marked } from 'marked'
 
 import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
+import type { ArticleRequirementsStatus } from './article-requirements-flag'
 import { STRUCTURAL_SOURCES_MARKER } from './sources'
 
 export type ArticleRequirementViolation =
@@ -247,11 +248,15 @@ export function readerFacingProseIsPreserved(before: string, after: string): boo
  * -------------------------------------------------------------------
  * Routing a length violation into {@link validateArticleRequirements} would send it to the repair
  * arm above, and that arm gates on `readerFacingProseIsPreserved` — byte-identical reader-facing
- * prose — and THROWS when the repair fails it. A 1,100-to-800-word cut cannot preserve prose by
- * construction, so every length repair would fail that gate and the piece would be DISCARDED.
- * Discarding a generated piece is the one thing this work may never do (R11).
+ * prose. A 1,100-to-800-word cut cannot preserve prose by construction, so every length repair
+ * would fail that gate.
  *
- * So length is a separate violation type, checked by a separate function, repaired on the §15
+ * When this was written that meant the piece was DISCARDED. ENG-326 ended the discarding, so the
+ * cost has changed rather than disappeared: every over-length article would now be saved carrying a
+ * permanent `repair_failed` flag that no repair could ever clear, which makes the flagged queue
+ * unworkable and tells an operator nothing they can act on.
+ *
+ * So length stays a separate violation type, checked by a separate function, repaired on the §15
  * path with U3's comparator, and saved whatever happens. Keeping the types distinct is what stops
  * a future caller folding the two back together by accident.
  */
@@ -348,6 +353,100 @@ export function validateArticleLength(
     return [{ code: 'article_words_under', actual, min: band.min }]
   }
   return []
+}
+
+/**
+ * ─── ENG-326 — THE ARM'S OUTCOME, WRITTEN DOWN INSTEAD OF THROWN ───
+ *
+ * Every path through the requirements arm used to end in either a saved piece or a THROWN run. The
+ * throw destroyed three of Daman Markets' articles in thirteen minutes (2026-08-17 07:20–07:33Z),
+ * because their existing house style exceeds the paragraph cap they had just confirmed: the repair
+ * rewords, the fidelity comparator demands the same words, and the mismatch ended the run with no
+ * saved output at all.
+ *
+ * So the outcome is a RECORD now. The shapes below are what lands on the row, and the reason each
+ * field exists is the postmortem's rule: without the refused candidate on disk, "the comparator
+ * over-fires" and "the writer genuinely violates the rule" stay equally consistent with everything
+ * stored, and the next argument about this arm is unwinnable from the data.
+ */
+
+/** Which acceptance arm refused the repair — never inferred from an empty violation list. */
+export type ArticleRequirementsRefusalArm =
+  /** The repaired body still violates a confirmed rule. */
+  | 'remaining_violations'
+  /** {@link readerFacingProseIsPreserved} said the repair changed reader-facing claims. */
+  | 'fidelity'
+  /** The repaired payload carried a Sources block — never shipped, never stored as the body. */
+  | 'sources_marker'
+  /** {@link furnitureRegressions} on the whole body (headings, lists, images, code). */
+  | 'generic_regressions'
+  /** Furniture regressions outside the one opening-summary list the repair is licensed to edit. */
+  | 'residual_regressions'
+  /** The repair response was cut off, so there is no complete candidate to judge. */
+  | 'truncated_repair'
+  /** The §15 repair replaced the body afterwards and its prose broke a requirement (KTD8). */
+  | 'guideline_repair_broke_rule'
+  /** The arm itself threw — a repair-call outage, an unparseable body. Belt, not a verdict. */
+  | 'arm_failed'
+
+/** Which body the status describes. `original` is the shipping body on every refusal (KTD7). */
+export type ArticleRequirementsJudgedBody =
+  | 'original'
+  | 'repaired'
+  | 'guideline_repaired'
+  | 'unresolved'
+
+/** The jsonb detail stored beside the status (KTD2). */
+export interface ArticleRequirementsCheckRecord {
+  status: ArticleRequirementsStatus
+  /** Violations on the ORIGINAL body, before any repair. Empty on a `passed` piece. */
+  initialViolations: ArticleRequirementViolation[]
+  /** Violations on the body the status describes. Empty unless a candidate was counted. */
+  remainingViolations: ArticleRequirementViolation[]
+  /** Which arms refused. Empty unless `status` is `repair_failed`. */
+  refusedBy: ArticleRequirementsRefusalArm[]
+  /** The repair model's finish reason, when a repair call returned at all. */
+  repairFinishReason: string | null
+  /** The REFUSED text itself, capped. Null when no repair ran or the repair was accepted. */
+  refusedCandidate: string | null
+  /** Why the arm could not check, when it could not. Null on every ordinary outcome. */
+  failureReason: string | null
+  /** Which body this status is about (KTD8) — so a stamp can never silently describe stale prose. */
+  describesBody: ArticleRequirementsJudgedBody
+  checkedAt: string
+}
+
+/** Longest refused candidate stored on the row. A whole article is the point; a book is not. */
+export const MAX_REQUIREMENTS_REFUSED_CANDIDATE_CHARS = 60_000
+
+/**
+ * Build the stored record. Every field defaults to its "nothing to say" value so a caller can name
+ * only what it knows, and no path can accidentally store a violated-looking record for a pass.
+ */
+export function buildArticleRequirementsCheck(input: {
+  status: ArticleRequirementsStatus
+  describesBody: ArticleRequirementsJudgedBody
+  initialViolations?: readonly ArticleRequirementViolation[]
+  remainingViolations?: readonly ArticleRequirementViolation[]
+  refusedBy?: readonly ArticleRequirementsRefusalArm[]
+  repairFinishReason?: string | null
+  refusedCandidate?: string | null
+  failureReason?: string | null
+  checkedAt?: string
+}): ArticleRequirementsCheckRecord {
+  return {
+    status: input.status,
+    initialViolations: [...(input.initialViolations ?? [])],
+    remainingViolations: [...(input.remainingViolations ?? [])],
+    refusedBy: [...(input.refusedBy ?? [])],
+    repairFinishReason: input.repairFinishReason ?? null,
+    refusedCandidate: input.refusedCandidate
+      ? input.refusedCandidate.slice(0, MAX_REQUIREMENTS_REFUSED_CANDIDATE_CHARS)
+      : null,
+    failureReason: input.failureReason ?? null,
+    describesBody: input.describesBody,
+    checkedAt: input.checkedAt ?? new Date().toISOString(),
+  }
 }
 
 /**

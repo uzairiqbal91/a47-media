@@ -111,9 +111,39 @@ export function overlayWeight(weight: number | undefined): 400 | 700 {
   return (weight ?? 400) >= 600 ? 700 : 400
 }
 
+/**
+ * Append additional faces (embedded display fonts, workspace-uploaded TTF/OTF) into the ONE cached
+ * list — the reentrancy warning above is the spec: satori's glyph cache corrupts across concurrent
+ * renders with DIFFERENT font lists, so extra faces must join the shared cache, never ride an
+ * ad-hoc per-render list. Deduped by name+weight; safe to call repeatedly.
+ */
+export function registerOverlayFonts(
+  faces: Array<{ name: string; data: ArrayBuffer; weight: 400 | 700; style?: 'normal' }>,
+): void {
+  const cache = loadOverlayFonts()
+  const next = cache.slice()
+  let mutated = false
+  for (const face of faces) {
+    if (next.some((existing) => existing.name === face.name && existing.weight === face.weight)) continue
+    next.push({ name: face.name, data: face.data, weight: face.weight, style: face.style ?? 'normal' })
+    mutated = true
+  }
+  // Copy-on-write so an in-flight ImageResponse keeps the list it was constructed with.
+  if (mutated) fontsCache = next
+}
+
+/** True when a face is already registered — lets callers report an honest fallback instead of
+ *  silently typesetting the default family. */
+export function hasOverlayFont(name: string): boolean {
+  return loadOverlayFonts().some((face) => face.name === name)
+}
+
 /** One pre-wrapped line, positioned by its SVG-style baseline (mirrors the old `<text x y>`). */
 export interface AbsoluteTextItem {
   text: string
+  /** Optional semantic colour runs. They remain in one flex line so the font engine, rather than
+   *  caller-supplied width estimates, owns glyph advances and the spaces between adjacent runs. */
+  runs?: Array<{ text: string; color: string }>
   /** Left edge (align 'left') or the center/right anchor x (align 'center'/'right', needs boxWidth). */
   x: number
   /** SVG baseline y (same value the old `<text y=…>` used). */
@@ -125,6 +155,9 @@ export interface AbsoluteTextItem {
   align?: 'left' | 'center' | 'right'
   /** Anchor box width — required for 'center'/'right' so the anchor resolves. */
   boxWidth?: number
+  /** Preferred face, PREPENDED to the fallback stack. Must be registered via registerOverlayFonts —
+   *  unregistered names silently resolve down the stack, so callers gate on hasOverlayFont. */
+  fontFamily?: string
 }
 
 function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
@@ -133,7 +166,7 @@ function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
     position: 'absolute',
     display: 'flex',
     top,
-    fontFamily: OVERLAY_FONT_STACK,
+    fontFamily: it.fontFamily ? `${it.fontFamily}, ${OVERLAY_FONT_STACK}` : OVERLAY_FONT_STACK,
     fontSize: it.fontSize,
     fontWeight: overlayWeight(it.fontWeight),
     color: it.color,
@@ -153,12 +186,26 @@ function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
     style.width = Math.round(it.boxWidth)
     style.justifyContent = 'flex-end'
   }
-  return React.createElement('div', { key, style }, it.text)
+  const content = it.runs?.length
+    ? it.runs.map((run, index) => React.createElement('span', { key: index, style: { color: run.color } }, run.text))
+    : it.text
+  return React.createElement('div', { key, style }, content)
 }
 
+/** Serializes ALL satori renders in-process (the reentrancy warning above): Fluid compute runs
+ *  concurrent requests in one instance, and registerOverlayFonts means the shared list can GROW
+ *  between renders — a ~100ms queue beats a corrupted glyph cache. */
+let renderChain: Promise<unknown> = Promise.resolve()
+
 async function toPng(root: React.ReactElement, width: number, height: number): Promise<Buffer> {
-  const resp = new ImageResponse(root, { width, height, fonts: loadOverlayFonts() })
-  return Buffer.from(await resp.arrayBuffer())
+  const run = async () => {
+    const fonts = loadOverlayFonts().slice()
+    const resp = new ImageResponse(root, { width, height, fonts })
+    return Buffer.from(await resp.arrayBuffer())
+  }
+  const next = renderChain.then(run, run)
+  renderChain = next.catch(() => undefined)
+  return next
 }
 
 /**

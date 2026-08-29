@@ -1,11 +1,12 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
-import { Toaster } from 'sonner'
+import { AppToaster } from '@/components/shell/AppToaster'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
 import { WorkspaceTabs } from '@/components/workspace/WorkspaceTabs'
 import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
+import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
@@ -45,7 +46,7 @@ export default async function WorkspaceLayout({
   // and credits in parallel. The detail query is owner-bound by RLS; a staff
   // user opening a colleague's workspace gets 0 rows here and falls through to
   // the staff service-client lookup below (cross-staff visibility).
-  const [workspaceResult, sidebarRows, creditsResult, viewerResult] = await Promise.all([
+  const [workspaceResult, sidebarRows, creditsResult, viewerResult, staffResult] = await Promise.all([
     supabase
       .from('client_workspaces')
       .select(WORKSPACE_DETAIL_SELECT)
@@ -57,6 +58,14 @@ export default async function WorkspaceLayout({
     // The viewer's own display name — labels their optimistic chat bubble (R11); matches the name the
     // conversations/messages API resolves from `publishers`. Self-read, RLS-safe; null → unlabelled.
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
+    // ENG-316 (U3) — staffness for EVERY viewer, not only the cross-staff fallback below.
+    //
+    // That fallback answers a narrower question: "is this staff opening someone ELSE's workspace",
+    // because it only runs when the owner-bound query returned nothing. Staff frequently OWN the
+    // workspaces they created, and those viewers take the owner fast path — so a banner keyed on
+    // the fallback's signal would be invisible to exactly the operators it is for. The fallback now
+    // reuses this answer rather than asking again.
+    supabase.rpc('is_staff', { uid: user.id }),
   ])
 
   const viewer = viewerResult.data as { display_name?: string | null; name?: string | null } | null
@@ -64,13 +73,14 @@ export default async function WorkspaceLayout({
 
   let workspace = workspaceResult.data
 
+  const isStaffViewer = staffResult.data === true
+
   // Staff cross-access: if the owner-bound query returned nothing, allow any
   // is_staff user to open a non-archived client workspace via the verified
   // service client (RLS on client_workspaces stays single-owner — the bypass
   // lives at this boundary). Mirrors `createStaffWorkspaceSession`.
   if (!workspace) {
-    const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
-    if (isStaff === true) {
+    if (isStaffViewer) {
       const service = await createServiceClient()
       const { data: staffWorkspace } = await service
         .from('client_workspaces')
@@ -99,9 +109,19 @@ export default async function WorkspaceLayout({
     redirect(`/mission-control/onboard/${workspaceId}?locked=master_lens`)
   }
 
+  // ENG-421 U4 / KTD9 — the never-approved banner is GONE from the workspace chrome.
+  //
+  // It sat here, above every tab, and said "this client's rules never reach the writer". ENG-404
+  // made that false, and U3 makes every voice edit insert a fresh unreviewed version — so this
+  // banner would now be permanently lit for every actively-maintained client, on every tab. A
+  // warning that is always on is a warning nobody reads.
+  //
+  // The state it described is still shown, as `RulesReviewNotice`, beside the rules it is about:
+  // the Brand Book's Rules chapter and the onboarding build board.
+
   const creditBalance = creditsResult
 
-  const sidebarWorkspaces = sidebarRows.map((ws) => ({
+  const sidebarWorkspaces = sidebarRows.workspaces.map((ws) => ({
     ...ws,
     status: 'idle' as const,
   }))
@@ -125,13 +145,18 @@ export default async function WorkspaceLayout({
 
             <WorkspaceTabs workspaceId={workspaceId} />
 
-            <WorkspaceProvider workspace={workspace} stats={stats} viewerName={viewerName}>
+            <WorkspaceProvider
+              workspace={workspace}
+              stats={stats}
+              viewerName={viewerName}
+              isStaffViewer={isStaffViewer}
+            >
               <div className="flex-1 flex overflow-hidden">
                 {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
                 <ChatPanelWrapper workspaceId={workspaceId} />
                 {/* Scroll owner for document tabs (Brand, Automations, Config). Feed/Library pages fit
                     with h-full and keep their own internal scroll, so they never double-scroll here. */}
-                <main className="flex-1 min-h-0 overflow-y-auto">
+                <main className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance">
                   {children}
                 </main>
               </div>
@@ -140,7 +165,11 @@ export default async function WorkspaceLayout({
         </CreditBalanceErrorBoundary>
       </div>
 
-      <Toaster position="bottom-right" richColors closeButton />
+      {/* Outside the `flex h-screen` row, for the same reason as the dashboard and Mission Control
+          shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}
+      <MobileTabBar isStaff={isStaffViewer} />
+
+      <AppToaster />
     </div>
   )
 }

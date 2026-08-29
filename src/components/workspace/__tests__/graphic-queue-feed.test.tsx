@@ -46,7 +46,6 @@ function graphicItem(over: Record<string, unknown> = {}) {
     format: 'Infographic',
     formatName: 'Infographic',
     reviewStatus: 'pending_review',
-    confidenceScore: null,
     reviewedBy: null,
     reviewedAt: null,
     rejectionReason: null,
@@ -99,7 +98,7 @@ afterEach(() => vi.unstubAllGlobals())
 function renderFeed(conversationId?: string | null) {
   const workspace = { id: WS } as never
   return render(
-    <WorkspaceProvider workspace={workspace} stats={null}>
+    <WorkspaceProvider workspace={workspace} stats={null} isStaffViewer={false}>
       {conversationId === undefined ? (
         <ContentFeed statusFilter="all" formatFilter="all" />
       ) : (

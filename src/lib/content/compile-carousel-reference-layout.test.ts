@@ -2,9 +2,72 @@ import { describe, expect, it } from 'vitest'
 
 import { compileCarouselReferenceLayouts } from '@/lib/content/compile-carousel-reference-layout'
 import type { ReferenceCarouselAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
-import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  carouselStyleProfileSchema,
+  resolveCarouselSlideTextSlots,
+} from '@/lib/content/carousel-style-profile'
 
 describe('compileCarouselReferenceLayouts', () => {
+  it('does not mark an empty component scan as completed analysis', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover' }],
+    }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1,
+      accountId: 'empty-scan',
+      analysedAt: '2026-08-18T08:00:00.000Z',
+      slides: [{
+        version: 1,
+        position: 1,
+        status: 'analysis_failed',
+        slideType: 'portrait_inset',
+        components: [],
+        warnings: ['no_valid_components'],
+      }],
+    }
+
+    const compiled = compileCarouselReferenceLayouts(profile, analysis)
+    expect(compiled.layoutAnalysisVersion).toBe(0)
+    expect(compiled.referenceSequence[0].layout).toBeUndefined()
+    expect(compiled.referenceAnalysis?.slides[0].warnings).toContain('no_valid_components')
+  })
+
+  it('uses Gemini slide class to prevent a content seed being treated as a cover', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover', slideClass: 'cover' as const }],
+    }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1,
+      accountId: 'content-seed',
+      analysedAt: '2026-08-18T08:00:00.000Z',
+      slides: [{
+        version: 1,
+        position: 1,
+        status: 'analysed',
+        slideClass: 'content',
+        slideType: 'portrait_inset',
+        components: [{
+          role: 'headline',
+          box: { x: 0.1, y: 0.72, width: 0.8, height: 0.12 },
+          evidence: { source: 'vision_classification', confidence: 0.91 },
+          textPresent: true,
+        }],
+        warnings: [],
+      }],
+    }
+
+    const compiled = compileCarouselReferenceLayouts(profile, analysis)
+    expect(compiled.referenceSequence[0]).toMatchObject({
+      archetypeId: 'photo-explainer',
+      slideClass: 'content',
+    })
+  })
+
   it('preserves detected brand-mark geometry for generation and export', () => {
     const profile = {
       ...DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -86,7 +149,7 @@ describe('compileCarouselReferenceLayouts', () => {
 
     const compiled = compileCarouselReferenceLayouts(profile, analysis)
 
-    expect(compiled.layoutAnalysisVersion).toBe(4)
+    expect(compiled.layoutAnalysisVersion).toBe(8)
     expect(compiled.referenceSequence[0].layout).toBeUndefined()
     expect(compiled.referenceSequence[1].layout?.mediaBox).toEqual(
       { x: 0.1685, y: 0.1422, width: 0.663, height: 0.7874 },
@@ -107,6 +170,171 @@ describe('compileCarouselReferenceLayouts', () => {
       minWords: 7,
       maxWords: 8,
     })
+  })
+
+  it('keeps detected colour semantics scoped to the exact reference layout', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover' }],
+    }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1, accountId: 'semantic-colours', analysedAt: '2026-08-19T08:00:00.000Z',
+      slides: [{
+        version: 1, position: 1, status: 'analysed', slideClass: 'cover', slideType: 'cover',
+        components: [{
+          role: 'headline', box: { x: 0.1, y: 0.2, width: 0.8, height: 0.15 },
+          evidence: { source: 'vision_classification', confidence: 0.94 },
+          typography: { family: 'sans', sizePx: 54, weight: 400, lineHeight: 1.1, letterSpacingEm: 0, color: '#ffffff' },
+          contentSemantic: { kind: 'generic', relations: [] },
+          colorSemantics: {
+            baseColor: '#ffffff', emphasisColor: '#e6bd32', emphasisMode: 'phrase', confidence: 0.92,
+            observedRuns: [{ text: 'Across Multiple Timeframes', color: '#e6bd32', role: 'emphasis' }],
+          },
+        }], warnings: [],
+      }],
+    }
+
+    const compiled = compileCarouselReferenceLayouts(profile, analysis)
+    expect(compiled.referenceSequence[0].layout?.headlineSlot?.colorSemantics).toMatchObject({
+      baseColor: '#ffffff', emphasisColor: '#e6bd32', emphasisMode: 'phrase',
+    })
+    expect(compiled.slideArchetypes.every((item) =>
+      item.slots.headline.colorSemantics == null
+    )).toBe(true)
+    expect(compiled.semanticStyleSystem?.textStyles).toEqual([expect.objectContaining({
+      slideClass: 'cover',
+      archetypeRole: 'cover',
+      visualRole: 'headline',
+      contentKind: 'generic',
+      colorSemantics: expect.objectContaining({ emphasisColor: '#e6bd32' }),
+    })])
+
+    const derivedCoverSlots = resolveCarouselSlideTextSlots(compiled, {
+      position: 2,
+      kind: 'cover',
+      styleArchetypeRole: 'cover',
+    })
+    const derivedContentSlots = resolveCarouselSlideTextSlots(compiled, {
+      position: 2,
+      kind: 'news',
+      styleArchetypeRole: 'photo_explainer',
+    })
+    expect(derivedCoverSlots.headline.colorSemantics?.emphasisColor).toBe('#e6bd32')
+    expect(derivedContentSlots.headline.colorSemantics).toEqual(
+      expect.objectContaining({ baseColor: '#ffffff', emphasisColor: '#e6bd32' }),
+    )
+    // Semantic colour fallback must not shrink general carousel copy to a source-specific text size.
+    expect(derivedContentSlots.headline.typography).toEqual(
+      DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.find(
+        (archetype) => archetype.role === 'text_editorial',
+      )?.slots.headline.typography,
+    )
+  })
+
+  it('preserves different semantic colours for person names and job titles', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover' }],
+    }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1, accountId: 'semantic-text-colours', analysedAt: '2026-08-19T08:00:00.000Z',
+      slides: [{
+        version: 1, position: 1, status: 'analysed', slideClass: 'cover', slideType: 'cover',
+        components: [
+          {
+            componentId: 'person_name',
+            role: 'headline',
+            box: { x: 0.08, y: 0.42, width: 0.28, height: 0.05 },
+            evidence: { source: 'vision_classification', confidence: 0.94 },
+            text: 'Habib Akiki',
+            typography: { family: 'sans', sizePx: 44, weight: 400, lineHeight: 1.1, letterSpacingEm: 0, color: '#e6bd32' },
+            contentSemantic: { kind: 'person_name', intent: 'identify', entityType: 'person', relations: [] },
+          },
+          {
+            componentId: 'person_title',
+            role: 'body',
+            box: { x: 0.08, y: 0.48, width: 0.62, height: 0.035 },
+            evidence: { source: 'vision_classification', confidence: 0.92 },
+            text: 'Director of Research and Market Education',
+            typography: { family: 'sans', sizePx: 28, weight: 400, lineHeight: 1.1, letterSpacingEm: 0, color: '#ffffff' },
+            contentSemantic: {
+              kind: 'job_title',
+              intent: 'qualify',
+              entityType: 'person',
+              relations: [{ type: 'title_of', targetComponentId: 'person_name' }],
+            },
+          },
+        ],
+        warnings: [],
+      }],
+    }
+
+    const compiled = compileCarouselReferenceLayouts(profile, analysis)
+    const styles = compiled.semanticStyleSystem?.textStyles
+    expect(styles).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        visualRole: 'headline',
+        contentKind: 'person_name',
+        colorSemantics: expect.objectContaining({ baseColor: '#e6bd32', emphasisMode: 'none' }),
+      }),
+      expect.objectContaining({
+        visualRole: 'body',
+        contentKind: 'job_title',
+        colorSemantics: expect.objectContaining({ baseColor: '#ffffff', emphasisMode: 'none' }),
+      }),
+    ]))
+    expect(resolveCarouselSlideTextSlots(compiled, {
+      position: 2,
+      kind: 'cover',
+      styleArchetypeRole: 'cover',
+    }).headline.colorSemantics).toBeUndefined()
+  })
+
+  it('compiles content semantics and relationships into generation guidance', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover' }],
+    }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1,
+      accountId: 'semantic-layout',
+      analysedAt: '2026-08-18T08:00:00.000Z',
+      slides: [{
+        version: 1,
+        position: 1,
+        status: 'analysed',
+        slideClass: 'cover',
+        slideType: 'cover',
+        components: [{
+          componentId: 'speaker_name',
+          role: 'headline',
+          box: { x: 0.07, y: 0.45, width: 0.25, height: 0.04 },
+          evidence: { source: 'vision_classification', confidence: 0.94 },
+          text: 'Habib Akiki',
+          contentSemantic: {
+            kind: 'person_name',
+            intent: 'identify',
+            entityType: 'person',
+            canonicalValue: 'Habib Akiki',
+            relations: [{ type: 'has_title', targetComponentId: 'speaker_title' }],
+          },
+        }],
+        warnings: [],
+      }],
+    }
+
+    const layout = compileCarouselReferenceLayouts(profile, analysis).referenceSequence[0].layout
+    expect(layout?.semanticElements).toEqual([expect.objectContaining({
+      componentId: 'speaker_name',
+      role: 'headline',
+      kind: 'person_name',
+      entityType: 'person',
+      observedText: 'Habib Akiki',
+      relations: [{ type: 'has_title', targetComponentId: 'speaker_title' }],
+    })])
   })
 
   it('records source footer geometry only when the reference visibly contains one', () => {
@@ -278,6 +506,64 @@ describe('compileCarouselReferenceLayouts', () => {
     expect(compiled.referenceSequence[0].layout?.headlineSlot?.presence).toBe('forbidden')
     expect(compiled.referenceSequence[0].layout?.bodySlot?.presence).toBe('required')
     expect(compiled.referenceSequence[0].layout?.mediaBox?.height).toBe(0.7)
+  })
+
+  it('recovers a required cover headline slot when Gemini reported an invalid dropped component', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover', slideClass: 'cover' as const }],
+    }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1,
+      accountId: 'dropped-cover-headline',
+      analysedAt: '2026-08-19T08:00:00.000Z',
+      slides: [{
+        version: 1,
+        position: 1,
+        status: 'analysed',
+        slideClass: 'cover',
+        slideType: 'full_bleed_overlay',
+        components: [
+          { role: 'media', box: { x: 0, y: 0, width: 1, height: 0.76 }, evidence: { source: 'reconciled', confidence: 0.91 } },
+          { role: 'body', box: { x: 0.06, y: 0.82, width: 0.88, height: 0.06 }, evidence: { source: 'reconciled', confidence: 0.9 }, lineCount: 1 },
+        ],
+        warnings: ['invalid_components_dropped:1'],
+      }],
+    }
+
+    const layout = compileCarouselReferenceLayouts(profile, analysis).referenceSequence[0].layout
+    expect(layout?.headlineSlot?.presence).toBe('required')
+    expect(layout?.warnings).toContain('headline_geometry_recovered_from_archetype_after_invalid_component')
+  })
+
+  it('uses a detected screenshot as the primary visual region', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'screenshot-card', slideClass: 'content' as const }],
+    }
+    const screenshotBox = { x: 0.12, y: 0.42, width: 0.76, height: 0.34 }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1,
+      accountId: 'screenshot-visual',
+      analysedAt: '2026-08-19T08:00:00.000Z',
+      slides: [{
+        version: 1,
+        position: 1,
+        status: 'analysed',
+        slideClass: 'content',
+        slideType: 'screenshot',
+        components: [
+          { role: 'headline', box: { x: 0.08, y: 0.12, width: 0.84, height: 0.12 }, evidence: { source: 'reconciled', confidence: 0.92 }, lineCount: 2 },
+          { role: 'screenshot', box: screenshotBox, evidence: { source: 'reconciled', confidence: 0.94 } },
+        ],
+        warnings: [],
+      }],
+    }
+
+    const layout = compileCarouselReferenceLayouts(profile, analysis).referenceSequence[0].layout
+    expect(layout?.mediaBox).toEqual(screenshotBox)
   })
 
   it('moves a solid panel above body ink when measured panel geometry cuts through the text', () => {

@@ -148,6 +148,25 @@ describe('DELETE brand-kit/assets (AE4)', () => {
 })
 
 describe('PATCH brand-kit/assets (usable toggle)', () => {
+  it('rejects duplicate category assignments before touching storage', async () => {
+    const c = makeClient({})
+    actorWith(c.client)
+    const assetId = '38af71a3-ed1d-4446-8a01-09049d722590'
+    const res = await PATCH(req({
+      style_reference_asset_ids: [assetId],
+      style_reference_slide_count: 3,
+      style_reference_complete: false,
+      style_reference_kind: 'multi_seed_set',
+      style_reference_assignments: [
+        { asset_id: assetId, slide_class: 'cover' },
+        { asset_id: assetId, slide_class: 'content' },
+      ],
+    }), { params })
+
+    expect(res.status).toBe(400)
+    expect(c.updates).toHaveLength(0)
+  })
+
   it('sets is_usable=false (excluded from selection, row kept)', async () => {
     const c = makeClient({ asset: { id: 'a-1', storage_path: 'p' } })
     actorWith(c.client)

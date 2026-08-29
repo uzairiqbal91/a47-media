@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import { useWorkspace } from './WorkspaceProvider'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
+import { IMAGE_STATUS_MAX_IDS, type FeedImageStatus } from '@/lib/content/feed-image-status'
 import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
 import { PublishDialog } from './PublishDialog'
@@ -37,12 +38,43 @@ interface ContentFeedProps {
  * how a queued graphic ends up with no spinner here, or reaped alive over there.
  */
 
+// Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s: generation is
+// ~2 minutes, so this is a couple of dozen polls and not a busy loop.
+const ACTIVE_RUN_POLL_MS = 5000
+/**
+ * How long a carousel card is watched for its pictures, and how many polls that is (ENG-429).
+ *
+ * ONE bound, expressed twice, because two independent numbers advertised different promises:
+ * a 90-poll budget stops at 7m30s while a 20-minute age window claimed to watch nearly three
+ * times longer, so a render slower than 7.5 minutes put the operator back on the hard reload with
+ * no signal that the watcher had given up (review round 6, finding 3). Deriving the count from the
+ * window makes the two agree by construction.
+ *
+ * 10 minutes is roughly 2.5x the one gap actually measured (3m49s, prod 2026-08-28) — margin a
+ * number drawn from a single sample deserves, without watching a dead carousel all session.
+ *
+ * The window also gates ADMISSION: a row older than this is never watched, even on a fresh mount.
+ * That is deliberate — `hasCarousel && !hasImages` is terminal for every carousel the ENG-427
+ * outage produced, and for any variant the QA gate refused, so without it each would restart the
+ * budget on every feed visit forever. The cost is that an operator arriving late, or a render
+ * that was retried, still needs a reload.
+ */
+const AWAITING_IMAGE_MAX_AGE_MS = 10 * 60 * 1000
+const AWAITING_IMAGE_MAX_POLLS = AWAITING_IMAGE_MAX_AGE_MS / ACTIVE_RUN_POLL_MS
+/**
+ * How many pending carousels the feed watches at once — THE SAME CONSTANT the route caps on.
+ *
+ * Sending more than the route answers is worse than sending fewer: the surplus ids come back
+ * absent, are never marked landed, and spend their whole attempt budget on questions that were
+ * never asked (review round 2, finding 2). These were two duplicate literals bound only by a
+ * comment, which is how that drift happens in the first place — so they are now one value
+ * imported by both sides (review round 3, finding 3).
+ */
+const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
+
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId } =
     useWorkspace()
-  // Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s: generation is
-  // ~2 minutes, so this is a couple of dozen polls and not a busy loop.
-  const ACTIVE_RUN_POLL_MS = 5000
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
   // #399: regulated workspaces decide content through the compliance gate — the review route 403s
@@ -70,6 +102,26 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // it. Reset whenever the feed is re-anchored (mount / filter change).
   const paginatedRef = useRef(false)
 
+  /**
+   * How far this browser's clock runs ahead of the SERVER's, in ms — taken from the feed response's
+   * own `Date` header, which every HTTP response carries.
+   *
+   * The age window below compares a server-generated `created_at` against `Date.now()`, so it was
+   * only ever as good as the viewer's clock. A machine running 15 minutes fast reported every
+   * freshly-created row as already past the window: `awaitingImageIds` stayed empty, the watcher
+   * never started, and ENG-429 reproduced exactly as before — silently, with no warning and no
+   * failing test, on the one machine that could not tell (review round 7, finding 4). Running slow
+   * was the milder inverse: both age filters passed forever and only the attempt budget bounded the
+   * poll, so the 10-minute bound the constant advertises did not hold.
+   *
+   * Sub-second precision and ~one round trip of latency are both irrelevant against a 10-minute
+   * window. Zero until the first feed response lands, which is also before any item exists to
+   * admit.
+   */
+  const clockSkewMsRef = useRef(0)
+  /** Server-corrected now. Use this, never `Date.now()`, against anything the database stamped. */
+  const serverNow = useCallback(() => Date.now() - clockSkewMsRef.current, [])
+
   const fetchFeed = useCallback(
     async (cursor?: string) => {
       // Chat-scoped feed with no conversation started yet → nothing to show.
@@ -87,6 +139,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       if (!res.ok) {
         throw new Error('Failed to fetch feed')
       }
+      const serverDate = Date.parse(res.headers.get('date') ?? '')
+      if (Number.isFinite(serverDate)) clockSkewMsRef.current = Date.now() - serverDate
       return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean }>
     },
     [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
@@ -220,6 +274,63 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     return () => observer.disconnect()
   }, [hasMore, loadingMore, loadMore])
 
+  /**
+   * ENG-370 KTD3 — the ONE place a review outcome becomes card state.
+   *
+   * The approve button now exists in two places (the card and the detail panel's attention panel)
+   * and both call the same endpoint, so both must land in the same local update. Two copies of this
+   * updater is how the panel's approve and the card's approve start disagreeing about the same
+   * piece.
+   */
+  /**
+   * Bumped by every LOCAL review decision, so an in-flight image poll can tell whether its snapshot
+   * of the review fields is still current — review round 4, finding 1.
+   *
+   * The race: the poll GETs the row (`review_status: 'draft'`), the operator confirms Reject,
+   * `applyReviewResult` paints `rejected` with their reason, and the older response lands and
+   * resets the card to `draft` with `rejectionReason: null`. The card would then contradict the
+   * database until a reload, and the reason they had just typed would vanish.
+   *
+   * A status check is NOT enough here: the same poll legitimately CLEARS a stale rejection when the
+   * server itself reset the row (round 3, finding 2), and that reset also leaves it at `draft`. The
+   * two cases are distinguishable only by which happened later, which is what this counts — the
+   * same shape as the sibling active-run poll's `latest` guard.
+   */
+  const reviewEpochRef = useRef<Map<string, number>>(new Map())
+
+  /**
+   * `stampsReviewedAt` mirrors what the SERVER actually wrote. Approve and reject both set
+   * `reviewed_at`; publish (`content-feed/[id]/publish/route.ts`) updates `review_status` alone. So
+   * routing publish through here — correct, and what closes the epoch hole — also began stamping a
+   * browser-clock timestamp the database never held, which the epoch guard then actively prevents a
+   * poll from correcting. Inert on today's card, which renders `reviewedAt` only when rejected, and
+   * a fabricated timestamp waiting for the next surface that reads it (round 7, finding 12).
+   */
+  const applyReviewResult = useCallback((
+    id: string,
+    reviewStatus: string,
+    rejectionReason?: string,
+    { stampsReviewedAt = true }: { stampsReviewedAt?: boolean } = {},
+  ) => {
+    // PER ITEM. A single global counter meant any review anywhere invalidated every in-flight
+    // snapshot — and because the picture still applied, the card left the pending set and was never
+    // polled again, leaving a fresh image under a stale "Rejected" badge. That is round 3's bug
+    // re-entered through a different door (review round 5, finding 1).
+    reviewEpochRef.current.set(id, (reviewEpochRef.current.get(id) ?? 0) + 1)
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              reviewStatus,
+              ...(stampsReviewedAt ? { reviewedAt: new Date().toISOString() } : {}),
+              ...(rejectionReason === undefined ? {} : { rejectionReason }),
+            }
+          : item,
+      ),
+    )
+  }, [])
+
   const handleApprove = useCallback(
     async (id: string) => {
       setActioningId(id)
@@ -235,13 +346,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           return
         }
         // Pessimistic update — update local state after server confirms
-        setItems((prev) =>
-          prev.map((item) =>
-            item.id === id
-              ? { ...item, reviewStatus: 'approved', reviewedAt: new Date().toISOString() }
-              : item
-          )
-        )
+        applyReviewResult(id, 'approved')
         toast.success('Content approved')
       } catch {
         toast.error('Failed to approve')
@@ -249,7 +354,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         setActioningId(null)
       }
     },
-    []
+    [applyReviewResult]
   )
 
   const handleReject = useCallback((id: string) => {
@@ -324,18 +429,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           toast.error(data.error || 'Failed to reject')
           return
         }
-        setItems((prev) =>
-          prev.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  reviewStatus: 'rejected',
-                  rejectionReason: reason,
-                  reviewedAt: new Date().toISOString(),
-                }
-              : item
-          )
-        )
+        applyReviewResult(id, 'rejected', reason)
         toast.success('Content rejected')
       } catch {
         toast.error('Failed to reject')
@@ -343,7 +437,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         setActioningId(null)
       }
     },
-    [rejectingId]
+    [rejectingId, applyReviewResult]
   )
 
   // ENG-117 R5 — whether THIS feed should paint the "Creating content…" placeholder.
@@ -476,6 +570,329 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [scoped, conversationId, workspace.id, bumpFeedRefresh])
 
   /**
+   * ENG-429 — keep refetching while a carousel card is still waiting for its pictures.
+   *
+   * A carousel's images are written LONG after its run is terminal. Measured on prod 2026-08-28 for
+   * `content_outputs.8cbfa17d…`: the row was INSERTed at 04:14:17, `runs.aaea9d40…` went `completed`
+   * at 04:14:18, and the selected `content_render_variants` row carrying all thirteen images landed
+   * at 04:18:07 — 3m49s later, as an UPDATE to a row that already existed.
+   *
+   * Neither existing refresh trigger can see that:
+   *   - `WorkspaceProvider` subscribes to INSERT only, deliberately, to dodge an UPDATE firehose —
+   *     so the image write is invisible by construction.
+   *   - the active-run poll above bumps when a TRACKED run leaves the in-flight set, which happened
+   *     at 04:14:18. By the time the images exist the run is `completed`, no longer tracked, and no
+   *     further bump can ever fire.
+   *
+   * So the last refetch happened four minutes before the data it was meant to fetch, and the card
+   * sat blank until a hard reload. That is indistinguishable from the ENG-427 outage in which
+   * carousels genuinely produced nothing, which is what made a healthy run read as a failure.
+   *
+   * This watches the RENDERED STATE rather than the run, which is what makes it correct where the
+   * run-tracking bump is not: it does not care when or by whom the images are written, only that a
+   * card on screen is still missing them. That also covers arriving at a page whose carousel was
+   * already pending before this component mounted — a case no run-transition watcher can catch,
+   * because the transition happened before it existed.
+   *
+   * ── Why it asks a NARROW question instead of bumping the feed ──
+   * The first version drove `bumpFeedRefresh()` on an interval. Review found four defects that all
+   * came from reusing the general refresh signal, and they are the reason for the shape below:
+   *
+   *   - `bumpFeedRefresh` is NOT private. `ChatPanel` reads every `feedRefreshKey` change as "a
+   *     piece landed" and settles the oldest RUNNING tool part as done — so a 5s heartbeat would
+   *     mark a live `generate_video`, or an approval-gated step, complete while it was still going.
+   *   - A paginated feed merges a fresh PAGE 1 over its tail and cannot shrink it, so a pending
+   *     carousel the operator had scrolled past could never update however many refetches landed.
+   *   - Each refetch is a heavy multi-join over runs/news/format_specs/publishers, to answer one
+   *     boolean.
+   *   - Interval bumps superseded their own in-flight requests through `fetchGeneration`, so a slow
+   *     feed query could poll for minutes and apply nothing.
+   *
+   * So this polls a dedicated endpoint, patches `items` BY ID (which reaches the tail), awaits each
+   * response before scheduling the next, and never touches `feedRefreshKey`.
+   */
+  /**
+   * ── KNOWN LIMITS, deliberately left standing (review round 7) ──
+   *
+   * 1. The epoch counts THIS TAB's decisions only. A colleague approving on another device inside
+   *    the ~1s a request is in flight can still be overwritten by a snapshot that predates them.
+   *    Distinguishing that from the legitimate server reset to `draft` needs a row VERSION to order
+   *    by — `updated_at` carried on the feed item and compared here — which means widening the feed
+   *    route, its response type and the item shape. It is not the same defect as finding 2 above:
+   *    that one is single-device and reachable in ordinary use, this one needs two operators and a
+   *    refetch fired by an unrelated cause in the same second, and it self-heals on the next
+   *    refetch. Worth doing; not worth doing inside a production hotfix at round seven.
+   *
+   * 2. Each poll costs `auth.getUser()` plus a `client_workspaces` read plus, for staff, an
+   *    `is_staff` RPC before the select — three or four round trips, twelve times a minute per tab.
+   *    That is the same per-poll cost the sibling `/active-runs` watcher already pays at the same
+   *    cadence, so this doubles a load the app was already carrying rather than introducing a new
+   *    class of it. Folding the two polls into one request would halve it and is the obvious next
+   *    step, but it changes a surface this PR does not otherwise touch.
+   *
+   * 3. The right long-term shape is to OBSERVE the write instead of polling for it, and it is
+   *    cheaper than it looks: `content_outputs` is ALREADY in the realtime publication — the
+   *    provider above subscribes to INSERT on it — so an UPDATE subscription filtered to the
+   *    pending ids needs no migration, only a resubscribe as the set changes. Every constant in
+   *    this block (the age window, the attempt budget, the batch cap, the epoch counter, the clock
+   *    correction) exists solely to bound a poll, and all of them would go. The reason it is not
+   *    this PR: the INSERT-only choice above is deliberate and documented — an UPDATE subscription
+   *    re-ships the large `content` jsonb on every `video_progress` heartbeat — so scoping it
+   *    safely is real work, and swapping the mechanism at round seven would discard the hardening
+   *    these rounds bought and start a fresh one.
+   *
+   * 4. "Still rendering?" is INFERRED from `hasCarousel && !hasImages` plus a wall clock, while
+   *    `content_render_variants.status` already records `queued|rendering|pass|needs_review|failed`
+   *    for this exact row, keyed by the `content_output_id` and `client_workspace_id` the route
+   *    already filters on. So a FAILED render is indistinguishable from a slow one: it is polled
+   *    for ten minutes and then left as an unexplained grey card — which is the ENG-427 experience
+   *    this whole PR exists to end, and which `graphicStatus` already avoids for infographics.
+   *    Reading that status would retire the age window, the attempt budget and the clock
+   *    correction together. It is the right next piece of work and it is a feature, not a fix:
+   *    it needs a card state, a failure copy and a retry affordance, none of which belong in a
+   *    hotfix. Filed rather than smuggled in.
+   *
+   * 5. THE DETAIL PANEL still has this bug. It reads `/detail` once when you open a piece and
+   *    never again, so opening a pending carousel shows it empty until you close and re-open —
+   *    the same symptom, on the surface you go to precisely BECAUSE the card looks blank. The fix
+   *    is built and reviewed (rounds 8-9) and ships separately: it broke twice inside this PR's
+   *    review loop, and both times it broke the feed alongside it. Branch
+   *    `eng-429-detail-panel-reload`.
+   *
+   * 6. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
+   *    exhausted after switching filters and back, and both Maps grow for the life of the mount.
+   *    Left ALONE deliberately: pruning on absence from `items` is precisely how a permanently
+   *    stuck row buys itself fresh bursts — scroll it out, scroll it back, full budget again —
+   *    which is the unbounded behaviour the per-item counter replaced. A few hundred
+   *    UUID→number entries is not a leak worth trading that bound for.
+   */
+  const awaitingImageIds = useMemo(
+    () =>
+      items
+        .filter((item) => item.hasCarousel && !item.hasImages)
+        // `createdAt` parsed ONCE per item, not four times — twice in the comparator alone, on
+        // every render, over the whole paginated list (review round 8, finding 10).
+        .map((item) => ({ id: item.id, createdAtMs: new Date(item.createdAt).getTime() }))
+        .filter((item) => serverNow() - item.createdAtMs < AWAITING_IMAGE_MAX_AGE_MS)
+        // NEWEST FIRST, then capped — review round 2, finding 2. The route answers about at most
+        // `AWAITING_IMAGE_MAX_WATCHED` ids, and the client used to sort lexicographically by UUID
+        // and send them all: ids past the cap were never in the answer, so they were never marked
+        // landed, yet their attempt counter ticked on every poll until it was spent. The same UUID
+        // tail was starved on every request, deterministically. Ordering by recency means the cap
+        // drops the pieces LEAST likely to be mid-render, and the tick only charges what it asks.
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        // DE-DUPLICATED ABOVE THE CAP (review round 8, finding 6). Round 7 collapsed duplicates
+        // inside the tick, which stopped the double CHARGE but not the double SLOT: with N
+        // duplicated pending carousels the client watched 50−N distinct pieces and simply never
+        // asked about the surplus — not starved, not retired, just absent from the request the
+        // route would happily have answered.
+        .filter((item, i, all) => all.findIndex((other) => other.id === item.id) === i)
+        .slice(0, AWAITING_IMAGE_MAX_WATCHED)
+        .map((item) => `${item.id}:${item.createdAtMs}`)
+        .sort()
+        .join(','),
+    [items, serverNow],
+  )
+  /**
+   * Attempts counted PER ITEM, not per set. Keyed on the set, one permanently-pending carousel plus
+   * ordinary traffic restarts the budget every time any other card enters or leaves it — so the
+   * stuck row buys itself fresh bursts indefinitely, which is not a bound at all.
+   */
+  const awaitingAttemptsRef = useRef<Map<string, number>>(new Map())
+  /**
+   * A WORKSPACE SWITCH clears the budgets. Not a contradiction of KNOWN LIMIT 5, which refuses to
+   * prune on absence from `items`: that is how a permanently stuck row buys itself fresh bursts by
+   * scrolling out and back. This is a different boundary — different rows entirely.
+   *
+   * Without it the watcher re-ran with the NEW workspace id and the OLD workspace's pending ids
+   * (the feed refetch had not landed, and if it failed it never would), the route correctly said
+   * nothing about them, and round 7's retirement rule set every one to exhausted. Because the map
+   * is deliberately never pruned, switching back left those carousels never polled again — the
+   * operator returned to the hard reload this PR exists to remove (round 9, finding 10).
+   */
+  useEffect(() => {
+    awaitingAttemptsRef.current.clear()
+    reviewEpochRef.current.clear()
+  }, [workspace.id])
+  /** One warning per mount: a refused poll repeats every 5s and must not become its own firehose. */
+  const loggedImageStatusFailureRef = useRef(false)
+  useEffect(() => {
+    if (!awaitingImageIds) return
+    const watched = awaitingImageIds.split(',').map((entry) => {
+      const [id, createdAtMs] = entry.split(':')
+      return { id, createdAtMs: Number(createdAtMs) }
+    })
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const tick = async () => {
+      const attempts = awaitingAttemptsRef.current
+      const charged = watched
+        .filter((entry) => (attempts.get(entry.id) ?? 0) < AWAITING_IMAGE_MAX_POLLS)
+        // Age re-checked HERE, not only at render — review round 2, finding 3. Nothing re-renders
+        // a card whose images never land, so a row admitted at 19m59s would otherwise keep its full
+        // budget and poll to ~27 minutes of age, past the bound its own constant advertises.
+        .filter((entry) => serverNow() - entry.createdAtMs < AWAITING_IMAGE_MAX_AGE_MS)
+        .map((entry) => entry.id)
+      // Already distinct: `awaitingImageIds` de-duplicates ABOVE its cap, which is what stops a
+      // duplicate both consuming a watch slot and being charged twice. Round 7 collapsed them here
+      // instead, and round 8 moved the guarantee up to where it also fixes the slot — leaving this
+      // a second de-dupe whose comment named the wrong place as the one that holds (round 9,
+      // finding 9).
+      const live = charged
+      if (cancelled || live.length === 0) return
+      for (const id of live) attempts.set(id, (attempts.get(id) ?? 0) + 1)
+
+      // Captured BEFORE the request, per id: a review decision on THIS card while the request is
+      // in flight makes its review fields stale, whichever way the row happened to move. A decision
+      // on a different card says nothing about this one.
+      const reviewEpochAtRequest = new Map(live.map((id) => [id, reviewEpochRef.current.get(id) ?? 0]))
+      try {
+        const params = new URLSearchParams({ workspace_id: workspace.id, ids: live.join(',') })
+        const res = await fetch(`/api/content-feed/image-status?${params}`)
+        /**
+         * ONE failure path for every way this poll can fail to answer, latched once.
+         *
+         * Say it once, because a refused poll repeats every 5s and must not become its own
+         * firehose. Say it AT ALL, because a non-ok answer is indistinguishable from "not ready
+         * yet" to everything downstream while the attempt is already charged — so a persistent
+         * refusal drained the budget in silence and left the card blank with no trace on either
+         * side, which is the "arriving with no signal at all" outcome this route exists to prevent
+         * (round 6, finding 4).
+         *
+         * `permanent` decides whether the OPERATOR hears about it, not just a console nobody has
+         * open. Anything below 500 will not heal on its own — a rotated session, a revoked staff
+         * grant, a workspace archived mid-session, a tab left open across a deploy that lowered the
+         * id cap — and every one of them leaves a card identical to one still rendering. Round 8
+         * routed only 401/403 here and left the rest console-only (round 9, finding 4). Transient
+         * 5xx stay quiet: the budget outlives them and a toast per blip is its own firehose.
+         */
+        const reportFailure = (detail: string, permanent: boolean) => {
+          if (loggedImageStatusFailureRef.current) return
+          loggedImageStatusFailureRef.current = true
+          console.warn('[content-feed] image-status poll failed:', detail)
+          if (permanent) toast.error('Lost track of rendering images — reload to see the latest.')
+        }
+
+        if (!res.ok) reportFailure(`HTTP ${res.status}`, res.status < 500)
+        if (res.ok) {
+          const { ready } = (await res.json()) as {
+            ready?: Record<string, FeedImageStatus | null>
+          }
+          /**
+           * A 200 WITHOUT `ready` IS A FAILURE, not an empty answer (review round 8, finding 1).
+           *
+           * Round 7 made an unmentioned id mean "this row is gone", so `ready ?? {}` on a body that
+           * never contained the field retired EVERY watched card on the first poll — and `res.ok`
+           * had already suppressed the warning, so it happened in silence. An interception by a
+           * proxy, a stale tab polling a renamed field after a redeploy, a refactor of the route:
+           * any of them blank the whole feed for the life of the mount. Treated as a refusal, the
+           * budget still bounds it and the warning still fires.
+           */
+          if (!ready) {
+            reportFailure('200 without a `ready` body', true)
+            if (!cancelled) timer = setTimeout(tick, ACTIVE_RUN_POLL_MS)
+            return
+          }
+          // RE-ARMED only once an answer has actually PARSED, so the latch silences a repeating
+          // failure and nothing else. Round 8 re-armed on `res.ok` alone, one line above the check
+          // below — so the 200-without-`ready` branch cleared the latch and then immediately took
+          // it, warning once every 5s for the life of the mount: the firehose the latch exists to
+          // prevent, in the branch round 8 had just added (round 9, finding 3).
+          loggedImageStatusFailureRef.current = false
+          // The ENTRY, not the URL. Readiness and drawability are separate questions on the wire
+          // now (round 7, finding 3): a row whose slides landed but from which no URL string could
+          // be read used to answer "not ready" and poll its whole budget out, while the feed route
+          // reported `hasImages: true` for the same row.
+          const landed = Object.entries(ready).filter(
+            (entry): entry is [string, FeedImageStatus] => !!entry[1],
+          )
+          // AN ID THE ROUTE DID NOT MENTION AT ALL has no row: hard-deleted, or a stale entry left
+          // by the page-1 merge that structurally cannot shrink its tail. "No row" and "not ready"
+          // were indistinguishable, so it kept its place in the pending set and burned all 120
+          // attempts on a question that can never be answered (round 7, finding 6).
+          const answered = new Set(Object.keys(ready))
+          for (const id of live) {
+            if (!answered.has(id)) attempts.set(id, AWAITING_IMAGE_MAX_POLLS)
+          }
+          // Applied even if the effect was torn down mid-flight (review round 5, finding 3). The
+          // set key changes for reasons unrelated to this request — another carousel appearing, a
+          // sibling crossing the age line — and discarding a response that already cost every id in
+          // the batch an attempt throws away images that genuinely landed. A patch by id is always
+          // safe to apply; only the RESCHEDULE below needs the `cancelled` check.
+          if (landed.length > 0) {
+            const statusById = new Map(landed)
+            // The OPEN piece is looked at, not glanced at, so tell the panel to re-read itself.
+            // Read through a ref because `openId` is deliberately not a dependency of this effect:
+            // opening or closing a card must not restart the poll's timer (round 8, finding 2).
+            // Patched BY ID, so an item in the paginated tail is reached too — the case a page-1
+            // merge structurally cannot serve.
+            //
+            // `thumbnailUrl` is the field that MATTERS: it is the only thing the card draws its
+            // picture from (`ContentFeedItem.tsx:398` and `:462`). The first version patched
+            // `hasImages`, which is written by the feed route and read by nothing that renders — so
+            // the poll worked, the state updated, and the card stayed grey. `hasImages` is still
+            // set, because it is what removes the id from the pending set above.
+            setItems((prev) =>
+              prev.map((item) => {
+                const landedStatus = statusById.get(item.id)
+                if (!landedStatus) return item
+                // The review fields come along because the SAME server write that lands the images
+                // resets them — `select_content_render_variant` sets `review_status='draft'` and
+                // nulls the rest. An operator can reject a carousel while its render is pending
+                // (reject is not QA-gated, only approve is), so patching the picture alone would
+                // draw a fresh image under a stale "Rejected" badge (round 3, finding 2).
+                // The picture always applies — it cannot be stale, an image only ever appears.
+                // The REVIEW fields apply only if no local decision was made while this request was
+                // in flight (round 4, finding 1); otherwise the operator's newer choice stands.
+                const reviewFresh =
+                  (reviewEpochAtRequest.get(item.id) ?? 0) === (reviewEpochRef.current.get(item.id) ?? 0)
+                return {
+                  ...item,
+                  // `hasImages` RIDES WITH THE REVIEW FIELDS, because it is what removes the id from
+                  // the pending set — and retiring the watcher while the review half was suppressed
+                  // stranded the card on a state the server had already moved past (round 7,
+                  // finding 2). The reachable case: approve lands, then the render write resets the
+                  // row to `draft`; this response predates the approve, the epoch guard correctly
+                  // refuses its stale review fields, and nothing would ever ask again — the card
+                  // reads "Approved" while the row is `draft`, and the operator's next Publish is
+                  // refused with an unexplained 400. Deferring costs one more poll.
+                  ...(reviewFresh
+                    ? {
+                        hasImages: true,
+                        reviewStatus: landedStatus.reviewStatus,
+                        rejectionReason: landedStatus.rejectionReason,
+                        reviewedAt: landedStatus.reviewedAt,
+                        reviewedBy: landedStatus.reviewedBy,
+                      }
+                    : {}),
+                  // The picture applies either way and can never be stale — an image only ever
+                  // appears. Guarded only against overwriting a real thumbnail with a null one.
+                  ...(landedStatus.thumbnailUrl ? { thumbnailUrl: landedStatus.thumbnailUrl } : {}),
+                }
+              }),
+            )
+          }
+        }
+      } catch {
+        // Transient. The attempt is already counted, so a flapping network cannot buy extra polls.
+      }
+      // Self-rescheduling AFTER the response: a fixed interval stacks requests and lets a slow one
+      // supersede a newer one on arrival.
+      if (!cancelled) timer = setTimeout(tick, ACTIVE_RUN_POLL_MS)
+    }
+
+    timer = setTimeout(tick, ACTIVE_RUN_POLL_MS)
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+    // Keyed on the pending SET rather than on `items`, which is a fresh array every refetch —
+    // depending on it would tear this down and rebuild it constantly. The per-id attempt map lives
+    // in a ref, so a rebuild no longer resets anybody's budget.
+  }, [awaitingImageIds, workspace.id, serverNow])
+
+  /**
    * One skeleton per piece in flight.
    *
    * `showPending` is this tab's optimistic stream signal — it paints instantly, before any run row
@@ -488,7 +905,20 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
-    return <ContentDetailPanel contentOutputId={openId} onClose={() => setOpenId(null)} />
+    return (
+      <ContentDetailPanel
+        contentOutputId={openId}
+        onClose={() => setOpenId(null)}
+        onReviewChanged={applyReviewResult}
+        // The rejection REASON dialog already exists, and it lives in the feed branch below — so a
+        // reject from inside the panel closes the panel and opens that dialog rather than growing a
+        // second reason-collection surface with its own copy of the same rules.
+        onRequestReject={(id) => {
+          setOpenId(null)
+          setRejectingId(id)
+        }}
+      />
+    )
   }
 
   if (loading) {
@@ -603,13 +1033,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           contentOutputId={publishingId}
           workspaceId={workspace.id}
           onPublished={() => {
-            setItems((prev) =>
-              prev.map((item) =>
-                item.id === publishingId
-                  ? { ...item, reviewStatus: 'published' }
-                  : item
-              )
-            )
+            // Through `applyReviewResult`, so this bumps the review epoch like every other local
+            // decision. It was the ONE call site that wrote `reviewStatus` directly, which left an
+            // in-flight image-status snapshot able to revert a just-published card to `approved`
+            // (review round 6, finding 1) — round 4's race surviving in the last door left open.
+            //
+            // Reachable: `carouselRequiresQaEvidence` is false while `render_metadata.renderer` is
+            // unset, which is exactly an imageless carousel, so one CAN be approved and published
+            // before its pictures land.
+            if (publishingId) applyReviewResult(publishingId, 'published', undefined, { stampsReviewedAt: false })
             setPublishingId(null)
           }}
         />

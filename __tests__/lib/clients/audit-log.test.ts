@@ -159,6 +159,43 @@ describe('writePatchAuditEntries', () => {
     ])
   })
 
+  it('writes a row for a TEST-FLAG flip — ENG-436 added `is_test` to the protected set', async () => {
+    // Same shape as the rename above, and the same trap: requires
+    // 20260828_extend_audit_log_for_test_flag.sql, or the CHECK rejects the INSERT and this
+    // best-effort emitter drops the record while the flip succeeds.
+    const { client, spies } = makeAuditMock()
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: { is_test: false },
+      newRow: { is_test: true },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 1 })
+    expect(spies.insert.mock.calls[0][0]).toMatchObject([
+      { field: 'is_test', old_value: false, new_value: true },
+    ])
+  })
+
+  it('writes a row for an UNFLAG, where the new value is the falsy one', async () => {
+    // `false ?? null` is `false`, not null — so unflagging is a real diff, not a no-op. This is the
+    // direction staff use to correct the migration's name-based pre-flagging, so it must be logged.
+    const { client, spies } = makeAuditMock()
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: { is_test: true },
+      newRow: { is_test: false },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 1 })
+    expect(spies.insert.mock.calls[0][0]).toMatchObject([
+      { field: 'is_test', old_value: true, new_value: false },
+    ])
+  })
+
   it('does NOT write rows for changes to non-protected fields', async () => {
     const { client, spies } = makeAuditMock()
 

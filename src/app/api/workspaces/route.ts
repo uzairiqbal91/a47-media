@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json()
-  const { name, slug: rawSlug, lens_id, brand_kit_id, agent_config: rawConfig } = body
+  const { name, slug: rawSlug, lens_id, brand_kit_id, agent_config: rawConfig, is_test: rawIsTest } = body
 
   if (!name || typeof name !== 'string' || name.trim().length === 0) {
     return NextResponse.json({ error: 'Name is required' }, { status: 400 })
@@ -68,6 +68,15 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     )
   }
+
+  // ENG-436 — the "test client" switch on the Add Client dialog. Optional; absent means false.
+  // Deliberately writable through this user-JWT insert: `is_test` is a staff display preference
+  // with no authority attached, so it is NOT in `client_workspaces_block_client_writes` (KTD4).
+  // The staff gate above is what limits who can set it.
+  if (rawIsTest !== undefined && typeof rawIsTest !== 'boolean') {
+    return NextResponse.json({ error: 'is_test must be a boolean' }, { status: 400 })
+  }
+  const isTest = rawIsTest === true
 
   // Validate agent_config if provided
   let agentConfig = {}
@@ -128,6 +137,7 @@ export async function POST(req: NextRequest) {
       // flow until its editorial guideline is approved (the hard gate, O6). This is explicit even
       // though the column defaults to 'onboarding' — the intent is load-bearing, not incidental.
       onboarding_status: 'onboarding',
+      is_test: isTest,
     })
     .select()
     .single()

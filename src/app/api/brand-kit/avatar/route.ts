@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
+import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 
 export async function POST(request: NextRequest) {
   try {
@@ -13,9 +14,8 @@ export async function POST(request: NextRequest) {
     }
 
     const formData = await request.formData()
-    const file = formData.get('file') as File | null
-
-    if (!file) {
+    const file = formData.get('file')
+    if (!(file instanceof File)) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
 
@@ -23,17 +23,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'File must be under 10MB' }, { status: 400 })
     }
 
-    if (!ALLOWED_AVATAR_TYPES.includes(file.type)) {
+    const buffer = Buffer.from(await file.arrayBuffer())
+    const sniffed = sniffRasterImage(buffer)
+    if (!sniffed || !ALLOWED_AVATAR_TYPES.includes(sniffed.mime)) {
       return NextResponse.json({ error: 'File must be PNG, JPEG, WebP, or GIF' }, { status: 400 })
     }
-
-    const extMap: Record<string, string> = {
-      'image/png': 'png',
-      'image/jpeg': 'jpg',
-      'image/webp': 'webp',
-      'image/gif': 'gif',
-    }
-    const ext = extMap[file.type] || 'png'
 
     // #344 — the brand kit resolves workspace-first (personal workspace) with a legacy fallback.
     const service = await createServiceClient()
@@ -47,14 +41,12 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const filePath = `${user.id}/avatar.${ext}`
-    const arrayBuffer = await file.arrayBuffer()
-    const uint8Array = new Uint8Array(arrayBuffer)
+    const filePath = `${user.id}/avatar.${sniffed.ext}`
 
     const { error: uploadError } = await supabase.storage
       .from('avatars')
-      .upload(filePath, uint8Array, {
-        contentType: file.type,
+      .upload(filePath, buffer, {
+        contentType: sniffed.mime,
         upsert: true,
       })
 

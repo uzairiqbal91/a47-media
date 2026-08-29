@@ -192,6 +192,9 @@ export async function POST(request: NextRequest, { params }: Params) {
       jsonPayloadPatch: { last_extraction_at: new Date().toISOString() },
       expectedVersion: expectedVersionResult.value,
       editSource: 'system',
+      // A top-level timestamp write. Nobody is vouching for a company fact here, and this patch
+      // touches no section field, so `null` is the honest answer rather than a stand-in.
+      actor: null,
     })
 
     if (stamped.status === 'ok') {

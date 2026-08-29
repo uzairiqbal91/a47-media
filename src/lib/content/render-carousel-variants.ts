@@ -1,5 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
+import {
+  carouselQaSummarySchema,
+  type CarouselQaSummary,
+} from '@/lib/content/carousel-qa-snapshot'
 import {
   completeCarouselRenderVariant,
   createCarouselRenderVariant,
@@ -9,10 +12,17 @@ import {
   type CarouselRenderMethod,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
-import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
-import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
-import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import {
+  renderAiReferenceCarouselForRun,
+  type RenderAiReferenceCarouselResult,
+} from '@/lib/content/render-ai-reference-carousel'
+import {
+  renderHtmlCarouselForRun,
+  type RenderHtmlCarouselResult,
+} from '@/lib/content/render-html-carousel'
+import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
+import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 
 export interface RenderCarouselVariantsResult {
   ok: boolean
@@ -55,7 +65,30 @@ async function renderHtmlVariant(params: {
   } catch (error) {
     if (!isMissingCarouselRenderVariantsSchema(error)) throw error
   }
-  const result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId)
+  let result: Awaited<ReturnType<typeof renderHtmlCarouselForRun>>
+  try {
+    result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId)
+  } catch (error) {
+    // A renderer CRASH (e.g. Puppeteer's "Could not find Chrome" on 2026-08-13) previously left
+    // the variant row frozen at 'rendering' forever — settle it as failed before rethrowing so
+    // the panel never shows a permanently in-flight attempt.
+    if (pending) {
+      await completeCarouselRenderVariant({
+        client: params.client,
+        variantId: pending.id,
+        status: 'failed',
+        imageUrls: [],
+        renderMetadata: {
+          renderer: 'html_css',
+          version: 2,
+          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error).slice(0, 1_000),
+        },
+      }).catch((settleError) => {
+        console.error('[carousel-variants] failed to settle crashed html variant:', settleError)
+      })
+    }
+    throw error
+  }
   if (!pending) return { result, variant: null }
   const variant = await completeCarouselRenderVariant({
     client: params.client,
@@ -68,9 +101,83 @@ async function renderHtmlVariant(params: {
       version: 2,
       expected_count: result.total,
       decisions: result.decisions ?? [],
+      // U4's export contract: without these on the VARIANT, 'Export for Canva' cannot find the
+      // clean backgrounds and fails with 'required editable assets could not be reconstructed'.
+      layout_metrics: result.layoutMetrics ?? [],
     },
   })
   return { result, variant }
+}
+
+function deriveQaFromSnapshot(
+  snap: Record<string, unknown> | null | undefined,
+): CarouselQaSummary | undefined {
+  if (!snap) return undefined
+  const parsed = carouselQaSummarySchema.safeParse({
+    status: snap.status,
+    renderedCount: snap.renderedCount,
+    expectedCount: snap.expectedCount,
+    reasonCodes: snap.reasonCodes,
+    safeSummary: snap.safeSummary,
+  })
+  return parsed.success ? parsed.data : undefined
+}
+
+function qaEvidenceFromSources(
+  sources: Array<{ qa?: CarouselQaSummary; snap?: Record<string, unknown> | null | undefined }>,
+): { qa?: CarouselQaSummary; qaSnapshot?: Record<string, unknown> } {
+  for (const { qa, snap } of sources) {
+    if (qa) {
+      return {
+        qa,
+        ...(snap ? { qaSnapshot: snap } : {}),
+      }
+    }
+    const derived = deriveQaFromSnapshot(snap)
+    if (derived) {
+      return {
+        qa: derived,
+        ...(snap ? { qaSnapshot: snap } : {}),
+      }
+    }
+  }
+  return {}
+}
+
+/**
+ * `primary` is whichever renderer's result the chosen method treats as authoritative — the AI one
+ * for `ai_reference`, the HTML one otherwise. Only the HTML result carries `qa`/`qaSnapshot`;
+ * `RenderAiReferenceCarouselResult` has neither field, and its QA evidence arrives through
+ * `ai.variant.qaSnapshot` below. Typing the parameter as `{ qa?; qaSnapshot? }` alone made the
+ * AI branch a weak-type error (`RenderAiReferenceCarouselResult` has no property in common with
+ * it), which broke `next build` while `vitest` stayed green.
+ */
+function resolveCarouselQaEvidence(params: {
+  method: CarouselRenderMethod
+  primary: RenderHtmlCarouselResult | RenderAiReferenceCarouselResult | null | undefined
+  html: Awaited<ReturnType<typeof renderHtmlVariant>> | null
+  ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null
+}): { qa?: CarouselQaSummary; qaSnapshot?: Record<string, unknown> } {
+  const htmlQa = params.html?.result.qa
+  const htmlSnap = params.html?.result.qaSnapshot as Record<string, unknown> | undefined
+  // Present only on the HTML result; `undefined` on the AI one, which is the correct answer there.
+  const primaryWithQa = params.primary as Partial<RenderHtmlCarouselResult> | null | undefined
+  const primaryQa = primaryWithQa?.qa
+  const primarySnap = primaryWithQa?.qaSnapshot as Record<string, unknown> | undefined
+  const aiSnap = (params.ai?.variant?.qaSnapshot ?? null) as Record<string, unknown> | null
+
+  if (params.method === 'compare') {
+    return qaEvidenceFromSources([
+      { qa: htmlQa, snap: htmlSnap },
+      { snap: aiSnap },
+    ])
+  }
+
+  return qaEvidenceFromSources([
+    { qa: primaryQa, snap: primarySnap },
+    { qa: htmlQa, snap: htmlSnap },
+    { snap: aiSnap },
+  ])
 }
 
 export async function renderCarouselVariantsForRun(params: {
@@ -81,8 +188,9 @@ export async function renderCarouselVariantsForRun(params: {
   actorUserId?: string | null
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
+  referenceMode?: CarouselAiReferenceMode
 }): Promise<RenderCarouselVariantsResult> {
-  const method = params.method ?? 'html_css'
+  const method = params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
     throw new Error('Carousel output workspace mismatch')
@@ -141,6 +249,7 @@ export async function renderCarouselVariantsForRun(params: {
       expectedWorkspaceId: output.workspaceId,
       imageModel: params.imageModel,
       typographyMode: params.typographyMode,
+      referenceMode: params.referenceMode,
     })
     if (method === 'ai_reference' && ai.variant) {
       await autoSelect(ai.variant.id, ai)
@@ -153,14 +262,15 @@ export async function renderCarouselVariantsForRun(params: {
   const failure = method === 'compare'
     ? html?.result.error ?? ai?.error
     : primary?.error
+  const qaEvidence = resolveCarouselQaEvidence({ method, primary, html, ai })
   return {
     ok,
     method,
     rendered: primary?.rendered ?? 0,
     total: primary?.total ?? 0,
     imageUrls: primary?.imageUrls ?? [],
-    ...(html?.result.qa ? { qa: html.result.qa } : {}),
-    ...(html?.result.qaSnapshot ? { qaSnapshot: html.result.qaSnapshot as unknown as Record<string, unknown> } : {}),
+    ...(qaEvidence.qa ? { qa: qaEvidence.qa } : {}),
+    ...(qaEvidence.qaSnapshot ? { qaSnapshot: qaEvidence.qaSnapshot } : {}),
     variants,
     ...(!ok ? { error: failure ?? 'Carousel render failed' } : {}),
   }

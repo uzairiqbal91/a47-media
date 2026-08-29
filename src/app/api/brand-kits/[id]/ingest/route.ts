@@ -3,29 +3,44 @@ import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
-import {
-  isApifyConfigured,
-  normalizeInstagramUsername,
-  startIngest,
-  type IngestSourceType,
-} from '@/lib/ingest/apify'
+import { isApifyConfigured, normalizeInstagramUsername, startIngest } from '@/lib/ingest/apify'
+import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
 import { publicBaseUrl } from '@/lib/net/public-base-url'
 
 /**
  * POST /api/brand-kits/[id]/ingest
  *
- * Kick off an Instagram/YouTube ingest and return 202. It does NOT block: the actor runs for
- * as long as it runs, a webhook lands, and a reconciler catches the webhooks that never do.
- *
- * Advisory-locked per brand kit, so a double-click cannot start two paid Apify runs.
+ * Start brand-kit ingestion from Instagram/YouTube or website.
  */
 
 export const maxDuration = 60
 
 const bodySchema = z.object({
-  sourceType: z.enum(['instagram', 'youtube']),
+  sourceType: z.enum(['instagram', 'youtube', 'website']),
   sourceRef: z.string().trim().min(1).max(500),
 })
+
+interface RouteOutcome {
+  alreadyRunning?: boolean
+  runId?: string
+  ingestRunId?: string
+  externalRunId?: string
+  sourceType?: 'website'
+  status?: 'completed' | 'failed'
+  itemCount?: number
+  websiteSignal?: PersistedWebsiteSignal
+  error?: string
+}
+
+/**
+ * What lands in `brand_kits.visual_identity.website_signal`.
+ *
+ * `logoUrl` is persisted (the Brand Book's Look chapter and its PDF cover render it), but the
+ * site chose that string: `findLogo` resolves whatever the page declared, and `new URL()` happily
+ * returns `javascript:` or `data:` unchanged. Anything but http(s) is dropped at this boundary
+ * rather than at each of the surfaces that render it.
+ */
+type PersistedWebsiteSignal = WebsiteBrandSignal
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id: brandKitId } = await params
@@ -36,7 +51,35 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  if (!isApifyConfigured()) {
+  const parsed = bodySchema.safeParse(await req.json().catch(() => ({})))
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Invalid ingest request' }, { status: 400 })
+  }
+
+  let actorSourceRef = parsed.data.sourceRef
+  let sourceRef = parsed.data.sourceRef
+
+  if (parsed.data.sourceType === 'instagram') {
+    try {
+      actorSourceRef = normalizeInstagramUsername(parsed.data.sourceRef)
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+    }
+  } else if (parsed.data.sourceType === 'website') {
+    const prefixed = /^https?:\/\//i.test(parsed.data.sourceRef.trim())
+      ? parsed.data.sourceRef.trim()
+      : `https://${parsed.data.sourceRef.trim()}`
+
+    try {
+      new URL(prefixed)
+    } catch {
+      return NextResponse.json({ error: 'Enter a valid website URL.' }, { status: 400 })
+    }
+
+    sourceRef = prefixed
+  }
+
+  if (parsed.data.sourceType !== 'website' && !isApifyConfigured()) {
     return NextResponse.json(
       { error: 'Ingestion is not configured (APIFY_TOKEN is unset).' },
       { status: 503 },
@@ -44,146 +87,229 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const webhookSecret = process.env.APIFY_WEBHOOK_SECRET
-  if (!webhookSecret) {
-    // Refuse rather than start an unauthenticated callback. A webhook we cannot authenticate is
-    // a webhook anyone can forge, and what it forges becomes the agent's system prompt.
+  if (parsed.data.sourceType !== 'website' && !webhookSecret) {
     return NextResponse.json(
       { error: 'Ingestion is not configured (APIFY_WEBHOOK_SECRET is unset).' },
       { status: 503 },
     )
   }
 
-  const parsed = bodySchema.safeParse(await req.json().catch(() => ({})))
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid ingest request' }, { status: 400 })
-  }
-
-  let actorSourceRef = parsed.data.sourceRef
-  if (parsed.data.sourceType === 'instagram') {
-    try {
-      actorSourceRef = normalizeInstagramUsername(parsed.data.sourceRef)
-    } catch (error) {
-      return NextResponse.json({ error: (error as Error).message }, { status: 400 })
-    }
-  }
-
   const service = await createServiceClient()
 
-  // The brand kit tells us the workspace. Assets are keyed on it, not on the caller — see the
-  // migration: `isOwnGeneratedImageUrl` is a `{userId}/` prefix check, and keying on the
-  // ingester would break every reference the moment a SECOND staff member used the chat.
   const { data: kit } = await service
     .from('brand_kits')
-    .select('id, client_workspace_id')
+    .select('id, client_workspace_id, publisher_id')
     .eq('id', brandKitId)
     .maybeSingle()
 
   if (!kit) return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
 
-  const clientWorkspaceId = (kit as { client_workspace_id: string | null }).client_workspace_id
+  const scopedKit = kit as { client_workspace_id: string | null; publisher_id: string | null }
+  const clientWorkspaceId = scopedKit.client_workspace_id
   if (clientWorkspaceId) {
     const actor = await resolveWorkspaceActor(clientWorkspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+  } else if (scopedKit.publisher_id !== user.id) {
+    // Legacy personal kits predate workspace scoping. The service client bypasses RLS, so retain
+    // the old publisher ownership boundary here and conceal whether a cross-user kit exists.
+    return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
   }
 
-  const outcome = await withAdvisoryLock(service, hashLockKey(`brand-kit-ingest:${brandKitId}`), async () => {
-    // ─── Is one already in flight? ───
-    //
-    // The advisory lock serializes CONCURRENT clicks — two requests arriving at the same instant.
-    // It does nothing about SEQUENTIAL ones: it is released the moment this route returns 202,
-    // while the Apify run it started keeps going for minutes. So a second click a few seconds
-    // later takes the lock cleanly, inserts a second row, and starts a second PAID actor run on
-    // the same profile. Nothing downstream would object — both webhooks would fire, both would
-    // mirror the same content-addressed images, and the only trace would be the bill.
-    //
-    // The check has to live INSIDE the lock, or it is itself a race.
-    const { data: inFlight } = await service
-      .from('brand_kit_ingest_runs')
-      .select('id')
-      .eq('brand_kit_id', brandKitId)
-      .eq('source_type', parsed.data.sourceType)
-      .in('status', ['running', 'ingesting'])
-      .limit(1)
-      .maybeSingle()
+  const outcome = await withAdvisoryLock(
+    service,
+    hashLockKey(`brand-kit-ingest:${brandKitId}`),
+    async () => {
+      const { data: inFlight } = await service
+        .from('brand_kit_ingest_runs')
+        .select('id')
+        .eq('brand_kit_id', brandKitId)
+        .eq('source_type', parsed.data.sourceType)
+        .in('status', ['running', 'ingesting'])
+        .limit(1)
+        .maybeSingle()
 
-    if (inFlight) {
-      return {
-        alreadyRunning: true as const,
-        runId: (inFlight as { id: string }).id,
+      if (inFlight) {
+        return { alreadyRunning: true, runId: (inFlight as { id: string }).id } as const
       }
-    }
 
-    const { data: run, error: insertError } = await service
-      .from('brand_kit_ingest_runs')
-      .insert({
-        brand_kit_id: brandKitId,
-        client_workspace_id: clientWorkspaceId,
-        actor_user_id: user.id,
-        source_type: parsed.data.sourceType satisfies IngestSourceType,
-        source_ref: parsed.data.sourceRef,
-        status: 'running',
-      })
-      .select('id')
-      .single()
-
-    if (insertError || !run) {
-      throw new Error(`Failed to record ingest run: ${insertError?.message}`)
-    }
-
-    try {
-      const started = await startIngest({
-        sourceType: parsed.data.sourceType,
-        sourceRef: actorSourceRef,
-        webhookUrl: `${publicBaseUrl()}/api/webhook/apify`,
-        webhookSecret,
-      })
-
-      await service
+      const { data: run, error: insertError } = await service
         .from('brand_kit_ingest_runs')
-        .update({
-          external_run_id: started.externalRunId,
-          actor_id: started.actorId,
-          updated_at: new Date().toISOString(),
+        .insert({
+          brand_kit_id: brandKitId,
+          client_workspace_id: clientWorkspaceId,
+          actor_user_id: user.id,
+          source_type: parsed.data.sourceType,
+          source_ref: sourceRef,
+          status: 'running',
         })
-        .eq('id', run.id)
+        .select('id')
+        .single()
 
-      return { ingestRunId: run.id, externalRunId: started.externalRunId }
-    } catch (e) {
-      // The row exists and Apify does not. Mark it failed rather than leave it `running`
-      // forever, where the reconciler would poll a run id that was never minted.
-      await service
-        .from('brand_kit_ingest_runs')
-        .update({
-          status: 'failed',
-          failure_reason: 'actor_start_failed',
-          updated_at: new Date().toISOString(),
+      if (insertError || !run) {
+        throw new Error(`Failed to record ingest run: ${insertError?.message}`)
+      }
+
+      if (parsed.data.sourceType === 'website') {
+        return await completeWebsiteIngest(service, brandKitId, run.id, sourceRef)
+      }
+
+      try {
+        const started = await startIngest({
+          sourceType: parsed.data.sourceType,
+          sourceRef: actorSourceRef,
+          webhookUrl: `${publicBaseUrl()}/api/webhook/apify`,
+          webhookSecret: webhookSecret as string,
         })
-        .eq('id', run.id)
-      throw e
-    }
-  })
+
+        await service
+          .from('brand_kit_ingest_runs')
+          .update({
+            external_run_id: started.externalRunId,
+            actor_id: started.actorId,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', run.id)
+
+        return { ingestRunId: run.id, externalRunId: started.externalRunId }
+      } catch (e) {
+        await service
+          .from('brand_kit_ingest_runs')
+          .update({
+            status: 'failed',
+            failure_reason: 'actor_start_failed',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', run.id)
+        throw e
+      }
+    },
+  )
 
   if (!outcome.acquired) {
-    // The LOCK was not acquired — another request for this kit is being processed right now.
-    // That is not the same thing as "an ingest is running", and saying so would send the operator
-    // looking for a run that may not exist.
     return NextResponse.json(
       { error: 'Another request for this brand kit is in progress. Try again in a moment.' },
       { status: 409 },
     )
   }
 
-  // An ingest is genuinely in flight. Refuse rather than start — and PAY FOR — a second Apify run
-  // scraping the same profile.
-  if ('alreadyRunning' in outcome.result) {
+  const result = outcome.result as RouteOutcome
+
+  if (result.alreadyRunning) {
     return NextResponse.json(
       {
         error: 'An ingest is already running for this brand kit. Wait for it to finish.',
-        ingestRunId: outcome.result.runId,
+        ingestRunId: result.runId,
       },
       { status: 409 },
     )
   }
 
-  return NextResponse.json(outcome.result, { status: 202 })
+  if (result.sourceType === 'website') {
+    return NextResponse.json(result, {
+      status: result.status === 'completed' ? 200 : 502,
+    })
+  }
+
+  return NextResponse.json(result, { status: 202 })
+}
+
+async function completeWebsiteIngest(
+  service: Awaited<ReturnType<typeof createServiceClient>>,
+  brandKitId: string,
+  ingestRunId: string,
+  sourceRef: string,
+): Promise<RouteOutcome> {
+  try {
+    const websiteSignal = persistedWebsiteSignal(await extractWebsiteBrand(sourceRef))
+    const itemCount = websiteSignal.colors.length
+
+    const { data: kit } = await service
+      .from('brand_kits')
+      .select('visual_identity')
+      .eq('id', brandKitId)
+      .maybeSingle()
+
+    const currentIdentity = asRecord((kit as { visual_identity?: unknown } | null)?.visual_identity)
+    const { error: identityUpdateError } = await service
+      .from('brand_kits')
+      .update({
+        visual_identity: {
+          ...currentIdentity,
+          website_signal: websiteSignal,
+        },
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', brandKitId)
+    if (identityUpdateError) {
+      throw new Error(`Failed to store website brand signal: ${identityUpdateError.message}`)
+    }
+
+    const { error: runUpdateError } = await service
+      .from('brand_kit_ingest_runs')
+      .update({
+        status: 'completed',
+        failure_reason: null,
+        item_count: itemCount,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', ingestRunId)
+    if (runUpdateError) {
+      throw new Error(`Failed to complete website ingest: ${runUpdateError.message}`)
+    }
+
+    return {
+      ingestRunId,
+      sourceType: 'website',
+      status: 'completed',
+      itemCount,
+      websiteSignal,
+    }
+  } catch (error) {
+    await service
+      .from('brand_kit_ingest_runs')
+      .update({
+        status: 'failed',
+        failure_reason: 'website_extract_failed',
+        item_count: 0,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', ingestRunId)
+
+    return {
+      ingestRunId,
+      sourceType: 'website',
+      status: 'failed',
+      itemCount: 0,
+      error: error instanceof Error ? error.message : 'Website extraction failed.',
+    }
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+function persistedWebsiteSignal(signal: WebsiteBrandSignal): PersistedWebsiteSignal {
+  return {
+    url: signal.url,
+    title: signal.title,
+    description: signal.description,
+    colors: signal.colors,
+    fonts: signal.fonts,
+    logoUrl: safeLogoUrl(signal.logoUrl),
+    tokens: signal.tokens,
+    extracted_at: signal.extracted_at,
+  }
+}
+
+function safeLogoUrl(candidate: string | null): string | null {
+  if (!candidate) return null
+  try {
+    const parsed = new URL(candidate)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null
+  } catch {
+    return null
+  }
 }

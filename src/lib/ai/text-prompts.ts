@@ -418,12 +418,78 @@ Return ONLY this JSON:
 }`
 
 /**
- * Token budget for a free-form text run. Scales with the word target when the
- * agent supplied one (~1.6 tokens/word + generous headroom for JSON + quality
- * checks), clamped to a sane band; defaults to the standard 8192 when no target.
+ * The most completion tokens one recorded writer call spent per requested word.
+ *
+ * MEASURED 2026-08-22 across the 50 recorded `writer_diagnostics.usage` samples that carry a word
+ * target: the maximum is 2,209 completion tokens against a 700-word request = 3.16 tokens/word.
+ * That is far above English prose's ~1.33 because the writer emits a JSON envelope, a title, H2
+ * headings and a quality-checks block around the piece — and, on a citation-dense client, a
+ * superscript marker after every factual claim, each of which costs several tokens on its own.
+ *
+ * Re-measure with:
+ *
+ *   SELECT max((metadata->'writer_diagnostics'->'usage'->>'completionTokens')::numeric
+ *              / (metadata->'format_intent'->>'words')::numeric)
+ *     FROM runs
+ *    WHERE metadata->'writer_diagnostics'->'usage'->>'completionTokens' IS NOT NULL
+ *      AND metadata->'format_intent'->>'words' IS NOT NULL
+ *      AND metadata->'writer_diagnostics'->>'finishReason' = 'stop';
+ *
+ * The `finishReason = 'stop'` filter is load-bearing. A truncated run reports the CAP it hit, not
+ * the length it wanted, so including one anchors the next measurement to whatever the cap already
+ * was — the measurement would agree with itself forever and never notice the squeeze.
+ */
+export const WRITER_MAX_TOKENS_PER_WORD_OBSERVED = 3.16
+
+/**
+ * Headroom over that observed maximum (ENG-366).
+ *
+ * Generous on purpose, and the usual trade does not apply: `max_tokens` is a CEILING, not a
+ * reservation. Nothing is billed, reserved or slowed by budget the model never reaches, so
+ * over-provisioning costs only a looser bound on a runaway — and {@link
+ * FREEFORM_TEXT_MAX_TOKENS_CEILING} still holds that. Under-provisioning costs the entire
+ * generation: `finishReason: 'length'` fails the run with NO output, after the research and the
+ * storyboard have already been paid for, and the operator sees nothing.
+ *
+ * ─── What this replaces ───
+ *
+ * The prior budget was `ceil(words * 1.6) + 1200`, which lands almost exactly on the observed MEAN
+ * demand and therefore has no tail margin at all. The distribution is wide — at a 700-word target
+ * the recorded completions run 1,567 to 2,209 — so a cap set near the mean truncates the top of
+ * the range as a matter of course. It did: a 700-word request computed a budget of exactly 2,320,
+ * and a live Daman run finished at exactly 2,320 with `finishReason: 'length'`. Three more Daman
+ * runs died the same way on 2026-08-17. Each one looks to the operator like the request simply
+ * failed.
+ */
+export const WRITER_TOKEN_HEADROOM = 1.5
+
+/** Absolute ceiling on one free-form writer call, whatever the word target asks for. */
+export const FREEFORM_TEXT_MAX_TOKENS_CEILING = 16_384
+
+/** Floor, so a very short target still funds the JSON envelope and quality-checks block. */
+export const FREEFORM_TEXT_MIN_TOKENS = 2048
+
+/**
+ * Token budget for a free-form text run. DERIVED from the two constants above — never write the
+ * number, because a literal is right on the day it is typed and wrong the first time the writer's
+ * output shape changes (and, as the 2,320 truncation shows, the wrongness arrives as a failed run
+ * rather than a warning). Defaults to the standard 8192 when no target was given.
  */
 export function getFreeformTextMaxTokens(words?: number): number {
   if (!words || words <= 0) return 8192
-  const estimate = Math.ceil(words * 1.6) + 1200
-  return Math.min(16384, Math.max(2048, estimate))
+  const estimate = Math.ceil(words * WRITER_MAX_TOKENS_PER_WORD_OBSERVED * WRITER_TOKEN_HEADROOM)
+  return Math.min(FREEFORM_TEXT_MAX_TOKENS_CEILING, Math.max(FREEFORM_TEXT_MIN_TOKENS, estimate))
 }
+
+/**
+ * The largest word target this budget can actually FUND, from the same two constants.
+ *
+ * `INTENT_BOUNDS.maxWords` imports it rather than restating a number. The bound and the budget
+ * were previously two independent literals (9,000 and `1.6 * w + 1200`) whose agreement lived only
+ * in a comment claiming they were "consistent" — and moving either one would have broken that
+ * silently, leaving a prompt that asks for a length the budget cannot pay for. That is the same
+ * shape as the truncation this constant exists to end, one level up.
+ */
+export const MAX_FUNDABLE_WORDS = Math.floor(
+  FREEFORM_TEXT_MAX_TOKENS_CEILING / (WRITER_MAX_TOKENS_PER_WORD_OBSERVED * WRITER_TOKEN_HEADROOM),
+)

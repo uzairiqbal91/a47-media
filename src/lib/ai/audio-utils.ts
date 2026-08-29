@@ -22,7 +22,18 @@ function fourCc(bytes: Uint8Array, offset: number): string {
   return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
 }
 
-/** Parse the format and payload coordinates of an uncompressed PCM WAV file. */
+/**
+ * Parse the format and payload coordinates of an uncompressed PCM WAV file.
+ *
+ * Strict about FORMAT, tolerant about LENGTH — and the split is deliberate. A wrong `fmt` chunk
+ * means we would emit garbage audio, so those stay hard errors. Declared *sizes*, by contrast, are
+ * routinely wrong in the wild and in ways that cost the caller nothing: a streaming provider cannot
+ * know the total length up front and writes a sentinel, and some encoders leave a trailing byte
+ * after the RIFF chunk. This function gates every live synthesis path (`synthesizeAudio`,
+ * `generate-narration`, `render-scenes`, `studio-voice-synthesis`) AFTER the user has been charged,
+ * so refusing a buffer whose audio is perfectly readable would turn a cosmetic header quirk into a
+ * failed, charged-then-refunded generation.
+ */
 export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
   if (buffer.byteLength < 12) throw new Error('Invalid PCM WAV: header is incomplete')
 
@@ -31,30 +42,27 @@ export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
   if (fourCc(bytes, 0) !== 'RIFF' || fourCc(bytes, 8) !== 'WAVE') {
     throw new Error('Invalid PCM WAV: RIFF/WAVE header is missing')
   }
-  const riffEnd = 8 + view.getUint32(4, true)
-  if (riffEnd !== buffer.byteLength) {
-    throw new Error('Invalid PCM WAV: declared RIFF size does not match the buffer boundary')
-  }
+  // Clamp rather than compare: a declared size LARGER than the buffer is the streaming sentinel case,
+  // and one SMALLER is trailing slop we simply ignore. Per-chunk bounds below still reject a file
+  // whose structure is genuinely broken.
+  const riffEnd = Math.min(8 + view.getUint32(4, true), buffer.byteLength)
 
   let format: Omit<PcmWavInfo, 'dataOffset' | 'dataSize'> | null = null
   let dataOffset = -1
   let dataSize = -1
+  let dataTruncated = false
 
   let offset = 12
-  while (offset < riffEnd) {
-    if (offset + 8 > riffEnd) {
-      throw new Error('Invalid PCM WAV: trailing structural bytes do not form a complete chunk')
-    }
+  while (offset + 8 <= riffEnd) {
     const chunkId = fourCc(bytes, offset)
     const chunkSize = view.getUint32(offset + 4, true)
     const payloadOffset = offset + 8
-    const payloadEnd = payloadOffset + chunkSize
-    const paddedEnd = payloadEnd + (chunkSize % 2)
-    if (paddedEnd > riffEnd) throw new Error(`Invalid PCM WAV: ${chunkId} chunk is truncated`)
+    const available = riffEnd - payloadOffset
+    const usableSize = Math.min(chunkSize, available)
 
     if (chunkId === 'fmt ') {
       if (format !== null) throw new Error('Invalid PCM WAV: duplicate fmt chunk')
-      if (chunkSize < 16) throw new Error('Invalid PCM WAV: fmt chunk is incomplete')
+      if (usableSize < 16) throw new Error('Invalid PCM WAV: fmt chunk is incomplete')
       const audioFormat = view.getUint16(payloadOffset, true)
       if (audioFormat !== 1) throw new Error('Invalid PCM WAV: only uncompressed PCM WAV is supported')
       format = {
@@ -68,10 +76,13 @@ export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
     } else if (chunkId === 'data') {
       if (dataOffset !== -1) throw new Error('Invalid PCM WAV: duplicate data chunk')
       dataOffset = payloadOffset
-      dataSize = chunkSize
+      dataSize = usableSize
+      dataTruncated = chunkSize > available
     }
 
-    offset = paddedEnd
+    // Nothing readable follows a chunk that already runs past the end of what we hold.
+    if (chunkSize > available) break
+    offset = payloadOffset + chunkSize + (chunkSize % 2)
   }
 
   if (!format) throw new Error('Invalid PCM WAV: fmt chunk is missing')
@@ -91,7 +102,24 @@ export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
     throw new Error('Invalid PCM WAV: PCM data layout is inconsistent')
   }
   if (dataSize % format.blockAlign !== 0) {
-    throw new Error('Invalid PCM WAV: data chunk is not frame-aligned')
+    // A stream cut mid-frame loses at most one frame; a DECLARED size that is misaligned is a real
+    // format error, because the writer told us a length it could not have produced.
+    if (!dataTruncated) throw new Error('Invalid PCM WAV: data chunk is not frame-aligned')
+    dataSize -= dataSize % format.blockAlign
+  }
+  if (dataTruncated) {
+    // Only the TRUNCATED case has to hold a frame. A file that declares zero data bytes and has zero
+    // is legal and always parsed here — `generateSilence(ref, 0)` produces exactly that — so this must
+    // not become a blanket non-empty check.
+    if (dataSize < format.blockAlign) {
+      throw new Error('Invalid PCM WAV: truncated data chunk holds no complete audio frame')
+    }
+    // Never silent: accepting short audio is the right call on a path the user has already paid for,
+    // but a buffer that is short by more than a rounding error is a provider incident, not a quirk.
+    console.warn(
+      '[audio-utils] PCM WAV data chunk is shorter than declared — using the frames actually present:',
+      { declaredBytes: view.getUint32(dataOffset - 4, true), usableBytes: dataSize },
+    )
   }
 
   return { ...format, dataOffset, dataSize }

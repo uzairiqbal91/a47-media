@@ -11,8 +11,16 @@ interface Props {
   onSelect: (model: ImageModelId) => void
 }
 
-const MODEL_ORDER: ImageModelId[] = ['seedream', 'seedream-pro', 'gpt-image-2']
+const MODEL_ORDER: ImageModelId[] = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-pro']
 
+function providerColor(provider: string) {
+  switch (provider) {
+    case 'BytePlus': return 'bg-blue-500/10 text-blue-600'
+    case 'OpenAI': return 'bg-emerald-500/10 text-emerald-600'
+    case 'Google': return 'bg-amber-500/10 text-amber-600'
+    default: return 'bg-muted text-muted-foreground'
+  }
+}
 export function ImageModelSelector({ selectedModel, onSelect }: Props) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)

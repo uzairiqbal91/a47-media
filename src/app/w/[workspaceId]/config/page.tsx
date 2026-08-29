@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import type { AgentConfig } from '@/lib/workspace/workspace-types'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { ChatPreferencesPanel } from '@/components/workspace/ChatPreferencesPanel'
+import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
 
 const FORMAT_OPTIONS = [
   { value: 'carousel', label: 'Carousel' },
@@ -30,7 +31,7 @@ function mergeWithDefaults(raw: Partial<AgentConfig> | null | undefined): AgentC
 }
 
 export default function WorkspaceConfigPage() {
-  const { workspace } = useWorkspace()
+  const { workspace, isStaffViewer } = useWorkspace()
   const [config, setConfig] = useState<AgentConfig>(() =>
     mergeWithDefaults(workspace.agent_config)
   )
@@ -186,9 +187,26 @@ export default function WorkspaceConfigPage() {
             {config.customInstructions?.length ?? 0}/2000
           </span>
         </div>
+        {/* ENG-367 · R8 — this is the only field on either tab literally named "instructions", and
+            it reaches the chat turn alone (`buildAgentSystemPrompt`); the article pipeline never
+            reads it. The Daman capture found three rules about article prose sitting in here.
+            The pointer names the workspace's own Brand tab rather than Mission Control, which
+            hard-redirects a non-staff viewer — so one sentence is true for every reader and no
+            actor fork is needed. */}
+        <p className="font-sans text-xs text-muted-foreground mt-2">
+          {CUSTOM_INSTRUCTIONS_SCOPE_NOTE}
+        </p>
       </section>
 
-      <ChatPreferencesPanel workspaceId={workspace.id} />
+      {/* ENG-387 — staff-only. Every route this panel calls (`/api/clients/[workspaceId]/chat-
+          preferences` and its `[id]` / `nap` siblings) answers `staffSessionErrorResponse` to a
+          non-staff session, while this page renders for the workspace OWNER via the layout's
+          owner-bound RLS fast path. An owner therefore saw a panel describing their own desk whose
+          every read and every edit 403s.
+          Decision 2026-08-23: hide it rather than widen the API. Letting an owner read and delete
+          the preferences the passive distiller writes about them is the honest end state, but that
+          is a real authorization change and stays its own decision. */}
+      {isStaffViewer && <ChatPreferencesPanel workspaceId={workspace.id} />}
 
       <div className="flex justify-end">
         <Button onClick={handleSave} disabled={saving} className="min-w-[120px]">

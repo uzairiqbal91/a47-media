@@ -57,6 +57,10 @@
       "schedule": "17 4 * * *"
     },
     {
+      "path": "/api/cron/content-exports-cleanup",
+      "schedule": "37 4 * * *"
+    },
+    {
       "path": "/api/cron/compliance-audit-anchor",
       "schedule": "0 * * * *"
     },
@@ -79,6 +83,18 @@
     {
       "path": "/api/cron/ingest-reconcile",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/editorial-source-watchdog",
+      "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/cron/preference-dream",
+      "schedule": "0 */4 * * *"
+    },
+    {
+      "path": "/api/cron/lens-review-maintenance",
+      "schedule": "17 * * * *"
     }
   ]
 }

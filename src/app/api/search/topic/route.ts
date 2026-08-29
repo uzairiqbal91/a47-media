@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { checkRateLimit } from '@/lib/api/rate-limit'
+import { studioSearchWindowDays } from '@/lib/ai/recency-window'
 
 /**
  * Research fan-out cap (U12/R24). A single research call now costs up to 8 outbound fetches of
@@ -13,6 +14,13 @@ const RESEARCH_MAX_PER_WINDOW = 5
 const RESEARCH_WINDOW_MS = 60_000
 
 export const maxDuration = 120
+
+/**
+ * Seconds of `maxDuration` reserved for everything AFTER search: synthesis (capped at 40s), the
+ * `news` insert, and the best-effort hero-image backfill. The widening ladder gets what is left, so
+ * a slow ladder degrades into "widened as far as I could" rather than a hard 504 with nothing saved.
+ */
+const RESEARCH_TAIL_RESERVE_SECONDS = 60
 
 /**
  * Create content from a topic: live web research (Grok :online) → synthesized reference article.
@@ -48,10 +56,28 @@ export async function POST(request: NextRequest) {
     }
 
     const serviceClient = await createServiceClient()
+    // ENG-335 R16 — this box has no conversation and no workspace posture, so the ONLY statement of
+    // time intent available is the topic text the operator typed. Time words bind exactly as they do
+    // in chat; a topic carrying none applies NO window, which keeps every undated search ("Malaysia
+    // palm oil industry history") behaving precisely as it does today. Applying the 7-day news
+    // default here would silently put a date floor on every evergreen search the wizard has ever run.
+    const now = new Date()
+    const windowDays = studioSearchWindowDays(body.topic, now)
     const result = await researchTopicToArticle({
       topic: body.topic,
       userId: user.id,
       serviceClient,
+      // The ladder's budget is THIS route's ceiling, not the agent's. A margin below `maxDuration`
+      // leaves room for the synthesis + persist + hero-image work that still has to run after search.
+      deadlineAt: now.getTime() + (maxDuration - RESEARCH_TAIL_RESERVE_SECONDS) * 1_000,
+      recency: {
+        requestedDays: windowDays,
+        effectiveDays: windowDays,
+        // No workspace conversation here, so no stamped zone; UTC is the documented fallback.
+        timezone: 'UTC',
+        forcedNews: windowDays !== null,
+        now,
+      },
     })
 
     if (!result.ok) {

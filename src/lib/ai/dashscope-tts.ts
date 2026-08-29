@@ -18,7 +18,6 @@ const DASHSCOPE_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/
 const DASHSCOPE_CUSTOMIZATION_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/audio/tts/customization'
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
-const STREAMING_WAV_SIZE_FLOOR = 0x7fff0000
 
 export interface DashScopeTtsDiagnostic {
   stage: 'synthesis' | 'synthesis-response' | 'audio-download' | 'transport'
@@ -73,6 +72,15 @@ function rejectionMetadata(stage: DashScopeTtsDiagnostic['stage'], status: numbe
   }
 }
 
+/**
+ * Rewrite the two length fields of a canonical 44-byte-header WAV to match the bytes we actually
+ * received. DashScope's streaming synthesis cannot know the total length when it writes the header,
+ * so it emits a sentinel — but the sentinel has no single shape (some responses set RIFF and data to
+ * the same max value, others differ by the header's 36 bytes), and pattern-matching one shape leaves
+ * the rest with a header that lies about its own size. The guard below is the only thing that has to
+ * be exact: the layout must be RIFF/WAVE + a 16-byte `fmt ` + `data` at offset 36, and within THAT
+ * layout the correct sizes are arithmetic, not a guess. Anything else is returned untouched.
+ */
 function normalizeDashScopeStreamingWav(buffer: ArrayBuffer): ArrayBuffer {
   if (buffer.byteLength < 44) return buffer
 
@@ -88,13 +96,9 @@ function normalizeDashScopeStreamingWav(buffer: ArrayBuffer): ArrayBuffer {
     return buffer
   }
 
-  const declaredRiffSize = view.getUint32(4, true)
-  const declaredDataSize = view.getUint32(40, true)
-  if (
-    declaredRiffSize < STREAMING_WAV_SIZE_FLOOR
-    || declaredDataSize < STREAMING_WAV_SIZE_FLOOR
-    || declaredRiffSize !== declaredDataSize + 36
-  ) {
+  const expectedRiffSize = buffer.byteLength - 8
+  const expectedDataSize = buffer.byteLength - 44
+  if (view.getUint32(4, true) === expectedRiffSize && view.getUint32(40, true) === expectedDataSize) {
     return buffer
   }
 

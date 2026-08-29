@@ -45,7 +45,11 @@ retype or delete anything the gate injected at submit, and the approved-artifact
 `infographic_image`, not the string in this request.
 
 > **Counting note.** The code comments here say "five of the six publish surfaces", and that phrasing
-> is off by one in a way worth knowing before you rely on it. There are **seven** non-test callers of
+> is off by one in a way worth knowing before you rely on it. **Corrected 2026-08-21: WordPress now calls it, making eight.** ENG-172 wired the sixth surface at
+> `src/app/api/social/wordpress/publish/route.ts:278`, below the claim check on purpose so a refusal
+> cannot strand a regulated piece in `publishing`. The stale "five of the six" survives at
+> `src/lib/compliance/graphic-caption.ts:110`; a reader who finds it there is reading a comment that
+> predates ENG-172. As originally written: there are **seven** non-test callers of
 > `assertPublishAllowed`: five pass a request-body caption (`social/post`, the three LinkedIn routes,
 > `x/post`) and two pass none (the content-feed dry run and the agent's `publish_content`). The
 > *"six"* is a different set — the six surfaces that must call `blockedByApprovalGate`, per

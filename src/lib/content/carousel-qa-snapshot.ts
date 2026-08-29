@@ -14,6 +14,8 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'real_image_fetch_failed',
   'rights_review_required',
   'ai_generation_failed',
+  'exact_person_photo_unavailable',
+  'exact_event_photo_unavailable',
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([
@@ -216,6 +218,9 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if ((number(metric.fitScale) ?? 1) < 0.94) reasons.push('copy_fit_below_threshold')
     if (metric.headingFontLoaded === false && (number(metric.headlineLines) ?? 0) > 0) {
       reasons.push('heading_font_not_loaded')
+    }
+    if (metric.uploadedFont === 'unusable') {
+      reasons.push('uploaded_heading_font_unusable')
     }
     if (metric.bodyFontLoaded === false && (number(metric.bodyLines) ?? 0) > 0) {
       reasons.push('body_font_not_loaded')

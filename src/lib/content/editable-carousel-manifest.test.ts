@@ -37,6 +37,20 @@ describe('editable carousel manifest', () => {
     expect(() => parseEditableCarouselManifest({ ...manifest, elements: [{ ...manifest.elements[0], box: { x: 0.5, y: 0.7, width: 0.8, height: 0.2 } }] })).toThrow(/inside the canvas/)
   })
 
+  it('accepts a stroke-only rectangle and rejects one with neither fill nor stroke', () => {
+    const base = {
+      id: 'pill', name: 'Date pill', type: 'rectangle' as const,
+      box: { x: 0.08, y: 0.08, width: 0.28, height: 0.055 }, zIndex: 2, locked: false,
+      origin: 'detected' as const, warnings: [], borderRadiusPx: 28,
+    }
+    expect(parseEditableCarouselManifest({
+      ...manifest,
+      elements: [{ ...base, strokeColor: '#e6bd32', strokeWidthPx: 3 }],
+    }).elements[0]).toMatchObject({ strokeColor: '#e6bd32', strokeWidthPx: 3 })
+    expect(() => parseEditableCarouselManifest({ ...manifest, elements: [base] }))
+      .toThrow(/fill or a visible stroke/)
+  })
+
   it('rejects downgrade reasons on a layered document', () => {
     expect(() => parseEditableCarouselDocument({
       documentVersion: 1,

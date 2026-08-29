@@ -1,3 +1,7 @@
+import {
+  resolveSelectableJurisdiction,
+  UnselectableJurisdictionError,
+} from '@/lib/compliance/jurisdiction-pairs'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
@@ -114,13 +118,48 @@ export async function PUT(
   // whole-set check above it. The DB trigger still exempts `service_role`, so the function is
   // the real guard for every caller of this writer.
 
+  // ENG-404 U4 (R5, R6; KTD3) — a jurisdiction may only be one of the APPROVED rulebook keys, and
+  // the regulator's display name comes from the matched rulebook rather than the request body. The
+  // dropdown is an affordance; this is the check. Both save routes validate identically, through
+  // the same function — a per-route rule is how one of six publish surfaces went ungated.
+  //
+  // ─── But only on a CHANGE, or this page stops saving at all ───
+  //
+  // The form posts the whole config, jurisdiction included, on every save. Validating the STORED
+  // value on each one locks out precisely the workspaces that need this page most: a client whose
+  // jurisdiction is legacy free text ("United Arab Emirates (UAE) Mainland"), or whose rulebook has
+  // since been superseded or un-approved, could no longer save an approver, a residency region or
+  // brand-pack readiness — the 400 would refuse the entire config over a field they did not touch.
+  // Every rulebook migration lands `is_approved = false`, so that is also the default state of any
+  // fresh environment. An UNCHANGED jurisdiction is therefore passed through with its stored
+  // regulator and display names, and only a NEW one is resolved against the approved rulebooks.
+  const existing = await loadComplianceConfig(session.client, workspaceId)
+  const unchangedJurisdiction = Boolean(jurisdiction) && jurisdiction === existing.jurisdiction
+
+  let pair: Awaited<ReturnType<typeof resolveSelectableJurisdiction>> | null = null
+  if (jurisdiction && !unchangedJurisdiction) {
+    try {
+      pair = await resolveSelectableJurisdiction(session.client, jurisdiction)
+    } catch (err) {
+      if (err instanceof UnselectableJurisdictionError) {
+        return NextResponse.json({ error: err.message }, { status: 400 })
+      }
+      throw err
+    }
+  }
+
   try {
     const config = await saveComplianceConfig(
       session.client,
       workspaceId,
       {
         jurisdiction: jurisdiction ?? null,
-        regulator: parsed.data.regulator ?? null,
+        regulator: pair ? pair.regulatorName : unchangedJurisdiction ? existing.regulator : null,
+        jurisdictionDisplay: pair
+          ? { countryName: pair.countryName, regulatorName: pair.regulatorName }
+          : unchangedJurisdiction
+            ? (existing.jurisdictionDisplay ?? null)
+            : null,
         dataResidencyRegion: parsed.data.dataResidencyRegion ?? null,
         brandPackReady: parsed.data.brandPackReady,
         approvers,
