@@ -103,3 +103,9 @@ cat-dog-seedream.png
 .probe-seedream/
 /.swc
 .cursor/
+
+# ENG-447 U7 — claim-check re-measurement output (a measurement artifact, not source)
+.slop-live-remeasure/
+
+# ENG-270 claim-check re-measurement output (a measurement artifact, not source)
+.eng270-remeasure/

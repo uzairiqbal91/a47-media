@@ -56,8 +56,8 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **The social-host exemption is adapter-gated, not trust-gated**: only X has a reader. Widen by adding an adapter, never a host. Social-only cited set → `factual_unverified`, never `creative`.
 - **`ClaimCheckResult.overridable` is true ONLY for a COMPLETED adverse verdict** — never a judge failure or skip. The agent may never self-acknowledge; the server recomputes `body_hash`. Judge is **Opus 5**, whose 60s timeout means every calling surface declares a larger `maxDuration`. Detection is ~98.5%, **not 100%**.
 
-### Constraint enforcement — LIVE on all workspaces (**[full details](docs/CONSTRAINT-ENFORCEMENT.md)**)
-- Wired at the **writer ARTICLE seam ONLY**, via the whole-piece annotation loop — **never** the Haiku span-rewriter. `SHIPPED_SLOP_CONFIG.detectOnly` holds all 31; do NOT narrow it.
+### Constraint enforcement — LIVE on all workspaces (**[full details](docs/CONSTRAINT-ENFORCEMENT.md)** · [on/off runbook](docs/runbooks/slop-filter-live-switch.md))
+- Wired at the **writer ARTICLE seam ONLY**, via the whole-piece annotation loop — **never** the Haiku span-rewriter. `SHIPPED_SLOP_CONFIG.detectOnly` holds all 32; do NOT narrow it — ENG-447 switches rules on through a **second** config (`LIVE_SLOP_CONFIG`, `detectOnly` = the four lens ids), selected per workspace by `SLOP_FILTER_LIVE_ENABLED` + `SLOP_FILTER_LIVE_WORKSPACES` (fail-closed conjunction, unset = today's behaviour). The same switch widens the loop's licence from 4 ids to 20.
 - **The switch is a CONJUNCTION, both halves fail closed**: `CONSTRAINT_ENFORCEMENT_ENABLED === 'true'` AND `CONSTRAINT_ENFORCEMENT_WORKSPACES` names the workspace (prod = `'*'`, a deployed config, not a code default).
 - **Every decline writes a record** (ENG-269) — do NOT re-add a call-site gate. `declarationLoadFailed` is an explicit flag, never inferred from `declaration === undefined`.
 - **Unconfirmed workspaces get `HOUSE_DEFAULT_CONSTRAINTS`** (both `forbid*` FALSE) — never hold a client to a rule it never agreed to.

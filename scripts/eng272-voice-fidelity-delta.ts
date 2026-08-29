@@ -44,6 +44,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { callOpenRouter, parseAIResponse } from '../src/lib/ai/openrouter'
 import { looksPlatformGenerated } from '../src/lib/content/slop/human-corpus'
+import type { SlopEditRecord } from '../src/lib/content/slop/record'
+import { reverseDeterministicSwaps } from '../src/lib/content/slop/reverse-swaps'
 
 const DIR = '/tmp/voicefid-272'
 const CORPUS = `${DIR}/corpus.json`
@@ -172,10 +174,21 @@ interface RawPair {
   workspace: string
   createdAt: string
   title: string | null
-  original: string
+  /**
+   * The loop's stored pre-edit text. Under ENG-447 this is the ALREADY-SWAPPED body, not the
+   * writer's — see `reconstructWriterOriginal` — and it is null for a run the swaps changed and the
+   * loop did not.
+   */
+  original: string | null
   shipped: string | null
   versions: number
   anyStale: boolean
+  /**
+   * ENG-447 — the filter's `pipeline-text` record, needed to undo the deterministic swaps and
+   * recover the text the WRITER produced. Null on a pre-ENG-447 run, where `original` already IS
+   * the writer's text because nothing ran before the loop.
+   */
+  slopRecord: { edits: SlopEditRecord[]; rewrites: { applied: number } } | null
 }
 interface ClientRow {
   workspace: string
@@ -195,10 +208,30 @@ interface Corpus {
 const PULL_SQL = `
 with pair_runs as (
   select r.id, w.name as ws, r.created_at,
-         r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText' as original
+         r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText' as original,
+         r.metadata->'slop_filter_record'->'pipeline-text' as slop_record
   from runs r
   join client_workspaces w on w.id = r.client_workspace_id
-  where (r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText') is not null
+  -- ENG-447 - a run qualifies when EITHER editor touched it. Requiring originalText alone silently
+  -- dropped every run the deterministic swaps repaired and the loop then left alone, which after U6
+  -- is a large share of them: a piece whose only tells were an em dash and an emoji is fully
+  -- repaired before the loop is even called, so the loop stores no original and the old predicate
+  -- yielded no pair at all. The trigger count would never have been reached.
+  --
+  -- THE OUTCOME CLAUSE IS THE ARTICLE FILTER, and it is not decoration. The old predicate filtered
+  -- to articles BY SIDE EFFECT: only the loop writes originalText, and the loop only edits article
+  -- text. Widening the predicate lost that filter, and a check against production returned a
+  -- CAROUSEL as its first row - "**SLIDE 1**" as a body, which the voice judge would have rated for
+  -- how much it sounds like the masthead's prose. The loop records an outcome for every text-seam
+  -- call including its declines, so an explicit allowlist of the ARTICLE outcomes says the thing the
+  -- old predicate only implied.
+  -- (No backticks in here: this SQL sits inside a TS template literal, and one would close it.)
+  where (
+      (r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText') is not null
+      or (r.metadata->'slop_filter_record'->'pipeline-text'->'edits') is not null
+    )
+    and (r.metadata->'constraint_enforcement'->'pipeline-text'->>'outcome')
+        in ('clean', 'enforced', 'improved', 'original-kept')
     and w.name not ilike 'xyz%' and w.name not ilike '%test%'
 ),
 enriched as (
@@ -207,7 +240,8 @@ enriched as (
     (select co.content->'content'->>'body' from content_outputs co where co.run_id = p.id and co.is_current limit 1) as shipped,
     (select count(*)::int from content_outputs co where co.run_id = p.id) as versions,
     (select coalesce(bool_or(coalesce(co.guideline_verdict,'') = 'stale_after_violation'), false)
-       from content_outputs co where co.run_id = p.id) as any_stale
+       from content_outputs co where co.run_id = p.id) as any_stale,
+    p.slop_record
   from pair_runs p
 )
 select json_build_object(
@@ -215,7 +249,8 @@ select json_build_object(
   'rawTriggerCount', (select count(*) from pair_runs),
   'pairs', (select coalesce(json_agg(json_build_object(
       'runId', e.id, 'workspace', e.ws, 'createdAt', e.created_at, 'title', e.title,
-      'original', e.original, 'shipped', e.shipped, 'versions', e.versions, 'anyStale', e.any_stale
+      'original', e.original, 'shipped', e.shipped, 'versions', e.versions, 'anyStale', e.any_stale,
+      'slopRecord', e.slop_record
     ) order by e.ws, e.created_at, e.id), '[]'::json) from enriched e),
   'clients', (select coalesce(json_agg(json_build_object('workspace', w.name, 'samples', w.sample_inputs)
       order by w.name), '[]'::json)
@@ -278,24 +313,78 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
  * empty or unchanged body), then story dedupe within a workspace (Jaccard ≥ 0.5 on normalized
  * title tokens keeps the EARLIEST pair). Pure — `pair` re-derives it and the selftest certifies it.
  */
-export function usablePairs(pairs: RawPair[]): { usable: RawPair[]; excluded: Exclusion[] } {
+/**
+ * ENG-447 — THE PRE ARM IS THE WRITER'S TEXT, WHICH IS NO LONGER THE SAME THING AS `originalText`.
+ *
+ * Until ENG-447 the enforcement loop was the only editor and ran first, so its stored `originalText`
+ * WAS the writer's text and the instrument could pair it against the shipped body directly.
+ *
+ * U6 put the filter's deterministic swaps in front of the loop. Two consequences, both of which
+ * quietly weaken this instrument rather than failing it:
+ *
+ *   1. `originalText` is now the ALREADY-SWAPPED body. Every em dash, emoji, heading and vocabulary
+ *      swap would sit on BOTH sides of the comparison, so none of them would ever be judged. The
+ *      instrument would return a confident answer about a strictly smaller change than shipped.
+ *   2. A run the swaps repaired and the loop then left alone stores no `originalText` at all, so it
+ *      yields no pair. After U6 that is a large share of runs — a piece whose only tells were a dash
+ *      and an emoji never reaches the loop with anything to do.
+ *
+ * So the PRE arm is RECONSTRUCTED: take the loop's `originalText` when it exists (else the shipped
+ * body, for a swaps-only run) and reverse-apply the filter record's edits.
+ *
+ * A reconstruction that cannot be verified returns null and the pair is EXCLUDED with the reason
+ * printed. A half-undone body is the one string it would be worst to judge — half the writer's and
+ * half the filter's, and the judge would rate its voice without complaint.
+ */
+export function reconstructWriterOriginal(p: RawPair): { text: string } | { error: string } {
+  // The loop's own basis when it ran; the shipped body when only the swaps did.
+  const swapped = p.original ?? p.shipped
+  if (swapped === null || swapped.trim() === '') return { error: 'no text to reconstruct from' }
+  if (!p.slopRecord) {
+    // A pre-ENG-447 run: nothing ran before the loop, so `originalText` already IS the writer's.
+    return p.original === null
+      ? { error: 'no loop original and no filter record — nothing identifies the writer’s text' }
+      : { text: p.original }
+  }
+  const back = reverseDeterministicSwaps(swapped, {
+    edits: p.slopRecord.edits ?? [],
+    rewrites: { attempted: 0, applied: p.slopRecord.rewrites?.applied ?? 0, refused: 0, failed: 0, cappedOut: 0 },
+  })
+  return back.ok ? { text: back.text } : { error: `swap reconstruction refused: ${back.reason}` }
+}
+
+/**
+ * A pair that survived screening. Distinct from {@link RawPair} in exactly one field, and that field
+ * is the point: `original` is NON-NULL here and holds the RECONSTRUCTED writer's text, not the raw
+ * `originalText` the loop stored. Every downstream phase reads this type, so nothing can reach the
+ * judge with an un-reconstructed PRE arm — the compiler refuses it.
+ */
+export interface UsablePair extends Omit<RawPair, 'original'> {
+  original: string
+}
+
+export function usablePairs(pairs: RawPair[]): { usable: UsablePair[]; excluded: Exclusion[] } {
   const excluded: Exclusion[] = []
-  const afterExclusions: RawPair[] = []
+  const afterExclusions: UsablePair[] = []
   for (const p of pairs) {
+    const pre = reconstructWriterOriginal(p)
     if (p.shipped === null || p.shipped.trim() === '') {
       excluded.push({ runId: p.runId, reason: 'no current output body (run failed or empty)' })
     } else if (p.versions !== 1) {
       excluded.push({ runId: p.runId, reason: `output has ${p.versions} versions — post-enforcement edit, shipped text unrecoverable` })
     } else if (p.anyStale) {
       excluded.push({ runId: p.runId, reason: 'stale_after_violation verdict — body edited after enforcement' })
-    } else if (p.shipped === p.original) {
-      excluded.push({ runId: p.runId, reason: 'shipped body is byte-identical to the original — nothing to judge' })
+    } else if ('error' in pre) {
+      excluded.push({ runId: p.runId, reason: pre.error })
+    } else if (p.shipped === pre.text) {
+      excluded.push({ runId: p.runId, reason: 'shipped body is byte-identical to the writer’s — nothing to judge' })
     } else {
-      afterExclusions.push(p)
+      // Carry the reconstruction forward so no later phase re-derives it and gets a different answer.
+      afterExclusions.push({ ...p, original: pre.text })
     }
   }
   const sorted = [...afterExclusions].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.runId.localeCompare(b.runId))
-  const usable: RawPair[] = []
+  const usable: UsablePair[] = []
   for (const p of sorted) {
     const tokens = normTitleTokens(p.title)
     const dupOf = usable.find((k) => k.workspace === p.workspace && jaccard(tokens, normTitleTokens(k.title)) >= DEDUPE_JACCARD)
@@ -488,7 +577,7 @@ function styl(texts: string[]) {
 function mech(): void {
   const corpus = loadCorpus()
   const { usable } = usablePairs(corpus.pairs)
-  const byWs = new Map<string, RawPair[]>()
+  const byWs = new Map<string, UsablePair[]>()
   for (const p of usable) {
     const list = byWs.get(p.workspace) ?? []
     list.push(p)
@@ -573,7 +662,15 @@ function buildReads(corpus: Corpus): { round1: Read[]; round2: Read[]; key: KeyE
   // foreign piece must exist even if its own pair was deduped or excluded).
   const foreignPair = corpus.pairs.find((p) => p.runId === ANCHOR_FOREIGN_RUN)
   if (!foreignPair) throw new Error(`anchor foreign run ${ANCHOR_FOREIGN_RUN} is not in the corpus — STOP, amend the prereg before spending`)
-  const foreign = foreignPair.original
+  // ENG-447: the anchor's foreign piece is a PRE-EDIT original too, so it needs the same
+  // reconstruction. Left as the raw `originalText` it would be a partly-filtered body standing in
+  // for a piece of writing, and the anchor's whole job is to be obviously foreign for a reason the
+  // judge can name — not to be foreign because it is half-edited.
+  const foreignReconstructed = reconstructWriterOriginal(foreignPair)
+  if ('error' in foreignReconstructed) {
+    throw new Error(`anchor foreign run ${ANCHOR_FOREIGN_RUN}: ${foreignReconstructed.error} — STOP`)
+  }
+  const foreign = foreignReconstructed.text
   const menaSamples = screenedSamples(corpus, ANCHOR_CLIENT)
   const heldOut = [...menaSamples].sort(
     (a, b) => Math.abs(words(a.text) - words(foreign)) - Math.abs(words(b.text) - words(foreign)) || a.idx - b.idx,
@@ -865,17 +962,73 @@ function score(): void {
 // anything real. No env, no network.
 // ─────────────────────────────────────────────────────────────────────────────
 function selftest(): void {
-  const mkPair = (runId: string, workspace: string, createdAt: string, title: string, original = 'orig text', shipped: string | null = 'ship text', versions = 1, anyStale = false): RawPair => ({
+  const mkPair = (runId: string, workspace: string, createdAt: string, title: string, original: string | null = 'orig text', shipped: string | null = 'ship text', versions = 1, anyStale = false, slopRecord: RawPair['slopRecord'] = null): RawPair => ({
     runId,
     workspace,
     createdAt,
+    slopRecord,
     title,
     original,
     shipped,
     versions,
     anyStale,
   })
+  // ── ENG-447: the PRE arm is the WRITER's text, reconstructed ────────────────────────────────
+  const DASH_ORIGINAL = 'The regulator moved first — a rare step. It utilized a robust tool.'
+  const DASH_SWAPPED = 'The regulator moved first, a rare step. It used a robust tool.'
+  const swapsOnlyRecord = {
+    edits: [
+      { patternId: 'em-dash' as const, start: 25, end: 28, before: ' — ', after: ', ' },
+      { patternId: 'banned-vocabulary' as const, start: 44, end: 52, before: 'utilized', after: 'used' },
+    ],
+    rewrites: { applied: 0 },
+  }
+
   const checks: Array<[string, () => boolean]> = [
+    // The defect this guards: after U6 the swaps run BEFORE the loop, so a run the swaps repaired
+    // and the loop then left alone stores no `originalText` at all. Under the old predicate it
+    // yielded NO PAIR, and a workspace whose pieces are all repaired by swaps would have
+    // contributed nothing to a measurement that needs 30 of them.
+    [
+      'ENG-447: a SWAPS-ONLY run yields a pair, and its PRE arm carries the original em dash',
+      () => {
+        const { usable, excluded } = usablePairs([
+          mkPair('run-swaps-only', 'ws', '2026-08-30T00:00:00Z', 'A story', null, DASH_SWAPPED, 1, false, swapsOnlyRecord),
+        ])
+        if (usable.length !== 1) return false
+        if (excluded.length !== 0) return false
+        return usable[0]!.original === DASH_ORIGINAL && usable[0]!.original.includes('—')
+      },
+    ],
+    [
+      'ENG-447: a LOOPED run’s PRE arm undoes the swaps too, so the judge sees the writer’s text',
+      () => {
+        // `originalText` here is the already-swapped body the loop was handed. Left as-is, every
+        // swap would sit on BOTH sides of the comparison and none would ever be judged.
+        const { usable } = usablePairs([
+          mkPair('run-looped', 'ws', '2026-08-30T00:00:00Z', 'B story', DASH_SWAPPED, 'A shipped body.', 1, false, swapsOnlyRecord),
+        ])
+        return usable.length === 1 && usable[0]!.original === DASH_ORIGINAL
+      },
+    ],
+    [
+      'ENG-447: a pre-ENG-447 run with no filter record keeps its stored original',
+      () => {
+        const { usable } = usablePairs([
+          mkPair('run-legacy', 'ws', '2026-08-30T00:00:00Z', 'C story', 'the writer text', 'the shipped text', 1, false, null),
+        ])
+        return usable.length === 1 && usable[0]!.original === 'the writer text'
+      },
+    ],
+    [
+      'ENG-447: an unverifiable reconstruction EXCLUDES the pair rather than judging a half-undone body',
+      () => {
+        const { usable, excluded } = usablePairs([
+          mkPair('run-bad', 'ws', '2026-08-30T00:00:00Z', 'D story', null, 'a body that does not match', 1, false, swapsOnlyRecord),
+        ])
+        return usable.length === 0 && excluded.some((e) => e.reason.includes('reconstruction refused'))
+      },
+    ],
     ['outcome: both orders pick PRE → PRE', () => outcomeOf(true, true) === 'PRE'],
     ['outcome: both orders pick POST → POST', () => outcomeOf(false, false) === 'POST'],
     ['outcome: order-driven flip → NONE, never signal', () => outcomeOf(true, false) === 'NONE' && outcomeOf(false, true) === 'NONE'],

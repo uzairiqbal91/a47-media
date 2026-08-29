@@ -122,6 +122,20 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
     expect(PIPELINE.slice(swaps, swaps + 400)).toContain("isArticleTextFormat ? { stages: 'deterministic' as const } : {}")
   })
 
+  it('a RE-ENTRY artifact keeps its existing record — the merge write is gated on the seam running', () => {
+    // A regression ENG-447 U6 introduced and this catches. The reorder ends the article branch with
+    // one merge write of `artifactRecords`. On re-entry that array is EMPTY, `mergeRecords([], …)`
+    // returns the empty-record fallback, and writing it would replace the artifact's real record
+    // with an empty one AND re-stamp its marker with a fresh timestamp — destroying the only trace
+    // of what the first pass did. The pre-ENG-447 code could not do this: it assigned
+    // `seamResult.metadata`, which on re-entry is the caller's metadata untouched.
+    const write = firstIndex('slopFilterMetadata = articleMerged.disabled')
+    const guard = PIPELINE.lastIndexOf('if (swaps.skipped !== null) {', write)
+    expect(guard, 'the merge write must be gated on the swaps call having actually run').toBeGreaterThan(-1)
+    expect(guard).toBeLessThan(write)
+    expect(PIPELINE.slice(guard, write)).toContain('slopFilterMetadata = swaps.metadata')
+  })
+
   it('the article marker is NOT fed forward to the spoken branch', () => {
     // The subtle half of the reorder. `swaps.metadata` carries this seam's R17 marker, and the
     // spoken branch runs at the SAME seam id — so assigning it to `metadataForSeam` would make a
@@ -389,11 +403,11 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
   })
 
   it('the content funnel still assigns from exactly one place per branch', () => {
-    // article body, spoken merged (dual-shape), spoken alone, carousel, and ENG-447's two: the
-    // video branch's merged write and the no-recognised-shape record. Six branches, six assignments
-    // — the guard is that no branch assigns TWICE, since the second would clobber the first's
-    // marker exactly as the dual-shape defect (F14) did.
-    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(6)
+    // Seven branches, seven assignments: the article's re-entry passthrough, the article's merge
+    // write, the spoken dual-shape merge, spoken alone, carousel, the video branch's merge, and the
+    // no-recognised-shape record. The guard is that no branch assigns TWICE, since the second would
+    // clobber the first's marker exactly as the dual-shape defect (F14) did.
+    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(7)
   })
 })
 

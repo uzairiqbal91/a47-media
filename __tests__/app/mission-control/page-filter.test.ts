@@ -77,12 +77,26 @@ const publishersChain = {
   in: vi.fn().mockImplementation(() => publishersTerminal()),
 }
 
+/**
+ * ENG-447 U8 — the AI-tells tile's read. Scoped to the live workspaces the partition produced, over
+ * a trailing window; the assertions below pin both, because the whole point of loading it here
+ * rather than inside the page's `Promise.all` is that it uses the SAME live partition the other
+ * tiles do rather than a second rule free to drift from it.
+ */
+const runsTerminal = vi.fn()
+const runsChain = {
+  select: vi.fn().mockReturnThis(),
+  in: vi.fn().mockReturnThis(),
+  gte: vi.fn().mockImplementation(() => runsTerminal()),
+}
+
 const userClient = { auth: { getUser }, rpc: userRpc }
 
 const serviceClient = {
   from: vi.fn((table: string) => {
     if (table === 'client_workspaces') return workspacesChain
     if (table === 'publishers') return publishersChain
+    if (table === 'runs') return runsChain
     // A `lens_versions` read here would be the retired Definitive gate coming back. Throwing names
     // it loudly instead of quietly returning an empty set that looks like a passing test.
     throw new Error(`Unexpected table in service client: ${table}`)
@@ -111,6 +125,7 @@ beforeEach(() => {
   vi.mocked(createClient).mockResolvedValue(userClient as never)
   vi.mocked(createServiceClient).mockResolvedValue(serviceClient as never)
   publishersTerminal.mockResolvedValue({ data: [], error: null })
+  runsTerminal.mockResolvedValue({ data: [], error: null })
   vi.mocked(listExceptions).mockResolvedValue({ exceptions: [], total: 0, partial: false })
 })
 
@@ -313,5 +328,51 @@ describe('/mission-control — access', () => {
   it('redirects a signed-out visitor to login', async () => {
     getUser.mockResolvedValue({ data: { user: null } })
     await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/auth/login')
+  })
+})
+
+describe('ENG-447 U8 — the AI-tells read is scoped to the SAME live partition as the tiles', () => {
+  it('asks only for the live workspaces the partition produced, not for every run', async () => {
+    // The load sits after `buildLaunchpadModel` rather than inside the page's `Promise.all` for
+    // exactly this reason: it needs the live ids that partition produces. Deriving them a second
+    // time here would be a second rule, free to drift from the one that excludes test and
+    // onboarding workspaces everywhere else — and a test workspace's throwaway drafts inflating a
+    // quality metric is the specific failure the test switch exists to prevent.
+    asStaff()
+    workspacesTerminal.mockResolvedValue({
+      data: [
+        workspace({ id: 'live', onboarding_status: 'onboarded' }),
+        workspace({ id: 'onb', onboarding_status: 'onboarding' }),
+        workspace({ id: 'sandbox', is_test: true }),
+      ],
+      error: null,
+    })
+
+    const el = await MissionControlPage()
+    const live = propsOf(el).model!.live.map((c) => c.id)
+    expect(live).toEqual(['live'])
+    expect(runsChain.in).toHaveBeenCalledWith('client_workspace_id', live)
+    expect(live).not.toContain('sandbox')
+    expect(live).not.toContain('onb')
+    // And a trailing window, not the whole table.
+    expect(runsChain.gte).toHaveBeenCalledWith('created_at', expect.any(String))
+  })
+
+  it('a failed tells read does not blank the client surfaces', async () => {
+    // Three independent loads feed this page. One failing must not take the others with it — the
+    // dashboard already applies that rule to the client query, and this is the same rule for the
+    // newest load rather than a new one.
+    asStaff()
+    workspacesTerminal.mockResolvedValue({
+      data: [workspace({ id: 'live', onboarding_status: 'onboarded' })],
+      error: null,
+    })
+    runsTerminal.mockResolvedValue({ data: null, error: { message: 'boom' } })
+
+    const el = await MissionControlPage()
+    const props = propsOf(el) as PageProps & { slopTells?: { failed: boolean; totals: unknown } }
+    expect(props.model!.live).toHaveLength(1)
+    expect(props.slopTells!.failed).toBe(true)
+    expect(props.slopTells!.totals).toBeNull()
   })
 })

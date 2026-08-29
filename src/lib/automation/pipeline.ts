@@ -1843,17 +1843,28 @@ Transform this storyboard into publish-ready content that matches the creator's 
         // The article's marker and record, written once, on top of the enforcement-augmented bag.
         // The spoken branch below overwrites this with the fuller merge when both shapes are
         // present; when only the body is, this is the whole write.
-        const articleMerged = mergeRecords(
-          artifactRecords,
-          emptyRecord({
-            filteredAt: new Date().toISOString(),
-            configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
-            surface: seamContext.surface,
-          }),
-        )
-        slopFilterMetadata = articleMerged.disabled
-          ? withFilterRecordOnly(metadataForSeam, articleMerged, seamContext.seam)
-          : withFilterMetadata(metadataForSeam, articleMerged, seamContext.seam)
+        //
+        // ⚠ GATED ON THE SEAM HAVING ACTUALLY RUN. On an R17 re-entry `artifactRecords` is EMPTY,
+        // `mergeRecords([], …)` returns the empty-record fallback, and writing it would replace the
+        // artifact's real record with an empty one AND re-stamp its marker with a fresh timestamp —
+        // destroying the only trace of what the first pass did, on exactly the artifacts the
+        // re-entry guard exists to leave alone. The pre-ENG-447 code could not reach this: it
+        // assigned `seamResult.metadata`, which on re-entry is the caller's metadata untouched.
+        if (swaps.skipped !== null) {
+          slopFilterMetadata = swaps.metadata
+        } else {
+          const articleMerged = mergeRecords(
+            artifactRecords,
+            emptyRecord({
+              filteredAt: new Date().toISOString(),
+              configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+              surface: seamContext.surface,
+            }),
+          )
+          slopFilterMetadata = articleMerged.disabled
+            ? withFilterRecordOnly(metadataForSeam, articleMerged, seamContext.seam)
+            : withFilterMetadata(metadataForSeam, articleMerged, seamContext.seam)
+        }
 
         // ⚠ THE §15 COMPLIANCE CHECK USED TO SIT HERE, AND THAT WAS THE WRONG SEAM (KTD12).
         //

@@ -5,6 +5,7 @@ import { listExceptions } from '@/lib/mission-control/exceptions'
 import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
 import { loadRosterComplianceStates } from '@/lib/mission-control/roster-compliance'
 import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-control/launchpad'
+import { loadSlopTells } from '@/lib/mission-control/slop-tells'
 
 /**
  * Mission Control — the launchpad (ENG-436).
@@ -117,12 +118,21 @@ export default async function MissionControlPage() {
     exceptionsPartial: queue.partial,
   })
 
+  // ENG-447 U8 (R17) — the AI-tells tile, scoped to the SAME live partition the other tiles use.
+  //
+  // Loaded after the model rather than inside the `Promise.all` above, because it needs the live
+  // workspace ids that partition produces. Passing the ids in rather than re-deriving them here is
+  // the point: a test or onboarding workspace's throwaway drafts are excluded by exactly the
+  // mechanism that excludes them everywhere else, rather than by a second rule free to drift.
+  const slopTells = await loadSlopTells(service, model.live.map((c) => c.id))
+
   return (
     <MissionControlDashboard
       isStaff
       userId={user.id}
       model={model}
       opsAlerts={opsAlerts}
+      slopTells={slopTells}
     />
   )
 }
