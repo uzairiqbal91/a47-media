@@ -20,10 +20,17 @@
  * internals) so the assertions pin the CONTRACT, not the current wiring.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { routerMockState } from './fixtures/router-mock'
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { WorkspaceProvider, useWorkspace, type WorkspaceContextValue } from '../WorkspaceProvider'
 import { ContentFeed } from '../ContentFeed'
 import { ChatPanel } from '../ChatPanel'
+
+// `WorkspaceProvider` calls `router.refresh()` to re-read the awaiting-review count from the
+// server (ENG-439 U4/KTD3), so anything rendering the real provider needs a router here.
+// The open piece lives in a search param since U17, so these tests need a router that really
+// navigates — see the fixture's header.
+vi.mock('next/navigation', async () => (await import('./fixtures/router-mock')).makeRouterMock())
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
 vi.mock('@/app/w/[workspaceId]/actions', () => ({ uploadChatAttachment: vi.fn() }))
@@ -88,6 +95,7 @@ const callsMatching = (needle: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  routerMockState.reset()
   // jsdom implements no layout, so the chat's auto-scroll-to-bottom effect would throw.
   Element.prototype.scrollIntoView = vi.fn()
   itemsByConversation = {}

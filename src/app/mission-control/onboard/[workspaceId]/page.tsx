@@ -4,6 +4,7 @@ import { getCurrentLensVersion, getMasterLensMarkdown } from '@/lib/clients/lens
 import { getCurrentInterview } from '@/lib/clients/interview-persistence'
 import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
+import { DesktopHandoffNote } from '@/components/workspace/DesktopHandoffNote'
 import { OnboardingIntake } from '@/components/mission-control/OnboardingIntake'
 import { OnboardingBoard } from '@/components/mission-control/OnboardingBoard'
 import { OnboardingReceipt } from '@/components/mission-control/OnboardingReceipt'
@@ -578,63 +579,71 @@ export default async function OnboardClientPage({ params, searchParams }: Params
 
   return (
     <>
-      <OnboardingBoard
-        workspaceId={workspaceId}
-        workspaceName={workspace.name}
-        initial={{ ...board, rulesReview }}
-        sampleLensSlot={
-          // R9 — READ-ONLY. Voice editing happens on the Master Lens, and later in the Brand Book;
-          // an edit here never survived, because the Master Lens re-derives from it.
-          sampleLensMarkdown ? <SampleLensCards initialMd={sampleLensMarkdown} /> : undefined
-        }
-        questionsSlot={
-          <InterviewQuestionsCard sections={questionSections} clientName={workspace.name} />
-        }
-        transcriptSlot={
-          <OnboardingTranscriptStep
-            workspaceId={workspaceId}
-            interviewId={interview?.id ?? null}
-            initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
-          />
-        }
-        masterLensSlot={
-          // R12/R13 — the SAME editors the Brand Book mounts. A workspace mid-onboarding has no
-          // Book to send the operator to, so the row carries them; after go-live the Book does.
-          masterLens ? (
-            <OnboardingLensEditors
+      {/* R21 — a note, not a wall. The board stays readable on a phone; only the editing is
+          better at a desk, and taking the reading away to protect the writing would be worse. */}
+      <DesktopHandoffNote>
+        You can read the build board here. Filling in a brand, editing the lens or approving
+        the rules is much easier on a computer — open this same page there when you are ready.
+      </DesktopHandoffNote>
+      <>
+        <OnboardingBoard
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          initial={{ ...board, rulesReview }}
+          sampleLensSlot={
+            // R9 — READ-ONLY. Voice editing happens on the Master Lens, and later in the Brand Book;
+            // an edit here never survived, because the Master Lens re-derives from it.
+            sampleLensMarkdown ? <SampleLensCards initialMd={sampleLensMarkdown} /> : undefined
+          }
+          questionsSlot={
+            <InterviewQuestionsCard sections={questionSections} clientName={workspace.name} />
+          }
+          transcriptSlot={
+            <OnboardingTranscriptStep
               workspaceId={workspaceId}
-              lensId={masterLens.lensId}
-              versionId={masterLens.versionId}
-              versionNumber={masterLens.versionNumber}
-              markdown={masterLensMarkdown ?? ''}
-              isDefinitive={masterLensDefinitiveSet}
-              clientConfirmation={clientConfirmation}
+              interviewId={interview?.id ?? null}
+              initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
+            />
+          }
+          masterLensSlot={
+            // R12/R13 — the SAME editors the Brand Book mounts. A workspace mid-onboarding has no
+            // Book to send the operator to, so the row carries them; after go-live the Book does.
+            masterLens ? (
+              <OnboardingLensEditors
+                workspaceId={workspaceId}
+                lensId={masterLens.lensId}
+                versionId={masterLens.versionId}
+                versionNumber={masterLens.versionNumber}
+                markdown={masterLensMarkdown ?? ''}
+                isDefinitive={masterLensDefinitiveSet}
+                clientConfirmation={clientConfirmation}
+                live={live}
+              />
+            ) : undefined
+          }
+          rulebookSlot={
+            <OnboardingRulesEditors
+              workspaceId={workspaceId}
+              rulesReview={rulesReview}
+              guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
+              currentUserDisplayName={currentUserDisplayName}
+              lensId={masterLens?.lensId ?? null}
+              currentVersionId={masterLens?.versionId ?? null}
+              currentVersionNumber={masterLens?.versionNumber ?? null}
+              writerConstraints={writerConstraints}
+              applied={applied}
+            />
+          }
+          receiptSlot={
+            <OnboardingReceipt
+              workspaceId={workspaceId}
+              workspaceName={workspace.name}
+              summary={receiptSummary}
               live={live}
             />
-          ) : undefined
-        }
-        rulebookSlot={
-          <OnboardingRulesEditors
-            workspaceId={workspaceId}
-            rulesReview={rulesReview}
-            guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
-            currentUserDisplayName={currentUserDisplayName}
-            lensId={masterLens?.lensId ?? null}
-            currentVersionId={masterLens?.versionId ?? null}
-            currentVersionNumber={masterLens?.versionNumber ?? null}
-            writerConstraints={writerConstraints}
-            applied={applied}
-          />
-        }
-        receiptSlot={
-          <OnboardingReceipt
-            workspaceId={workspaceId}
-            workspaceName={workspace.name}
-            summary={receiptSummary}
-            live={live}
-          />
-        }
-      />
+          }
+        />
+      </>
     </>
   )
 }

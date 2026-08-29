@@ -132,6 +132,17 @@
        desktop positioning is unchanged. */
     --toaster-offset-bottom: 24px;
 
+    /* The pinned decision bar's height (rung 4). ONE number: the bar's own clearance and the
+       raised toaster offset both derive from it, so they cannot drift apart the way a hardcoded
+       `4rem` in the component already had.
+
+       This is the DEFAULT, not the truth. The bar has four taller states — a refusal alert, the
+       approve-blocked line, the regulated two-line branch, and any of them wrapped at 320px — and
+       no stylesheet can measure them, so `PhoneDecisionBar` overwrites this with its own measured
+       height while it is mounted and hands it back on unmount. 4.5rem is what applies before that
+       first measurement, and on desktop where the bar never mounts. */
+    --phone-decision-bar-h: 4.5rem;
+
     /* Sidebar — ink rail, cream text, rust active (the editorial sidebar). */
     --sidebar-background: 0 0% 10%;     /* #1A1A1A ink */
     --sidebar-foreground: 40 30% 96%;   /* cream */
@@ -403,6 +414,28 @@
        the left corner at the same rung, so neither ever covers the other. */
     .above-mobile-nav {
       bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 1rem);
+    }
+
+    /* Rung 4 — a pinned decision bar inside an open content piece (ENG-439 U7). FLUSH above the
+       tab bar, deliberately without rung 1's `+ 1rem`: this is a full-width bar rather than a
+       floating control, and a gap beneath it would show the piece scrolling past underneath.
+       Rung 1's occupants (the Create button, the help bubble) are not mounted on `/w/*`, so
+       nothing collides at this rung. The bar raises `--toaster-offset-bottom` itself while it is
+       mounted — that is runtime state a stylesheet cannot express, so it lives on the component
+       (KTD6), not here. */
+    .above-mobile-nav-flush {
+      bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom));
+    }
+
+    /* Bottom padding for the scroll region a rung-4 bar overlays. The bar is `fixed`, so it takes
+       no space in flow and the last line of a piece would otherwise sit underneath it.
+
+       No `+ var(--safe-bottom)` here, deliberately: the region's ancestor `<main>` already carries
+       `mobile-nav-clearance`, which reserves the tab bar AND the safe area AND a further 1rem — so
+       this region's own bottom already sits above all of it, and the only thing still overlapping
+       is the bar itself. Adding the inset again would be the same double-count the bar had. */
+    .phone-decision-bar-clearance {
+      padding-bottom: var(--phone-decision-bar-h);
     }
 
     /* Rung 3 — the help panel, docked above the toast band (rung 2, set by

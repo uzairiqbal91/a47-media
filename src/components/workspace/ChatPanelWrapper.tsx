@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
+import { useViewport } from '@/hooks/useIsPhoneViewport'
 import { ChatPanel } from './ChatPanel'
 
 const DEFAULT_WIDTH_PCT = 38
@@ -34,14 +35,31 @@ function persistWidth(widthPct: number): void {
 }
 
 /**
- * Wrapper that keeps ChatPanel mounted across tab navigation.
- * Hidden via CSS when on non-chat tabs (Library, Brand, etc.)
- * to prevent losing conversation state and aborting SSE streams.
+ * Where ChatPanel mounts, and where it deliberately does not.
  *
- * On the chat tab, width is drag-resizable and remembered in localStorage.
+ * DESKTOP is unchanged: the panel stays mounted across tab navigation, hidden via CSS on non-chat
+ * tabs, because unmounting it would lose conversation state and abort an in-flight SSE stream. Its
+ * width is drag-resizable and remembered in localStorage.
+ *
+ * PHONE (ENG-439 U5, R12) branches on the viewport HOOK rather than a `lg:` class, per DESIGN.md
+ * §14 and `useIsPhoneViewport`'s own header: a class only hides the panel, and a hidden chat still
+ * mounts, still fetches its conversation list, and still polls for active tasks on every phone
+ * visit. The gate waits for `isResolved`, not just `isPhone` — `isPhone` reads `false` for the
+ * first client render, which is long enough to mount the very component R12 excludes and fire its
+ * fetches.
+ *
+ * ─── The cost of unmounting, stated plainly (KTD4) ───
+ *
+ * On a phone, navigating away from the chat route ends an in-flight turn: the stream is aborted
+ * with the component, and `useInFlightRunWatcher` adopts only runs that were already generating at
+ * ITS mount, so a run started after that is never picked up. This was safe to do only because the
+ * phone's Feed is the `/library` route, which reads the workspace's whole feed and does not depend
+ * on `activeConversationId` — which only ChatPanel ever sets. Unmounting the chat while the feed
+ * still depended on it would have emptied the feed instead.
  */
 export function ChatPanelWrapper({ workspaceId }: { workspaceId: string }) {
   const pathname = usePathname()
+  const { isPhone, isResolved } = useViewport()
   const isOnChatTab = pathname === `/w/${workspaceId}`
   const [widthPct, setWidthPct] = useState(DEFAULT_WIDTH_PCT)
   const [dragging, setDragging] = useState(false)
@@ -94,16 +112,30 @@ export function ChatPanelWrapper({ workspaceId }: { workspaceId: string }) {
     }
   }, [dragging])
 
+  // Before the hook resolves, mount nothing but keep the desktop column's width reserved, so the
+  // page does not jump sideways when it does. A phone paints no chat column at all here, which is
+  // what it will settle on anyway.
+  if (!isResolved) {
+    return isOnChatTab ? (
+      <div className="relative hidden flex-shrink-0 lg:block" style={{ width: `${widthPct}%` }} />
+    ) : null
+  }
+
+  // On a phone the chat IS the screen on its own route, and does not exist on any other.
+  if (isPhone) {
+    return isOnChatTab ? (
+      // `mobile-nav-clearance` is NOT optional here. `<main>` used to carry it, but this route now
+      // collapses `<main>` (it renders nothing on a phone), so without this the composer — the one
+      // control the whole release exists to reach — sits underneath the fixed MobileTabBar.
+      <div className="flex min-w-0 flex-1 flex-col mobile-nav-clearance">
+        <ChatPanel />
+      </div>
+    ) : null
+  }
+
   return (
     <div
       ref={panelRef}
-      /*
-        ENG-436 R22 — hidden below `lg` even on the chat tab, so the feed gets the whole phone
-        screen instead of sharing it with a panel that cannot be usefully resized by thumb.
-        It still MOUNTS: whether the chat should stop mounting on a phone (its conversation fetch
-        still runs) is release 2's call, and changing that here would silently alter what the page
-        loads on every phone visit.
-      */
       className={isOnChatTab ? 'relative flex-shrink-0 hidden lg:block' : 'hidden'}
       style={isOnChatTab ? { width: `${widthPct}%` } : undefined}
     >

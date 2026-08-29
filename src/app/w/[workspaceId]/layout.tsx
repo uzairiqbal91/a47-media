@@ -131,10 +131,23 @@ export default async function WorkspaceLayout({
     : workspace.workspace_content_stats ?? null
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background">
+    /*
+      ENG-439 U1 (R23) — `h-dvh`, not `h-screen`. `100vh` on mobile Safari measures the viewport
+      with the URL bar COLLAPSED, i.e. taller than what is actually on screen, so the bottom of the
+      feed sat under the browser chrome with no way to scroll to it. `dvh` measures what the viewer
+      can see.
+
+      The tab bar's height is deliberately NOT subtracted here. `MobileTabBar` is `position: fixed`,
+      so it takes no space in flow, and `<main>`'s `mobile-nav-clearance` padding is what keeps the
+      last card off it. Subtracting it from the shell as well would double-count and leave a dead
+      band exactly one bar tall — the opposite of the overflow this fixes. (`.mobile-shell-height`
+      in globals.css DOES subtract it, for a different shape: a fixed-height studio box that cannot
+      use padding to move its own bottom edge.)
+    */
+    <div className="flex h-dvh w-full overflow-hidden bg-background">
       <WorkspaceSidebar workspaces={sidebarWorkspaces} />
 
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col h-dvh overflow-hidden">
         <CreditBalanceErrorBoundary>
           <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
             <MissionControlHeader
@@ -143,20 +156,27 @@ export default async function WorkspaceLayout({
               subtitle="Client Workspace"
             />
 
-            <WorkspaceTabs workspaceId={workspaceId} />
-
             <WorkspaceProvider
               workspace={workspace}
               stats={stats}
               viewerName={viewerName}
               isStaffViewer={isStaffViewer}
             >
+              {/*
+                INSIDE the provider (ENG-439 KTD1). The phone pill carries a live count of pieces
+                awaiting review, and this component used to render as a SIBLING ABOVE the provider —
+                where context is unreachable and a server-rendered prop is frozen until the next
+                navigation, so the badge could never move. `WorkspaceProvider` renders no DOM of its
+                own, so the flex column is unchanged by the move.
+              */}
+              <WorkspaceTabs workspaceId={workspaceId} />
+
               <div className="flex-1 flex overflow-hidden">
                 {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
                 <ChatPanelWrapper workspaceId={workspaceId} />
                 {/* Scroll owner for document tabs (Brand, Automations, Config). Feed/Library pages fit
                     with h-full and keep their own internal scroll, so they never double-scroll here. */}
-                <main className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance">
+                <main className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">
                   {children}
                 </main>
               </div>
@@ -165,7 +185,7 @@ export default async function WorkspaceLayout({
         </CreditBalanceErrorBoundary>
       </div>
 
-      {/* Outside the `flex h-screen` row, for the same reason as the dashboard and Mission Control
+      {/* Outside the `flex h-dvh` row, for the same reason as the dashboard and Mission Control
           shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}
       <MobileTabBar isStaff={isStaffViewer} />
 

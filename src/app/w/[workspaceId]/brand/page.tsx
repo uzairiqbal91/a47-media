@@ -5,6 +5,7 @@ import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { BrandBook } from '@/components/workspace/brand/BrandBook'
+import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 
 /**
  * ENG-421 U8 — the Brand Book. `/w/[workspaceId]/brand`.
@@ -72,10 +73,16 @@ export default async function WorkspaceBrandPage({ params }: Params) {
   ])
 
   return (
-    <BrandBook
-      data={data}
-      canEdit={isStaff}
-      currentUserDisplayName={currentUserDisplayName ?? 'Staff'}
-    />
+    <DesktopOnly
+      title="Brand Setup needs a bigger screen"
+      body="Colours, fonts, logos and the source documents behind them are edited side by side and compared as you go. That works at a desk and badly on a phone, so we do not pretend otherwise."
+      resumeHref={`/w/${workspaceId}/brand`}
+    >
+      <BrandBook
+        data={data}
+        canEdit={isStaff}
+        currentUserDisplayName={currentUserDisplayName ?? 'Staff'}
+      />
+    </DesktopOnly>
   )
 }
