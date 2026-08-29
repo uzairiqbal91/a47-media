@@ -4,7 +4,7 @@ Code, database schemas, and tests are the source of truth. Root [`AGENTS.md`](..
 
 Only two supporting collections are retained:
 
-- [`engineering/`](engineering/) — the current system and durable agent-runtime architecture.
+- [`engineering/`](engineering/) — current system architecture, durable agent-runtime architecture, and [critical engineering invariants](engineering/critical-invariants.md).
 - [`solutions/`](solutions/) — Compound Engineering artifacts. This directory is plugin-managed historical evidence and must not be reorganized or cleaned manually.
 
 Runtime prompts and templates live beside their owners under `src/lib/**` or `supabase/**`. Implementation details belong in code; the architecture documents explain cross-cutting boundaries that are difficult to recover from one source file. Completed plans, evaluations, brainstorms, reports, exports, active-work narratives, and superseded specifications are intentionally absent; use Linear and Git history when reconstruction is necessary.

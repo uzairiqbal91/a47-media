@@ -184,6 +184,8 @@ export function findBrokenLocalLinks(markdown, sourcePath, rootDir) {
 export function runCli(rootDir = process.cwd()) {
   const catalogPath = resolve(rootDir, 'docs/catalog.json')
   const claudePath = resolve(rootDir, 'CLAUDE.md')
+  const agentsPath = resolve(rootDir, 'AGENTS.md')
+  const criticalInvariantsPath = 'docs/engineering/critical-invariants.md'
   let catalog
 
   try {
@@ -203,6 +205,16 @@ export function runCli(rootDir = process.cwd()) {
     && catalog.documents.some((entry) => typeof entry?.path === 'string'
       && portablePath(entry.path) === 'CLAUDE.md')) {
     errors.push('docs/catalog.json: CLAUDE.md is a compatibility shim and must not be cataloged as canonical documentation')
+  }
+  if (!existsSync(agentsPath)
+    || !readFileSync(agentsPath, 'utf8').includes(criticalInvariantsPath)) {
+    errors.push(`AGENTS.md: must route agents to ${criticalInvariantsPath}`)
+  }
+  if (!Array.isArray(catalog.documents)
+    || !catalog.documents.some((entry) => typeof entry?.path === 'string'
+      && portablePath(entry.path) === criticalInvariantsPath
+      && entry.lifecycle === 'canonical')) {
+    errors.push(`docs/catalog.json: ${criticalInvariantsPath} must remain canonical`)
   }
 
   for (const scanPath of result.scanPaths) {

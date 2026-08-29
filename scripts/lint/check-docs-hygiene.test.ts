@@ -14,8 +14,9 @@ const roots: string[] = []
 function makeRoot() {
   const root = mkdtempSync(join(tmpdir(), 'a47-docs-hygiene-'))
   roots.push(root)
-  mkdirSync(join(root, 'docs'), { recursive: true })
-  writeFileSync(join(root, 'AGENTS.md'), '# Instructions\n')
+  mkdirSync(join(root, 'docs', 'engineering'), { recursive: true })
+  writeFileSync(join(root, 'AGENTS.md'), '# Instructions\n\n[Critical invariants](docs/engineering/critical-invariants.md)\n')
+  writeFileSync(join(root, 'docs', 'engineering', 'critical-invariants.md'), '# Critical invariants\n')
   writeFileSync(join(root, 'docs', 'runbook.md'), '# Runbook\n')
   return root
 }
@@ -175,6 +176,32 @@ describe('findBrokenLocalLinks', () => {
 })
 
 describe('runCli', () => {
+  it('requires AGENTS.md to route agents to the detailed critical invariants', () => {
+    const root = makeRoot()
+    writeFileSync(join(root, 'AGENTS.md'), '# Instructions without the safety reference\n')
+    writeFileSync(join(root, 'CLAUDE.md'), '@AGENTS.md\n')
+    writeFileSync(join(root, 'docs', 'catalog.json'), JSON.stringify({
+      schemaVersion: 1,
+      documents: [
+        entry(),
+        entry({ path: 'docs/engineering/critical-invariants.md' }),
+      ],
+    }))
+
+    expect(runCli(root)).toBe(1)
+  })
+
+  it('requires the critical-invariants document to remain canonical', () => {
+    const root = makeRoot()
+    writeFileSync(join(root, 'CLAUDE.md'), '@AGENTS.md\n')
+    writeFileSync(join(root, 'docs', 'catalog.json'), JSON.stringify({
+      schemaVersion: 1,
+      documents: [entry()],
+    }))
+
+    expect(runCli(root)).toBe(1)
+  })
+
   it('rejects a CLAUDE.md that duplicates or diverges from the canonical AGENTS.md', () => {
     const root = makeRoot()
     writeFileSync(join(root, 'CLAUDE.md'), '# Separate Claude instructions\n')

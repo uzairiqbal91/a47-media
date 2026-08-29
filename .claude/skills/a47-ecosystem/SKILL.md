@@ -61,7 +61,7 @@ See `.cursor/rules/linear-tickets.mdc`.
 
 | Task | Doc |
 |------|-----|
-| Platform gotchas | [AGENTS.md](../../../AGENTS.md) |
+| Platform gotchas | [docs/engineering/critical-invariants.md](../../../docs/engineering/critical-invariants.md) |
 | Documentation map | [docs/README.md](../../../docs/README.md) |
 | Architecture and workspace boundaries | [docs/engineering/architecture/overview.md](../../../docs/engineering/architecture/overview.md) |
 | Agent / Workflow | [docs/engineering/agent-runtime/architecture.md](../../../docs/engineering/agent-runtime/architecture.md) |
