@@ -9,6 +9,7 @@ import {
 } from '@/lib/ai'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
 import {
   verifySources,
   createByteBudget,
@@ -242,6 +243,8 @@ export interface ResearchedArticle {
  *   - `no_survivors`       — candidates existed but NONE substantiated the topic. A real verdict.
  *   - `synthesis_failed`   — the writer step returned nothing usable.
  *   - `persist_failed`     — the `news` insert failed.
+ *   - `absence_report`     — sources verified, but none were ABOUT the topic, so the synthesiser
+ *                            wrote about the gap. A real verdict, not an outage.
  * `ok` stays a BOOLEAN — widening it to a string would make the consumers' `if (!result.ok)` checks
  * always-false and let an outage read as success (crash on `result.article`).
  */
@@ -251,6 +254,13 @@ export type ResearchFailureReason =
   | 'no_survivors'
   | 'synthesis_failed'
   | 'persist_failed'
+  /**
+   * ENG-443 — the synthesiser reported the SEARCH rather than the subject, so there is no article
+   * to save. Distinct from `no_survivors`: sources were found and verified, they were simply about
+   * something else. Persisting it put four "Search Results Yield No…" rows into `news` as citable
+   * articles, and ENG-336's library-first hop can now surface those as stories.
+   */
+  | 'absence_report'
   /**
    * ENG-176 R12 — the `topic` argument carried a URL. Refused, never searched: a URL turned into a
    * search query is the silent substitution this whole plan exists to close, and it is invisible to
@@ -2064,6 +2074,31 @@ export async function researchTopicToArticle(params: {
   // Title = first markdown H1; summary = the Overview section (or the opening paragraph).
   const titleMatch = synthesizedArticle.match(/^#\s+(.+)$/m)
   const articleTitle = posture === 'evergreen' ? topic : (titleMatch ? titleMatch[1].trim() : topic)
+  /**
+   * ENG-443 — refuse an article that is about the SEARCH rather than the subject.
+   *
+   * Placed here deliberately: after the title exists, before the `news` insert. The four rows on
+   * production that motivated this each carried FIVE verified sources, so `survivors.length === 0`
+   * above never fired and no source-count guard ever could. Retrieval worked; relevance did not,
+   * and the synthesiser honestly said so.
+   *
+   * The synthesis is already paid for at this point. Refusing wastes that spend, which is the
+   * correct trade: a persisted absence report is a permanent falsehood in the library, and since
+   * ENG-336 made the library a first hop it can now be handed back to an operator as a story.
+   *
+   * Evergreen keeps the operator's topic as its H1 by construction (see `articleTitle` above), so
+   * the check cannot fire there — it only ever reads a title the model chose.
+   */
+  if (looksLikeAbsenceReport(articleTitle)) {
+    console.warn('[research-topic] refusing an absence report:', articleTitle.slice(0, 120))
+    return {
+      ok: false,
+      reason: 'absence_report',
+      error: absenceReportMessage(topic),
+      status: 422,
+    }
+  }
+
   const afterTitle = synthesizedArticle.replace(/^#\s+.+$/m, '').trim()
   const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
   const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
