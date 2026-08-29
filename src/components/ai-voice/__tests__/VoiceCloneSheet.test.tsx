@@ -596,7 +596,7 @@ describe('VoiceCloneSheet create contract', () => {
     await user.click(screen.getByRole('button', { name: 'Record' }))
     await act(async () => vi.advanceTimersByTimeAsync(30_000))
     await user.click(screen.getByRole('button', { name: 'Stop recording' }))
-    await user.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
+    await user.selectOptions(await screen.findByLabelText('Language spoken in this recording'), 'en')
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 

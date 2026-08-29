@@ -111,73 +111,46 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
   )
 
   return (
-    <>
-      {/* Mobile navigation lives in the bottom tab bar; keep this header focused on
-          page context and account actions. */}
-      <header className="lg:hidden sticky top-0 z-30 bg-secondary px-4 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-white font-display font-bold text-base truncate min-w-0 flex-1">
-            {pageTitle}
-          </h2>
+    <header className="sticky top-0 z-30 flex items-center gap-2 bg-secondary px-4 py-3 lg:gap-3 lg:border-b lg:border-border lg:bg-card lg:px-8 lg:py-4">
+      <h2 className="min-w-0 flex-1 truncate font-display text-base font-bold text-white lg:hidden">
+        {pageTitle}
+      </h2>
+      <h2 className="mr-auto hidden font-display text-xl font-bold text-foreground lg:block">
+        {pageTitle}
+      </h2>
 
-          <div className="flex items-center gap-1 flex-shrink-0">
-            <button
-              onClick={() => router.push('/dashboard/settings?tab=billing')}
-              className="flex min-h-[44px] items-center gap-1 rounded-sm px-2 text-white/80 transition-colors hover:text-white"
-            >
-              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-              <span
-                className="text-xs font-semibold tabular-nums"
-                aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
-              >
-                {formatCredits(creditBalance)}
-              </span>
-            </button>
-            <div className="text-white [&_button]:text-white/80 [&_button:hover]:text-white">
-              <NotificationBell />
-            </div>
-            {avatarDropdown}
-          </div>
-        </div>
-      </header>
+      <button
+        onClick={() => router.push('/dashboard/settings?tab=billing')}
+        className="flex min-h-[44px] items-center gap-1 rounded-sm px-2 text-white/80 transition-colors hover:text-white lg:hidden"
+      >
+        <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+        <span
+          className="text-xs font-semibold tabular-nums"
+          aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
+        >
+          {formatCredits(creditBalance)}
+        </span>
+      </button>
 
-      {/* Desktop Header — white bar with title + metrics + actions */}
-      <header className="hidden lg:block sticky top-0 z-30 bg-card border-b border-border px-4 lg:px-8 py-4">
-        <div className="flex items-center justify-between">
-          {/* Page Title */}
-          <h2 className="text-xl font-display font-bold text-foreground">
-            {pageTitle}
-          </h2>
+      <button
+        onClick={() => router.push('/dashboard/settings?tab=billing')}
+        className="hidden items-center gap-1.5 text-gray-500 transition-colors hover:text-primary lg:flex"
+      >
+        <Zap className="h-3.5 w-3.5" />
+        <span
+          className="text-xs font-semibold tabular-nums"
+          aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
+        >
+          {formatCredits(creditBalance)}
+        </span>
+        <span className="text-[11px] font-medium text-gray-400">Credits</span>
+      </button>
 
-          {/* Right Section */}
-          <div className="flex items-center gap-3">
-            {/* Header Metrics — Credits is the only one; the metrics wrapper collapsed with
-                the lens pill (ENG-123) since a lone child made its gap inert. */}
-            <button
-              onClick={() => router.push('/dashboard/settings?tab=billing')}
-              className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
-            >
-              <Zap className="h-3.5 w-3.5" />
-              <span
-                className="text-xs font-semibold tabular-nums"
-                aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
-              >
-                {formatCredits(creditBalance)}
-              </span>
-              <span className="text-[11px] text-gray-400 font-medium">Credits</span>
-            </button>
-
-            {/* Separator */}
-            <div className="h-5 w-px bg-border" />
-
-            {/* Notification Bell */}
-            <NotificationBell />
-
-            {/* Avatar Dropdown */}
-            {avatarDropdown}
-          </div>
-        </div>
-      </header>
-    </>
+      <div className="hidden h-5 w-px bg-border lg:block" />
+      <div className="text-white [&_button]:text-white/80 [&_button:hover]:text-white lg:text-inherit lg:[&_button]:text-muted-foreground lg:[&_button:hover]:text-foreground">
+        <NotificationBell userId={user.id} />
+      </div>
+      {avatarDropdown}
+    </header>
   )
 }
