@@ -57,13 +57,49 @@ export interface RunWorkspaceAgentTurnParams {
   dispatchTask?: typeof dispatchAgentTask
 }
 
+/**
+ * The standing order every unattended turn carries, on top of the operator's own instruction.
+ *
+ * The research-first clause is not a style note. It is the fix for a nine-hour production outage
+ * (Shahroz Personal Branding, 2026-08-30, 02:46–10:52 MYT, nine consecutive hourly runs, zero
+ * drafts). `generate` refuses when no article has been researched in the message and says exactly
+ * how to recover — `articleNotFoundGuidance` in `src/lib/agent/article-id-rescue.ts`. Headless, the
+ * agent ignored that: it reissued the identical call, got the identical refusal, and then told the
+ * client "I'm experiencing a technical failure with the content generation system." Nothing had
+ * failed. It repeated that, on the hour, nine times.
+ *
+ * The same client asking for the same post in CHAT succeeds every time, because a human answers
+ * "which topic?" and the agent then researches. Nothing here can ask — `Do not ask clarifying
+ * questions` sees to that — so the standing order has to supply what the human would have.
+ *
+ * ─── Why the recovery is stated here and not only at the refusal ───
+ *
+ * It already IS stated at the refusal, and that was not enough: `articleNotFoundGuidance` was
+ * itself written to stop an earlier instance of this exact loop, and its own comment records the
+ * agent "retried the identical wrong id twice and then invented 'a backend issue' for the
+ * operator." A rule that only arrives after the mistake has to beat a model that is already
+ * committed to a plan. Arriving with the instruction, it shapes the plan instead.
+ *
+ * Do NOT convert this into an automatic server-side research call when generation finds no
+ * article. ENG-176 settled that: a silent search fallback makes the run look successful while
+ * citing a query nobody asked for.
+ */
+export const HEADLESS_DIRECTIVE = [
+  '[Automated run — no human is watching.',
+  'Produce exactly one on-brand draft for later review, then call complete_task.',
+  'Do not ask clarifying questions.',
+  'Never publish.',
+  'If sources cannot be verified, stop rather than reframing the request as opinion.',
+  'Every piece is generated FROM a researched article, so call research_topic BEFORE generate.',
+  'If this instruction names no story, that is still a research task and never a reason to skip'
+  + ' straight to generate: choose one specific topic this brand is credible on and research that.',
+  'A refusal telling you to research first is an instruction to follow, not a fault to report.',
+  'Never reissue an identical failing call, and never tell the operator a backend, system or'
+  + ' technical fault has occurred unless a tool actually reported one.]',
+].join(' ')
+
 function buildHeadlessMessage(instruction: string): string {
-  return (
-    `${instruction}\n\n` +
-    '[Automated run — no human is watching. Produce exactly one on-brand draft for later review, ' +
-    'then call complete_task. Do not ask clarifying questions. Never publish. If sources cannot be ' +
-    'verified, stop rather than reframing the request as opinion.]'
-  )
+  return `${instruction}\n\n${HEADLESS_DIRECTIVE}`
 }
 
 export async function runWorkspaceAgentTurn(
