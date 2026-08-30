@@ -1,7 +1,7 @@
 'use client'
 
 import Image from 'next/image'
-import { Check, Heart, ImageIcon, Mic, Play, Video } from 'lucide-react'
+import { Check, Heart, ImageIcon, Mic, Play } from 'lucide-react'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 
@@ -12,7 +12,7 @@ export function LibraryCard({ item, selecting, selected, onSelect, onFavorite, o
   return <article className="group relative break-inside-avoid overflow-hidden rounded-lg border border-border bg-card">
     <button type="button" aria-label={`Open ${item.type}: ${item.title}`} onClick={onOpen} className={cn('relative block w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', item.type === 'voice' ? 'min-h-48 p-4' : 'aspect-[4/5] bg-muted', unavailable && 'opacity-70')}>
       {item.type === 'image' && item.mediaUrl && <Image src={item.mediaUrl} alt={item.title} fill sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw" unoptimized className="object-cover" />}
-      {item.type === 'video' && item.mediaUrl && <><video src={item.mediaUrl} preload="metadata" muted playsInline aria-hidden="true" className="h-full w-full object-cover" /><span className="absolute bottom-3 left-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-primary-foreground bg-secondary/80 text-secondary-foreground"><Play className="h-4 w-4 fill-current" aria-hidden="true" /></span>{duration(item.durationSeconds) && <span className="absolute bottom-3 right-3 text-sm font-medium text-primary-foreground">{duration(item.durationSeconds)}</span>}</>}
+      {item.type === 'video' && item.mediaUrl && <><video src={item.mediaUrl} poster={item.posterUrl ?? undefined} preload="metadata" muted playsInline aria-hidden="true" className="h-full w-full object-cover" /><span className="absolute bottom-3 left-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-primary-foreground bg-secondary/80 text-secondary-foreground"><Play className="h-4 w-4 fill-current" aria-hidden="true" /></span>{duration(item.durationSeconds) && <span className="absolute bottom-3 right-3 text-sm font-medium text-primary-foreground">{duration(item.durationSeconds)}</span>}</>}
       {item.type === 'voice' && <VoiceSurface item={item} />}
       {unavailable && item.type !== 'voice' && <span className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted text-muted-foreground"><ImageIcon className="h-7 w-7" aria-hidden="true" /><span className="text-xs font-medium capitalize">{item.status}</span></span>}
       {item.status !== 'completed' && <span className="absolute left-3 top-3 rounded-sm bg-secondary px-2 py-1 text-xs font-medium text-secondary-foreground">{item.refunded ? 'Refunded' : item.status}</span>}

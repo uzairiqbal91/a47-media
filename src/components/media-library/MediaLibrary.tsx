@@ -29,6 +29,7 @@ export function MediaLibrary() {
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
@@ -41,7 +42,7 @@ export function MediaLibrary() {
     controllerRef.current?.abort()
     const controller = new AbortController(); controllerRef.current = controller
     const sequence = ++sequenceRef.current
-    if (cursor) setLoadingMore(true); else { setState('loading'); setError(null); setSelectedKeys(new Set()) }
+    if (cursor) { setLoadingMore(true); setLoadMoreError(null) } else { setState('loading'); setError(null); setLoadMoreError(null); setSelectedKeys(new Set()) }
     try {
       const result = await readResponse(await fetch(requestUrl(activeFilters, cursor), { signal: controller.signal }))
       if (sequence !== sequenceRef.current) return
@@ -49,7 +50,8 @@ export function MediaLibrary() {
       setNextCursor(result.nextCursor); setState('ready')
     } catch (reason) {
       if (controller.signal.aborted || sequence !== sequenceRef.current) return
-      setError(reason instanceof Error ? reason.message : 'The library could not be loaded.'); setState('error')
+      const message = reason instanceof Error ? reason.message : 'The library could not be loaded.'
+      if (cursor) setLoadMoreError(message); else { setError(message); setState('error') }
     } finally { if (sequence === sequenceRef.current) setLoadingMore(false) }
   }, [])
 
@@ -70,12 +72,12 @@ export function MediaLibrary() {
     <div className="mb-6 flex items-start justify-between gap-4"><div><p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Creative archive</p><h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Library</h1></div><button type="button" onClick={() => { setSelecting(value => !value); setSelectedKeys(new Set()) }} className="min-h-11 text-base font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{selecting ? 'Done' : 'Select'}</button></div>
     <LibraryToolbar filters={filters} onChange={changeFilters} />
     {selecting && <p className="mt-4 text-sm font-medium text-muted-foreground">{selectedKeys.size} selected</p>}
-    {error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
+    {state !== 'error' && error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
     <div className="mt-7">
       {state === 'loading' && <LoadingMasonry />}
-      {state === 'error' && <div className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
+      {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
       {state === 'ready' && items.length === 0 && <EmptyState filtered={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all')} onClear={clearFilters} onCreate={() => router.push('/dashboard/create')} />}
-      {state === 'ready' && items.length > 0 && <><LibraryMasonry items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => { if (item.mediaUrl) window.open(item.mediaUrl, '_blank', 'noopener,noreferrer') }} />{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
+      {state === 'ready' && items.length > 0 && <><LibraryMasonry items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => { if (item.mediaUrl) window.open(item.mediaUrl, '_blank', 'noopener,noreferrer') }} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
   </div>
 }

@@ -5,6 +5,8 @@ export interface MediaMetadata { display_name: string | null; is_favorite: boole
 export interface MediaLibraryItem {
   key: string; id: string; type: MediaType; title: string; createdAt: string
   status: string; refunded: boolean; isFavorite: boolean; mediaUrl: string | null
+  /** Optional generation-owned preview image. Never populated from a third-party placeholder. */
+  posterUrl?: string | null
   durationSeconds: number | null; prompt: string | null; model: string | null
 }
 export interface MediaLibraryCursor { v: 1; positions: Partial<Record<MediaType, { createdAt: string; id: string }>>; fingerprint: string }
