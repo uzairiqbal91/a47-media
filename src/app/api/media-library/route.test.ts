@@ -24,22 +24,27 @@ describe('GET /api/media-library', () => {
     expect(image.is).toHaveBeenCalledWith('source', null); expect(video.is).toHaveBeenCalledWith('source', null); expect(voice.is).not.toHaveBeenCalledWith('source', null)
     expect(createSignedUrls).toHaveBeenCalledWith(['publisher-1/voice.mp3'], 3600); expect(body.items[0].mediaUrl).toBe('https://signed.example/voice.mp3')
   })
-  it('continues interleaved media without duplicate or omitted stable keys', async () => {
+  it('continues all interleaved media with source-local cursor positions and no omissions', async () => {
     const row = (id: string, created_at: string) => ({ id, prompt: id, created_at, status: 'completed', image_url: `${id}.png`, model: 'm' })
-    const first = [
-      chain([row('11111111-1111-4111-8111-111111111111', '2026-08-06T00:00:00Z'), row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')]),
-      chain([row('22222222-2222-4222-8222-222222222221', '2026-08-05T00:00:00Z'), row('22222222-2222-4222-8222-222222222222', '2026-08-03T00:00:00Z')]), chain([]), chain([]),
-    ]
-    const second = [
-      chain([row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')]),
-      chain([row('22222222-2222-4222-8222-222222222221', '2026-08-05T00:00:00Z')]), chain([]), chain([]),
-    ]
+    const firstImage = chain([row('11111111-1111-4111-8111-111111111111', '2026-08-06T00:00:00Z'), row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')])
+    const firstVideo = chain([row('22222222-2222-4222-8222-222222222221', '2026-08-05T00:00:00Z'), row('22222222-2222-4222-8222-222222222222', '2026-08-03T00:00:00Z')])
+    const first = [firstImage, firstVideo, chain([]), chain([])]
+    const secondImage = chain([row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')])
+    const secondVideo = chain([row('22222222-2222-4222-8222-222222222222', '2026-08-03T00:00:00Z')])
+    const second = [secondImage, secondVideo, chain([]), chain([])]
     let page = 0
     from.mockImplementation(() => (page === 0 ? first : second).shift())
-    const one = await (await GET(request('?limit=1'))).json(); page = 1
-    const two = await (await GET(request(`?limit=1&cursor=${one.nextCursor}`))).json()
+    const one = await (await GET(request('?limit=2'))).json(); page = 1
+    const two = await (await GET(request(`?limit=2&cursor=${one.nextCursor}`))).json()
     const keys = [...one.items, ...two.items].map(item => item.key)
-    expect(one.nextCursor).toEqual(expect.any(String)); expect(keys).toEqual(['image:11111111-1111-4111-8111-111111111111', 'video:22222222-2222-4222-8222-222222222221'])
+    expect(one.nextCursor).toEqual(expect.any(String)); expect(two.nextCursor).toBeNull()
+    expect(firstImage.or).toHaveBeenCalledTimes(0); expect(firstVideo.or).toHaveBeenCalledTimes(0)
+    expect(secondImage.or).toHaveBeenCalledWith('created_at.lt.2026-08-06T00:00:00Z,and(created_at.eq.2026-08-06T00:00:00Z,id.lt.11111111-1111-4111-8111-111111111111)')
+    expect(secondVideo.or).toHaveBeenCalledWith('created_at.lt.2026-08-05T00:00:00Z,and(created_at.eq.2026-08-05T00:00:00Z,id.lt.22222222-2222-4222-8222-222222222221)')
+    expect(keys).toEqual([
+      'image:11111111-1111-4111-8111-111111111111', 'video:22222222-2222-4222-8222-222222222221',
+      'image:11111111-1111-4111-8111-111111111112', 'video:22222222-2222-4222-8222-222222222222',
+    ])
     expect(new Set(keys).size).toBe(keys.length)
   })
 })
