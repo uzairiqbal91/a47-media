@@ -8,12 +8,13 @@ import { ProfileTab } from './ProfileTab'
 import { AccountSecurityTab } from './AccountSecurityTab'
 import type { User } from '@supabase/supabase-js'
 import type { Publisher, UserPreferences, SocialConnection } from '@/types/database'
-import { Bell, CreditCard, LockKeyhole, Share2, UserRound } from 'lucide-react'
+import { Bell, CreditCard, LockKeyhole, Share2, UserRound, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface SettingsFormProps { user: User; publisher: Publisher | null; preferences: UserPreferences | null; lenses: { id: string; name: string; publisher_id: string; created_at: string }[]; formats: { id: string; format: string; spec_name: string; is_active: boolean }[]; socialConnections: SocialConnection[]; isStaff: boolean }
 
-const SECTIONS = [
+type SettingsSection = { value: 'profile' | 'security' | 'preferences' | 'credits' | 'integrations'; icon: LucideIcon; label: string; staffOnly?: boolean }
+const SECTIONS: readonly SettingsSection[] = [
   { value: 'profile', icon: UserRound, label: 'Profile' },
   { value: 'security', icon: LockKeyhole, label: 'Security' },
   { value: 'preferences', icon: Bell, label: 'Preferences' },

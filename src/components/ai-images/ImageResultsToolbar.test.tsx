@@ -25,6 +25,7 @@ describe('Image results workspace', () => {
           onImageClick={() => undefined}
           onDelete={() => undefined}
           onRetry={() => undefined}
+          onCreate={() => undefined}
         />
       </>,
     )

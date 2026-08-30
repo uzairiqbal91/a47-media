@@ -39,12 +39,12 @@ export async function GET(request: NextRequest) {
   const voicePaths = voiceRows.map((row: any) => row.storage_path).filter(Boolean)
   const signedByPath = new Map<string, string>()
   if (voicePaths.length) { const service = await createServiceClient(); const { data } = await service.storage.from(AI_VOICE_BUCKET).createSignedUrls(voicePaths, 3600); for (const item of data ?? []) if (item.path && item.signedUrl) signedByPath.set(item.path, item.signedUrl) }
-  const sourceItems = sources.map((result: any, index: number) => (result.data ?? []).map((row: any) => {
+  const sourceItems: MediaLibraryItem[][] = sources.map((result: any, index: number) => (result.data ?? []).map((row: any) => {
     const type = active[index]; const itemMetadata = metadata.get(`${type}:${row.id}`) ?? null
     if (type === 'image') return normalizeImage(row, itemMetadata)
     if (type === 'video') return normalizeVideo(row, itemMetadata)
     return normalizeVoice(row, itemMetadata, row.storage_path ? signedByPath.get(row.storage_path) ?? null : null)
-  })).map(items => items.filter(item => !filters.favorite || item.isFavorite).filter(item => !filters.query || `${item.title} ${item.prompt ?? ''}`.toLowerCase().includes(filters.query.toLowerCase())))
+  })).map((items: MediaLibraryItem[]) => items.filter((item: MediaLibraryItem) => !filters.favorite || item.isFavorite).filter((item: MediaLibraryItem) => !filters.query || `${item.title} ${item.prompt ?? ''}`.toLowerCase().includes(filters.query.toLowerCase())))
   const items = mergeMediaItems(sourceItems.flat(), filters.sort).slice(0, filters.limit)
   const positions = { ...cursor.positions }
   for (const type of active) {

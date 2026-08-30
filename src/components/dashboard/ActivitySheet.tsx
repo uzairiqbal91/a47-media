@@ -40,7 +40,7 @@ export function ActivitySheet({ open, onOpenChange }: ActivitySheetProps) {
     try {
       const response = await fetch('/api/activity', { signal })
       const data = await response.json() as ActivityResponse | { error?: string }
-      if (!response.ok) throw new Error('error' in data ? data.error : 'Could not load activity.')
+      if (!response.ok || !('items' in data) || !('unreadCount' in data)) throw new Error('error' in data ? data.error : 'Could not load activity.')
       if (loadController.current !== controller || signal.aborted) return
       setItems(data.items); setUnreadCount(data.unreadCount)
     } catch (reason) {
