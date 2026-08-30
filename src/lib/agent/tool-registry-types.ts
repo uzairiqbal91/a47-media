@@ -22,6 +22,7 @@ export const EXPECTED_AGENT_TOOLS = [
   'resolve_partial_video',
   'reframe_as_opinion',
   'read_image_url',
+  'read_attachment',
   'watch_video',
   'remember_desk_habit',
   'complete_task',

@@ -1,6 +1,6 @@
 # Smoke-testing a branch on its preview deployment
 
-*Last updated: 2026-08-20*
+*Last updated: 2026-08-30*
 
 Before this existed, anything inside the durable agent workflow could only be tested **after** merge,
 on production, against live client data. This runbook is the replacement.
@@ -116,6 +116,38 @@ twice over: once on the flag, once on the resolved project ref.
 
 It creates the operator (staff, full platform access), the workspace (onboarded, with an account
 manager), a brand kit, a promoted House Lens, and credits — every precondition generation needs.
+
+### 5. Create the storage buckets by hand ✅ done 2026-08-30
+
+**`npm run preview:seed` cannot do this, and no migration can either.** `supabase/migrations/` is
+public-schema-only, so every bucket is dashboard infrastructure — and staging was stood up without
+the ones production had already grown. A missing bucket is invisible until someone tries the
+feature: `.upload()` fails and the chat Server Action reports only `Upload failed — try again`,
+which reads as a broken build rather than a missing bucket.
+
+Found 2026-08-30 the slow way, on PR #735: chat image attachments had **never** worked on any
+preview, because `agent-chat-attachments` existed only on production.
+
+Compare the two and create anything missing (Storage → New bucket, **Public: OFF**):
+
+```bash
+# Any bucket listed here is missing from staging.
+psql "$SUPABASE_DB_URL"         -At -c "select id from storage.buckets order by id" > /tmp/prod.txt
+psql "$SUPABASE_STAGING_DB_URL" -At -c "select id from storage.buckets order by id" > /tmp/stg.txt
+comm -23 /tmp/prod.txt /tmp/stg.txt
+```
+
+Match the source bucket's settings exactly — `public`, `file_size_limit` and `allowed_mime_types`
+all matter, and a bucket created with looser settings passes a smoke test that production would
+refuse. For the chat attachment bucket that is: private, 10485760 bytes,
+`{image/png,image/jpeg,image/webp,image/gif}`, and **no `storage.objects` policies at all** (every
+read and write goes through the service-role client behind a route check; deny-by-default IS the
+posture — see `src/lib/workspace/workspace-references.ts`).
+
+Most of production's buckets belong to retired or unrelated surfaces and are not worth copying.
+Create the one the feature under test needs.
+
+---
 
 ---
 

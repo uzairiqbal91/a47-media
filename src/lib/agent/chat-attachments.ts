@@ -47,6 +47,34 @@ export function sniffRasterImage(buffer: Buffer): SniffedRaster | null {
   return null
 }
 
+/**
+ * Why the upload failed, in words the operator can act on.
+ *
+ * Every cause used to collapse into `Upload failed — try again`, and on 2026-08-30 that one
+ * sentence cost a reviewer an hour: the real fault was that `agent-chat-attachments` did not exist
+ * on the preview environment at all. "Try again" is not merely unhelpful there, it is WRONG — it
+ * names a remedy that cannot work and points suspicion at the operator's file. An error that
+ * misdirects is worse than one that admits it does not know.
+ *
+ * So the only distinction this makes is the only one the operator can act on: **is this my file,
+ * our deployment, or is it worth retrying?** The raw vendor text stays in the server log and never
+ * reaches the toast — it is confusing, and it is not ours to render.
+ */
+export function uploadFailureMessage(raw: string | undefined): string {
+  const m = (raw || '').toLowerCase()
+  // Storage says this when the bucket is absent. It is deployment state, not a bad file: buckets
+  // are created BY HAND in the dashboard (`supabase/migrations/` is public-schema-only), so one can
+  // be missing on a preview or a rebuilt environment while production is perfectly fine.
+  if (m.includes('bucket not found') || m.includes('bucket_not_found')) {
+    return 'Image attachments aren’t set up on this deployment — the storage bucket is missing. Retrying won’t help; this needs a fix from the team.'
+  }
+  // A wrong or expired service key. Also not retryable, and also not the operator's fault.
+  if (m.includes('invalid compact jws') || m.includes('jwt') || m.includes('unauthorized')) {
+    return 'Storage refused the upload — this deployment’s credentials are wrong. Retrying won’t help; this needs a fix from the team.'
+  }
+  return 'Upload failed — try again. If it keeps failing it’s a problem on our side, not with your image.'
+}
+
 /** One validated attachment as it travels: route → agent loop → message metadata. */
 export interface ChatAttachmentRef {
   /** Normalized `{bucket}/{path}` — already through the workspace reference guard. */
@@ -57,10 +85,19 @@ export interface ChatAttachmentRef {
 
 /**
  * The model-facing annotation for an attached turn (U4). The manifest is how the model learns
- * the paths exist — it forwards them to `generate_full_pipeline.reference_images`, where the
- * executor re-validates against the workspace (the guard is the boundary, not this text). Only
- * the CURRENT turn is annotated: attachments condition the current generation (R12), so history
- * replays plain message content without it.
+ * the paths exist. Only the CURRENT turn is annotated: attachments condition the current
+ * generation (R12), so history replays plain message content without it.
+ *
+ * It names BOTH affordances, because they are different jobs and the model has to choose:
+ *
+ *   - LOOK at the image — `read_attachment`, which signs the object and runs a vision read.
+ *     This is what answers "what does this screenshot say?".
+ *   - STYLE a generation on it — forward the path to `generate_full_pipeline.reference_images`,
+ *     where the executor re-validates against the workspace.
+ *
+ * In both cases the guard is the boundary, not this text. And in neither case is the image a
+ * SOURCE: a vision read is not a fetched page, so the manifest says so here too — the one place
+ * the model is guaranteed to read on an attached turn.
  */
 export function attachmentManifestFor(
   userMessage: string,
@@ -69,9 +106,9 @@ export function attachmentManifestFor(
   if (!attachments?.length) return userMessage
   const manifest = `[The operator attached ${attachments.length} reference image${
     attachments.length === 1 ? '' : 's'
-  }. To condition the next visual generation on them, pass these paths as reference_images to generate_full_pipeline:\n${attachments
+  }, at these workspace paths:\n${attachments
     .map((a) => `- ${a.path}`)
-    .join('\n')}]`
+    .join('\n')}\nTo LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition the next visual generation on them instead, pass these paths as reference_images to generate_full_pipeline. What you read from an image is context only: it is never a citable source.]`
   const combined = userMessage ? `${userMessage}\n\n${manifest}` : manifest
   return combined || ' '
 }

@@ -302,6 +302,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     bytes: z.number().int().nonnegative(),
     note: z.string(),
   })),
+  read_attachment: outputSchema(z.object({
+    description: z.string(),
+    path: z.string(),
+    note: z.string(),
+  })),
   watch_video: outputSchema(z.object({
     transcript: z.string(),
     breakdown: z.string(),
@@ -842,6 +847,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     url: safeUrl,
     path: safeUrl,
     bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
+    note: safeText,
+  })),
+  read_attachment: safeOutputContract(safeObject({
+    description: safeText,
+    path: safeUrl,
     note: safeText,
   })),
   watch_video: safeOutputContract(safeObject({

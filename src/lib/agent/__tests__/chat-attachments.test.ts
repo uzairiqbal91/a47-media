@@ -8,6 +8,7 @@ import {
   MAX_CHAT_ATTACHMENT_BYTES,
   sniffRasterImage,
   attachmentManifestFor,
+  uploadFailureMessage,
 } from '../chat-attachments'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1])
@@ -66,5 +67,39 @@ describe('caps', () => {
   it('per-turn count cap + per-file size cap are the documented values', () => {
     expect(MAX_CHAT_ATTACHMENTS_PER_TURN).toBe(4)
     expect(MAX_CHAT_ATTACHMENT_BYTES).toBe(10 * 1024 * 1024)
+  })
+})
+
+describe('uploadFailureMessage — never name a remedy that cannot work', () => {
+  // The regression this guards: for months EVERY cause returned "Upload failed — try again",
+  // including a MISSING BUCKET, where retrying is futile and the operator is sent to blame their
+  // own file. Assert the two not-retryable causes say so.
+  it('a missing bucket is called a deployment problem, and does NOT say to try again', () => {
+    const msg = uploadFailureMessage('Bucket not found')
+    expect(msg).toMatch(/bucket is missing|aren’t set up/i)
+    expect(msg).toMatch(/won’t help/i)
+    expect(msg).not.toMatch(/try again/i)
+  })
+
+  it('bad credentials are called a deployment problem, not a bad file', () => {
+    const msg = uploadFailureMessage('Invalid Compact JWS')
+    expect(msg).toMatch(/credentials/i)
+    expect(msg).not.toMatch(/try again/i)
+  })
+
+  it('an unrecognised cause DOES invite a retry, and clears the operator', () => {
+    const msg = uploadFailureMessage('socket hang up')
+    expect(msg).toMatch(/try again/i)
+    expect(msg).toMatch(/not with your image/i)
+  })
+
+  it('an absent message still returns the retryable default, never empty', () => {
+    expect(uploadFailureMessage(undefined)).toMatch(/try again/i)
+    expect(uploadFailureMessage('')).toMatch(/try again/i)
+  })
+
+  it('never leaks the raw vendor text into what the operator sees', () => {
+    expect(uploadFailureMessage('Bucket not found')).not.toMatch(/Bucket not found/)
+    expect(uploadFailureMessage('Invalid Compact JWS')).not.toMatch(/JWS/)
   })
 })

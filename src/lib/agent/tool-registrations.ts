@@ -10,6 +10,7 @@ import {
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
+  READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
@@ -731,6 +732,28 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: READ_IMAGE_URL_CREDIT_COST, timeoutMs: 180_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_image'],
+    }),
+    register({
+      name: 'read_attachment',
+      label: 'Reading the attachment',
+      description:
+        'Look at an image the operator attached in THIS chat and describe it, including reading any '
+        + 'text in it. Pass the exact path from the attachment manifest. Use this when they ask what '
+        + 'an image shows, says, or contains. To STYLE a generation on the image instead, do NOT call '
+        + 'this — forward the path as reference_images to generate_full_pipeline. What you read here '
+        + 'is context for the conversation, NEVER a citable source: it is not a fetched page, so it can '
+        + 'never appear in a piece’s sources.',
+      inputSchema: z.object({
+        path: z.string().trim().min(1).max(4_000).describe(
+          'The exact own-storage path from the attachment manifest, e.g. '
+          + 'agent-chat-attachments/{workspaceId}/{uuid}.png. A brand-kit asset path works too.',
+        ),
+        question: z.string().trim().max(500).optional()
+          .describe('Optional focus for the read, in the operator’s own words.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: READ_ATTACHMENT_CREDIT_COST, timeoutMs: 180_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['analyze_attachment'],
     }),
     register({
       name: 'watch_video',

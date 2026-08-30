@@ -229,6 +229,9 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   read_image_url: {
     analyze_image: z.object({ completed: z.literal(true) }).strict(),
   },
+  read_attachment: {
+    analyze_attachment: z.object({ completed: z.literal(true) }).strict(),
+  },
   watch_video: {
     analyze_video: z.object({ completed: z.literal(true) }).strict(),
   },

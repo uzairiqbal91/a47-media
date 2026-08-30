@@ -1,6 +1,6 @@
 # Chat tool catalog
 
-Last updated: August 24, 2026
+Last updated: August 30, 2026
 
 **Start here** if you are adding, hiding, or changing a chat tool. Deep runtime detail stays in [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md).
 

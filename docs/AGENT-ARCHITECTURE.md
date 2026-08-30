@@ -63,6 +63,7 @@ Avatar tools remain registered (`catalogStatus: 'hidden'`) pending safe removal.
 | `resolve_partial_video` | active | |
 | `reframe_as_opinion` | active | headless-forbidden |
 | `read_image_url` | active | |
+| `read_attachment` | active | Vision-reads an image the operator attached (or a brand-kit asset). Context only, never a source. |
 | `watch_video` | active | |
 | `remember_desk_habit` | active | headless-forbidden |
 | `complete_task` | active | `always` on |

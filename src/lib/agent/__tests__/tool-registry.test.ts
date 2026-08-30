@@ -219,6 +219,11 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     bytes: 1024,
     note: 'Temporary reference.',
   },
+  read_attachment: {
+    description: 'A screenshot of a revenue chart.',
+    path: 'agent-chat-attachments/ws/image.png',
+    note: 'Conversation context only, never a source.',
+  },
   watch_video: {
     transcript: 'Transcript',
     breakdown: 'Breakdown',
@@ -249,7 +254,7 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 22-tool inventory', () => {
+  it('is the exact duplicate-free 24-tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
@@ -629,6 +634,9 @@ describe('production agent tool registry', () => {
       },
       read_image_url: {
         analyze_image: { completed: true },
+      },
+      read_attachment: {
+        analyze_attachment: { completed: true },
       },
       watch_video: {
         analyze_video: { completed: true },
@@ -1194,7 +1202,7 @@ describe('production agent tool registry', () => {
     }
   })
 
-  it('validates representative success and invalid success results for all 22 tools', () => {
+  it('validates representative success and invalid success results for every tool', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,
