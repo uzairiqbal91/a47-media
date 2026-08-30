@@ -44,3 +44,11 @@ npx vitest run src/components/ai-images src/app/api/ai-images src/components/das
 ```
 
 Result: PASS — 6 files, 20 tests.
+
+---
+
+## Round 2 fix — model batch-cap transition
+
+- **RED:** changing a Seedream quantity of four to GPT Image 2 still submitted `count: 4`, producing four optimistic processing slots despite GPT's one-image cap.
+- **GREEN:** `ImagePromptBar` clamps its stored quantity when the model changes and derives the submitted quantity from `maxBatchFor(model)`, preventing same-render submission races.
+- Regression: the real desktop Studio switches Seedream → GPT Image 2, submits the form, and verifies both the request body and visible processing-row count equal one.

@@ -55,4 +55,27 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue('A reconstructed newsroom desk')
     expect(screen.getByAltText('Reference 1')).toHaveAttribute('src', 'https://example.test/reference.png')
   })
+
+  it('derives one submitted GPT image after switching from a four-image Seedream batch', async () => {
+    const user = userEvent.setup()
+    let resolvePost: ((value: { ok: boolean; status: number; json: () => Promise<{ error: string }> }) => void) | undefined
+    const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A single portrait')
+    await user.click(screen.getByRole('button', { name: '4' }))
+    await user.click(screen.getByRole('button', { name: /Seedream 5.0/ }))
+    await user.click(screen.getByRole('button', { name: /GPT Image 2/ }))
+    await user.click(screen.getByRole('button', { name: 'Generate images' }))
+
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+      model: 'gpt-image-2',
+      count: 1,
+    })
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+
+    resolvePost?.({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
+    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
+  })
 })

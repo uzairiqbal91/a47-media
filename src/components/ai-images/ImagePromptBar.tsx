@@ -60,6 +60,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const overCapBy = referenceImages.length - maxRefs
     const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
+    const effectiveCount = Math.min(count, maxBatchFor(model))
     const [negativePrompt, setNegativePrompt] = useState('')
     const [isEnhancing, setIsEnhancing] = useState(false)
     const [pendingEnhancement, setPendingEnhancement] = useState<string | null>(null)
@@ -70,6 +71,13 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     useEffect(() => {
       if (initialPrompt !== undefined) setPrompt(initialPrompt)
     }, [initialPrompt])
+
+    // A model switch can lower the provider batch cap. Clamp local state for the
+    // visible control and derive the submit value below so a click in the same render
+    // can never create too many optimistic rows or send an invalid provider request.
+    useEffect(() => {
+      setCount(previous => Math.min(previous, maxBatchFor(model)))
+    }, [model])
 
     const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
@@ -124,7 +132,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       void onGenerate({
         prompt,
         size,
-        count,
+        count: effectiveCount,
         negative_prompt: negativePrompt.trim() || undefined,
         watermark: false,
         reference_image_urls: referenceImages.length > 0 ? referenceImages.map(r => r.url) : undefined,
