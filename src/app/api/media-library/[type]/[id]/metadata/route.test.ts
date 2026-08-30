@@ -22,6 +22,6 @@ describe('PATCH /api/media-library/:type/:id/metadata', () => {
     const metadata: any = { upsert: vi.fn(() => metadata), select: vi.fn(() => metadata), single: vi.fn(async () => ({ data: { display_name: 'Cover', is_favorite: true }, error: null })) }
     from.mockImplementation((table: string) => table === 'ai_image_generations' ? lookup : metadata)
     const response = await PATCH(req({ displayName: '  Cover  ', isFavorite: true }), params)
-    expect(response.status).toBe(200); expect(metadata.upsert).toHaveBeenCalledWith(expect.objectContaining({ publisher_id: 'publisher-1', display_name: 'Cover', is_favorite: true }), { onConflict: 'publisher_id,media_type,generation_id' })
+    expect(response.status).toBe(200); expect(lookup.eq).toHaveBeenNthCalledWith(1, 'id', id); expect(lookup.eq).toHaveBeenNthCalledWith(2, 'publisher_id', 'publisher-1'); expect(metadata.upsert).toHaveBeenCalledWith(expect.objectContaining({ publisher_id: 'publisher-1', display_name: 'Cover', is_favorite: true }), { onConflict: 'publisher_id,media_type,generation_id' })
   })
 })
