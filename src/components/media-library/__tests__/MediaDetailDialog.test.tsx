@@ -4,6 +4,9 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { MediaDetailDialog } from '../MediaDetailDialog'
+import { downloadFile } from '@/components/ai-videos/utils'
+
+vi.mock('@/components/ai-videos/utils', () => ({ downloadFile: vi.fn() }))
 
 const image: MediaLibraryItem = {
   key: 'image:11111111-1111-4111-8111-111111111111', id: '11111111-1111-4111-8111-111111111111', type: 'image', title: 'Stone arch', createdAt: '2026-08-30T08:00:00.000Z', status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/image.png', durationSeconds: null, prompt: 'A stone arch at dusk', model: 'gpt-image-2',
@@ -22,12 +25,12 @@ describe('MediaDetailDialog', () => {
   })
 
   it('supports bounded shared navigation and shows type-specific viewers', async () => {
-    const user = userEvent.setup(); const onOpenItem = vi.fn()
-    render(<MediaDetailDialog open item={image} items={[image, video, voice]} onOpenChange={vi.fn()} onOpenItem={onOpenItem} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    const user = userEvent.setup()
+    function Controlled() { const [current, setCurrent] = useState<MediaLibraryItem>(image); return <MediaDetailDialog open item={current} items={[image, video, voice]} onOpenChange={vi.fn()} onOpenItem={setCurrent} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} /> }
+    render(<Controlled />)
     expect(screen.getByRole('button', { name: 'Previous creation' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Next creation' }))
-    expect(onOpenItem).toHaveBeenCalledWith(video)
-    expect(screen.getByRole('img', { name: image.title })).toBeInTheDocument()
+    expect(document.querySelector(`video[src="${video.mediaUrl}"]`)).toBeInTheDocument()
   })
 
   it('validates inline rename and rolls a favorite update back when it fails', async () => {
@@ -42,18 +45,25 @@ describe('MediaDetailDialog', () => {
     expect(screen.getByRole('button', { name: 'Favourite Stone arch' })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it.each([[image, 'Create variation'], [video, 'Create variation'], [voice, 'Edit script']])('hands %s.type off with a safe prompt or script', async (item, action) => {
+  it.each([[image, 'Create variation'], [video, 'Refine video'], [voice, 'Edit script']])('hands %s.type off with a safe prompt or script', async (item, action) => {
     const user = userEvent.setup(); const onCreate = vi.fn()
     render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={onCreate} />)
     await user.click(screen.getByRole('button', { name: action }))
     expect(onCreate).toHaveBeenCalledWith(item)
   })
 
-  it('renders a truthful voice player and failed state without invented timestamps', () => {
+  it('renders a truthful voice player and failed/refunded state without invented timestamps', () => {
     const { rerender } = render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
     expect(screen.getAllByText(voice.prompt!).length).toBeGreaterThan(0); expect(screen.getByText('0:42')).toBeInTheDocument(); expect(screen.getAllByText('ilmu-tts-v2').length).toBeGreaterThan(0)
-    rerender(<MediaDetailDialog open item={{ ...image, status: 'failed', mediaUrl: null }} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
-    expect(screen.getByText('This generation failed.')).toBeInTheDocument()
+    rerender(<MediaDetailDialog open item={{ ...voice, status: 'failed', refunded: true, mediaUrl: null }} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getByText('Voice generation failed.')).toBeInTheDocument(); expect(screen.getByText('Credits were refunded.')).toBeInTheDocument()
+  })
+
+  it('downloads through the existing blob helper instead of a signed-url anchor', async () => {
+    const user = userEvent.setup()
+    render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Download creation' }))
+    expect(downloadFile).toHaveBeenCalledWith(image.mediaUrl, 'image-11111111.png')
   })
 
   it('requires an explicit delete confirmation', async () => {
