@@ -1,0 +1,34 @@
+import { render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { GenerationStatePanel, stateFor } from './GenerationStatePanel'
+
+describe('stateFor', () => {
+  it('reports an explicit refund from the persisted refund field', () => {
+    expect(stateFor({ status: 'failed', creditsCharged: 10, creditsRefunded: true }).message)
+      .toContain('10 credits were refunded')
+  })
+
+  it('does not invent a refund when a charge could not be returned', () => {
+    expect(stateFor({ status: 'failed', creditsCharged: 10, creditsRefunded: false }).message)
+      .toContain('could not be returned automatically')
+  })
+
+  it('keeps processing actionable with cancel', () => {
+    expect(stateFor({ status: 'processing' }).action).toBe('cancel')
+  })
+
+  it('does not make a money claim when the charge is unknown', () => {
+    expect(stateFor({ status: 'failed', creditsCharged: 10, creditsRefunded: false, chargeKnown: false }).message)
+      .not.toMatch(/refunded|could not be returned/i)
+  })
+})
+
+describe('GenerationStatePanel', () => {
+  it('renders a safe retry action for failures', () => {
+    const onRetry = vi.fn()
+    render(<GenerationStatePanel status="failed" errorMessage="Provider unavailable" onRetry={onRetry} />)
+    expect(screen.getByText(/Provider unavailable/)).toBeInTheDocument()
+    screen.getByRole('button', { name: 'Retry' }).click()
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+})
