@@ -1,0 +1,55 @@
+import userEvent from '@testing-library/user-event'
+import { render, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { HelpSearch } from '../HelpSearch'
+import { FAQ_ENTRIES } from '@/lib/help/faq-entries'
+
+describe('HelpSearch', () => {
+  it('finds an entry when its answer or renderer-provided bullet matches', async () => {
+    const user = userEvent.setup()
+    render(<HelpSearch entries={FAQ_ENTRIES} />)
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'script length')
+    expect(screen.getByRole('button', { name: /How do I generate voice/i })).toBeInTheDocument()
+
+    await user.clear(screen.getByRole('searchbox', { name: 'Search guides and answers' }))
+    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'credits for $')
+    expect(screen.getByRole('button', { name: /How do I buy more credits/i })).toBeInTheDocument()
+  })
+
+  it('shows a no-results state and lets a topic link limit the visible entries', async () => {
+    const user = userEvent.setup()
+    render(<HelpSearch entries={FAQ_ENTRIES} />)
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'not-a-real-answer')
+    expect(screen.getByText('No help articles match that search.')).toBeInTheDocument()
+
+    await user.clear(screen.getByRole('searchbox', { name: 'Search guides and answers' }))
+    await user.click(screen.getByRole('link', { name: /^Voice$/ }))
+    expect(screen.getByRole('heading', { name: 'Voice' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /How do I generate voice/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /How do I generate an AI image/i })).not.toBeInTheDocument()
+  })
+
+  it('orders popular help first and supports arrow-key result navigation', async () => {
+    const user = userEvent.setup()
+    render(<HelpSearch entries={FAQ_ENTRIES} />)
+
+    const rows = screen.getAllByRole('button', { name: /generation|credits|download/i })
+    expect(rows.slice(0, 4).map((row) => row.textContent)).toEqual([
+      expect.stringContaining('Why is my generation taking longer?'),
+      expect.stringContaining('What happens if my generation fails?'),
+      expect.stringContaining('How credits and refunds work'),
+      expect.stringContaining('Download or reuse a creation'),
+    ])
+
+    const search = screen.getByRole('searchbox', { name: 'Search guides and answers' })
+    search.focus()
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    const failureButton = screen.getByRole('button', { name: /What happens if my generation fails/i })
+    expect(failureButton).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(failureButton).toHaveAttribute('aria-expanded', 'true')
+    expect(within(failureButton.closest('article')!).getByText(/^If a generation fails, your credits are refunded automatically/)).toBeInTheDocument()
+  })
+})

@@ -12,6 +12,7 @@ import path from 'node:path'
 import {
   FAQ_ENTRIES,
   GETTING_STARTED_STEPS,
+  HELP_TOPICS,
   faqEntryText,
   bulletsFrom,
 } from '../faq-entries'
@@ -110,6 +111,25 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
 })
 
 describe('FAQ entries — structural integrity after the extraction', () => {
+  it('uses stable unique IDs and one of the supported topic groups for every entry', () => {
+    const ids = FAQ_ENTRIES.map((entry) => entry.id)
+    expect(new Set(ids).size).toBe(ids.length)
+
+    for (const entry of FAQ_ENTRIES) {
+      expect(entry.id).toMatch(/^[a-z0-9-]+$/)
+      expect(HELP_TOPICS.some((topic) => topic.id === entry.topic)).toBe(true)
+    }
+  })
+
+  it('marks the mock-aligned popular help rows in their display order', () => {
+    expect(FAQ_ENTRIES.filter((entry) => entry.popular).map((entry) => entry.id)).toEqual([
+      'generation-time',
+      'generation-failure',
+      'credits-and-refunds',
+      'download-or-reuse',
+    ])
+  })
+
   it('every entry has a non-empty question and answer', () => {
     expect(FAQ_ENTRIES.length).toBeGreaterThan(0)
     for (const entry of FAQ_ENTRIES) {
@@ -150,9 +170,12 @@ describe('FAQ entries — structural integrity after the extraction', () => {
     })
   })
 
-  it('the getting-started pricing pointer tracks the cheapest tier in the constant', () => {
+  it('does not duplicate a pricing tier in getting-started prose', () => {
     const text = GETTING_STARTED_STEPS.map((s) => s.description).join('\n')
-    expect(text).toContain(`$${PRICING_TIERS[0].price} for ${PRICING_TIERS[0].credits} credits`)
+    for (const tier of PRICING_TIERS) {
+      expect(text).not.toContain(`$${tier.price}`)
+      expect(text).not.toContain(`${tier.credits} credits`)
+    }
   })
 
   it('starts with Image, Video, Voice, Library, then credit management', () => {

@@ -101,18 +101,18 @@ export function FAQChatWidget() {
           below `lg`, so a toast raised while it is open is readable rather than stacked
           under it, and caps its height to what is actually left above the tab bar. */}
       {isOpen && (
-        <div className="fixed bottom-20 right-6 left-6 sm:left-auto z-50 sm:w-[360px] max-h-[500px] mobile-help-panel bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-3 border-b bg-primary text-white rounded-t-2xl">
+        <div className="fixed bottom-20 right-6 left-6 z-50 flex max-h-[500px] flex-col overflow-hidden rounded-lg border bg-card sm:left-auto sm:w-[360px] mobile-help-panel">
+          <div className="flex items-center justify-between border-b px-4 py-3">
             <div className="flex items-center gap-2">
-              <MessageCircle className="w-4 h-4" />
-              <span className="font-display font-semibold text-sm">
+              <MessageCircle className="size-4 text-primary" />
+              <span className="font-display text-sm font-semibold text-foreground">
                 Help Assistant
               </span>
             </div>
             <div className="flex items-center gap-1">
               <button
                 onClick={handleNewChat}
-                className="p-1 hover:bg-white/20 rounded transition-colors"
+                className="rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label="New chat"
                 title="New chat"
               >
@@ -120,7 +120,7 @@ export function FAQChatWidget() {
               </button>
               <button
                 onClick={() => setIsOpen(false)}
-                className="p-1 hover:bg-white/20 rounded transition-colors"
+                className="rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label="Close chat"
               >
                 <X className="w-4 h-4" />
@@ -140,13 +140,13 @@ export function FAQChatWidget() {
                   {[
                     'How do I generate an AI video?',
                     'How do credits work?',
-                    'What is Story Studio?',
+                        'Where can I find past generations?',
                   ].map((q) => (
                     <button
                       key={q}
                       onClick={() => sendMessage(q)}
                       disabled={isLoading}
-                      className="block w-full text-left text-xs text-primary hover:text-primary/80 bg-primary/5 hover:bg-primary/10 rounded-lg px-3 py-2 transition-colors font-sans disabled:opacity-50"
+                      className="block w-full rounded-sm border px-3 py-2 text-left font-sans text-xs text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                     >
                       {q}
                     </button>
@@ -163,7 +163,7 @@ export function FAQChatWidget() {
                 <div
                   className={`max-w-[85%] rounded-xl px-3 py-2 text-sm font-sans ${
                     msg.role === 'user'
-                      ? 'bg-primary text-white'
+                      ? 'bg-primary text-primary-foreground'
                       : 'bg-muted text-foreground'
                   }`}
                 >
@@ -224,7 +224,7 @@ export function FAQChatWidget() {
           `lg:left-auto` hands the corner back to `right-6`. */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="fixed bottom-6 right-6 left-4 lg:left-auto above-mobile-nav z-50 w-12 h-12 bg-primary text-white rounded-full shadow-lg hover:bg-primary/90 transition-all flex items-center justify-center hover:scale-105"
+        className="fixed bottom-6 right-6 left-4 z-50 flex size-12 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 lg:left-auto above-mobile-nav"
         aria-label={isOpen ? 'Close help chat' : 'Open help chat'}
       >
         {isOpen ? (

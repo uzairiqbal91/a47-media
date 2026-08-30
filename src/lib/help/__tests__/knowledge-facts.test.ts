@@ -226,9 +226,9 @@ describe('pathname validation helpers', () => {
 
   it('maps primary and account paths to their data-driven labels', () => {
     expect(navLabelForPath('/dashboard')).toBe('Home')
-    expect(navLabelForPath('/dashboard/ai-images')).toBe('Image')
-    expect(navLabelForPath('/dashboard/ai-videos')).toBe('Video')
-    expect(navLabelForPath('/dashboard/ai-voice')).toBe('Voice')
+    expect(navLabelForPath('/dashboard/ai-images')).toBe('Create')
+    expect(navLabelForPath('/dashboard/ai-videos')).toBeNull()
+    expect(navLabelForPath('/dashboard/ai-voice')).toBeNull()
     expect(navLabelForPath('/dashboard/library')).toBe('Library')
     expect(navLabelForPath('/dashboard/settings')).toBe('Settings')
     expect(navLabelForPath('/dashboard/help')).toBe('Help & docs')
