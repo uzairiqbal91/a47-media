@@ -35,7 +35,7 @@ export interface SlopFilterConfig {
    */
   readonly detectOnly: readonly PatternId[]
   /**
-   * ENG-449 — may this configuration invoke the MODEL sentence rewriter?
+   * ENG-457 — may this configuration invoke the MODEL sentence rewriter?
    *
    * Stated as data on the config rather than decided at each call site, for the reason this module
    * exists: a variant has to be reproducible from its recorded name alone. A run that says
@@ -159,7 +159,7 @@ export const LIVE_SLOP_CONFIG: SlopFilterConfig = {
   patternIds: PATTERN_IDS,
   detectOnly: LENS_CONSTRAINT_PATTERN_IDS,
   /**
-   * ENG-449 — NO MODEL REWRITING. The swaps act; nothing else does.
+   * ENG-457 — NO MODEL REWRITING. The swaps act; nothing else does.
    *
    * ENG-447 shipped this config with the sentence rewriter on and the enforcement loop widened to
    * twenty rules, and the R16 voice measurement on 30 post-flip article pairs returned
@@ -215,7 +215,7 @@ export const SEAM_EDITABLE_PATTERN_IDS: Partial<Record<SeamId, readonly PatternI
 }
 
 /**
- * ENG-449 — THE LOOP IS BACK TO ITS FOUR MEASURED RULES, and the catalogue widening is gone.
+ * ENG-457 — THE LOOP IS BACK TO ITS FOUR MEASURED RULES, and the catalogue widening is gone.
  *
  * ENG-447 licensed the enforcement loop to repair sixteen catalogue tells beside the four lens
  * measurements. The R16 voice measurement rejected it: on the 12 pairs the loop actually rewrote,

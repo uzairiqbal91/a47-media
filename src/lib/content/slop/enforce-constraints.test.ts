@@ -1729,7 +1729,7 @@ describe('ENG-447 U5 (KTD4) — the loop learns the catalogue tells', () => {
       }
     })
 
-    it('ENG-449: the licence is the four lens ids, and NO switch widens it', () => {
+    it('ENG-457: the licence is the four lens ids, and NO switch widens it', () => {
       // ENG-447 let the anti-slop switch add sixteen catalogue tells here. The R16 voice
       // measurement rejected that: on the 12 pairs the loop actually rewrote, the judge preferred
       // the writer's own text on 14 of 21 decisive reads (q = 0.667, bar 0.30). The four measured
@@ -1771,7 +1771,7 @@ describe('ENG-447 U5 (KTD4) — the loop learns the catalogue tells', () => {
       expect(result.record.firedBefore.some((f) => f.patternId === 'rule-of-three')).toBe(false)
     })
 
-    it('ENG-449: switch ON changes nothing — catalogue tells are never annotated', async () => {
+    it('ENG-457: switch ON changes nothing — catalogue tells are never annotated', async () => {
       // ENG-447 annotated them here. The R16 voice measurement rejected that (q = 0.667 on the
       // pairs the loop rewrote), so the licence is gone and the switch no longer reaches this file.
       await live(async () => {
@@ -1815,7 +1815,7 @@ describe('ENG-447 U5 (KTD4) — the loop learns the catalogue tells', () => {
     })
   })
 
-  describe('ENG-449: the loop no longer repairs catalogue tells at all', () => {
+  describe('ENG-457: the loop no longer repairs catalogue tells at all', () => {
     // ENG-447's AE2/AE8/closing-block cases lived here and exercised the loop repairing an em dash.
     // They are replaced rather than deleted so the reversal is visible where the behaviour was
     // asserted. What they established is preserved in

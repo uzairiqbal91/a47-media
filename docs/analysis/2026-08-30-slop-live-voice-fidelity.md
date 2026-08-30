@@ -53,7 +53,15 @@ What makes it actionable is that it agrees with two independent things:
 2. **A much stronger internal comparison.** The *same loop code, under the same gates* scored 0.118
    with four rules in August and 0.667 with twenty now. The variable is the rule set.
 
-## What ENG-449 keeps and what it drops
+## A correction to this document's own references
+
+This work was written up as "ENG-449" in its first pass, in this file, in
+`src/lib/content/slop/config.ts` and in the merged commits. **That number belongs to a different
+ticket** (Ken's Seedance scoping issue, raised the same day). The work described here is **ENG-457**,
+and every reference has been corrected. Recorded rather than quietly rewritten: a reader who followed
+the old number reached unrelated work, and a silent fix would leave them no way to know why.
+
+## What ENG-457 keeps and what it drops
 
 **Kept:** `LIVE_SLOP_CONFIG`'s deterministic swaps — em dashes with a safe comma, emoji, curly
 quotes, numeric ranges to en dashes, Title Case headings the body can settle, lexicon words with a
@@ -79,7 +87,7 @@ em-dash                title-case-heading
 ## What this does NOT establish
 
 - **That the swaps are safe.** q = 0.500 on 18 pairs is "no detectable harm at this sample size",
-  not "no harm". Under ENG-449 every pair becomes swaps-only, so 30 swaps-only pairs accumulate in
+  not "no harm". Under ENG-457 every pair becomes swaps-only, so 30 swaps-only pairs accumulate in
   about two days and the question can be answered properly.
 - **That the sixteen rules are wrong.** It establishes that repairing them *this way* — a whole-piece
   model rewrite gated on strictly reducing a tell count — costs more voice than it gains. A different
@@ -102,11 +110,11 @@ safe rather than hopeful.
 ## The bar for the next run was changed, before any of its numbers existed
 
 Andre's decision, 2026-08-30, taken while the second attempt was still being built and before a
-single post-ENG-449 pair had been judged. Recorded here in that order deliberately: a threshold
+single post-ENG-457 pair had been judged. Recorded here in that order deliberately: a threshold
 chosen after seeing the result it will be applied to is not a threshold.
 
 **The old bar asks the wrong question of this change.** ENG-272's instrument was built for a loop
-that REWROTE sentences, where "did it get better?" is answerable. ENG-449 ships deterministic swaps
+that REWROTE sentences, where "did it get better?" is answerable. ENG-457 ships deterministic swaps
 and nothing else — a dash becomes a comma, an emoji is deleted, a heading is down-cased, a word with
 a context-free synonym is substituted. **None of that can make writing sound more like its author.**
 Judged on improvement, a perfectly harmless change fails, for a reason that has nothing to do with
@@ -115,7 +123,7 @@ whether it is safe.
 | | Passes when |
 |---|---|
 | `improvement` (ENG-272's bar) | q ≤ 0.30 — the judge clearly prefers the *edited* text |
-| **`no-harm` (ENG-449's bar)** | q < 0.70 — the judge does **not** clearly prefer the writer's original |
+| **`no-harm` (ENG-457's bar)** | q < 0.70 — the judge does **not** clearly prefer the writer's original |
 
 The 0.70 boundary is **inherited, not invented**: it is the same threshold the improvement bar
 already used to declare COSTING. A no-harm bar is not a no-bar — a clear preference for the writer's

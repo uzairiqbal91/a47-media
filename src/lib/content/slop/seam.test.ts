@@ -684,7 +684,7 @@ describe('ENG-447 U6 (KTD3, KTD5) — stages, and one clock for the seam', () =>
     })
   })
 
-  it('ENG-449: the LIVE config makes no model call on any surface, whatever `stages` says', async () => {
+  it('ENG-457: the LIVE config makes no model call on any surface, whatever `stages` says', async () => {
     // ENG-447 ran the sentence rewriter on short pieces. The R16 voice measurement returned
     // NO-DIRECTION overall, and splitting the pairs put the harm on the model-rewrite side
     // (q = 0.667) while swaps alone were a coin flip (q = 0.500). `structuralStage: false` on the
@@ -727,7 +727,7 @@ describe('ENG-447 U6 (KTD3, KTD5) — stages, and one clock for the seam', () =>
   it('one budget shared across two calls decrements ONCE, not twice', async () => {
     // KTD5's claim, at the level the seam can prove: a budget threaded through two calls carries
     // its spend between them. Two budgets would hand the second call a full allowance.
-    // Uses FULL_AGGRESSION, because the LIVE config no longer makes a model call at all (ENG-449)
+    // Uses FULL_AGGRESSION, because the LIVE config no longer makes a model call at all (ENG-457)
     // and a budget that is never spent cannot demonstrate that it is shared.
     const budget = createFilterBudget(45_000)
     const before = budget.remainingRewrites

@@ -934,12 +934,12 @@ export function kappaCategorical(rows: Array<[string, string]>): number {
 }
 
 /**
- * ENG-449 — WHICH QUESTION THE GATE ASKS, chosen before the numbers exist.
+ * ENG-457 — WHICH QUESTION THE GATE ASKS, chosen before the numbers exist.
  *
  * The instrument was built for ENG-272, where the loop REWROTE sentences and could plausibly make a
  * piece read more like its author. `improvement` is that question: pass only on q ≤ 0.30.
  *
- * ENG-449 ships deterministic swaps and nothing else — a dash becomes a comma, an emoji is deleted,
+ * ENG-457 ships deterministic swaps and nothing else — a dash becomes a comma, an emoji is deleted,
  * a heading is down-cased, a word with a context-free synonym is substituted. **None of that can
  * make writing sound more like its author.** Judged on `improvement`, a perfectly harmless change
  * fails, and it fails for a reason that has nothing to do with whether it is safe. Asking a question
@@ -951,7 +951,7 @@ export function kappaCategorical(rows: Array<[string, string]>): number {
  * COSTING, so the threshold is inherited rather than invented for the occasion.
  *
  * Both figures are reported either way. Only the pass/fail differs, and the run says which bar it
- * used. Andre's decision, 2026-08-30, taken before any post-ENG-449 pair had been judged.
+ * used. Andre's decision, 2026-08-30, taken before any post-ENG-457 pair had been judged.
  */
 export type Bar = 'improvement' | 'no-harm'
 
@@ -1059,7 +1059,7 @@ function score(): void {
   const result = {
     void: false,
     verdict: lowPower ? 'EDITS-TOO-SMALL-TO-RANK (pre-declared low-power outcome)' : bindingBranch(branches),
-    // ENG-449 — the branch is what the reads say; `bar` and `passed` are what it MEANS under the
+    // ENG-457 — the branch is what the reads say; `bar` and `passed` are what it MEANS under the
     // question this run was set to ask. Recorded together so a later reader cannot mistake one for
     // the other, and cannot discover the bar only by reading the code that scored it.
     bar: BAR,
@@ -1196,7 +1196,7 @@ function selftest(): void {
     ],
     ['kappa of systematic disagreement is negative', () => kappaCategorical([['PRE', 'POST'], ['POST', 'PRE'], ['PRE', 'POST'], ['POST', 'PRE']]) < 0],
     [
-      'ENG-449 bar: no-harm passes NO-DIRECTION, improvement does not — the whole point of the flag',
+      'ENG-457 bar: no-harm passes NO-DIRECTION, improvement does not — the whole point of the flag',
       () =>
         passesBar('NO-DIRECTION', 'no-harm') &&
         !passesBar('NO-DIRECTION', 'improvement') &&
@@ -1204,7 +1204,7 @@ function selftest(): void {
         passesBar('IMPROVING', 'improvement'),
     ],
     [
-      'ENG-449 bar: COSTING fails under BOTH — a no-harm bar is not a no-bar',
+      'ENG-457 bar: COSTING fails under BOTH — a no-harm bar is not a no-bar',
       () => !passesBar('COSTING', 'no-harm') && !passesBar('COSTING', 'improvement'),
     ],
     ['branch: q=0.70 is COSTING, 0.69 is not', () => branchOfQ(0.7) === 'COSTING' && branchOfQ(0.69) === 'NO-DIRECTION'],

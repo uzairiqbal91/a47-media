@@ -1114,7 +1114,7 @@ export async function enforceConstraints(
   // R44 — refuse any seam the config does not name, before scanning anything. The four ids act as
   // one instrument, so partial coverage is refused the same as none.
   //
-  // ENG-449: no longer a function of the anti-slop switch. ENG-447 widened this licence to sixteen
+  // ENG-457: no longer a function of the anti-slop switch. ENG-447 widened this licence to sixteen
   // catalogue tells and the R16 voice measurement rejected it (q = 0.667 on the pairs the loop
   // rewrote); the four measured rules stand on their own August evidence.
   const editable = enforceableIdsAt(input.seam)
