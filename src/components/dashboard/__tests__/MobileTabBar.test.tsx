@@ -13,6 +13,7 @@ import userEvent from '@testing-library/user-event'
 import { MobileTabBar } from '../MobileTabBar'
 import {
   navItems,
+  accountMenuItems,
   partitionNavItems,
   staffOnlyNavItems,
   PINNED_NAV_HREFS,
@@ -29,20 +30,20 @@ beforeEach(() => {
 })
 
 describe('nav partition', () => {
-  it('pins Home and the four creator tools', () => {
+  it('pins Home, Create, and Library while sending account destinations to More', () => {
     const { pinned } = partitionNavItems(false)
     expect(pinned.map((item) => item.label)).toEqual([
       'Home',
-      'Image',
-      'Video',
-      'Voice',
+      'Create',
       'Library',
     ])
   })
 
-  it('has no overflow destinations for a non-staff user', () => {
-    const { overflow } = partitionNavItems(false)
-    expect(overflow).toEqual([])
+  it('keeps Settings and Help in More for a non-staff user', () => {
+    expect(partitionNavItems(false).overflow.map((item) => item.label)).toEqual([
+      'Settings',
+      'Help & docs',
+    ])
   })
 
   it('adds Mission Control to overflow for staff and withholds it otherwise', () => {
@@ -53,7 +54,7 @@ describe('nav partition', () => {
   it('loses no destination in the split', () => {
     const { pinned, overflow } = partitionNavItems(true)
     const split = [...pinned, ...overflow].map((item) => item.href)
-    const source = [...navItems, ...staffOnlyNavItems].map((item) => item.href)
+    const source = [...navItems, ...accountMenuItems, ...staffOnlyNavItems].map((item) => item.href)
 
     expect(pinned).toHaveLength(PINNED_NAV_HREFS.length)
     expect(split.slice().sort()).toEqual(source.slice().sort())
@@ -89,14 +90,14 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument()
   })
 
-  it('renders Home and the four creator tools without an empty More menu', () => {
+  it('renders Home, Create, Library, and More', () => {
     render(<MobileTabBar />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['Home', 'Image', 'Video', 'Voice', 'Library']) {
+    for (const label of ['Home', 'Create', 'Library']) {
       expect(within(bar).getByRole('link', { name: label })).toBeInTheDocument()
     }
-    expect(within(bar).queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+    expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument()
   })
 
   it('does not put an overflow destination in the bar itself', () => {
@@ -108,25 +109,25 @@ describe('MobileTabBar', () => {
     }
   })
 
-  it('marks the active tab with aria-current, not colour alone', () => {
+  it('marks Create active for every studio route with aria-current, not colour alone', () => {
     mockPathname = '/dashboard/ai-images'
     render(<MobileTabBar />)
 
-    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('link', { name: 'Video' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
   })
 
-  it('treats a nested route as its tab being active', () => {
+  it('treats a nested Video route as Create being active', () => {
     mockPathname = '/dashboard/ai-videos/some-run'
     render(<MobileTabBar />)
-    expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('does not mark Home active on another dashboard route', () => {
     mockPathname = '/dashboard/ai-images'
     render(<MobileTabBar />)
     expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
-    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('reports More as active for the staff-only overflow destination', () => {
@@ -151,16 +152,21 @@ describe('MobileTabBar', () => {
     }
   })
 
-  it('shows Mission Control in More for staff and hides it for everyone else', async () => {
+  it('shows Settings and Help in More for everyone, with Mission Control for staff only', async () => {
     const { unmount } = render(<MobileTabBar isStaff />)
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    expect(
-      within(await screen.findByRole('dialog')).getByRole('link', { name: /Mission Control/ })
-    ).toBeInTheDocument()
+    const staffSheet = await screen.findByRole('dialog')
+    expect(within(staffSheet).getByRole('link', { name: /Settings/ })).toBeInTheDocument()
+    expect(within(staffSheet).getByRole('link', { name: /Help & docs/ })).toBeInTheDocument()
+    expect(within(staffSheet).getByRole('link', { name: /Mission Control/ })).toBeInTheDocument()
     unmount()
 
     render(<MobileTabBar isStaff={false} />)
-    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    const defaultSheet = await screen.findByRole('dialog')
+    expect(within(defaultSheet).getByRole('link', { name: /Settings/ })).toBeInTheDocument()
+    expect(within(defaultSheet).getByRole('link', { name: /Help & docs/ })).toBeInTheDocument()
+    expect(within(defaultSheet).queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
   })
 
   it('closes the More sheet on a route change', async () => {

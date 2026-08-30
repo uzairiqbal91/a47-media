@@ -12,8 +12,8 @@ let pathname = '/dashboard'
 
 vi.mock('next/navigation', () => ({ usePathname: () => pathname }))
 
-const PRIMARY_NAV = ['Home', 'Image', 'Video', 'Voice', 'Library']
-const REMOVED_FROM_SIDEBAR = ['Settings', 'Help', 'AI Avatars', 'Story Studio', 'Reels', 'Create']
+const PRIMARY_NAV = ['Home', 'Create', 'Library']
+const REMOVED_FROM_SIDEBAR = ['Settings', 'Help', 'AI Avatars', 'Story Studio', 'Reels', 'Image', 'Video', 'Voice']
 const RETIRED_OPS = ['Dashboard', 'Templates', 'Automations', 'Clients']
 
 describe('NavSheetContent — simplified navigation', () => {
@@ -42,11 +42,11 @@ describe('NavSheetContent — simplified navigation', () => {
     }
   })
 
-  it('marks Image active instead of Home on the Image route', () => {
+  it('marks Create active instead of Home on every creator route', () => {
     pathname = '/dashboard/ai-images'
     render(<NavSheetContent isStaff={false} />)
 
-    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
   })
 

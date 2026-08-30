@@ -22,7 +22,7 @@ interface NavSheetContentProps {
 }
 
 /**
- * Shared nav content used by both the desktop sidebar and mobile Sheet.
+ * Shared desktop navigation content for the consumer rail and staff access.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
  *   - Every user sees the public creator tools (`navItems`).
@@ -42,38 +42,38 @@ export function NavSheetContent({
     <nav
       role="navigation"
       aria-label="Main navigation"
-      className="flex flex-col h-full w-full"
+      className="flex h-full w-full flex-col"
     >
       {/* Logo Header */}
       <div className={cn(
-        'flex items-center border-b border-sidebar-border min-h-[73px]',
+        'flex min-h-[73px] items-center border-b border-border',
         showLabels ? 'px-6 py-5' : 'px-6 py-5'
       )}>
         {showLabels ? (
           <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex items-center gap-3" onClick={onClose}>
-            <A47Logo variant="icon" className="text-sidebar-foreground flex-shrink-0" />
+            <A47Logo variant="icon" className="flex-shrink-0 text-foreground" />
             <div className="overflow-hidden">
-              <h1 className="text-sidebar-foreground font-display text-lg font-bold leading-tight whitespace-nowrap">
+              <h1 className="whitespace-nowrap font-display text-lg font-medium leading-tight text-foreground">
                 Media Workbench
               </h1>
-              <p className="text-white/70 text-xs font-sans whitespace-nowrap">
+              <p className="whitespace-nowrap font-sans text-xs text-muted-foreground">
                 Content Studio
               </p>
             </div>
           </Link>
         ) : (
           <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex justify-center w-full">
-            <A47Logo variant="icon" className="text-sidebar-foreground" />
+            <A47Logo variant="icon" className="text-foreground" />
           </Link>
         )}
       </div>
 
       {/* Nav Items */}
-      <div className="flex-1 px-4 py-6 space-y-2">
+      <div className="flex-1 space-y-2 px-4 py-6">
         {navigationGroups.map((items, groupIndex) => (
           <div
             key={groupIndex}
-            className={cn('space-y-2', groupIndex > 0 && 'mt-4 pt-4 border-t border-sidebar-border')}
+            className={cn('space-y-2', groupIndex > 0 && 'mt-4 border-t border-border pt-4')}
           >
             {items.map((item) => {
               const active = isRouteActive(pathname, item.href)
@@ -85,10 +85,10 @@ export function NavSheetContent({
                   onClick={onClose}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
+                    'flex w-full items-center gap-3 rounded-sm px-4 py-3 text-sm font-medium transition-colors',
                     active
-                      ? 'bg-primary text-white'
-                      : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
+                      ? 'border-l-2 border-primary bg-accent text-primary'
+                      : 'text-muted-foreground hover:bg-accent hover:text-foreground',
                     showLabels ? 'justify-start' : 'justify-center'
                   )}
                   title={!showLabels ? item.label : undefined}

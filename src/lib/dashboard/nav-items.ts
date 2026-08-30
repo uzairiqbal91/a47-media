@@ -11,10 +11,8 @@
  *     dormant `full_platform_access` flag.
  */
 import {
-  AudioLines,
   HelpCircle,
   House,
-  ImageIcon,
   LayoutDashboard,
   Library,
   Settings,
@@ -33,9 +31,7 @@ export interface NavItem {
  */
 export const navItems: readonly NavItem[] = [
   { label: 'Home', href: '/dashboard', icon: House },
-  { label: 'Image', href: '/dashboard/ai-images', icon: ImageIcon },
-  { label: 'Video', href: '/dashboard/ai-videos', icon: Sparkles },
-  { label: 'Voice', href: '/dashboard/ai-voice', icon: AudioLines },
+  { label: 'Create', href: '/dashboard/ai-images', icon: Sparkles },
   { label: 'Library', href: '/dashboard/library', icon: Library },
 ]
 
@@ -49,12 +45,10 @@ export const staffOnlyNavItems: readonly NavItem[] = [
   { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
 
-/** Home plus the four creator surfaces. Staff reach Mission Control via More. */
+/** The destinations pinned to the four-item mobile bar. */
 export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard',
   '/dashboard/ai-images',
-  '/dashboard/ai-videos',
-  '/dashboard/ai-voice',
   '/dashboard/library',
 ]
 
@@ -62,7 +56,9 @@ export function partitionNavItems(isStaff: boolean): {
   pinned: NavItem[]
   overflow: NavItem[]
 } {
-  const all = isStaff ? [...navItems, ...staffOnlyNavItems] : [...navItems]
+  const all = isStaff
+    ? [...navItems, ...accountMenuItems, ...staffOnlyNavItems]
+    : [...navItems, ...accountMenuItems]
 
   return {
     pinned: PINNED_NAV_HREFS.map((href) => all.find((item) => item.href === href)).filter(

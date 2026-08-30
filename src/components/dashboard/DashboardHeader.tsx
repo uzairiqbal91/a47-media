@@ -15,6 +15,7 @@ import { LogOut, Zap } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { accountMenuItems } from '@/lib/dashboard/nav-items'
+import { isCreateRoute } from '@/lib/dashboard/routes'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
@@ -48,6 +49,7 @@ const PAGE_TITLES: Record<string, string> = {
 
 export function getPageTitle(pathname: string | null): string {
   if (!pathname) return 'Dashboard'
+  if (isCreateRoute(pathname)) return 'Create'
   if (PAGE_TITLES[pathname]) return PAGE_TITLES[pathname]
   const match = Object.entries(PAGE_TITLES).find(
     ([key]) => key !== '/dashboard' && pathname.startsWith(key)
@@ -117,16 +119,16 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
     <>
       {/* Mobile navigation lives in the bottom tab bar; keep this header focused on
           page context and account actions. */}
-      <header className="lg:hidden sticky top-0 z-30 bg-secondary px-4 py-3">
+      <header className="sticky top-0 z-30 border-b border-border bg-card px-4 py-3 lg:hidden">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-white font-display font-bold text-base truncate min-w-0 flex-1">
+          <h2 className="min-w-0 flex-1 truncate font-display text-base font-medium text-foreground">
             {pageTitle}
           </h2>
 
           <div className="flex items-center gap-1 flex-shrink-0">
             <button
               onClick={() => router.push('/dashboard/settings?tab=billing')}
-              className="flex min-h-[44px] items-center gap-1 rounded-sm px-2 text-white/80 transition-colors hover:text-white"
+              className="flex min-h-[44px] items-center gap-1 rounded-sm px-2 text-muted-foreground transition-colors hover:text-foreground"
             >
               <Zap className="h-3.5 w-3.5" aria-hidden="true" />
               <span
@@ -136,7 +138,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
                 {formatCredits(creditBalance)}
               </span>
             </button>
-            <div className="text-white [&_button]:text-white/80 [&_button:hover]:text-white">
+            <div className="text-muted-foreground [&_button]:text-muted-foreground [&_button:hover]:text-foreground">
               <NotificationBell />
             </div>
             {avatarDropdown}

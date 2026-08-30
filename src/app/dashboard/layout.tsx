@@ -54,10 +54,10 @@ export default async function DashboardLayout({
   }
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
+    <div className="flex h-screen w-full overflow-hidden bg-background">
       <DashboardNav isStaff={isStaff} />
 
-      <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
+      <div className="flex h-screen flex-1 flex-col overflow-hidden lg:pl-36 xl:pl-40">
         <CreditBalanceErrorBoundary>
           <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
             <DashboardHeader user={user} />

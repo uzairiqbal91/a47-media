@@ -151,7 +151,8 @@ describe('DashboardHeader — account menu', () => {
 describe('getPageTitle', () => {
   it.each([
     ['/dashboard', 'Home'],
-    ['/dashboard/ai-voice', 'AI Voice'],
+    ['/dashboard/ai-voice', 'Create'],
+    ['/dashboard/ai-videos/run-1', 'Create'],
     ['/dashboard/library', 'Library'],
   ])('returns %s title for %s', (pathname, expectedTitle) => {
     expect(getPageTitle(pathname)).toBe(expectedTitle)

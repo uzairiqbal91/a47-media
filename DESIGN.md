@@ -153,7 +153,7 @@ The status palette is the **only** place non-editorial color is allowed, because
 
 #### Sidebar tokens (product)
 
-The product sidebar is a **dark ink rail with cream text and a rust active state** — the editorial answer to the old navy sidebar.
+Mission Control and client workspaces use a **dark ink rail with cream text and a rust active state**. The self-serve consumer dashboard is the exception: it uses the light rail defined in §7.3.
 
 | Token | HSL | Hex | Tailwind | Usage |
 |---|---|---|---|---|
@@ -391,7 +391,7 @@ Internal padding < external gap (card `p-6` → `gap-8`+).
 
 ### 7.3 Product layout structures
 
-**Dashboard:** `h-screen flex bg-background` → fixed ink sidebar (`z-40`, collapsed `w-20` / expanded `w-[280px]` on hover, 250ms expand / 150ms collapse, `transition-[width] duration-300`, `hidden lg:flex`) + main (`flex-1 flex-col lg:pl-20`) with sticky header (`z-30`) and content (`flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance`). Sidebar active = `text-sidebar-primary` (rust); hover = `bg-sidebar-accent`; border `border-r border-sidebar-border`; **mobile = bottom tab bar (§14), not a drawer.**
+**Consumer dashboard:** `h-screen flex bg-background` → fixed light rail (`z-40`, `w-36 xl:w-40`, `hidden lg:flex`) with a card surface, hairline right border, and permanently visible **Home / Create / Library** labels. It does not hover-expand. Main is `flex-1 flex-col lg:pl-36 xl:pl-40`, with a sticky header (`z-30`) and content (`flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance`). Active rail items use a rust rule and text; hover uses the warm accent surface. **Mission Control and client workspaces retain the dark ink rail above. Mobile = bottom tab bar (§14), not a drawer.**
 
 Every persistent mobile element is `fixed` and rendered **outside** that `flex h-screen` row. A static or sticky sibling of `<main>` becomes a horizontal flex item and eats a whole column — a bug the product has shipped once already.
 
@@ -524,8 +524,8 @@ Breakpoints: default 0px (mobile-first) · `sm:` 640px · `md:` 768px · `lg:` 1
 Below `lg` the product navigates by a **bottom tab bar**, not a hamburger drawer. Two navigation systems on one screen read as unfinished, so the drawer was retired rather than run alongside it.
 
 - `fixed inset-x-0 bottom-0 z-40 lg:hidden`, a `<nav>` landmark with an accessible label, a `h-16` row plus the device's bottom safe-area inset.
-- **Four pinned tools** — AI Videos, AI Images, AI Avatars, AI Voice — plus **More**, a bottom sheet holding Story Studio, Reels, Settings, Help, and Mission Control for staff. Both halves are derived from `src/lib/dashboard/nav-items.ts`; never restate the list.
-- The active tab is marked by `aria-current="page"` **and a rust rule above it** — §12 forbids signalling state by colour alone. More reports itself active for *any* of its destinations.
+- **Four pinned destinations** — Home, Create, Library, and **More**. Create links to the default Image studio and is active for `/dashboard/create`, `/dashboard/ai-images`, `/dashboard/ai-videos`, and `/dashboard/ai-voice`. More is a bottom sheet holding Settings, Help, and Mission Control for staff. Both halves are derived from `src/lib/dashboard/nav-items.ts`; never restate the list.
+- The active tab is marked by `aria-current="page"` **and a rust rule above it** — §12 forbids signalling state by colour alone. More reports itself active for *any* of its destinations. Activity, media detail, and purchase review use modal/full-screen primitives that cover the bar and make the underlying shell inert; navigation does not own global overlay state.
 - Suppressed on the OAuth callback routes under `/dashboard/settings`, which auto-redirect within seconds.
 - Adding a nav destination means touching the gated-route allowlist too (`ALLOWED_ROUTES_FOR_GATED_USERS`); drift there is a clean server 200 followed by a client-side redirect that reads as a router bug.
 
@@ -725,7 +725,7 @@ One palette. The product consumes the shadcn semantic tokens; the marketing site
 | Responsive padding | `px-5 sm:px-8 md:px-12 lg:px-24` |
 | Z-index modal / sidebar / header | `z-50` / `z-40` / `z-30` |
 | Focus ring | `focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ring` (rust) |
-| Sidebar | ink rail (`bg-secondary`), cream text, rust active |
+| Consumer dashboard rail | light card rail, hairline border, rust active; dark ink rail remains for Mission Control/client workspaces |
 | Scrollbar thumb | `#7A7A7A` → hover rust, 6px |
 | Grid (3-col) | `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5` |
 | Icon lib | Lucide React only |
