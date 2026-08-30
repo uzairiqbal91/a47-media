@@ -88,7 +88,9 @@ export function BillingTab() {
       const response = await fetch('/api/checkout/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tierName: selectedTier.name }) })
       const data = await response.json() as { url?: string; error?: string }
       if (!response.ok || !data.url) { setCheckoutError(data.error ?? 'Failed to start checkout'); return }
-      sessionStorage.setItem(PRE_CHECKOUT_BALANCE_KEY, String(balance))
+      if (typeof liveBalance === 'number' && Number.isFinite(liveBalance) && liveBalance >= 0) {
+        sessionStorage.setItem(PRE_CHECKOUT_BALANCE_KEY, String(liveBalance))
+      }
       window.location.href = data.url
     } catch { setCheckoutError('Failed to start checkout') } finally { setIsCheckingOut(false) }
   }

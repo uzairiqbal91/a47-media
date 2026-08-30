@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 
 const { search, refresh, replace, balance, toast } = vi.hoisted(() => ({
-  search: { value: '' }, refresh: vi.fn(), replace: vi.fn(), balance: { value: 720 }, toast: { error: vi.fn(), message: vi.fn() },
+  search: { value: '' }, refresh: vi.fn(), replace: vi.fn(), balance: { value: 720 as number | null }, toast: { error: vi.fn(), message: vi.fn() },
 }))
 
 vi.mock('next/navigation', () => ({
@@ -75,6 +75,26 @@ describe('BillingTab', () => {
     balance.value = 900
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [] })))
     render(<BillingTab />)
+    await waitFor(() => expect(refresh).toHaveBeenCalled())
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('does not persist or announce a purchase when the pre-checkout balance was unknown', async () => {
+    balance.value = null
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ transactions: [] }))
+      .mockResolvedValueOnce(response({ url: 'https://checkout.stripe.test/session' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const navigationError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { rerender } = render(<BillingTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Choose Pro' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to payment — $310' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(sessionStorage.getItem('a47:billing:pre-checkout-balance')).toBeNull()
+    navigationError.mockRestore()
+    search.value = 'success=true'
+    balance.value = 900
+    rerender(<BillingTab />)
     await waitFor(() => expect(refresh).toHaveBeenCalled())
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
