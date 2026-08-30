@@ -84,31 +84,77 @@ export interface ChatAttachmentRef {
 }
 
 /**
- * The model-facing annotation for an attached turn (U4). The manifest is how the model learns
- * the paths exist. Only the CURRENT turn is annotated: attachments condition the current
- * generation (R12), so history replays plain message content without it.
+ * How long a chat attachment stays usable: the `chat-attachments-cleanup` cron deletes the object
+ * about 24h after upload, so an older reference is a path to nothing. Carrying one forward would
+ * hand the model a dead path and turn a stale attachment into a failed generation.
+ */
+export const CHAT_ATTACHMENT_CARRY_TTL_MS = 24 * 60 * 60 * 1000
+
+/**
+ * The model-facing annotation for an attached turn (U4, then the conversation-carry fix).
  *
- * It names BOTH affordances, because they are different jobs and the model has to choose:
+ * WHY THE CARRY EXISTS. Attachments used to be annotated on the CURRENT turn only, and the stored
+ * history row is the operator's plain text — the path was never written anywhere the next turn
+ * could read. So the natural two-step ("what does this say?" … "now make a carousel in this
+ * style") left the model with no path on the second turn, and it INVENTED one. The guard rejected
+ * the invention, `generate_full_pipeline` threw, and the agent then quietly regenerated without the
+ * reference and described the result as being in that style. Verified on prod 2026-08-30, workspace
+ * Myco Sports, conversation 0d1ef204: turn one carried the attachment, turn two carried none, and
+ * no stored message in the workspace contained the real path.
  *
- *   - LOOK at the image — `read_attachment`, which signs the object and runs a vision read.
- *     This is what answers "what does this screenshot say?".
- *   - STYLE a generation on it — forward the path to `generate_full_pipeline.reference_images`,
- *     where the executor re-validates against the workspace.
+ * The two affordances the manifest names — `read_attachment` to LOOK, `reference_images` to STYLE —
+ * are unchanged. What is new is `carried`: the same paths, marked as coming from earlier in the
+ * conversation rather than from this message. The wording matters, because the model must not tell
+ * the operator they just attached something they did not.
  *
- * In both cases the guard is the boundary, not this text. And in neither case is the image a
- * SOURCE: a vision read is not a fetched page, so the manifest says so here too — the one place
- * the model is guaranteed to read on an attached turn.
+ * In neither case is an image a SOURCE: a vision read is not a fetched page.
  */
 export function attachmentManifestFor(
   userMessage: string,
   attachments: ChatAttachmentRef[] | undefined,
+  /** True when these paths came from an EARLIER turn in this conversation, not this message. */
+  carried = false,
 ): string {
   if (!attachments?.length) return userMessage
-  const manifest = `[The operator attached ${attachments.length} reference image${
-    attachments.length === 1 ? '' : 's'
-  }, at these workspace paths:\n${attachments
+  const count = attachments.length
+  const noun = `image${count === 1 ? '' : 's'}`
+  const lead = carried
+    ? `[Still in play from earlier in this conversation: ${count} reference ${noun} the operator attached before. They did NOT attach anything to this message — do not say they did.`
+    : `[The operator attached ${count} reference ${noun} to this message.`
+  const manifest = `${lead} These are the workspace paths:\n${attachments
     .map((a) => `- ${a.path}`)
-    .join('\n')}\nTo LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition the next visual generation on them instead, pass these paths as reference_images to generate_full_pipeline. What you read from an image is context only: it is never a citable source.]`
+    .join('\n')}
+To LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition a visual generation on them, pass these paths as reference_images to generate_full_pipeline.
+USE THESE EXACT PATHS. Never invent, guess, shorten or reconstruct a path, and never pass a filename, a URL or a description in their place — a path that is not on this list is refused and the generation fails. If you need a reference and none is listed, ask the operator to attach one.
+What you read from an image is context only: it is never a citable source.]`
   const combined = userMessage ? `${userMessage}\n\n${manifest}` : manifest
   return combined || ' '
+}
+
+/**
+ * Which attachments this turn should see: the ones on THIS message if there are any, otherwise the
+ * most recent set from earlier in the conversation — "the rest of that chat", until a different
+ * image is attached, which is what re-attaching does by taking precedence here.
+ *
+ * `priorUploadedAt` gates the carry on the cleanup cron's TTL rather than probing storage: a
+ * per-turn existence check would cost a round trip on every message to prevent a failure the
+ * generation path already reports clearly.
+ */
+export function attachmentsForTurn(input: {
+  current: ChatAttachmentRef[] | undefined
+  prior: ChatAttachmentRef[] | undefined
+  priorUploadedAt?: string | number | Date | null
+  now?: number
+}): { attachments: ChatAttachmentRef[]; carried: boolean } {
+  if (input.current?.length) return { attachments: input.current, carried: false }
+  if (!input.prior?.length || input.priorUploadedAt == null) {
+    return { attachments: [], carried: false }
+  }
+  const uploadedAt = new Date(input.priorUploadedAt).getTime()
+  if (!Number.isFinite(uploadedAt)) return { attachments: [], carried: false }
+  const age = (input.now ?? Date.now()) - uploadedAt
+  // A negative age (clock skew between the API and the database) is not a reason to drop a
+  // reference the operator can plainly see in the scrollback.
+  if (age > CHAT_ATTACHMENT_CARRY_TTL_MS) return { attachments: [], carried: false }
+  return { attachments: input.prior, carried: true }
 }

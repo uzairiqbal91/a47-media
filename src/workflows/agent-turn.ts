@@ -52,6 +52,7 @@ import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-mode
 import { createServiceClient } from '@/lib/supabase/service'
 import {
   attachmentManifestFor,
+  attachmentsForTurn,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import {
@@ -158,6 +159,11 @@ export interface ProductionAgentRuntime {
     actorUserId: string,
   ) => Promise<LoadedAgentSystemPrompt>
   loadHistory: (conversationId: string | null) => Promise<AgentHistoryRow[]>
+  /** The most recent attachments from EARLIER in this conversation, for the carry-forward. */
+  loadPriorAttachments: (
+    conversationId: string | null,
+    beforeTaskId: string,
+  ) => Promise<{ attachments: ChatAttachmentRef[]; uploadedAt: string } | null>
   generateConversationTitle: (
     conversationId: string,
     userInstruction: string,
@@ -436,6 +442,57 @@ async function loadHistoryFromDatabase(conversationId: string | null): Promise<A
     .limit(MAX_CONVERSATION_MESSAGES)
   if (error) throw new Error(`Failed to load conversation history: ${error.message}`)
   return ([...(data ?? [])].reverse()) as AgentHistoryRow[]
+}
+
+/**
+ * The most recent attachments from an earlier turn of this conversation.
+ *
+ * The data was always there — `agent_tasks.input.attachments`, keyed by `conversation_id` — it was
+ * simply never read again, which is why a follow-up turn had no path and the model invented one.
+ * Reading it needs no new column and no migration.
+ *
+ * `created_at < ` the current task pins this to turns that genuinely precede this one, so a
+ * concurrent turn cannot lend its attachments sideways. Newest-first with limit 1 is what makes
+ * re-attaching win: the latest set in the conversation is the one in play.
+ */
+async function loadPriorAttachmentsFromDatabase(
+  conversationId: string | null,
+  beforeTaskId: string,
+): Promise<{ attachments: ChatAttachmentRef[]; uploadedAt: string } | null> {
+  'use step'
+  if (!conversationId) return null
+  const service = await createServiceClient()
+  const { data: current } = await service
+    .from('agent_tasks')
+    .select('created_at')
+    .eq('id', beforeTaskId)
+    .maybeSingle()
+  const createdAt = (current as { created_at?: string } | null)?.created_at
+  if (!createdAt) return null
+  const { data, error } = await service
+    .from('agent_tasks')
+    .select('input, created_at')
+    .eq('conversation_id', conversationId)
+    .lt('created_at', createdAt)
+    .order('created_at', { ascending: false })
+    .limit(MAX_CONVERSATION_MESSAGES)
+  // A failed read must not take the turn down: the operator loses the carry, not the message.
+  if (error) {
+    console.error('[agent-turn] prior-attachment lookup failed:', error.message)
+    return null
+  }
+  for (const row of (data ?? []) as Array<{ input?: unknown; created_at: string }>) {
+    const raw = (row.input as { attachments?: unknown } | null)?.attachments
+    if (!Array.isArray(raw)) continue
+    const attachments = raw.flatMap((value): ChatAttachmentRef[] => {
+      if (!value || typeof value !== 'object') return []
+      const entry = value as Record<string, unknown>
+      if (typeof entry.path !== 'string' || !entry.path.trim()) return []
+      return [{ path: entry.path, ...(typeof entry.name === 'string' ? { name: entry.name } : {}) }]
+    })
+    if (attachments.length > 0) return { attachments, uploadedAt: row.created_at }
+  }
+  return null
 }
 
 async function generateConversationTitleFromDatabase(
@@ -954,6 +1011,8 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     buildSystemPrompt: (workspaceId, actorUserId) =>
       buildSystemPromptFromDatabase(workspaceId, actorUserId),
     loadHistory: (conversationId) => loadHistoryFromDatabase(conversationId),
+    loadPriorAttachments: (conversationId, beforeTaskId) =>
+      loadPriorAttachmentsFromDatabase(conversationId, beforeTaskId),
     generateConversationTitle: (conversationId, userInstruction) =>
       generateConversationTitleFromDatabase(conversationId, userInstruction),
     enqueuePreferenceNap: (input) => enqueuePreferenceNapFromStep(input),
@@ -1009,7 +1068,7 @@ async function loadProductionAgentTurn(
   if (!instruction.trim() || instruction.length > 10_000) {
     throw new Error('Agent task instruction is invalid')
   }
-  const attachments = Array.isArray(task.input?.attachments)
+  const ownAttachments = Array.isArray(task.input?.attachments)
     ? task.input.attachments.flatMap((value): ChatAttachmentRef[] => {
         if (!value || typeof value !== 'object') return []
         const row = value as Record<string, unknown>
@@ -1020,7 +1079,20 @@ async function loadProductionAgentTurn(
         }]
       })
     : []
-  const modelInstruction = attachmentManifestFor(instruction, attachments)
+  // An attachment stays in play for the REST OF THE CONVERSATION, not just the message it rode in
+  // on. Without this the natural two-step — "what does this say?" then "make a carousel in this
+  // style" — left the model with no path on the second turn, so it invented one, the workspace
+  // guard refused it, and the run died. Only looked up when this message brought none of its own:
+  // re-attaching is how the operator swaps the reference.
+  const prior = ownAttachments.length > 0
+    ? null
+    : await runtime.loadPriorAttachments(task.conversationId, task.id)
+  const { attachments, carried } = attachmentsForTurn({
+    current: ownAttachments,
+    prior: prior?.attachments,
+    priorUploadedAt: prior?.uploadedAt,
+  })
+  const modelInstruction = attachmentManifestFor(instruction, attachments, carried)
 
   const [promptBundle, historyRows] = await Promise.all([
     runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),

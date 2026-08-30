@@ -764,7 +764,25 @@ async function prepareInputFromArgs(
       args.reference_images.filter((value): value is string => typeof value === 'string').slice(0, 6),
       context.workspaceId,
     )
-    if (!checked.ok) throw new Error('Reference image is not owned by this workspace.')
+    if (!checked.ok) {
+      // Name the offending path and FORBID the silent retry.
+      //
+      // The bare "Reference image is not owned by this workspace." said neither. On prod
+      // 2026-08-30 the model read that, dropped `reference_images`, regenerated, and told the
+      // operator the piece was in the style they asked for — it was not. That is the same failure
+      // as a run that looks successful while citing a source it never read: the operator cannot
+      // see that their reference was discarded.
+      //
+      // So the message states the remedy (attach it again) and rules out the one thing the model
+      // must not do. The local executor already named the path; only the durable path — the one
+      // production actually takes — did not.
+      throw new Error(
+        `Reference image "${checked.bad}" is not one of this workspace's own uploads, so the piece was NOT generated. `
+        + 'Do NOT retry this generation without reference_images, and do NOT tell the operator the '
+        + 'piece matches their reference. Use only a path from the attachment list in their message; '
+        + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.',
+      )
+    }
     adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
   }
 

@@ -8,7 +8,9 @@ import {
   MAX_CHAT_ATTACHMENT_BYTES,
   sniffRasterImage,
   attachmentManifestFor,
+  attachmentsForTurn,
   uploadFailureMessage,
+  CHAT_ATTACHMENT_CARRY_TTL_MS,
 } from '../chat-attachments'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1])
@@ -101,5 +103,72 @@ describe('uploadFailureMessage — never name a remedy that cannot work', () => 
   it('never leaks the raw vendor text into what the operator sees', () => {
     expect(uploadFailureMessage('Bucket not found')).not.toMatch(/Bucket not found/)
     expect(uploadFailureMessage('Invalid Compact JWS')).not.toMatch(/JWS/)
+  })
+})
+
+describe('attachmentsForTurn — an attachment lives for the CONVERSATION, not one message', () => {
+  // The production failure, as a test. Myco Sports, 2026-08-30, conversation 0d1ef204:
+  //   turn 1  "what does this image say?"        + 1 attachment  → read fine
+  //   turn 2  "make a carousel in this style"    + 0 attachments → model INVENTED a path,
+  //           the workspace guard refused it, and the run died.
+  const prior = [{ path: 'agent-chat-attachments/ws-1/118560f0.png', name: 'image.png' }]
+  const fresh = [{ path: 'agent-chat-attachments/ws-1/newer.png' }]
+  const NOW = Date.parse('2026-08-30T10:51:25Z')
+  const TURN_ONE = '2026-08-30T10:44:50Z'
+
+  it('carries the earlier attachment into a follow-up turn that has none', () => {
+    const r = attachmentsForTurn({ current: [], prior, priorUploadedAt: TURN_ONE, now: NOW })
+    expect(r.attachments).toEqual(prior)
+    expect(r.carried).toBe(true)
+  })
+
+  it('a NEW attachment wins — re-attaching is how the operator swaps the reference', () => {
+    const r = attachmentsForTurn({ current: fresh, prior, priorUploadedAt: TURN_ONE, now: NOW })
+    expect(r.attachments).toEqual(fresh)
+    expect(r.carried).toBe(false)
+  })
+
+  it('does NOT carry one the cleanup cron has already deleted', () => {
+    const stale = new Date(NOW - CHAT_ATTACHMENT_CARRY_TTL_MS - 1_000).toISOString()
+    expect(attachmentsForTurn({ current: [], prior, priorUploadedAt: stale, now: NOW }).attachments)
+      .toEqual([])
+  })
+
+  it('carries one right up to the TTL boundary', () => {
+    const edge = new Date(NOW - CHAT_ATTACHMENT_CARRY_TTL_MS + 1_000).toISOString()
+    expect(attachmentsForTurn({ current: [], prior, priorUploadedAt: edge, now: NOW }).carried)
+      .toBe(true)
+  })
+
+  it('no prior, or no timestamp to age it by → nothing carried, never a crash', () => {
+    expect(attachmentsForTurn({ current: [], prior: undefined, now: NOW }).attachments).toEqual([])
+    expect(attachmentsForTurn({ current: [], prior, priorUploadedAt: null, now: NOW }).attachments).toEqual([])
+    expect(attachmentsForTurn({ current: [], prior, priorUploadedAt: 'not a date', now: NOW }).attachments).toEqual([])
+  })
+})
+
+describe('the manifest tells the truth about WHERE the attachment came from', () => {
+  const atts = [{ path: 'agent-chat-attachments/ws-1/a.png' }]
+
+  it('a carried attachment is not described as just attached', () => {
+    const turn = attachmentManifestFor('make a carousel in this style', atts, true)
+    expect(turn).toMatch(/earlier in this conversation/i)
+    expect(turn).toMatch(/did NOT attach anything to this message/i)
+  })
+
+  it('a fresh attachment still reads as attached to this message', () => {
+    const turn = attachmentManifestFor('what does this say?', atts, false)
+    expect(turn).toMatch(/attached 1 reference image to this message/i)
+    expect(turn).not.toMatch(/earlier in this conversation/i)
+  })
+
+  it('both forms forbid inventing a path — the actual cause of the failed run', () => {
+    for (const carried of [true, false]) {
+      const turn = attachmentManifestFor('go', atts, carried)
+      expect(turn).toMatch(/never invent/i)
+      expect(turn).toContain('- agent-chat-attachments/ws-1/a.png')
+      expect(turn).toContain('read_attachment')
+      expect(turn).toContain('reference_images')
+    }
   })
 })

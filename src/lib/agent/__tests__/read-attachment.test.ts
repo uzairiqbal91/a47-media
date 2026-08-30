@@ -316,3 +316,46 @@ describe('the charge survives the DURABLE path, not just the local one', () => {
     expect(seen[0]).toMatch(UUID_SHAPE)
   })
 })
+
+describe('a carried reference must not read as permission to skip research', () => {
+  /**
+   * Self-inflicted, caught on the preview 2026-08-30. The first draft of the attachment prompt
+   * line ended: "a follow-up like \"now use that style for football\" already has the paths in
+   * your message". The operator then typed almost exactly that, and the model went STRAIGHT to
+   * generate_full_pipeline with no article — where the same request on production, under the old
+   * prompt, had correctly called research_topic first.
+   *
+   * "You already have what you need" is what that phrasing meant to the model. Pin the correction:
+   * holding a style reference is not holding an article.
+   */
+  const prompt = readFileSync('src/lib/agent/workspace-context.ts', 'utf8')
+  const line = prompt.split('\n').find((l) => l.includes('AN ATTACHED IMAGE IS A STYLE INPUT'))
+
+  it('says plainly that a reference does not excuse sourcing', () => {
+    expect(line).toBeDefined()
+    expect(line).toContain('research_topic')
+    expect(line).toMatch(/never evidence|not the same as holding an article/i)
+  })
+
+  it('does NOT tell the model a follow-up already has everything it needs', () => {
+    expect(prompt).not.toMatch(/already has the paths in your message/i)
+  })
+
+  it('still forbids inventing a path', () => {
+    expect(line).toMatch(/never invent/i)
+  })
+})
+
+describe('the no-article guidance does not invite a false backend excuse', () => {
+  // The model told the operator "I'm getting a fatal error without details" and offered to try
+  // something else — while the error stated the cause and the remedy. The sibling branch already
+  // carried a "do NOT tell the operator a backend is down" line; this one did not.
+  it('names the reference/evidence confusion and rules out blaming a backend', async () => {
+    const { articleNotFoundGuidance } = await import('@/lib/agent/article-id-rescue')
+    const guidance = articleNotFoundGuidance(null)
+    expect(guidance).toContain('research_topic')
+    expect(guidance).toMatch(/style reference.*does not substitute|never what it is about/i)
+    expect(guidance).toMatch(/do NOT tell the operator/i)
+    expect(guidance).toMatch(/no details/i)
+  })
+})
