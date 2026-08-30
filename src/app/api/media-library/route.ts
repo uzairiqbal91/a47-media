@@ -9,7 +9,7 @@ const tableFor: Record<MediaType, string> = { image: 'ai_image_generations', vid
 const rowSelect: Record<MediaType, string> = {
   image: 'id,prompt,created_at,status,image_url,model,source,deleted_at',
   video: 'id,prompt,created_at,status,video_url,duration_sec,credits_refunded,model,source',
-  voice: 'id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,source',
+  voice: 'id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model',
 }
 export async function GET(request: NextRequest) {
   const filters = parseMediaLibraryFilters(request.nextUrl.searchParams)
@@ -39,14 +39,24 @@ export async function GET(request: NextRequest) {
   const voicePaths = voiceRows.map((row: any) => row.storage_path).filter(Boolean)
   const signedByPath = new Map<string, string>()
   if (voicePaths.length) { const service = await createServiceClient(); const { data } = await service.storage.from(AI_VOICE_BUCKET).createSignedUrls(voicePaths, 3600); for (const item of data ?? []) if (item.path && item.signedUrl) signedByPath.set(item.path, item.signedUrl) }
-  const normalized: MediaLibraryItem[] = sources.flatMap((result: any, index: number) => (result.data ?? []).map((row: any) => {
+  const sourceItems = sources.map((result: any, index: number) => (result.data ?? []).map((row: any) => {
     const type = active[index]; const itemMetadata = metadata.get(`${type}:${row.id}`) ?? null
     if (type === 'image') return normalizeImage(row, itemMetadata)
     if (type === 'video') return normalizeVideo(row, itemMetadata)
     return normalizeVoice(row, itemMetadata, row.storage_path ? signedByPath.get(row.storage_path) ?? null : null)
-  })).filter(item => !filters.favorite || item.isFavorite).filter(item => !filters.query || `${item.title} ${item.prompt ?? ''}`.toLowerCase().includes(filters.query.toLowerCase()))
-  const items = mergeMediaItems(normalized, filters.sort).slice(0, filters.limit)
-  const positions = { ...cursor.positions }; for (const item of items) positions[item.type] = { createdAt: item.createdAt, id: item.id }
-  const hasMore = sources.some((result: any) => (result.data ?? []).length > filters.limit)
+  })).map(items => items.filter(item => !filters.favorite || item.isFavorite).filter(item => !filters.query || `${item.title} ${item.prompt ?? ''}`.toLowerCase().includes(filters.query.toLowerCase())))
+  const items = mergeMediaItems(sourceItems.flat(), filters.sort).slice(0, filters.limit)
+  const positions = { ...cursor.positions }
+  for (const type of active) {
+    const emitted = items.filter(item => item.type === type).at(-1)
+    if (emitted) positions[type] = { createdAt: emitted.createdAt, id: emitted.id }
+    // A full source page with no match has been inspected; consume the first
+    // `limit` nonmatches so the continuation cannot repeat it forever.
+    else if ((sources[active.indexOf(type)]?.data ?? []).length > filters.limit) {
+      const lastScanned = (sources[active.indexOf(type)].data as any[])[filters.limit - 1]
+      positions[type] = { createdAt: lastScanned.created_at, id: lastScanned.id }
+    }
+  }
+  const hasMore = sources.some((result: any) => (result.data ?? []).length > filters.limit) || sourceItems.flat().length > items.length
   return NextResponse.json({ items, nextCursor: hasMore && items.length ? encodeCursor({ v: 1, positions, fingerprint: filters.fingerprint }) : null })
 }
