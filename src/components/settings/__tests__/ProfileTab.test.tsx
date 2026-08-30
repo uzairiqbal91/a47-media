@@ -32,6 +32,31 @@ describe('ProfileTab', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Profile updated successfully')
   })
 
+  it('visibly changes the semantic avatar preview and persists the selected colour index', async () => {
+    const userEventInstance = userEvent.setup()
+    render(<ProfileTab user={user} publisher={publisher} />)
+    const preview = screen.getByTestId('avatar-preview')
+    expect(preview).toHaveAttribute('data-avatar-color-index', '0')
+    await userEventInstance.click(screen.getByRole('button', { name: 'Change default avatar colour' }))
+    expect(preview).toHaveAttribute('data-avatar-color-index', '1')
+    expect(preview.className).toContain('bg-editorial-teal')
+    await userEventInstance.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ avatar_color_index: 1 })))
+  })
+
+  it('shows profile save and avatar upload failures as feedback', async () => {
+    const userEventInstance = userEvent.setup()
+    eq.mockResolvedValueOnce({ error: new Error('Profile unavailable') })
+    const fetchMock = vi.mocked(fetch)
+    fetchMock.mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Photo rejected' }) } as Response)
+    render(<ProfileTab user={user} publisher={publisher} />)
+    await userEventInstance.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to update profile')
+    const file = new File(['avatar'], 'avatar.png', { type: 'image/png' })
+    await userEventInstance.upload(screen.getByLabelText('Upload profile photo'), file)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Photo rejected')
+  })
+
   it('retains avatar upload and remove controls with clear error feedback', async () => {
     const userEventInstance = userEvent.setup()
     const fetchMock = vi.mocked(fetch)
