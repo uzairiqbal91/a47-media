@@ -15,6 +15,15 @@ import type { CreditTransaction } from '@/types/database'
 type PricingTier = (typeof PRICING_TIERS)[number]
 const formatter = new Intl.NumberFormat('en-US')
 const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+const PRE_CHECKOUT_BALANCE_KEY = 'a47:billing:pre-checkout-balance'
+
+function consumePreCheckoutBalance(): number | null {
+  const stored = sessionStorage.getItem(PRE_CHECKOUT_BALANCE_KEY)
+  sessionStorage.removeItem(PRE_CHECKOUT_BALANCE_KEY)
+  if (stored === null) return null
+  const value = Number(stored)
+  return Number.isFinite(value) && value >= 0 ? value : null
+}
 
 export function BillingTab() {
   const { balance: liveBalance, refresh } = useCreditBalance()
@@ -29,7 +38,7 @@ export function BillingTab() {
   const [creditsAdded, setCreditsAdded] = useState<number | null>(null)
   const [animateCounter, setAnimateCounter] = useState(false)
   const previousBalance = useRef<number | null>(liveBalance)
-  const awaitingStripeSuccess = useRef(false)
+  const preCheckoutBalance = useRef<number | null>(null)
 
   const fetchTransactions = useCallback(async () => {
     setLoadingTransactions(true)
@@ -48,18 +57,25 @@ export function BillingTab() {
     if (liveBalance === null) return
     const previous = previousBalance.current
     if (previous !== null && liveBalance > previous) {
-      const added = liveBalance - previous
       setAnimateCounter(true)
       void fetchTransactions()
-      if (awaitingStripeSuccess.current) { setCreditsAdded(added); awaitingStripeSuccess.current = false }
+      if (preCheckoutBalance.current !== null && liveBalance > preCheckoutBalance.current) {
+        setCreditsAdded(liveBalance - preCheckoutBalance.current)
+        preCheckoutBalance.current = null
+      }
     }
     previousBalance.current = liveBalance
   }, [liveBalance, fetchTransactions])
   useEffect(() => {
     if (searchParams.get('success') === 'true') {
-      awaitingStripeSuccess.current = true
+      const beforeCheckout = consumePreCheckoutBalance()
+      if (beforeCheckout !== null) {
+        if (liveBalance !== null && liveBalance > beforeCheckout) setCreditsAdded(liveBalance - beforeCheckout)
+        else preCheckoutBalance.current = beforeCheckout
+      }
       void refresh(); void fetchTransactions(); router.replace('/dashboard/settings?tab=billing')
     } else if (searchParams.get('cancelled') === 'true') {
+      sessionStorage.removeItem(PRE_CHECKOUT_BALANCE_KEY)
       toast.message('Purchase cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
@@ -72,6 +88,7 @@ export function BillingTab() {
       const response = await fetch('/api/checkout/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tierName: selectedTier.name }) })
       const data = await response.json() as { url?: string; error?: string }
       if (!response.ok || !data.url) { setCheckoutError(data.error ?? 'Failed to start checkout'); return }
+      sessionStorage.setItem(PRE_CHECKOUT_BALANCE_KEY, String(balance))
       window.location.href = data.url
     } catch { setCheckoutError('Failed to start checkout') } finally { setIsCheckingOut(false) }
   }

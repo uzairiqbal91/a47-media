@@ -19,7 +19,7 @@ import { BillingTab } from '../BillingTab'
 
 function response(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }) }
 
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); search.value = ''; balance.value = 720 })
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); sessionStorage.clear(); search.value = ''; balance.value = 720 })
 
 describe('BillingTab', () => {
   it('renders every canonical package and marks the canonical popular tier', async () => {
@@ -57,17 +57,26 @@ describe('BillingTab', () => {
     for (const button of screen.getAllByRole('button', { name: 'Exceeds limit' })) expect(button).toBeDisabled()
   })
 
-  it('refreshes after a successful Stripe return and only announces a positive live-balance delta', async () => {
+  it('uses the persisted pre-checkout balance on a full-page successful Stripe return', async () => {
     search.value = 'success=true'
+    sessionStorage.setItem('a47:billing:pre-checkout-balance', '720')
+    balance.value = 900
     const fetchMock = vi.fn().mockResolvedValue(response({ transactions: [] }))
     vi.stubGlobal('fetch', fetchMock)
-    const { rerender } = render(<BillingTab />)
+    render(<BillingTab />)
+    await waitFor(() => expect(refresh).toHaveBeenCalled())
+    expect(await screen.findByRole('status')).toHaveTextContent('Credits added: +180')
+    expect(sessionStorage.getItem('a47:billing:pre-checkout-balance')).toBeNull()
+    expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
+  })
+
+  it('does not show credits added without a valid pre-checkout balance', async () => {
+    search.value = 'success=true'
+    balance.value = 900
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [] })))
+    render(<BillingTab />)
     await waitFor(() => expect(refresh).toHaveBeenCalled())
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    balance.value = 900
-    rerender(<BillingTab />)
-    expect(await screen.findByRole('status')).toHaveTextContent('Credits added: +180')
-    expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
   })
 
   it('shows the no-charge message for a cancelled Stripe return', async () => {
