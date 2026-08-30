@@ -25,8 +25,8 @@ Where the two conflict:
 |---|---|---|
 | `exec-499e871e-a208-43b6-9b9b-3d2b98a1dc02.png` | Sign in | Image mosaic brand panel, Google and email sign-in, password reveal, password recovery, help link. |
 | `exec-e2971b33-b020-46fa-b60b-86a29bed3b05.png` | Create account | Matching mosaic, 30-credit promise derived from `DEFAULT_CREDIT_BALANCE`, Google and email sign-up, terms/privacy links. |
-| `exec-8fa3a3ac-eb43-4dc1-aaad-159f9dcd889d.png` | Onboarding 1 of 2 | Choose Image, Video, or Voice; show current credits; allow skip; continue to the selected studio. |
-| `exec-5534cfb4-cd32-4d23-ab7d-50e9c5dde1f4.png` | Onboarding 2 of 2 | For Image, capture prompt, optional reference upload, and prompt suggestions; persist completion before entering the studio. Video and Voice use equivalent mode-specific fields rather than an image-only form. |
+| `exec-8fa3a3ac-eb43-4dc1-aaad-159f9dcd889d.png` | Onboarding 1 of 2 | Choose Image, Video, or Voice; show the canonical new-account credit allocation; allow skip; continue to the selected studio. |
+| `exec-5534cfb4-cd32-4d23-ab7d-50e9c5dde1f4.png` | Onboarding 2 of 2 | For Image, capture prompt and prompt suggestions; persist completion before entering the studio. Reference media is collected only through the existing studio upload flow, not onboarding. Video and Voice use equivalent mode-specific fields rather than an image-only form. |
 | `exec-5b3c5b88-7f3d-4cb6-8840-8e79ec4343d8.png` | Home | Searchable inspiration masonry, For you/Trending/New tabs, media-type quick composer, hero idea action. |
 | `exec-409391f0-cf7e-4302-866a-bebae05b9ff6.png` | Home + Activity | Activity opens as a right sheet without leaving Home; recent generation, credit, and system events are grouped by date. |
 | `exec-50af9df8-ff32-49c7-b2ce-b06f5f223ff3.png` | Home + variation | “Make something like this” opens a right sheet with source preview, change prompt, output type, shape, count, and an action into the selected studio. |

@@ -252,8 +252,8 @@ Step one selects Image/Video/Voice. Step two renders mode-specific input:
 
 ```ts
 type OnboardingDraft =
-  | { mode: 'image'; prompt: string; referenceUrl?: string }
-  | { mode: 'video'; prompt: string; referenceUrl?: string }
+  | { mode: 'image'; prompt: string }
+  | { mode: 'video'; prompt: string }
   | { mode: 'voice'; script: string }
 ```
 
