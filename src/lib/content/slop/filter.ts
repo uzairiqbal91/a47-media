@@ -260,8 +260,13 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
   // the repairer, and it runs on THIS function's output — so a sentence rewrite here would edit a
   // span the loop is about to be annotated against, and the two would be repairing the same
   // sentence from two different pictures of it.
+  //
+  // ENG-449: the CONFIG also decides. `LIVE_SLOP_CONFIG.structuralStage` is false, so the live
+  // configuration performs swaps and stops — no model rewrites a sentence anywhere, on any surface.
+  // Stated on the config rather than left to each call site so that a record reading
+  // `configName: 'live'` implies exactly one answer to "did a model rewrite a sentence here".
   const rewriteTargets =
-    isEnglish && input.stages !== 'deterministic'
+    isEnglish && input.stages !== 'deterministic' && config.structuralStage
       ? selectSentencesToRewrite(afterDeterministic, remapCandidates(deterministic))
       : []
 

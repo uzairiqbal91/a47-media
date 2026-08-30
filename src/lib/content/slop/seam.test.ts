@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
+import { FULL_AGGRESSION_CONFIG } from './config'
+import { filterText } from './filter'
 import { emptyRecord, hasFilteredMarker, readRecord, withFilterMetadata } from './record'
 import { MAX_STRUCTURAL_REWRITES } from './rewrite-span'
 import { createFilterBudget, createSeamBudget, filterAtSeam, filterFieldsAtSeam, type SeamContext } from './seam'
@@ -682,25 +684,70 @@ describe('ENG-447 U6 (KTD3, KTD5) — stages, and one clock for the seam', () =>
     })
   })
 
-  it("stages: 'both' (the default) does reach the sentence rewrite — so the flag is not vacuous", async () => {
+  it('ENG-449: the LIVE config makes no model call on any surface, whatever `stages` says', async () => {
+    // ENG-447 ran the sentence rewriter on short pieces. The R16 voice measurement returned
+    // NO-DIRECTION overall, and splitting the pairs put the harm on the model-rewrite side
+    // (q = 0.667) while swaps alone were a coin flip (q = 0.500). `structuralStage: false` on the
+    // live config is that result expressed as data.
     await withLive(async () => {
+      const rewrite = vi.fn(async () => {
+        throw new Error('the live config must not reach a model')
+      })
       const text = 'The team utilized a tool. Talks collapsed — the company withdrew.'
-      const result = await filterAtSeam(text, context({ workspaceId: 'ws-1', declaration: {} }))
+      const result = await filterAtSeam(
+        text,
+        context({ workspaceId: 'ws-1', declaration: {}, filter: undefined, stages: 'both' }),
+      )
       const record = readRecord(result.metadata, 'pipeline-text')
-      expect(record?.rewrites.attempted).toBeGreaterThan(0)
+      expect(record?.rewrites.attempted).toBe(0)
+      expect(rewrite).not.toHaveBeenCalled()
+      // …and the swap still landed, so this is not "nothing happens".
+      expect(result.text).toContain('used')
     })
+  })
+
+  it('the rewriter is still REACHABLE under a config that permits it — the flag is not vacuous', async () => {
+    // Without this, `structuralStage: false` would be indistinguishable from a rewriter that is
+    // broken or unwired everywhere.
+    const result = await filterText({
+      text: 'Analysts say the market will move in every ministry across the country today.',
+      surface: 'written',
+      config: FULL_AGGRESSION_CONFIG,
+      language: 'en',
+      disclaimerTexts: [],
+      outletNames: [],
+      rewrite: (async (r: { sentence: string }) => ({
+        outcome: { status: 'rewritten' as const, sentence: r.sentence.replace('Analysts say ', '') },
+        recorded: [],
+      })) as never,
+    })
+    expect(result.record.rewrites.attempted).toBeGreaterThan(0)
   })
 
   it('one budget shared across two calls decrements ONCE, not twice', async () => {
     // KTD5's claim, at the level the seam can prove: a budget threaded through two calls carries
     // its spend between them. Two budgets would hand the second call a full allowance.
+    // Uses FULL_AGGRESSION, because the LIVE config no longer makes a model call at all (ENG-449)
+    // and a budget that is never spent cannot demonstrate that it is shared.
     const budget = createFilterBudget(45_000)
     const before = budget.remainingRewrites
-    await withLive(async () => {
-      const flagged = 'Analysts say the market will move in every ministry across the country. '
-      await filterAtSeam(flagged.repeat(2), context({ workspaceId: 'ws-1', declaration: {}, budget }))
-      await filterAtSeam(flagged.repeat(2), context({ workspaceId: 'ws-1', declaration: {}, budget }))
-    })
+    const flagged = 'Analysts say the market will move in every ministry across the country. '
+    const stub = (async (r: { sentence: string }) => ({
+      outcome: { status: 'rewritten' as const, sentence: r.sentence },
+      recorded: [],
+    })) as never
+    for (let i = 0; i < 2; i += 1) {
+      await filterText({
+        text: flagged.repeat(2),
+        surface: 'written',
+        config: FULL_AGGRESSION_CONFIG,
+        language: 'en',
+        disclaimerTexts: [],
+        outletNames: [],
+        budget,
+        rewrite: stub,
+      })
+    }
     expect(budget.remainingRewrites).toBeLessThan(before)
     // Both calls spent from the SAME allowance: four flagged sentences against a cap of five means
     // the second call must have found less than a full allowance waiting for it.

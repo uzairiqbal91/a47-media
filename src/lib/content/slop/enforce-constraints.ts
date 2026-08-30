@@ -88,7 +88,6 @@ import { randomBytes } from 'node:crypto'
 import { callOpenRouterWithFinishReason, parseAIResponse } from '../../ai/openrouter'
 import { LENS_CONSTRAINT_PATTERN_IDS, patternById, type PatternId } from './catalogue'
 import { enforceableIdsAt } from './config'
-import { isSlopFilterLiveForWorkspace } from './live-switch'
 import { furnitureRegressions } from './furniture-parity'
 import {
   closingCarveOutStart,
@@ -1112,14 +1111,13 @@ export async function enforceConstraints(
     },
   })
 
-  // ENG-447 (KTD4) — the live switch decides WHICH RULES this loop may repair. Resolved once, here,
-  // from the same server-owned workspace id the allowlist below reads, so the loop's licence and
-  // the filter's configuration can never disagree about a piece.
-  const live = isSlopFilterLiveForWorkspace(input.workspaceId)
-
   // R44 — refuse any seam the config does not name, before scanning anything. The four ids act as
   // one instrument, so partial coverage is refused the same as none.
-  const editable = enforceableIdsAt(input.seam, { live })
+  //
+  // ENG-449: no longer a function of the anti-slop switch. ENG-447 widened this licence to sixteen
+  // catalogue tells and the R16 voice measurement rejected it (q = 0.667 on the pairs the loop
+  // rewrote); the four measured rules stand on their own August evidence.
+  const editable = enforceableIdsAt(input.seam)
   if (LENS_CONSTRAINT_PATTERN_IDS.some((id) => !editable.includes(id))) {
     return unchanged('seam-not-enforceable', null)
   }

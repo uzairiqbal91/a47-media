@@ -34,6 +34,16 @@ export interface SlopFilterConfig {
    * rate at all and EVERY rule lands here.
    */
   readonly detectOnly: readonly PatternId[]
+  /**
+   * ENG-449 — may this configuration invoke the MODEL sentence rewriter?
+   *
+   * Stated as data on the config rather than decided at each call site, for the reason this module
+   * exists: a variant has to be reproducible from its recorded name alone. A run that says
+   * `configName: 'live'` must imply exactly one answer to "did a model rewrite a sentence here".
+   *
+   * `false` on the live config since the R16 voice measurement (2026-08-30). See the note there.
+   */
+  readonly structuralStage: boolean
 }
 
 /**
@@ -71,6 +81,9 @@ export interface SlopFilterConfig {
 export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',
   patternIds: PATTERN_IDS,
+  // Moot under this config — every pattern is detect-only, so nothing reaches either stage — but
+  // stated `true` so "off is today's behaviour byte for byte" stays literally true of the field.
+  structuralStage: true,
   /**
    * EVERY pattern, including ENG-245's four lens-derived constraints — STILL, after ENG-250
    * turned enforcement on. That is not an oversight; it is the design.
@@ -145,6 +158,30 @@ export const LIVE_SLOP_CONFIG: SlopFilterConfig = {
   name: 'live',
   patternIds: PATTERN_IDS,
   detectOnly: LENS_CONSTRAINT_PATTERN_IDS,
+  /**
+   * ENG-449 — NO MODEL REWRITING. The swaps act; nothing else does.
+   *
+   * ENG-447 shipped this config with the sentence rewriter on and the enforcement loop widened to
+   * twenty rules, and the R16 voice measurement on 30 post-flip article pairs returned
+   * NO-DIRECTION: q = 0.566 against a bar of 0.30, with the judge preferring the writer's own text
+   * on 30 of 53 decisive reads. The instrument was sound — the foreign-piece anchor caught all four
+   * of its reads and the two rounds agreed at kappa 0.831 — so that is a real result, and the
+   * switch was reverted the same day.
+   *
+   * Splitting those same pairs by mechanism is what licenses this configuration:
+   *
+   *     swaps only, no model rewrite   18 pairs, 32 decisive reads   q = 0.500
+   *     the loop rewrote the piece     12 pairs, 21 decisive reads   q = 0.667
+   *
+   * A q of 0.500 is a coin flip: the judge could not tell a swapped piece from the writer's. The
+   * gap between the two is suggestive rather than established at those counts (z ≈ 1.2), and the
+   * doc says so — but it agrees with the mechanism (a swap changes no meaning; a rewrite decides
+   * what a sentence was for) and with a much stronger internal comparison: the SAME loop code under
+   * the SAME gates scored 0.118 with four rules in August and 0.667 with twenty.
+   *
+   * `docs/analysis/2026-08-30-slop-live-voice-fidelity.md`.
+   */
+  structuralStage: false,
 }
 
 /** Every rule auto-fixes. Used by unit tests that are about the transform, not about R28. */
@@ -152,6 +189,8 @@ export const FULL_AGGRESSION_CONFIG: SlopFilterConfig = {
   name: 'full-aggression',
   patternIds: PATTERN_IDS,
   detectOnly: [],
+  // Tests about the TRANSFORM need both stages; nothing in production selects this config.
+  structuralStage: true,
 }
 
 /**
@@ -176,63 +215,20 @@ export const SEAM_EDITABLE_PATTERN_IDS: Partial<Record<SeamId, readonly PatternI
 }
 
 /**
- * ENG-447 (KTD4) — the CATALOGUE tells the loop may repair once the live switch is on.
+ * ENG-449 — THE LOOP IS BACK TO ITS FOUR MEASURED RULES, and the catalogue widening is gone.
  *
- * WHY THESE AND NOT THE OTHER TWELVE.
- * ----------------------------------
- * A pattern belongs here when a model call is the ONLY way its instances reach zero. That is every
- * `repair: 'structural'` catalogue id — a rule-of-three or a colon reveal cannot be repaired by
- * substituting a span, because the tell IS the sentence's shape — plus the two MECHANICAL ids whose
- * individual instances can still turn out unrepairable: an `em-dash` that is not an appositive or a
- * numeric range, and a `title-case-heading` the body's own evidence cannot down-case (KTD6 gives
- * both `disposition: 'structural'` for exactly this reason).
+ * ENG-447 licensed the enforcement loop to repair sixteen catalogue tells beside the four lens
+ * measurements. The R16 voice measurement rejected it: on the 12 pairs the loop actually rewrote,
+ * the judge preferred the writer's own text on 14 of 21 decisive reads (q = 0.667). The four-rule
+ * loop's own August evidence (q = 0.118, IMPROVING) is untouched by that and stands.
  *
- * Everything else is deliberately absent. `banned-vocabulary`, `curly-quotes`, `emoji-anywhere`,
- * `often-empty-adverbs` and the rest carry context-free replacements, and the deterministic stage
- * applies them before the loop ever sees the text (KTD5's ordering). Annotating a tell that has
- * already been swapped would spend a model call on a span that no longer exists; annotating one
- * that could be swapped would buy with a model call what a lexicon answers for free.
- *
- * A REVIEWED LITERAL, not a filter over `CATALOGUE`. Deriving it would mean a pattern added later
- * silently enters the loop's licence — and every id in this list is an id whose repair a model
- * performs on a real client's prose. Widening it should be an edit somebody reads.
+ * The list of sixteen ids is NOT kept here as an unwired constant. A literal nothing reads is a
+ * feature that looks shipped and is not, and this repo has paid for that before. It lives in
+ * `docs/analysis/2026-08-30-slop-live-voice-fidelity.md`, beside the measurement that retired it,
+ * which is where a future narrower attempt should start reading.
  */
-export const LIVE_LOOP_CATALOGUE_PATTERN_IDS = [
-  // structural: the tell is the shape of the sentence
-  'negative-parallelism',
-  'superficial-ing',
-  'vague-attribution',
-  'generic-conclusion',
-  'rhetorical-trope-opener',
-  'faux-insight-setup',
-  'colon-reveal',
-  'dramatic-fragmentation',
-  'fake-profound-kicker',
-  'rule-of-three',
-  'inline-header-vertical-list',
-  'synonym-cycling',
-  'knowledge-cutoff-disclaimer',
-  'challenges-future-prospects',
-  // mechanical patterns whose INSTANCES can be unrepairable (KTD6)
-  'em-dash',
-  'title-case-heading',
-] as const satisfies readonly PatternId[]
-
-/**
- * The ids the enforcement loop may edit at this seam.
- *
- * `live` is passed IN rather than read from the environment here, and that is deliberate: this
- * module is the reviewable statement of what each configuration contains, and a module that reads
- * `process.env` cannot be read as one. `live-switch.ts` imports this module, so asking it the
- * question here would also close an import cycle. The loop resolves the switch and tells us.
- */
-export function enforceableIdsAt(seam: SeamId, opts?: { live?: boolean }): readonly PatternId[] {
-  const base = SEAM_EDITABLE_PATTERN_IDS[seam] ?? []
-  // The live switch widens WHICH RULES may be repaired. It does not widen WHICH SEAMS: R44's
-  // boundary is evidence about the loop's measured behaviour on article prose, and no environment
-  // variable is evidence about a carousel.
-  if (!opts?.live || base.length === 0) return base
-  return [...base, ...LIVE_LOOP_CATALOGUE_PATTERN_IDS]
+export function enforceableIdsAt(seam: SeamId): readonly PatternId[] {
+  return SEAM_EDITABLE_PATTERN_IDS[seam] ?? []
 }
 
 /**

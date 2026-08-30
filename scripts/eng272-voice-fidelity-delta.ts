@@ -862,6 +862,35 @@ export function kappaCategorical(rows: Array<[string, string]>): number {
   return (po - pe) / (1 - pe)
 }
 
+/**
+ * ENG-449 — WHICH QUESTION THE GATE ASKS, chosen before the numbers exist.
+ *
+ * The instrument was built for ENG-272, where the loop REWROTE sentences and could plausibly make a
+ * piece read more like its author. `improvement` is that question: pass only on q ≤ 0.30.
+ *
+ * ENG-449 ships deterministic swaps and nothing else — a dash becomes a comma, an emoji is deleted,
+ * a heading is down-cased, a word with a context-free synonym is substituted. **None of that can
+ * make writing sound more like its author.** Judged on `improvement`, a perfectly harmless change
+ * fails, and it fails for a reason that has nothing to do with whether it is safe. Asking a question
+ * the change cannot answer and then reporting the answer as a verdict is how a measurement misleads
+ * the person who ordered it.
+ *
+ * `no-harm` asks the question the change can answer: pass unless the judge CLEARLY prefers the
+ * writer's original — the same q ≥ 0.70 boundary the improvement bar already used to declare
+ * COSTING, so the threshold is inherited rather than invented for the occasion.
+ *
+ * Both figures are reported either way. Only the pass/fail differs, and the run says which bar it
+ * used. Andre's decision, 2026-08-30, taken before any post-ENG-449 pair had been judged.
+ */
+export type Bar = 'improvement' | 'no-harm'
+
+export const BAR: Bar = process.argv.includes('--bar-improvement') ? 'improvement' : 'no-harm'
+
+/** Does this branch PASS under the bar in force? */
+export function passesBar(branch: Branch, bar: Bar): boolean {
+  return bar === 'improvement' ? branch === 'IMPROVING' : branch !== 'COSTING'
+}
+
 export type Branch = 'COSTING' | 'NO-DIRECTION' | 'IMPROVING'
 export function branchOfQ(q: number): Branch {
   if (Number.isNaN(q)) return 'NO-DIRECTION'
@@ -959,6 +988,11 @@ function score(): void {
   const result = {
     void: false,
     verdict: lowPower ? 'EDITS-TOO-SMALL-TO-RANK (pre-declared low-power outcome)' : bindingBranch(branches),
+    // ENG-449 — the branch is what the reads say; `bar` and `passed` are what it MEANS under the
+    // question this run was set to ask. Recorded together so a later reader cannot mistake one for
+    // the other, and cannot discover the bar only by reading the code that scored it.
+    bar: BAR,
+    passed: lowPower ? false : passesBar(bindingBranch(branches), BAR),
     lowPower,
     fieldPairs: rows.length,
     round1: { ...r1, branch: branchOfQ(r1.q) },
@@ -973,6 +1007,16 @@ function score(): void {
   writeFileSync(RESULT, JSON.stringify(result, null, 2))
   console.log(JSON.stringify(result, null, 2))
   console.log(`\nVERDICT: ${result.verdict} — q pooled ${(pooled.q * 100).toFixed(0)}% over ${pooled.decisive} decisive pair-rounds (n=${rows.length} pairs)`)
+  // The branch alone does not say whether the run PASSED — that depends on the question this run was
+  // set to ask, so both are printed and the bar is named. A reader who sees only "NO-DIRECTION" and
+  // assumes failure would be wrong under `no-harm`, and wrong in the direction that turns a working
+  // change off.
+  console.log(
+    `BAR: ${BAR} — ${result.passed ? 'PASSED' : 'FAILED'}` +
+      (BAR === 'no-harm'
+        ? `  (passes unless the judge clearly prefers the writer's own text, q ≥ ${Q_COSTING})`
+        : `  (passes only on a clear improvement, q ≤ ${Q_IMPROVING})`),
+  )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1080,6 +1124,18 @@ function selftest(): void {
       },
     ],
     ['kappa of systematic disagreement is negative', () => kappaCategorical([['PRE', 'POST'], ['POST', 'PRE'], ['PRE', 'POST'], ['POST', 'PRE']]) < 0],
+    [
+      'ENG-449 bar: no-harm passes NO-DIRECTION, improvement does not — the whole point of the flag',
+      () =>
+        passesBar('NO-DIRECTION', 'no-harm') &&
+        !passesBar('NO-DIRECTION', 'improvement') &&
+        passesBar('IMPROVING', 'no-harm') &&
+        passesBar('IMPROVING', 'improvement'),
+    ],
+    [
+      'ENG-449 bar: COSTING fails under BOTH — a no-harm bar is not a no-bar',
+      () => !passesBar('COSTING', 'no-harm') && !passesBar('COSTING', 'improvement'),
+    ],
     ['branch: q=0.70 is COSTING, 0.69 is not', () => branchOfQ(0.7) === 'COSTING' && branchOfQ(0.69) === 'NO-DIRECTION'],
     ['branch: q=0.30 is IMPROVING, 0.31 is not', () => branchOfQ(0.3) === 'IMPROVING' && branchOfQ(0.31) === 'NO-DIRECTION'],
     ['branch: NaN (zero decisive) is NO-DIRECTION', () => branchOfQ(NaN) === 'NO-DIRECTION'],
