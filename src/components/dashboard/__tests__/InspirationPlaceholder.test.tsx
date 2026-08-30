@@ -11,13 +11,20 @@ describe('InspirationPlaceholder', () => {
 
     expect(screen.getByLabelText(`${type} inspiration: ${title}`)).toBeInTheDocument()
     expect(container.querySelector('img, video')).toBeNull()
-    expect(container.querySelector('[src^="http"]')).toBeNull()
+    const remoteAttributes = Array.from(container.querySelectorAll('*')).flatMap((element) =>
+      Array.from(element.attributes).filter(
+        (attribute) => attribute.name !== 'xmlns' && /https?:\/\//i.test(attribute.value)
+      )
+    )
+    expect(remoteAttributes).toEqual([])
   })
 
   it('renders a poster-style treatment for video inspiration', () => {
-    render(<InspirationPlaceholder type="video" title="Ocean current" />)
+    const { container } = render(<InspirationPlaceholder type="video" title="Ocean current" />)
 
     expect(screen.getByLabelText('video inspiration: Ocean current')).toHaveClass('aspect-video')
     expect(screen.getByText('Play preview')).toBeInTheDocument()
+    expect(container.firstElementChild).toHaveClass('border-sidebar-border', 'bg-sidebar-accent')
+    expect(screen.getByText('Ocean current')).toHaveClass('text-secondary-foreground')
   })
 })

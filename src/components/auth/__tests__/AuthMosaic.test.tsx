@@ -12,4 +12,11 @@ describe('AuthMosaic', () => {
     expect(mosaic!.querySelectorAll('[aria-label*="inspiration:"]')).not.toHaveLength(0)
     expect(container.querySelector('img, video')).toBeNull()
   })
+
+  it('uses semantic foreground tokens for its dark decorative surface', () => {
+    const { container } = render(<AuthMosaic />)
+
+    expect(container.querySelector('h2')).toHaveClass('text-secondary-foreground')
+    expect(container.querySelector('h2')).not.toHaveClass('text-white')
+  })
 })
