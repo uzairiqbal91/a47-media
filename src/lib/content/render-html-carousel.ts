@@ -22,12 +22,19 @@ import {
 import {
   carouselSlideKindForPosition,
   evaluateCarouselCopyFit,
+  fitCarouselSecondaryCopy,
   hasHardCarouselCopyFailure,
   normalizeCarouselCopyForSlots,
+  resolveCarouselCopySlots,
   resolveCarouselTextMode,
   rewriteCarouselCopyToFit,
   type CarouselCopyFitReason,
 } from '@/lib/content/carousel-copy-fit'
+import {
+  carouselSafeAreaReasonCodes,
+  type CarouselSafeAreaAudit,
+} from '@/lib/content/carousel-safe-area-audit'
+import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselQaSnapshot,
   summarizeCarouselQa,
@@ -53,7 +60,6 @@ import {
 import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import {
   resolveCarouselReferenceEntry,
-  resolveCarouselSlideTextSlots,
   resolveCarouselStyleProfile,
   type CarouselArchetypeRole,
   type CarouselStyleProfile,
@@ -137,6 +143,12 @@ export interface HtmlCarouselContext {
   subjectRequirements: CarouselSubjectRequirement[]
   /** Durable per-position photo decision the exports replay instead of re-deriving. */
   semanticAssignments: CarouselSemanticAssignmentRecord[]
+  /**
+   * Positions whose source footer had to be shortened or dropped to fit its resolved slot
+   * (ENG-416). Optional because the export path rebuilds a context without re-fitting copy; an
+   * absent array means "not measured here", never "measured and clean".
+   */
+  sourceLineOverBudgetPositions?: number[]
 }
 
 export interface RenderHtmlCarouselResult {
@@ -184,6 +196,10 @@ interface CarouselLayoutMetric {
   copyFitStatus: 'pass' | 'rewrite_failed' | 'blocked'
   copyFitReasons: CarouselCopyFitReason[]
   copyRewriteAttempts: number
+  /** ENG-416 evidence: resolved margins, slot bounds, copy budgets and the geometry verdict. */
+  safeArea?: CarouselSafeAreaAudit | null
+  safeAreaStatus?: CarouselSafeAreaAudit['status']
+  safeAreaReasonCodes?: string[]
   /** Clean text-free background persisted per slide — the Canva export's media layer (plan U4). */
   backgroundUrl?: string
   fontsUsed?: { headline: string | null; body: string | null }
@@ -273,24 +289,50 @@ export function selectCarouselSlideArchetype(
   }
 }
 
-function sourceNames(sources: unknown): string {
+/**
+ * The carousel's source footer: PUBLISHER names, never article headlines.
+ *
+ * ENG-416. This resolved `name → title → publisher → url`, but production `news.sources` rows carry
+ * `source_name` — sampled 17 live rows: 0 had `name`, 0 had `publisher`, 17 had `title`. The chain
+ * therefore fell through to `title` on EVERY run and emitted three concatenated headlines, ~190
+ * characters, into a footer slot sized for ~45. `source_name` was not in the chain at all.
+ *
+ * Measured cost (2026-08-30, slide 1 of a live carousel): rendered text reached y=1347 on a 1350px
+ * canvas — 2px clearance where 68px is required. The AI whole-slide prompt carried the safe margin
+ * explicitly and was simultaneously handed copy that could not fit inside it; it kept the copy.
+ *
+ * `title` is deliberately NOT a fallback: an article headline is never a source's name, so falling
+ * back to it cannot produce a correct answer, only a long wrong one. The host is the right
+ * degradation — it still identifies the publisher. The whole line is bounded because this slot's
+ * geometry is fixed and a footer that outgrows it is the defect above.
+ */
+const CAROUSEL_SOURCE_LINE_MAX_CHARS = 120
+
+export function carouselSourceLine(sources: unknown): string {
   if (!Array.isArray(sources)) return ''
-  return sources
+  const host = (value: string): string => {
+    try {
+      return new URL(value).hostname.replace(/^www\./, '')
+    } catch {
+      return value
+    }
+  }
+  const line = sources
     .map((source) => {
-      if (typeof source === 'string') {
-        try {
-          return new URL(source).hostname.replace(/^www\./, '')
-        } catch {
-          return source
-        }
-      }
+      if (typeof source === 'string') return host(source)
       if (!source || typeof source !== 'object') return ''
       const row = source as Record<string, unknown>
-      return text(row.name) || text(row.title) || text(row.publisher) || text(row.url)
+      const named = text(row.source_name) || text(row.publisher) || text(row.name)
+      if (named) return named
+      const url = text(row.final_url) || text(row.url)
+      return url ? host(url) : ''
     })
     .filter(Boolean)
     .slice(0, 3)
-    .join(' · ')
+    .join(' \u00b7 ')
+  return line.length > CAROUSEL_SOURCE_LINE_MAX_CHARS
+    ? `${line.slice(0, CAROUSEL_SOURCE_LINE_MAX_CHARS - 1).trimEnd()}\u2026`
+    : line
 }
 
 async function loadBrandMark(
@@ -756,7 +798,8 @@ export async function loadHtmlCarouselContext(
     brandMarkStoragePath: brandMark?.storagePath,
   }, brand.colorOverrides)
   const verifiedSources = normalizeSources(news.sources)
-  const sourceLine = sourceNames(news.sources)
+  const sourceLine = carouselSourceLine(news.sources)
+  const sourceLineOverBudgetPositions: number[] = []
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
     const content = slide.content ?? {}
     const kind = carouselSlideKindForPosition(index + 1, storedSlides.length)
@@ -766,6 +809,20 @@ export async function loadHtmlCarouselContext(
     })?.layout
     const dateBadge = referenceLayout?.dateBadge
     const sourceDate = text(news.date) || verifiedSources.find((source) => source.published_date)?.published_date
+    const fittedSourceLine = referenceLayout?.sourceFooter?.present
+      ? fitCarouselSecondaryCopy(
+          sourceLine,
+          resolveCarouselSafeAreaContract({
+            profile: styleProfile,
+            slide: { position: index + 1, kind },
+            canvas: { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT },
+            hasBrandMark: Boolean(brandMark?.signedUrl),
+            copySample: sourceLine,
+          }).slots.footer,
+          { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT },
+        )
+      : undefined
+    if (fittedSourceLine?.overBudget) sourceLineOverBudgetPositions.push(index + 1)
     return {
       position: index + 1,
       kind,
@@ -781,7 +838,14 @@ export async function loadHtmlCarouselContext(
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),
       attribution: text(content.credit) || text(content.attribution),
-      sourceLine: referenceLayout?.sourceFooter?.present ? sourceLine : undefined,
+      // ENG-416 — bound to the footer slot's measured capacity. `carouselSourceLine` already caps
+      // the raw string; this caps it against THIS slide's resolved geometry, which is what the
+      // renderer actually paints into. Unbounded copy here reached the canvas edge on 2026-08-30.
+      //
+      // `overBudget` is recorded, not discarded: a shortened or dropped attribution is exactly the
+      // kind of change that must not ship silently, and this is the only place that knows it
+      // happened. It reaches QA through `sourceLineOverBudgetPositions` below.
+      sourceLine: fittedSourceLine?.text || undefined,
       asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
     }
   })
@@ -1109,6 +1173,7 @@ export async function loadHtmlCarouselContext(
       : [],
     subjectRequirements,
     semanticAssignments,
+    sourceLineOverBudgetPositions,
     input: {
       runId,
       contentOutputId: contentOutput.id,
@@ -1317,7 +1382,11 @@ export async function renderHtmlCarouselForRun(
 
     for (let index = 0; index < context.input.slides.length; index++) {
       const slide = context.input.slides[index]
-      const copySlots = resolveCarouselSlideTextSlots(context.input.styleProfile, slide)
+      const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
+        hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
+        copySample: `${slide.headline} ${slide.body ?? ''}`,
+        canvas: { width: context.input.width, height: context.input.height },
+      })
       const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
       const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
       if (normalized.changed) {
@@ -1362,6 +1431,7 @@ export async function renderHtmlCarouselForRun(
         background: slideBackground,
         logo,
         referenceLayout,
+        safeArea: copySlots.safeArea,
       })
       while (true) {
         const laidOut = await layoutSatoriSlideText(composeParams())
@@ -1383,6 +1453,16 @@ export async function renderHtmlCarouselForRun(
           fontsUsed: rendered.fontsUsed,
           uploadedFont: rendered.uploadedFont,
           colorsUsed: rendered.colorsUsed,
+          safeArea: rendered.safeArea,
+          safeAreaStatus: rendered.safeArea?.status,
+          safeAreaReasonCodes: [
+            ...(rendered.safeArea ? carouselSafeAreaReasonCodes(rendered.safeArea) : []),
+            // The source footer is fitted before render, so no painted placement can report it.
+            // Without this the shortening is invisible to QA. (ENG-416)
+            ...(context.sourceLineOverBudgetPositions?.includes(slide.position)
+              ? ['source_line_over_budget']
+              : []),
+          ],
         }
 
         const siblingSlides = context.input.slides.filter((candidate) => candidate.position !== slide.position)

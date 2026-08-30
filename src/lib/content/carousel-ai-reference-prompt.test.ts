@@ -53,7 +53,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v2')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v3')
   })
 
   it('forbids invented people, products, and logos when no content reference exists', () => {
@@ -147,7 +147,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v7')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v8')
   })
 
   it('makes user locks hard while keeping high-confidence reference geometry strong', () => {
@@ -394,6 +394,75 @@ describe('AI-reference carousel prompt', () => {
     expect(guidance.copy.fields).not.toHaveProperty('highlightedPhrase')
     expect(prompt).toContain('fonts.heading is the only font-family authority')
     expect(prompt).toContain('do not invent italic styling')
+  })
+})
+
+const baseInput = () => ({
+  runId: 'run-safe',
+  contentOutputId: 'output-safe',
+  width: 1080,
+  height: 1350,
+  styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+  slides: [{ position: 1 }, { position: 2 }, { position: 3 }],
+  theme: {
+    brandName: 'Daman Markets',
+    background: '#0a2768',
+    foreground: '#ffffff',
+    accent: '#e6bd32',
+    headingFont: 'sans',
+    bodyFont: 'sans',
+    brandMarkUrl: 'https://storage.example/logo.png',
+  },
+}) as never
+
+const baseSlide = () => ({
+  position: 3,
+  kind: 'receipt',
+  styleArchetypeRole: 'text_editorial',
+  headline: 'Bahrain pays the hosting fee',
+  body: 'Malaysia funds track preparation and resurfacing.',
+  asset: { assetType: 'real_photo', reasonCode: 'matched' },
+}) as never
+
+describe('text safe area in the generation prompt (ENG-416)', () => {
+  it('states the safe area in pixels as a hard constraint on the structured prompt', () => {
+    const prompt = buildCarouselAiReferencePrompt({
+      input: baseInput(),
+      slide: baseSlide(),
+      manifest: { version: 1, slidePosition: 1, entries: [] },
+    })
+
+    expect(prompt).toContain('TEXT SAFE AREA — HARD CONSTRAINT')
+    expect(prompt).toContain('The canvas is 1080 x 1350 pixels.')
+    expect(prompt).toContain('54px right')
+    expect(prompt).toContain('68px bottom')
+    expect(prompt).toContain('The TEXT SAFE AREA above outranks every layout, style and detection cue.')
+    expect(prompt).toContain('Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.')
+  })
+
+  it('states the same margins on the raw whole-slide prompt', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: baseInput(),
+      slide: baseSlide(),
+      manifest: { version: 1, slidePosition: 1, entries: [] },
+    })
+
+    expect(prompt).toContain('TEXT SAFE AREA — HARD CONSTRAINT')
+    expect(prompt).toContain('54px from the left edge')
+    expect(prompt).toContain('The TEXT SAFE AREA outranks STYLE.')
+  })
+
+  it('carries the safe area and the protected regions in the structured guidance', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: baseInput(),
+      slide: baseSlide(),
+    })
+
+    expect(guidance.safeArea.enforcement).toBe('hard')
+    expect(guidance.safeArea.canvasPx).toEqual({ width: 1080, height: 1350 })
+    expect(guidance.safeArea.marginsPx.left).toBe(54)
+    expect(guidance.layout.headline.value.maxCharacters).toBeGreaterThan(0)
+    expect(Array.isArray(guidance.layout.protectedRegions)).toBe(true)
   })
 })
 

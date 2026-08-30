@@ -258,3 +258,86 @@ describe('carouselRequiresQaEvidence — who the ENG-197 gate binds', () => {
     expect(carouselRequiresQaEvidence(null)).toBe(false)
   })
 })
+
+describe('carousel safe-area evidence (ENG-416)', () => {
+  const safeAreaAudit = {
+    version: 1,
+    status: 'pass',
+    margins: { top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 },
+    safeArea: { x: 0.05, y: 0.05, width: 0.9, height: 0.9 },
+    protectedRegions: [
+      { id: 'logo', kind: 'logo', box: { x: 0.82, y: 0.04, width: 0.14, height: 0.12 }, source: 'workspace_logo_default', confidence: null },
+    ],
+    slots: [{
+      name: 'headline', presence: 'required',
+      box: { x: 0.07, y: 0.08, width: 0.745, height: 0.14 },
+      requestedBox: { x: 0.07, y: 0.08, width: 0.86, height: 0.14 },
+      budget: { maxLines: 3, maxWords: 11, maxCharacters: 69, minFontSizePx: 32, measuredAtFontSizePx: 54, language: 'latin' },
+      adjustments: ['avoided_protected_region'],
+      lines: 2, fontSizePx: 54, truncated: false,
+    }],
+    violations: [],
+  }
+
+  const snapshotWith = (audit: Record<string, unknown>, reasonCodes: string[]) => buildCarouselQaSnapshot({
+    runId: 'run-1',
+    contentOutputId: 'output-1',
+    phase: 'complete',
+    expectedSlideCount: 1,
+    imageUrls: ['https://example.com/slide-1.png'],
+    renderMetadata: {
+      ...baseMetadata,
+      layout_metrics: [{
+        ...baseMetadata.layout_metrics[0],
+        safeArea: audit,
+        safeAreaStatus: audit.status,
+        safeAreaReasonCodes: reasonCodes,
+      }],
+    },
+  })
+
+  it('records the resolved margins, slot bounds and copy budgets', () => {
+    const snapshot = snapshotWith(safeAreaAudit, [])
+
+    expect(snapshot.status).toBe('pass')
+    expect(snapshot.slides[0].safeArea?.status).toBe('pass')
+    expect(snapshot.slides[0].safeArea?.margins).toEqual({ top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 })
+    expect(snapshot.slides[0].safeArea?.slots[0]).toMatchObject({
+      name: 'headline',
+      maxWords: 11,
+      maxCharacters: 69,
+      adjustments: ['avoided_protected_region'],
+    })
+    expect(snapshot.slides[0].safeArea?.protectedRegions[0].kind).toBe('logo')
+  })
+
+  it('needs review when copy overruns its measured budget', () => {
+    const snapshot = snapshotWith(
+      { ...safeAreaAudit, status: 'needs_review' },
+      ['copy_over_budget'],
+    )
+
+    expect(snapshot.status).toBe('needs_review')
+    expect(snapshot.reasonCodes).toContain('copy_over_budget')
+    expect(carouselQaHasHardBlocker(snapshot)).toBe(false)
+  })
+
+  it('hard-blocks required copy that leaves the safe area', () => {
+    const outside = snapshotWith(
+      { ...safeAreaAudit, status: 'fail' },
+      ['text_outside_safe_area', 'required_copy_outside_safe_area'],
+    )
+
+    expect(carouselQaHasHardBlocker(outside)).toBe(true)
+  })
+
+  it('does not block on a logo overlap — the selected reference owns that placement', () => {
+    const covered = snapshotWith(
+      { ...safeAreaAudit, status: 'needs_review' },
+      ['text_overlaps_protected_region'],
+    )
+
+    expect(covered.status).toBe('needs_review')
+    expect(carouselQaHasHardBlocker(covered)).toBe(false)
+  })
+})

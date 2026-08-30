@@ -19,6 +19,9 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([
+  // ENG-416: required copy that leaves its safe region is a render defect. Overlapping a detected
+  // logo is NOT — the selected reference owns that placement — so it stays a review note.
+  'required_copy_outside_safe_area',
   'body_incomplete',
   'headline_required',
   'body_required',
@@ -53,6 +56,45 @@ const slotMetricSchema = z.object({
   overflow: z.boolean(),
 })
 
+const normalizedBoxSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+})
+
+/** ENG-416 evidence: what the resolver decided, and what the renderer actually placed. */
+const safeAreaSnapshotSchema = z.object({
+  status: z.enum(['pass', 'needs_review', 'fail', 'unknown']),
+  reasonCodes: z.array(reasonCodeSchema).max(50),
+  margins: z.object({
+    top: z.number(),
+    right: z.number(),
+    bottom: z.number(),
+    left: z.number(),
+  }),
+  safeArea: normalizedBoxSchema,
+  protectedRegions: z.array(z.object({
+    kind: z.string().trim().min(1).max(40),
+    box: normalizedBoxSchema,
+  })).max(16),
+  slots: z.array(z.object({
+    name: z.string().trim().min(1).max(40),
+    presence: z.string().trim().min(1).max(20),
+    box: normalizedBoxSchema,
+    requestedBox: normalizedBoxSchema,
+    maxLines: z.number().int().min(0),
+    maxWords: z.number().int().min(0),
+    maxCharacters: z.number().int().min(0),
+    minFontSizePx: z.number().min(0),
+    language: z.string().trim().min(1).max(20),
+    lines: z.number().int().min(0).nullable(),
+    fontSizePx: z.number().nullable(),
+    truncated: z.boolean(),
+    adjustments: z.array(z.string().trim().min(1).max(60)).max(6),
+  })).max(8),
+})
+
 export const carouselQaSlideSnapshotSchema = z.object({
   position: z.number().int().positive(),
   status: qaStatusSchema,
@@ -79,6 +121,7 @@ export const carouselQaSlideSnapshotSchema = z.object({
     bodyBold: fontSnapshotSchema,
     accent: fontSnapshotSchema,
   }),
+  safeArea: safeAreaSnapshotSchema.optional(),
   copyFit: z.object({
     status: z.enum(['pass', 'rewrite_failed', 'blocked', 'unknown']),
     reasons: z.array(reasonCodeSchema).max(50),
@@ -171,6 +214,69 @@ function fontSnapshot(input: {
   }
 }
 
+function normalizedBox(value: unknown): { x: number; y: number; width: number; height: number } {
+  const box = record(value)
+  return {
+    x: number(box.x) ?? 0,
+    y: number(box.y) ?? 0,
+    width: number(box.width) ?? 0,
+    height: number(box.height) ?? 0,
+  }
+}
+
+/**
+ * ENG-416 evidence read off `layout_metrics[].safeArea`. Absent for legacy renders and for the
+ * AI whole-slide path before its own OCR verification lands — the snapshot stays valid either way.
+ */
+function safeAreaSnapshot(
+  metric: Record<string, unknown>,
+): z.infer<typeof safeAreaSnapshotSchema> | undefined {
+  const audit = record(metric.safeArea)
+  if (!audit.slots && !audit.safeArea) return undefined
+  const margins = record(audit.margins)
+  const status = audit.status === 'pass' || audit.status === 'needs_review' || audit.status === 'fail'
+    ? audit.status
+    : 'unknown'
+  const parsed = safeAreaSnapshotSchema.safeParse({
+    status,
+    reasonCodes: boundedReasonCodes(
+      Array.isArray(metric.safeAreaReasonCodes) ? metric.safeAreaReasonCodes : [],
+    ),
+    margins: {
+      top: number(margins.top) ?? 0,
+      right: number(margins.right) ?? 0,
+      bottom: number(margins.bottom) ?? 0,
+      left: number(margins.left) ?? 0,
+    },
+    safeArea: normalizedBox(audit.safeArea),
+    protectedRegions: records(audit.protectedRegions).map((region) => ({
+      kind: text(region.kind) ?? 'unknown',
+      box: normalizedBox(region.box),
+    })),
+    slots: records(audit.slots).map((slot) => {
+      const budget = record(slot.budget)
+      return {
+        name: text(slot.name) ?? 'unknown',
+        presence: text(slot.presence) ?? 'optional',
+        box: normalizedBox(slot.box),
+        requestedBox: normalizedBox(slot.requestedBox),
+        maxLines: Math.max(0, Math.trunc(number(budget.maxLines) ?? 0)),
+        maxWords: Math.max(0, Math.trunc(number(budget.maxWords) ?? 0)),
+        maxCharacters: Math.max(0, Math.trunc(number(budget.maxCharacters) ?? 0)),
+        minFontSizePx: Math.max(0, number(budget.minFontSizePx) ?? 0),
+        language: text(budget.language) ?? 'latin',
+        lines: number(slot.lines) ?? null,
+        fontSizePx: number(slot.fontSizePx) ?? null,
+        truncated: boolean(slot.truncated) ?? false,
+        adjustments: Array.isArray(slot.adjustments)
+          ? slot.adjustments.map(text).filter((value): value is string => Boolean(value)).slice(0, 6)
+          : [],
+      }
+    }).slice(0, 8),
+  })
+  return parsed.success ? parsed.data : undefined
+}
+
 function safeSummary(
   status: CarouselQaStatus,
   renderedCount: number,
@@ -213,6 +319,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       reasons.push('copy_fit_exhausted', 'required_copy_unrenderable')
       if (Array.isArray(metric.copyFitReasons)) reasons.push(...metric.copyFitReasons)
     }
+    const safeArea = safeAreaSnapshot(metric)
+    if (safeArea) reasons.push(...safeArea.reasonCodes)
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
     if ((number(metric.fitScale) ?? 1) < 0.94) reasons.push('copy_fit_below_threshold')
@@ -292,6 +400,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
           loaded: metric.accentFontLoaded,
         }),
       },
+      ...(safeArea ? { safeArea } : {}),
       copyFit: {
         status: metric.copyFitStatus === 'pass' ||
           metric.copyFitStatus === 'rewrite_failed' ||
