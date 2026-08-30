@@ -27,6 +27,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
   const [defaultLensId, setDefaultLensId] = useState(publisher?.default_lens_id || 'none')
   const [defaultFormat, setDefaultFormat] = useState(publisher?.default_format || 'none')
   const [prefSaving, setPrefSaving] = useState(false)
+  const [prefMessage, setPrefMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const prefDebounce = useRef<NodeJS.Timeout | null>(null)
 
   const savePreferences = useCallback(async (updates: Partial<{
@@ -36,6 +37,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
     automation_rule: string
   }>) => {
     setPrefSaving(true)
+    setPrefMessage(null)
     try {
       const supabase = createClient()
       const prefData = {
@@ -52,8 +54,10 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
         .upsert(prefData, { onConflict: 'publisher_id' })
 
       if (error) throw error
+      setPrefMessage({ type: 'success', text: 'Preferences saved' })
     } catch (error) {
       console.error('[PreferencesTab] Preferences save error:', error)
+      setPrefMessage({ type: 'error', text: 'Failed to save preferences' })
     } finally {
       setPrefSaving(false)
     }
@@ -97,9 +101,14 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-2xl space-y-8">
+      {prefMessage && (
+        <p role={prefMessage.type === 'error' ? 'alert' : 'status'} aria-live="polite" className={prefMessage.type === 'error' ? 'border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive' : 'border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700'}>
+          {prefMessage.text}
+        </p>
+      )}
       {/* Notification Preferences */}
-      <Card className="hover:border-editorial-ink/40">
+      <Card className="rounded-sm border-border shadow-none">
         <CardHeader>
           <CardTitle className="font-display text-xl font-bold text-foreground">
             Notification Preferences
@@ -147,6 +156,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
               </p>
             </div>
             <Switch
+              aria-label="Email notifications"
               checked={emailNotifications}
               onCheckedChange={(checked) => {
                 setEmailNotifications(checked)
@@ -161,6 +171,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
               <p className="text-xs text-muted-foreground font-sans">Get notified when automated content is ready</p>
             </div>
             <Switch
+              aria-label="Content alerts"
               checked={contentAlerts}
               onCheckedChange={(checked) => {
                 setContentAlerts(checked)
@@ -175,6 +186,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
               <p className="text-xs text-muted-foreground font-sans">Weekly summary of trending topics and content performance</p>
             </div>
             <Switch
+              aria-label="Weekly digest"
               checked={weeklyDigest}
               onCheckedChange={(checked) => {
                 setWeeklyDigest(checked)
@@ -186,7 +198,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
         </CardContent>
       </Card>
 
-      <Card className="hover:border-editorial-ink/40">
+      <Card className="rounded-sm border-border shadow-none">
         <CardHeader>
           <CardTitle className="font-display text-xl font-bold text-foreground">
             Content Defaults
