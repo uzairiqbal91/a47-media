@@ -20,11 +20,9 @@ export function stateFor({ status, creditsCharged = 0, creditsRefunded = false, 
   if (status === 'cancelled') return { title: 'Generation cancelled', message: 'You can adjust the prompt and try again.', action: 'retry' as const }
   if (status === 'failed') {
     const charged = typeof creditsCharged === 'number' && creditsCharged > 0
-    const refundMessage = chargeKnown && charged
-      ? creditsRefunded
-        ? ` ${creditsCharged} credit${creditsCharged === 1 ? ' was' : 's were'} refunded.`
-        : ` ${creditsCharged} credit${creditsCharged === 1 ? ' could' : 's could'} not be returned automatically — our team has been notified.`
-      : ''
+    const refundMessage = chargeKnown && creditsRefunded
+      ? charged ? ` ${creditsCharged} credit${creditsCharged === 1 ? ' was' : 's were'} refunded.` : ' Credits were refunded.'
+      : chargeKnown && charged ? ` ${creditsCharged} credit${creditsCharged === 1 ? ' could' : 's could'} not be returned automatically — our team has been notified.` : ''
     return { title: 'Generation failed', message: `This generation could not be completed.${refundMessage}`, action: 'retry' as const }
   }
   if (status === 'ready' || status === 'completed') return { title: 'Ready', message: 'Your creation is ready.', action: null }

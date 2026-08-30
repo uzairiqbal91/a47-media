@@ -233,8 +233,9 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     <ImageGrid
       images={visibleImages}
       onImageClick={(index) => setLightboxIndex(images.findIndex(image => image.id === visibleImages[index]?.id))}
-      onDelete={handleDelete}
-      onRetry={handleRetry}
+    onDelete={handleDelete}
+    onRetry={handleRetry}
+    onCreate={() => { setIsCreateOpen(true); setTimeout(() => promptBarRef.current?.setPrompt(''), 0) }}
       view={resultView}
     />
   )

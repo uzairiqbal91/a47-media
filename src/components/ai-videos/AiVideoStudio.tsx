@@ -368,7 +368,8 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       onDelete={handleDelete}
       onRetry={handleRetry}
       onRefine={handleRefine}
-      onSubmitRefined={handleSubmitRefined}
+    onSubmitRefined={handleSubmitRefined}
+    onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
       availableSlots={availableSlots}
       hasMore={hasMore}
       isLoadingMore={isLoadingMore}

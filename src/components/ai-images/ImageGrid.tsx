@@ -1,34 +1,21 @@
 'use client'
 
-import { ImageIcon } from 'lucide-react'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { ImageCard } from './ImageCard'
+import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 
 interface Props {
   images: AiImageGeneration[]
   onImageClick: (index: number) => void
   onDelete: (id: string) => void
   onRetry: (image: AiImageGeneration) => void
+  onCreate: () => void
   view?: 'grid' | 'list'
 }
 
-export function ImageGrid({ images, onImageClick, onDelete, onRetry, view = 'grid' }: Props) {
+export function ImageGrid({ images, onImageClick, onDelete, onRetry, onCreate, view = 'grid' }: Props) {
   if (images.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-24 text-center">
-        <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4">
-          <ImageIcon className="h-8 w-8 text-muted-foreground" />
-        </div>
-        <h3 className="text-lg font-semibold text-foreground font-display mb-1">
-          Create your first image
-        </h3>
-        {/* Copy that names no form position: on a phone the prompt bar is a sheet behind
-            the Create button, not the panel "below" this conversion removes. */}
-        <p className="text-sm text-muted-foreground font-sans max-w-sm">
-          Describe a scene to generate AI images with Seedream 5.0
-        </p>
-      </div>
-    )
+    return <CreatorEmptyState kind="empty" onAction={onCreate} />
   }
 
   return (

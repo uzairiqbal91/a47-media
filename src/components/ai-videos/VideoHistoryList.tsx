@@ -1,10 +1,11 @@
 'use client'
 
 import { useState } from 'react'
-import { Video, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { VideoCard } from './VideoCard'
 import { VideoLightbox } from './VideoLightbox'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 interface VideoHistoryListProps {
   videos: AiVideoGeneration[]
   onDelete: (id: string) => Promise<void>
@@ -15,25 +16,14 @@ interface VideoHistoryListProps {
   hasMore?: boolean
   isLoadingMore?: boolean
   onLoadMore?: () => void
+  onCreate: () => void
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore, onCreate }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
 
   if (videos.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center text-center max-w-[400px] mx-auto py-24">
-        <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mb-4">
-          <Video className="h-8 w-8 text-primary" />
-        </div>
-        <h3 className="text-lg font-semibold text-foreground font-display mb-1">Create your first video</h3>
-        {/* Copy that names no panel position: on a phone the generator is a sheet behind
-            the Create button, not "the panel on the left" this conversion removed. */}
-        <p className="text-sm text-muted-foreground font-sans max-w-sm">
-          Describe a scene to generate AI videos. Your creations will appear here.
-        </p>
-      </div>
-    )
+    return <CreatorEmptyState kind="empty" onAction={onCreate} />
   }
 
   return (

@@ -56,7 +56,7 @@ describe('MediaDetailDialog', () => {
     const { rerender } = render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
     expect(screen.getAllByText(voice.prompt!).length).toBeGreaterThan(0); expect(screen.getByText('0:42')).toBeInTheDocument(); expect(screen.getAllByText('ilmu-tts-v2').length).toBeGreaterThan(0)
     rerender(<MediaDetailDialog open item={{ ...voice, status: 'failed', refunded: true, mediaUrl: null }} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
-    expect(screen.getByText('Voice generation failed.')).toBeInTheDocument(); expect(screen.getByText('Credits were refunded.')).toBeInTheDocument()
+    expect(screen.getByText('Generation failed')).toBeInTheDocument(); expect(screen.getByText(/Credits were refunded/)).toBeInTheDocument()
   })
 
   it('downloads through the existing blob helper instead of a signed-url anchor', async () => {

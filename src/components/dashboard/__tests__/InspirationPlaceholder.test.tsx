@@ -22,8 +22,10 @@ describe('InspirationPlaceholder', () => {
   it('renders a poster-style treatment for video inspiration', () => {
     const { container } = render(<InspirationPlaceholder type="video" title="Ocean current" />)
 
-    expect(screen.getByLabelText('video inspiration: Ocean current')).toHaveClass('aspect-video')
-    expect(screen.getByText('Play preview')).toBeInTheDocument()
+    // The approved placeholder is an editorial card, not a fake playable video.
+    // Its optional dimensions carry the aspect ratio when a placement needs one.
+    expect(screen.getByLabelText('video inspiration: Ocean current')).not.toHaveClass('aspect-video')
+    expect(screen.getByText('Preview unavailable')).toBeInTheDocument()
     expect(container.firstElementChild).toHaveClass('border-sidebar-border', 'bg-sidebar-accent')
     expect(screen.getByText('Ocean current')).toHaveClass('text-secondary-foreground')
   })
