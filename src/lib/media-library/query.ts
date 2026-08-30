@@ -10,6 +10,7 @@ export function parseMediaLibraryFilters(params: URLSearchParams): MediaLibraryF
   return { type, favorite, query, sort, limit, fingerprint }
 }
 export const encodeCursor = (cursor: MediaLibraryCursor) => Buffer.from(JSON.stringify(cursor)).toString('base64url')
+export const hasLibraryContinuation = ({ sourceHasMore, emitted, unEmittedMatches }: { sourceHasMore: boolean; emitted: number; unEmittedMatches: number }) => sourceHasMore || unEmittedMatches > emitted
 export function decodeCursor(value: string | null, fingerprint: string): MediaLibraryCursor | null {
   if (!value || value.length > MAX_CURSOR_BYTES) return value ? null : { v: 1, positions: {}, fingerprint }
   try { const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as MediaLibraryCursor

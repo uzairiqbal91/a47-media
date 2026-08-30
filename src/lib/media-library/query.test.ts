@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeCursor, encodeCursor, parseMediaLibraryFilters } from './query'
+import { decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from './query'
 
 describe('media-library query helpers', () => {
   it('encodes a filter-bound cursor and rejects incompatible cursors', () => {
@@ -11,5 +11,10 @@ describe('media-library query helpers', () => {
     expect(decodeCursor(cursor, 'wrong')).toBeNull()
     expect(decodeCursor(encodeCursor({ v: 1, positions: { image: { createdAt: 'not-a-date', id } }, fingerprint: filters.fingerprint }), filters.fingerprint)).toBeNull()
     expect(decodeCursor(encodeCursor({ v: 1, positions: { image: { createdAt: '2026-08-01T00:00:00Z', id: 'not-a-uuid' } }, fingerprint: filters.fingerprint }), filters.fingerprint)).toBeNull()
+  })
+
+  it('continues after a full source page contains no search or favorite matches', () => {
+    expect(hasLibraryContinuation({ sourceHasMore: true, emitted: 0, unEmittedMatches: 0 })).toBe(true)
+    expect(hasLibraryContinuation({ sourceHasMore: false, emitted: 0, unEmittedMatches: 0 })).toBe(false)
   })
 })

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice } from '@/lib/media-library/normalize'
-import { decodeCursor, encodeCursor, parseMediaLibraryFilters } from '@/lib/media-library/query'
+import { decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
 const tableFor: Record<MediaType, string> = { image: 'ai_image_generations', video: 'ai_video_generations', voice: 'ai_voice_generations' }
@@ -57,6 +57,6 @@ export async function GET(request: NextRequest) {
       positions[type] = { createdAt: lastScanned.created_at, id: lastScanned.id }
     }
   }
-  const hasMore = sources.some((result: any) => (result.data ?? []).length > filters.limit) || sourceItems.flat().length > items.length
-  return NextResponse.json({ items, nextCursor: hasMore && items.length ? encodeCursor({ v: 1, positions, fingerprint: filters.fingerprint }) : null })
+  const hasMore = hasLibraryContinuation({ sourceHasMore: sources.some((result: any) => (result.data ?? []).length > filters.limit), emitted: items.length, unEmittedMatches: sourceItems.flat().length })
+  return NextResponse.json({ items, nextCursor: hasMore ? encodeCursor({ v: 1, positions, fingerprint: filters.fingerprint }) : null })
 }
