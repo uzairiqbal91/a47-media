@@ -6,7 +6,7 @@
  *
  * Two non-text surfaces were still assembling their own idea of the client's voice:
  *
- *   1. The carousel/graphic imagery path (`render-native-graphic.ts`) hand-rolled a four-field
+ *   1. The carousel/graphic imagery path (`render-native-graphic.ts`, since DELETED) hand-rolled a four-field
  *      reconstruction (`tone_style`/`brand_voice`/`target_audience`/`editorial_perspective`)
  *      straight off the pinned `lens_versions.json_payload` — the exact pre-U2 defect the shared
  *      assembly exists to end, surviving on the imagery path. A lens whose voice lives in the

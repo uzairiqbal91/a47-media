@@ -1059,10 +1059,14 @@ export async function generateContentForRun(
       status: 'final',
     }
   } else if (isCarouselFormat) {
-    // CAROUSEL (native): one copy pass — headline + body per slide + a post caption. NO Figma
-    // templates: renderNativeGraphicForRun (routeByFormat Step 5) generates each slide's imagery
-    // natively from the client's brand references. The selected Instagram style is also a copy
-    // contract: generation receives its exact position-specific slot capacities before rendering.
+    // CAROUSEL: one copy pass — headline + body per slide + a post caption. NO Figma templates.
+    // routeByFormat Step 5 renders through `renderCarouselVariantsForRun`, which dispatches to
+    // `renderHtmlCarouselForRun` (satori-typeset copy over a deliberately TEXT-FREE photograph) and
+    // /or `renderAiReferenceCarouselForRun`, per the run's `carouselRenderMethod`. This comment used
+    // to name `renderNativeGraphicForRun`; that renderer lost its last caller and was deleted, so
+    // the name outlived the code path by long enough to be worth stating plainly.
+    // The selected Instagram style is also a copy contract: generation receives its exact
+    // position-specific slot capacities before rendering.
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
     const requestedSlideCount = clampSlideCount(

@@ -1,8 +1,9 @@
 /**
- * #347 — shared classification + telemetry for the native graphic renderers (carousel slides in
- * `render-native-graphic.ts`, single infographics in `infographic-image.ts`).
+ * #347 — shared classification + telemetry for the graphic renderers. It was written for two
+ * callers; `render-native-graphic.ts` has since been deleted (it had no callers of its own), so the
+ * live consumers are `infographic-image.ts` and the carousel renderers under `render-*-carousel.ts`.
  *
- * The bug it closes: `renderNativeSlide` had a BLANKET retry — a Seedream moderation refusal was
+ * The bug it closes: the deleted `renderNativeSlide` had a BLANKET retry — a Seedream moderation refusal was
  * retried 3× pointlessly (money spent, same refusal), and on final failure a slide vanished from
  * `generated_image_urls` with only a console line nobody watches. Now: classify the failure, retry
  * only transients, and on final failure write a deduplicated `slide_render_failure` alert to
