@@ -17,8 +17,8 @@ const copy: Record<EmptyKind, { title: string; description: string; action: stri
   },
 }
 
-export function CreatorEmptyState({ kind, onAction }: { kind: EmptyKind; onAction: () => void }) {
-  const state = copy[kind]
+export function CreatorEmptyState({ kind, onAction, title, description, actionLabel }: { kind: EmptyKind; onAction: () => void; title?: string; description?: string; actionLabel?: string }) {
+  const state = { ...copy[kind], title: title ?? copy[kind].title, description: description ?? copy[kind].description, action: actionLabel ?? copy[kind].action }
   const Icon = kind === 'empty' ? Sparkles : SearchX
   return (
     <div className="border border-border bg-card px-5 py-16 text-center">
