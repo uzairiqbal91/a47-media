@@ -55,7 +55,9 @@ describe('CreationSheet', () => {
     render(<Harness result={submitAccepted} />)
 
     expect(screen.queryByRole('button', { name: 'Generate' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Create video' })).toBeInTheDocument()
+    const trigger = screen.getByRole('button', { name: 'Create video' })
+    expect(trigger).toHaveTextContent('Create video')
+    expect(trigger.className).not.toContain('shadow-')
   })
 
   it('renders its children when open', async () => {

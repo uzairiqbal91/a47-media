@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ImageCard } from './ImageCard'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -21,6 +21,18 @@ describe('ImageCard processing state', () => {
     render(<ImageCard image={processingImage} onClick={() => undefined} />)
 
     expect(screen.getByText('Generating · 1m 5s')).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it('updates the elapsed generation time while the row is processing', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-30T10:01:05.000Z'))
+
+    render(<ImageCard image={processingImage} onClick={() => undefined} />)
+    expect(screen.getByText('Generating · 1m 5s')).toBeInTheDocument()
+
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText('Generating · 1m 6s')).toBeInTheDocument()
     vi.useRealTimers()
   })
 

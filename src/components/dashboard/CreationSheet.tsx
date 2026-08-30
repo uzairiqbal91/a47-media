@@ -80,10 +80,10 @@ export function CreationSheet({
         type="button"
         onClick={() => onOpenChange(true)}
         aria-label={triggerLabel}
-        className="fixed right-4 bottom-6 above-mobile-nav z-[25] flex h-14 min-h-[44px] items-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-primary/90 lg:hidden"
+        className="fixed right-4 bottom-6 above-mobile-nav z-[25] flex h-14 min-h-[44px] items-center gap-2 rounded-full border border-primary bg-primary px-5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 lg:hidden"
       >
         <Plus className="h-5 w-5" aria-hidden="true" />
-        <span>Create</span>
+        <span>{triggerLabel}</span>
       </button>
 
       <BottomSheet
