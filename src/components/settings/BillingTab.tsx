@@ -1,309 +1,85 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
-import { useSearchParams, useRouter } from 'next/navigation'
-import { motion } from 'motion/react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { ArrowDownRight, ArrowUpRight, Zap } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
-import { Zap, ArrowUpRight, ArrowDownRight, Receipt, Sparkles, Loader2 } from 'lucide-react'
-import { toast } from 'sonner'
 import { AnimatedCreditCounter } from './AnimatedCreditCounter'
-import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { CreditPurchaseSheet } from './CreditPurchaseSheet'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import type { CreditTransaction } from '@/types/database'
 import { PRICING_TIERS } from '@/lib/credits/constants'
+import type { CreditTransaction } from '@/types/database'
 
-const creditFormatter = new Intl.NumberFormat(
-  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
-)
+type PricingTier = (typeof PRICING_TIERS)[number]
+const formatter = new Intl.NumberFormat('en-US')
+const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 
 export function BillingTab() {
-  const { balance: liveBalance } = useCreditBalance()
+  const { balance: liveBalance, refresh } = useCreditBalance()
   const balance = liveBalance ?? 0
-  const [transactions, setTransactions] = useState<CreditTransaction[]>([])
-  const [isLoadingTransactions, setIsLoadingTransactions] = useState(false)
-  const [loadingTier, setLoadingTier] = useState<string | null>(null)
-  const [shouldAnimateCounter, setShouldAnimateCounter] = useState(false)
-  const [celebrationCredits, setCelebrationCredits] = useState<number | null>(null)
-  const [showPoweredUp, setShowPoweredUp] = useState(false)
-  const [zapBurst, setZapBurst] = useState(false)
   const searchParams = useSearchParams()
   const router = useRouter()
-  const reducedMotion = useReducedMotion()
-  const zapRef = useRef<HTMLDivElement>(null)
-  const previousBalanceRef = useRef<number | null>(liveBalance)
+  const [transactions, setTransactions] = useState<CreditTransaction[]>([])
+  const [loadingTransactions, setLoadingTransactions] = useState(true)
+  const [selectedTier, setSelectedTier] = useState<PricingTier | null>(null)
+  const [isCheckingOut, setIsCheckingOut] = useState(false)
+  const [checkoutError, setCheckoutError] = useState<string | null>(null)
+  const [creditsAdded, setCreditsAdded] = useState<number | null>(null)
+  const [animateCounter, setAnimateCounter] = useState(false)
+  const previousBalance = useRef<number | null>(liveBalance)
+  const awaitingStripeSuccess = useRef(false)
 
-  // Fire celebration whenever the live balance increases (Stripe, admin grant, refund).
+  const fetchTransactions = useCallback(async () => {
+    setLoadingTransactions(true)
+    try {
+      const response = await fetch('/api/credits/transactions?limit=20')
+      if (!response.ok) return
+      const data = await response.json() as { transactions?: CreditTransaction[] }
+      setTransactions(data.transactions ?? [])
+    } catch {
+      // Balance remains authoritative; history is retried on the next visit.
+    } finally { setLoadingTransactions(false) }
+  }, [])
+
+  useEffect(() => { void fetchTransactions() }, [fetchTransactions])
   useEffect(() => {
     if (liveBalance === null) return
-    const prev = previousBalanceRef.current
-    if (prev !== null && liveBalance > prev) {
-      setCelebrationCredits(liveBalance - prev)
-      setShouldAnimateCounter(true)
-      fetchTransactions()
+    const previous = previousBalance.current
+    if (previous !== null && liveBalance > previous) {
+      const added = liveBalance - previous
+      setAnimateCounter(true)
+      void fetchTransactions()
+      if (awaitingStripeSuccess.current) { setCreditsAdded(added); awaitingStripeSuccess.current = false }
     }
-    previousBalanceRef.current = liveBalance
-  }, [liveBalance])
-
-  // Handle success/cancel redirect from Stripe — balance updates flow via Realtime.
+    previousBalance.current = liveBalance
+  }, [liveBalance, fetchTransactions])
   useEffect(() => {
-    const success = searchParams.get('success')
-    const cancelled = searchParams.get('cancelled')
-
-    if (success === 'true') {
-      router.replace('/dashboard/settings?tab=billing')
-      fetchTransactions()
-    } else if (cancelled === 'true') {
-      toast('Purchase cancelled. No charges were made.')
+    if (searchParams.get('success') === 'true') {
+      awaitingStripeSuccess.current = true
+      void refresh(); void fetchTransactions(); router.replace('/dashboard/settings?tab=billing')
+    } else if (searchParams.get('cancelled') === 'true') {
+      toast.message('Purchase cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
-  }, [searchParams, router])
+  }, [searchParams, router, refresh, fetchTransactions])
 
-  useEffect(() => {
-    fetchTransactions()
-  }, [])
-
-  const handleCounterComplete = useCallback(() => {
-    setShouldAnimateCounter(false)
-    // previousBalanceRef is kept in sync by the balance-watching effect above.
-
-    // Fire celebration effects
-    setZapBurst(true)
-    setShowPoweredUp(true)
-
-    // Confetti burst
-    if (!reducedMotion) {
-      try {
-        import('canvas-confetti').then(({ default: confetti }) => {
-          confetti({
-            particleCount: 60,
-            spread: 70,
-            origin: { x: 0.5, y: 0.3 },
-            colors: ['#B8451E', '#C7B9A8', '#FFFFFF'],
-            disableForReducedMotion: true,
-          })
-        })
-      } catch {
-        // Confetti is enhancement-only, fail silently
-      }
-    }
-
-    // Reset burst after animation
-    setTimeout(() => setZapBurst(false), 500)
-    // Dismiss powered up message after 3s
-    setTimeout(() => setShowPoweredUp(false), 3000)
-  }, [reducedMotion])
-
-  const handleBuyCredits = useCallback(async (tierName: string) => {
-    setLoadingTier(tierName)
+  const confirmPurchase = async () => {
+    if (!selectedTier || isCheckingOut) return
+    setIsCheckingOut(true); setCheckoutError(null)
     try {
-      const res = await fetch('/api/checkout/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tierName }),
-      })
-
-      if (!res.ok) {
-        const data = await res.json()
-        toast.error(data.error || 'Failed to start checkout')
-        return
-      }
-
-      const { url } = await res.json()
-      if (url) {
-        window.location.href = url
-      }
-    } catch {
-      toast.error('Failed to start checkout')
-    } finally {
-      setLoadingTier(null)
-    }
-  }, [])
-
-  const fetchTransactions = async () => {
-    setIsLoadingTransactions(true)
-    try {
-      const res = await fetch('/api/credits/transactions?limit=20')
-      if (res.ok) {
-        const data = await res.json()
-        setTransactions(data.transactions || [])
-      }
-    } catch (error) {
-      console.error('[BillingTab] Failed to fetch transactions:', error)
-    } finally {
-      setIsLoadingTransactions(false)
-    }
+      const response = await fetch('/api/checkout/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tierName: selectedTier.name }) })
+      const data = await response.json() as { url?: string; error?: string }
+      if (!response.ok || !data.url) { setCheckoutError(data.error ?? 'Failed to start checkout'); return }
+      window.location.href = data.url
+    } catch { setCheckoutError('Failed to start checkout') } finally { setIsCheckingOut(false) }
   }
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    })
-  }
-
-  return (
-    <div className="space-y-6">
-      {/* Credit Balance Hero */}
-      <Card className="hover:border-editorial-ink/40">
-        <CardContent className="p-8 text-center">
-        <div
-          ref={zapRef}
-          className={`inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 mb-4 billing-zap-glow ${zapBurst ? 'billing-zap-burst' : ''}`}
-        >
-          <Zap className="h-8 w-8 text-primary" />
-        </div>
-        <div className="mb-1">
-          <AnimatedCreditCounter
-            value={balance}
-            animate={shouldAnimateCounter}
-            onAnimationComplete={handleCounterComplete}
-          />
-        </div>
-        <p className="text-muted-foreground font-sans mb-2">
-          Credits Available
-        </p>
-
-        {/* Powered Up message */}
-        {showPoweredUp && celebrationCredits && (
-          <motion.p
-            className="text-sm font-bold text-primary font-sans"
-            initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.5, ease: [0.23, 1, 0.32, 1] }}
-          >
-            Powered up! +{creditFormatter.format(celebrationCredits)} {celebrationCredits === 1 ? 'credit' : 'credits'}
-          </motion.p>
-        )}
-
-        </CardContent>
-      </Card>
-
-      {/* Pricing Grid */}
-      <Card className="hover:border-editorial-ink/40">
-        <CardHeader>
-          <div className="flex items-center gap-3">
-            <Sparkles className="h-5 w-5 text-primary" />
-            <CardTitle className="font-display text-lg font-bold text-foreground">
-              Buy Credits
-            </CardTitle>
-          </div>
-          <CardDescription>
-            1 credit = 1 second of 720p video. 1080p uses 2 credits per second.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-          {PRICING_TIERS.map(tier => {
-            const isPopular = 'isPopular' in tier && tier.isPopular
-            return (
-              <div
-                key={tier.name}
-                className={`relative rounded-lg border p-4 text-center transition-colors ${
-                  isPopular
-                    ? 'border-primary bg-primary/5 ring-1 ring-primary/20 billing-shimmer-border'
-                    : 'border-border bg-background'
-                }`}
-              >
-                <p className="font-display text-sm font-bold text-foreground mt-1">
-                  {tier.name}
-                </p>
-                <p className="font-display text-3xl font-bold text-foreground mt-2">
-                  {tier.credits.toLocaleString()}
-                </p>
-                <p className="text-xs text-muted-foreground mb-1">credits</p>
-                <p className="font-sans text-lg font-bold text-foreground">
-                  ${tier.price}
-                </p>
-                <p className="text-xs text-muted-foreground mb-3">
-                  ${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)}/credit
-                </p>
-                <motion.div
-                  whileTap={reducedMotion ? undefined : { scale: 0.95 }}
-                  transition={{ duration: 0.15 }}
-                >
-                  <Button
-                    variant={isPopular ? 'default' : 'outline'}
-                    size="sm"
-                    disabled={loadingTier !== null || balance + tier.credits > 100000}
-                    onClick={() => handleBuyCredits(tier.name)}
-                    className="w-full font-sans font-semibold"
-                  >
-                    {loadingTier === tier.name ? (
-                      <><Loader2 className="h-3 w-3 animate-spin mr-1" /> Processing...</>
-                    ) : balance + tier.credits > 100000 ? (
-                      'Exceeds Limit'
-                    ) : (
-                      'Buy Credits'
-                    )}
-                  </Button>
-                </motion.div>
-              </div>
-            )
-          })}
-        </div>
-
-        <p className="text-xs text-muted-foreground text-center mt-4 font-sans">
-          Secure payments via Stripe. Volume discounts from $0.25 to $0.17 per credit.
-        </p>
-        </CardContent>
-      </Card>
-
-      {/* Transaction History */}
-      <Card className="hover:border-editorial-ink/40">
-        <CardHeader>
-          <CardTitle className="font-display text-lg font-bold text-foreground">
-            Transaction History
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-
-        {isLoadingTransactions ? (
-          <div className="py-8 text-center text-sm text-muted-foreground">Loading transactions...</div>
-        ) : transactions.length === 0 ? (
-          <div className="py-8 text-center">
-            <Receipt className="h-8 w-8 text-muted-foreground/40 mx-auto mb-2" />
-            <p className="text-sm text-muted-foreground font-sans">
-              No transactions yet. Your purchase history will appear here.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-0">
-            {transactions.map(tx => (
-              <div key={tx.id} className="flex items-center justify-between py-3 border-b border-border/50 last:border-0">
-                <div className="flex items-center gap-3">
-                  {tx.amount > 0 ? (
-                    <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center">
-                      <ArrowUpRight className="h-4 w-4 text-emerald-600" />
-                    </div>
-                  ) : (
-                    <div className="w-8 h-8 rounded-full bg-destructive/5 flex items-center justify-center">
-                      <ArrowDownRight className="h-4 w-4 text-destructive" />
-                    </div>
-                  )}
-                  <div>
-                    <p className="text-sm font-medium text-foreground font-sans">
-                      {tx.description || tx.type}
-                    </p>
-                    <p className="text-xs text-muted-foreground">{formatDate(tx.created_at)}</p>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <p className={`text-sm font-bold font-sans ${tx.amount > 0 ? 'text-emerald-600' : 'text-destructive'}`}>
-                    {tx.amount > 0 ? '+' : ''}{tx.amount}
-                  </p>
-                  <p className="text-xs text-muted-foreground">Bal: {tx.balance_after}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-        </CardContent>
-      </Card>
-    </div>
-  )
+  return <div className="space-y-8">
+    <section aria-labelledby="credit-balance-heading" className="border-b border-border pb-8"><p className="text-sm font-medium text-muted-foreground">Pay as you go</p><div className="mt-2 flex items-end gap-4"><AnimatedCreditCounter value={balance} animate={animateCounter} onAnimationComplete={() => setAnimateCounter(false)} /><span className="mb-1 text-lg text-muted-foreground">credits available</span></div>{creditsAdded && <p role="status" className="mt-4 border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-medium text-foreground"><Zap className="mr-2 inline h-4 w-4 text-primary" aria-hidden="true" />Credits added: +{formatter.format(creditsAdded)}. Your balance is up to date.</p>}</section>
+    <section aria-labelledby="credit-packages-heading"><div className="mb-4"><h3 id="credit-packages-heading" className="font-display text-2xl font-medium text-foreground">Credit packages</h3><p className="mt-1 text-sm text-muted-foreground">One-time purchases. Choose a package, then review it before checkout.</p></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{PRICING_TIERS.map((tier) => { const popular = 'isPopular' in tier && tier.isPopular; const overLimit = balance + tier.credits > 100000; return <article key={tier.name} className="relative border border-border bg-card p-4">{popular && <Badge className="absolute -top-3 left-4 rounded-sm">Most popular</Badge>}<p className="font-medium text-foreground">{tier.name}</p><p className="mt-4 font-display text-3xl font-medium text-foreground">{formatter.format(tier.credits)}</p><p className="text-sm text-muted-foreground">credits</p><p className="mt-4 text-lg font-semibold text-foreground">${tier.price}</p><p className="text-sm text-muted-foreground">${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)} per credit</p><Button type="button" variant={popular ? 'default' : 'outline'} className="mt-5 min-h-11 w-full" disabled={overLimit} onClick={() => { setCheckoutError(null); setSelectedTier(tier) }}>{overLimit ? 'Exceeds limit' : `Choose ${tier.name}`}</Button></article> })}</div></section>
+    <section aria-labelledby="credit-activity-heading"><h3 id="credit-activity-heading" className="font-display text-2xl font-medium text-foreground">Recent activity</h3><div className="mt-4 border-y border-border">{loadingTransactions ? <p className="px-4 py-8 text-sm text-muted-foreground">Loading activity…</p> : transactions.length === 0 ? <p className="px-4 py-8 text-sm text-muted-foreground">No credit activity yet.</p> : transactions.map((transaction) => <div key={transaction.id} className="flex items-center justify-between gap-4 border-b border-border px-4 py-4 last:border-0"><div className="flex min-w-0 items-center gap-3">{transaction.amount > 0 ? <ArrowUpRight className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" /> : <ArrowDownRight className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />}<div><p className="text-sm font-medium text-foreground">{transaction.description || transaction.type}</p><p className="text-xs text-muted-foreground">{formatDate(transaction.created_at)}</p></div></div><div className="text-right"><p className={transaction.amount > 0 ? 'text-sm font-semibold text-primary' : 'text-sm font-semibold text-destructive'}>{transaction.amount > 0 ? '+' : ''}{transaction.amount}</p><p className="text-xs text-muted-foreground">{formatter.format(transaction.balance_after)} total</p></div></div>)}</div></section>
+    {selectedTier && <CreditPurchaseSheet open onOpenChange={(open) => { if (!open && !isCheckingOut) { setSelectedTier(null); setCheckoutError(null) } }} tier={selectedTier} balance={balance} onConfirm={() => void confirmPurchase()} isSubmitting={isCheckingOut} error={checkoutError} />}
+  </div>
 }
