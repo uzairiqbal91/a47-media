@@ -1,0 +1,11 @@
+export const mediaTypes = ['image', 'video', 'voice'] as const
+export type MediaType = (typeof mediaTypes)[number]
+export type MediaSort = 'newest' | 'oldest'
+export interface MediaMetadata { display_name: string | null; is_favorite: boolean }
+export interface MediaLibraryItem {
+  key: string; id: string; type: MediaType; title: string; createdAt: string
+  status: string; refunded: boolean; isFavorite: boolean; mediaUrl: string | null
+  durationSeconds: number | null; prompt: string | null; model: string | null
+}
+export interface MediaLibraryCursor { v: 1; positions: Partial<Record<MediaType, { createdAt: string; id: string }>>; fingerprint: string }
+export interface MediaLibraryFilters { type: MediaType | 'all'; favorite: boolean; query: string; sort: MediaSort; limit: number; fingerprint: string }

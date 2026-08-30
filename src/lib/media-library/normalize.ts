@@ -1,0 +1,20 @@
+import type { MediaLibraryItem, MediaMetadata, MediaType } from './types'
+
+const title = (value: unknown, fallback: string) => {
+  const text = typeof value === 'string' && value.trim() ? value.trim() : fallback
+  return text.length > 78 ? `${text.slice(0, 77)}…` : text
+}
+const base = (type: MediaType, row: Record<string, unknown>, metadata: MediaMetadata | null, fallback: string, mediaUrl: string | null): MediaLibraryItem => ({
+  key: `${type}:${row.id}`, id: String(row.id), type, title: title(metadata?.display_name, fallback),
+  createdAt: String(row.created_at), status: String(row.status), refunded: row.credits_refunded === true,
+  isFavorite: metadata?.is_favorite === true, mediaUrl, durationSeconds: typeof row.duration_sec === 'number' ? row.duration_sec : null,
+  prompt: typeof row.prompt === 'string' ? row.prompt : typeof row.input_text === 'string' ? row.input_text : null,
+  model: typeof row.model === 'string' ? row.model : null,
+})
+export const normalizeImage = (row: Record<string, unknown>, metadata: MediaMetadata | null) => base('image', row, metadata, String(row.prompt ?? 'Untitled image'), typeof row.image_url === 'string' ? row.image_url : null)
+export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMetadata | null) => base('video', row, metadata, String(row.prompt ?? 'Untitled video'), typeof row.video_url === 'string' ? row.video_url : null)
+export const normalizeVoice = (row: Record<string, unknown>, metadata: MediaMetadata | null, signedUrl: string | null) => base('voice', row, metadata, String(row.input_text ?? 'Untitled voiceover'), signedUrl)
+export const mergeMediaItems = (items: MediaLibraryItem[], sort: 'newest' | 'oldest' = 'newest') => [...items].sort((a, b) => {
+  const date = a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+  return sort === 'newest' ? -date : date
+})

@@ -1661,6 +1661,39 @@ export type Database = {
         }
         Relationships: []
       }
+      media_asset_metadata: {
+        Row: {
+          id: string
+          publisher_id: string
+          media_type: string
+          generation_id: string
+          display_name: string | null
+          is_favorite: boolean
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          publisher_id: string
+          media_type: string
+          generation_id: string
+          display_name?: string | null
+          is_favorite?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          publisher_id?: string
+          media_type?: string
+          generation_id?: string
+          display_name?: string | null
+          is_favorite?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       ai_video_generations: {
         Row: {
           account_index: number | null
