@@ -1,0 +1,73 @@
+import { render, screen } from '@testing-library/react'
+import { useState } from 'react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
+import { MediaDetailDialog } from '../MediaDetailDialog'
+
+const image: MediaLibraryItem = {
+  key: 'image:11111111-1111-4111-8111-111111111111', id: '11111111-1111-4111-8111-111111111111', type: 'image', title: 'Stone arch', createdAt: '2026-08-30T08:00:00.000Z', status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/image.png', durationSeconds: null, prompt: 'A stone arch at dusk', model: 'gpt-image-2',
+}
+const video: MediaLibraryItem = { ...image, key: 'video:22222222-2222-4222-8222-222222222222', id: '22222222-2222-4222-8222-222222222222', type: 'video', title: 'Ocean passage', mediaUrl: 'https://media.example/video.mp4', prompt: 'A sea turtle swims through a reef', durationSeconds: 8 }
+const voice: MediaLibraryItem = { ...image, key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', mediaUrl: 'https://media.example/voice.mp3', prompt: 'This is the actual voice script.', model: 'ilmu-tts-v2', durationSeconds: 42 }
+
+describe('MediaDetailDialog', () => {
+  it('returns focus to its originating card after Escape', async () => {
+    const user = userEvent.setup()
+    function Controlled() { const [open, setOpen] = useState(false); return <><button data-media-key={image.key} type="button" onClick={() => setOpen(true)}>Origin</button><MediaDetailDialog open={open} item={image} items={[image]} onOpenChange={setOpen} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} /></> }
+    render(<Controlled />)
+    const trigger = screen.getByRole('button', { name: 'Origin' }); await user.click(trigger)
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveFocus()
+  })
+
+  it('supports bounded shared navigation and shows type-specific viewers', async () => {
+    const user = userEvent.setup(); const onOpenItem = vi.fn()
+    render(<MediaDetailDialog open item={image} items={[image, video, voice]} onOpenChange={vi.fn()} onOpenItem={onOpenItem} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Previous creation' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Next creation' }))
+    expect(onOpenItem).toHaveBeenCalledWith(video)
+    expect(screen.getByRole('img', { name: image.title })).toBeInTheDocument()
+  })
+
+  it('validates inline rename and rolls a favorite update back when it fails', async () => {
+    const user = userEvent.setup(); const onUpdate = vi.fn().mockRejectedValueOnce(new Error('Save failed'))
+    render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={onUpdate} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Rename creation' }))
+    const input = screen.getByRole('textbox', { name: 'Creation title' })
+    await user.clear(input); await user.keyboard('{Enter}')
+    expect(await screen.findByText('A title is required.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Favourite Stone arch' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save failed')
+    expect(screen.getByRole('button', { name: 'Favourite Stone arch' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it.each([[image, 'Create variation'], [video, 'Create variation'], [voice, 'Edit script']])('hands %s.type off with a safe prompt or script', async (item, action) => {
+    const user = userEvent.setup(); const onCreate = vi.fn()
+    render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={onCreate} />)
+    await user.click(screen.getByRole('button', { name: action }))
+    expect(onCreate).toHaveBeenCalledWith(item)
+  })
+
+  it('renders a truthful voice player and failed state without invented timestamps', () => {
+    const { rerender } = render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getAllByText(voice.prompt!).length).toBeGreaterThan(0); expect(screen.getByText('0:42')).toBeInTheDocument(); expect(screen.getAllByText('ilmu-tts-v2').length).toBeGreaterThan(0)
+    rerender(<MediaDetailDialog open item={{ ...image, status: 'failed', mediaUrl: null }} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getByText('This generation failed.')).toBeInTheDocument()
+  })
+
+  it('requires an explicit delete confirmation', async () => {
+    const user = userEvent.setup(); const onDelete = vi.fn().mockResolvedValue(undefined)
+    render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={onDelete} onCreate={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Delete creation' }))
+    expect(onDelete).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect(onDelete).toHaveBeenCalledWith(image)
+  })
+
+  it('covers and inerts the underlying mobile navigation', () => {
+    render(<><nav aria-label="Creator navigation">Library</nav><MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} /></>)
+    expect(screen.getByRole('dialog')).toHaveClass('inset-0', 'min-h-dvh')
+    expect(screen.getByRole('navigation', { hidden: true, name: 'Creator navigation' }).parentElement).toHaveAttribute('aria-hidden', 'true')
+  })
+})

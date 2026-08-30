@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { LibraryMasonry } from './LibraryMasonry'
 import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
+import { MediaDetailDialog } from './MediaDetailDialog'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
 type LibraryResponse = { items: MediaLibraryItem[]; nextCursor: string | null }
@@ -33,6 +35,7 @@ export function MediaLibrary() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
+  const [openKey, setOpenKey] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const sequenceRef = useRef(0)
   const requestFilters = useMemo(() => ({ type: filters.type, favorite: filters.favorite, query: debouncedQuery, sort: filters.sort }), [filters.type, filters.favorite, filters.sort, debouncedQuery])
@@ -67,6 +70,22 @@ export function MediaLibrary() {
     } catch (reason) { setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, isFavorite: original } : candidate)); setError(reason instanceof Error ? reason.message : 'Could not save favourite.') }
   }
   const clearFilters = () => { setDebouncedQuery(''); setFilters(initialFilters) }
+  const updateMetadata = async (item: MediaLibraryItem, update: { title?: string; isFavorite?: boolean }) => {
+    const response = await fetch(`/api/media-library/${item.type}/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite }) })
+    const body = await response.json().catch(() => ({})) as { error?: string; metadata?: { displayName?: string; isFavorite?: boolean } }
+    if (!response.ok) throw new Error(body.error || 'Could not save metadata.')
+    setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, title: body.metadata?.displayName ?? update.title ?? candidate.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.isFavorite } : candidate))
+  }
+  const deleteItem = async (item: MediaLibraryItem) => {
+    const response = await fetch(`/api/ai-${item.type === 'voice' ? 'voice' : `${item.type}s`}/${item.id}`, { method: 'DELETE' })
+    if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not delete creation.') }
+    setItems(previous => previous.filter(candidate => candidate.key !== item.key)); setOpenKey(null)
+  }
+  const createWith = (item: MediaLibraryItem, mode: MediaLibraryItem['type'] = item.type) => {
+    if (mode === 'voice') { saveCreationPrefill({ mode: 'voice', script: item.prompt ?? '' }); router.push('/dashboard/ai-voice') }
+    else { saveCreationPrefill({ mode, prompt: item.prompt ?? '' }); router.push(mode === 'image' ? '/dashboard/ai-images' : '/dashboard/ai-videos') }
+  }
+  const openItem = items.find(item => item.key === openKey) ?? null
 
   return <div className="mx-auto w-full max-w-7xl pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
     <div className="mb-6 flex items-start justify-between gap-4"><div><p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Creative archive</p><h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Library</h1></div><button type="button" onClick={() => { setSelecting(value => !value); setSelectedKeys(new Set()) }} className="min-h-11 text-base font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{selecting ? 'Done' : 'Select'}</button></div>
@@ -77,8 +96,9 @@ export function MediaLibrary() {
       {state === 'loading' && <LoadingMasonry />}
       {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
       {state === 'ready' && items.length === 0 && <EmptyState filtered={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all')} onClear={clearFilters} onCreate={() => router.push('/dashboard/create')} />}
-      {state === 'ready' && items.length > 0 && <><LibraryMasonry items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => { if (item.mediaUrl) window.open(item.mediaUrl, '_blank', 'noopener,noreferrer') }} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
+      {state === 'ready' && items.length > 0 && <><LibraryMasonry items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCreate={createWith} />
   </div>
 }
 
