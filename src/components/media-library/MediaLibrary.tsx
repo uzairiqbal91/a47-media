@@ -1,373 +1,84 @@
 'use client'
 
-import Link from 'next/link'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AudioLines, ImageIcon, RefreshCw, Video } from 'lucide-react'
-import { ImageCard } from '@/components/ai-images/ImageCard'
-import { VideoCard } from '@/components/ai-videos/VideoCard'
-import { VoiceHistoryList } from '@/components/ai-voice/VoiceHistoryList'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
-import {
-  AI_VOICE_MODELS,
-  ILMU_TTS_MODEL,
-  type AiVoiceGeneration,
-  type VoiceWithSample,
-} from '@/lib/ai/ai-voice-models'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
+import { LibraryMasonry } from './LibraryMasonry'
+import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
 
-type LibraryTab = 'images' | 'videos' | 'voice'
-type LoadState<T> = {
-  status: 'idle' | 'loading' | 'ready' | 'error'
-  data: T
-  error?: string
+const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
+type LibraryResponse = { items: MediaLibraryItem[]; nextCursor: string | null }
+
+function requestUrl(filters: LibraryFilters, cursor?: string | null) {
+  const params = new URLSearchParams({ type: filters.type, favorite: String(filters.favorite), query: filters.query, sort: filters.sort })
+  if (cursor) params.set('cursor', cursor)
+  return `/api/media-library?${params.toString()}`
 }
-
-const endpoints = {
-  images: '/api/ai-images',
-  videos: '/api/ai-videos?offset=0',
-  voice: '/api/ai-voice',
-} as const
-
-const tabDetails = {
-  images: {
-    label: 'Images',
-    heading: 'Images',
-    createLabel: 'Create image',
-    createHref: '/dashboard/ai-images',
-  },
-  videos: {
-    label: 'Videos',
-    heading: 'Videos',
-    createLabel: 'Create video',
-    createHref: '/dashboard/ai-videos',
-  },
-  voice: {
-    label: 'Voice',
-    heading: 'Voice',
-    createLabel: 'Create voice',
-    createHref: '/dashboard/ai-voice',
-  },
-} as const
-
-const voices: VoiceWithSample[] = AI_VOICE_MODELS[ILMU_TTS_MODEL].voices.map((voice) => ({
-  ...voice,
-  sampleUrl: null,
-}))
-
-type ActiveRequest = {
-  id: number
-  tab: LibraryTab
-  controller: AbortController
-  restore: () => void
-}
-
-function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback
-}
-
-async function responseBody(response: Response): Promise<Record<string, unknown>> {
-  const body = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    const message = typeof body.error === 'string' ? body.error : 'The library could not be loaded.'
-    throw new Error(message)
-  }
-  return body
+async function readResponse(response: Response): Promise<LibraryResponse> {
+  const body = await response.json().catch(() => ({})) as Partial<LibraryResponse> & { error?: string }
+  if (!response.ok) throw new Error(body.error || 'The library could not be loaded.')
+  if (!Array.isArray(body.items)) throw new Error('The library response was invalid.')
+  return { items: body.items, nextCursor: typeof body.nextCursor === 'string' ? body.nextCursor : null }
 }
 
 export function MediaLibrary() {
-  const [activeTab, setActiveTab] = useState<LibraryTab>('images')
-  const [images, setImages] = useState<LoadState<AiImageGeneration[]>>({ status: 'idle', data: [] })
-  const [videos, setVideos] = useState<LoadState<AiVideoGeneration[]>>({ status: 'idle', data: [] })
-  const [voice, setVoice] = useState<LoadState<AiVoiceGeneration[]>>({ status: 'idle', data: [] })
-  const [voiceVersion, setVoiceVersion] = useState(0)
+  const router = useRouter()
+  const [filters, setFilters] = useState(initialFilters)
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [items, setItems] = useState<MediaLibraryItem[]>([])
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [error, setError] = useState<string | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [selecting, setSelecting] = useState(false)
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
+  const controllerRef = useRef<AbortController | null>(null)
+  const sequenceRef = useRef(0)
+  const requestFilters = useMemo(() => ({ type: filters.type, favorite: filters.favorite, query: debouncedQuery, sort: filters.sort }), [filters.type, filters.favorite, filters.sort, debouncedQuery])
 
-  const imagesRef = useRef(images)
-  const videosRef = useRef(videos)
-  const voiceRef = useRef(voice)
-  imagesRef.current = images
-  videosRef.current = videos
-  voiceRef.current = voice
-
-  const requestSequence = useRef(0)
-  const activeRequest = useRef<ActiveRequest | null>(null)
-
-  const loadTab = useCallback(async (tab: LibraryTab) => {
-    const currentRequest = activeRequest.current
-    let restore: () => void
-
-    if (currentRequest) {
-      currentRequest.controller.abort()
-      requestSequence.current += 1
-      if (currentRequest.tab === tab) {
-        restore = currentRequest.restore
-      } else {
-        currentRequest.restore()
-        restore = () => {}
-      }
-      activeRequest.current = null
-    } else {
-      restore = () => {}
-    }
-
-    if (tab === 'images') {
-      const previous = imagesRef.current
-      if (!currentRequest || currentRequest.tab !== tab) restore = () => setImages(previous)
-      setImages({ status: 'loading', data: previous.data })
-    } else if (tab === 'videos') {
-      const previous = videosRef.current
-      if (!currentRequest || currentRequest.tab !== tab) restore = () => setVideos(previous)
-      setVideos({ status: 'loading', data: previous.data })
-    } else {
-      const previous = voiceRef.current
-      if (!currentRequest || currentRequest.tab !== tab) restore = () => setVoice(previous)
-      setVoice({ status: 'loading', data: previous.data })
-    }
-
-    const controller = new AbortController()
-    const id = ++requestSequence.current
-    activeRequest.current = { id, tab, controller, restore }
-
+  useEffect(() => { const timer = window.setTimeout(() => setDebouncedQuery(filters.query), 250); return () => window.clearTimeout(timer) }, [filters.query])
+  const load = useCallback(async (activeFilters: LibraryFilters, cursor: string | null = null) => {
+    controllerRef.current?.abort()
+    const controller = new AbortController(); controllerRef.current = controller
+    const sequence = ++sequenceRef.current
+    if (cursor) setLoadingMore(true); else { setState('loading'); setError(null); setSelectedKeys(new Set()) }
     try {
-      const response = await fetch(endpoints[tab], { signal: controller.signal })
-      const body = await responseBody(response)
-      if (requestSequence.current !== id) return
-
-      if (tab === 'images') {
-        if (!Array.isArray(body.images)) throw new Error('The image history response was invalid.')
-        setImages({ status: 'ready', data: body.images as AiImageGeneration[] })
-      } else if (tab === 'videos') {
-        if (!Array.isArray(body.videos)) throw new Error('The video history response was invalid.')
-        setVideos({ status: 'ready', data: body.videos as AiVideoGeneration[] })
-      } else {
-        if (!Array.isArray(body.generations)) throw new Error('The voice history response was invalid.')
-        setVoice({ status: 'ready', data: body.generations as AiVoiceGeneration[] })
-        setVoiceVersion((version) => version + 1)
-      }
-    } catch (error) {
-      if (requestSequence.current !== id) return
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        restore()
-        return
-      }
-
-      if (tab === 'images') {
-        setImages({ status: 'error', data: imagesRef.current.data, error: errorMessage(error, 'Images could not be loaded.') })
-      } else if (tab === 'videos') {
-        setVideos({ status: 'error', data: videosRef.current.data, error: errorMessage(error, 'Videos could not be loaded.') })
-      } else {
-        setVoice({ status: 'error', data: voiceRef.current.data, error: errorMessage(error, 'Voice history could not be loaded.') })
-      }
-    } finally {
-      if (activeRequest.current?.id === id) activeRequest.current = null
-    }
+      const result = await readResponse(await fetch(requestUrl(activeFilters, cursor), { signal: controller.signal }))
+      if (sequence !== sequenceRef.current) return
+      setItems(previous => cursor ? [...previous, ...result.items.filter(item => !previous.some(existing => existing.key === item.key))] : result.items)
+      setNextCursor(result.nextCursor); setState('ready')
+    } catch (reason) {
+      if (controller.signal.aborted || sequence !== sequenceRef.current) return
+      setError(reason instanceof Error ? reason.message : 'The library could not be loaded.'); setState('error')
+    } finally { if (sequence === sequenceRef.current) setLoadingMore(false) }
   }, [])
 
-  useEffect(() => {
-    const status = activeTab === 'images'
-      ? imagesRef.current.status
-      : activeTab === 'videos'
-        ? videosRef.current.status
-        : voiceRef.current.status
-    if (status === 'idle') void loadTab(activeTab)
-  }, [activeTab, loadTab])
-
-  useEffect(() => () => {
-    activeRequest.current?.controller.abort()
-    activeRequest.current = null
-    requestSequence.current += 1
-  }, [])
-
-  const changeTab = (value: string) => {
-    const nextTab = value as LibraryTab
-    const request = activeRequest.current
-    if (request && request.tab !== nextTab) {
-      request.controller.abort()
-      request.restore()
-      activeRequest.current = null
-      requestSequence.current += 1
-    }
-    setActiveTab(nextTab)
+  useEffect(() => { void load(requestFilters); return () => controllerRef.current?.abort() }, [load, requestFilters])
+  const changeFilters = (next: LibraryFilters) => { setFilters(next); if (next.query === filters.query) setDebouncedQuery(next.query) }
+  const retry = () => void load(requestFilters)
+  const toggleSelected = (item: MediaLibraryItem) => setSelectedKeys(previous => { const next = new Set(previous); next.has(item.key) ? next.delete(item.key) : next.add(item.key); return next })
+  const toggleFavorite = async (item: MediaLibraryItem) => {
+    const original = item.isFavorite; setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, isFavorite: !original } : candidate)); setError(null)
+    try {
+      const response = await fetch(`/api/media-library/${item.type}/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isFavorite: !original }) })
+      if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(typeof body.error === 'string' ? body.error : 'Could not save favourite.') }
+    } catch (reason) { setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, isFavorite: original } : candidate)); setError(reason instanceof Error ? reason.message : 'Could not save favourite.') }
   }
+  const clearFilters = () => { setDebouncedQuery(''); setFilters(initialFilters) }
 
-  return (
-    <div className="mx-auto w-full max-w-7xl">
-      <div className="mb-6">
-        <p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Creative archive</p>
-        <h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Library</h1>
-        <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
-          Review your latest generated images, videos, and voiceovers.
-        </p>
-      </div>
-
-      <Tabs value={activeTab} onValueChange={changeTab}>
-        <TabsList className="h-auto w-full justify-start rounded-md border border-editorial-rule bg-card p-1 sm:w-auto">
-          <TabsTrigger value="images" className="gap-2 rounded-sm">
-            <ImageIcon className="h-4 w-4" aria-hidden="true" />
-            Images
-          </TabsTrigger>
-          <TabsTrigger value="videos" className="gap-2 rounded-sm">
-            <Video className="h-4 w-4" aria-hidden="true" />
-            Videos
-          </TabsTrigger>
-          <TabsTrigger value="voice" className="gap-2 rounded-sm">
-            <AudioLines className="h-4 w-4" aria-hidden="true" />
-            Voice
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="images" className="mt-6">
-          <TabHeader tab="images" onRefresh={() => void loadTab('images')} />
-          <ImagesPanel state={images} onRetry={() => void loadTab('images')} />
-        </TabsContent>
-        <TabsContent value="videos" className="mt-6">
-          <TabHeader tab="videos" onRefresh={() => void loadTab('videos')} />
-          <VideosPanel state={videos} onRetry={() => void loadTab('videos')} />
-        </TabsContent>
-        <TabsContent value="voice" className="mt-6">
-          <TabHeader tab="voice" onRefresh={() => void loadTab('voice')} />
-          <VoicePanel key={voiceVersion} state={voice} onRetry={() => void loadTab('voice')} />
-        </TabsContent>
-      </Tabs>
+  return <div className="mx-auto w-full max-w-7xl pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
+    <div className="mb-6 flex items-start justify-between gap-4"><div><p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Creative archive</p><h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Library</h1></div><button type="button" onClick={() => { setSelecting(value => !value); setSelectedKeys(new Set()) }} className="min-h-11 text-base font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{selecting ? 'Done' : 'Select'}</button></div>
+    <LibraryToolbar filters={filters} onChange={changeFilters} />
+    {selecting && <p className="mt-4 text-sm font-medium text-muted-foreground">{selectedKeys.size} selected</p>}
+    {error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
+    <div className="mt-7">
+      {state === 'loading' && <LoadingMasonry />}
+      {state === 'error' && <div className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
+      {state === 'ready' && items.length === 0 && <EmptyState filtered={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all')} onClear={clearFilters} onCreate={() => router.push('/dashboard/create')} />}
+      {state === 'ready' && items.length > 0 && <><LibraryMasonry items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => { if (item.mediaUrl) window.open(item.mediaUrl, '_blank', 'noopener,noreferrer') }} />{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
-  )
+  </div>
 }
 
-function TabHeader({ tab, onRefresh }: { tab: LibraryTab; onRefresh: () => void }) {
-  const details = tabDetails[tab]
-  return (
-    <div className="mb-5 flex flex-col gap-3 border-b border-editorial-rule pb-5 sm:flex-row sm:items-center sm:justify-between">
-      <h2 className="font-display text-2xl font-medium text-foreground">{details.heading}</h2>
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onRefresh}
-          aria-label={`Refresh ${details.label.toLowerCase()}`}
-          className="inline-flex h-10 items-center gap-2 rounded-md border border-editorial-rule bg-card px-4 text-sm font-medium text-foreground transition-colors hover:border-editorial-ink/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <RefreshCw className="h-4 w-4" aria-hidden="true" />
-          Refresh
-        </button>
-        <Link
-          href={details.createHref}
-          className="inline-flex h-10 items-center rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-        >
-          {details.createLabel}
-        </Link>
-      </div>
-    </div>
-  )
-}
-
-function LoadingState({ label }: { label: string }) {
-  return (
-    <div role="status" aria-live="polite" className="space-y-3">
-      <span className="sr-only">Loading {label}…</span>
-      <div className="h-40 animate-pulse rounded-md border border-editorial-rule bg-muted" />
-      <div className="h-40 animate-pulse rounded-md border border-editorial-rule bg-muted" />
-    </div>
-  )
-}
-
-function ErrorState({ tab, message, onRetry }: { tab: LibraryTab; message?: string; onRetry: () => void }) {
-  const label = tabDetails[tab].label.toLowerCase()
-  return (
-    <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5">
-      <p className="text-sm text-destructive">{message ?? `The ${label} could not be loaded.`}</p>
-      <button
-        type="button"
-        onClick={onRetry}
-        aria-label={`Retry ${label}`}
-        className="mt-3 rounded-md border border-destructive/20 px-3 py-2 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        Retry
-      </button>
-    </div>
-  )
-}
-
-function EmptyState({ children }: { children: string }) {
-  return (
-    <div className="border border-editorial-rule bg-card px-5 py-16 text-center">
-      <p className="text-sm text-muted-foreground">{children}</p>
-    </div>
-  )
-}
-
-function ImagesPanel({ state, onRetry }: { state: LoadState<AiImageGeneration[]>; onRetry: () => void }) {
-  if (state.status === 'idle' || state.status === 'loading') return <LoadingState label="images" />
-  if (state.status === 'error') return <ErrorState tab="images" message={state.error} onRetry={onRetry} />
-  if (state.data.length === 0) return <EmptyState>No images yet.</EmptyState>
-
-  return (
-    <div data-testid="library-image-grid" className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-      {state.data.map((image) => (
-        <article key={image.id}>
-          <ImageCard
-            image={image}
-            presentation="library"
-            onClick={() => {
-              if (image.image_url) window.open(image.image_url, '_blank', 'noopener,noreferrer')
-            }}
-          />
-          <p className="mt-2 line-clamp-2 text-xs text-foreground">{image.prompt}</p>
-          <MediaStatus status={image.status} />
-        </article>
-      ))}
-    </div>
-  )
-}
-
-function VideosPanel({ state, onRetry }: { state: LoadState<AiVideoGeneration[]>; onRetry: () => void }) {
-  if (state.status === 'idle' || state.status === 'loading') return <LoadingState label="videos" />
-  if (state.status === 'error') return <ErrorState tab="videos" message={state.error} onRetry={onRetry} />
-  if (state.data.length === 0) return <EmptyState>No videos yet.</EmptyState>
-
-  return (
-    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-      {state.data.map((video) => {
-        const active = video.status === 'pending' || video.status === 'processing' || video.status === 'downloading'
-        return (
-          <article key={video.id}>
-            <VideoCard
-              video={video}
-              onClick={() => {
-                if (video.status === 'completed' && video.video_url) {
-                  window.open(video.video_url, '_blank', 'noopener,noreferrer')
-                } else {
-                  window.location.assign('/dashboard/ai-videos')
-                }
-              }}
-            />
-            <div className="mt-2 flex min-h-6 items-center justify-between gap-3">
-              <MediaStatus status={video.status} />
-              {active && (
-                <Link href="/dashboard/ai-videos" className="text-sm font-semibold text-primary underline-offset-4 hover:underline">
-                  Open Video
-                </Link>
-              )}
-            </div>
-          </article>
-        )
-      })}
-    </div>
-  )
-}
-
-function VoicePanel({ state, onRetry }: { state: LoadState<AiVoiceGeneration[]>; onRetry: () => void }) {
-  if (state.status === 'idle' || state.status === 'loading') return <LoadingState label="voice history" />
-  if (state.status === 'error') return <ErrorState tab="voice" message={state.error} onRetry={onRetry} />
-  if (state.data.length === 0) return <EmptyState>No voiceovers yet.</EmptyState>
-
-  return <VoiceHistoryList generations={state.data} voices={voices} showHeading={false} />
-}
-
-function MediaStatus({ status }: { status: string }) {
-  const label = status === 'pending' || status === 'processing' || status === 'downloading'
-    ? 'Processing'
-    : status === 'failed'
-      ? 'Failed'
-      : null
-  if (!label) return null
-  return <p className="mt-2 text-xs font-medium text-muted-foreground">{label}</p>
-}
+function LoadingMasonry() { return <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 6 }, (_, index) => <div key={index} className="aspect-[4/5] animate-pulse rounded-lg border border-border bg-muted" />)}</div> }
+function EmptyState({ filtered, onClear, onCreate }: { filtered: boolean; onClear: () => void; onCreate: () => void }) { return <div className="border border-border bg-card px-5 py-16 text-center"><p className="text-base text-muted-foreground">{filtered ? 'No creations match these filters.' : 'Your library is ready for its first creation.'}</p>{filtered ? <button type="button" onClick={onClear} className="mt-4 min-h-11 rounded-sm border border-border px-4 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Clear filters</button> : <button type="button" onClick={onCreate} className="mt-4 min-h-11 rounded-sm bg-primary px-4 text-sm font-semibold text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Create something</button>}</div> }

@@ -1,0 +1,43 @@
+'use client'
+
+import { Heart, Search } from 'lucide-react'
+import type { MediaSort, MediaType } from '@/lib/media-library/types'
+import { cn } from '@/lib/utils'
+
+export interface LibraryFilters {
+  type: MediaType | 'all'
+  favorite: boolean
+  query: string
+  sort: MediaSort
+}
+
+const tabs: Array<{ value: LibraryFilters['type']; label: string }> = [
+  { value: 'all', label: 'All' }, { value: 'image', label: 'Images' },
+  { value: 'video', label: 'Videos' }, { value: 'voice', label: 'Voice' },
+]
+
+export function LibraryToolbar({ filters, onChange }: { filters: LibraryFilters; onChange: (next: LibraryFilters) => void }) {
+  return <div className="space-y-4">
+    <label className="relative block">
+      <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
+      <span className="sr-only">Search creations</span>
+      <input aria-label="Search creations" type="search" value={filters.query} onChange={(event) => onChange({ ...filters, query: event.target.value })} placeholder="Search your creations" className="h-12 w-full rounded-full border border-border bg-card pl-12 pr-4 text-base text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
+    </label>
+    <div className="-mx-1 overflow-x-auto pb-1" role="tablist" aria-label="Media type">
+      <div className="flex min-w-max gap-1 px-1">
+        {tabs.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={filters.type === tab.value} onClick={() => onChange({ ...filters, type: tab.value })} className={cn('min-h-11 border-b-2 px-4 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', filters.type === tab.value ? 'border-primary text-primary' : 'border-transparent text-foreground hover:text-primary')}>
+          {tab.label}
+        </button>)}
+        <button type="button" aria-pressed={filters.favorite} onClick={() => onChange({ ...filters, favorite: !filters.favorite })} className={cn('inline-flex min-h-11 items-center gap-2 border-b-2 px-4 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', filters.favorite ? 'border-primary text-primary' : 'border-transparent text-foreground hover:text-primary')}>
+          <Heart className="h-5 w-5" aria-hidden="true" /> Favourites
+        </button>
+      </div>
+    </div>
+    <div className="flex items-center justify-between gap-3">
+      <label className="sr-only" htmlFor="library-sort">Sort library</label>
+      <select id="library-sort" aria-label="Sort library" value={filters.sort} onChange={(event) => onChange({ ...filters, sort: event.target.value as MediaSort })} className="h-11 rounded-full border border-border bg-card px-4 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <option value="newest">Newest</option><option value="oldest">Oldest</option>
+      </select>
+    </div>
+  </div>
+}
