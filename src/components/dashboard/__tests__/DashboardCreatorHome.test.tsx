@@ -1,86 +1,52 @@
 import userEvent from '@testing-library/user-event'
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { DashboardCreatorHome } from '../DashboardCreatorHome'
 
+const push = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+
 describe('DashboardCreatorHome', () => {
-  it('expands one creator launcher at a time', async () => {
+  beforeEach(() => { push.mockClear(); sessionStorage.clear() })
+
+  it('filters the curated gallery by tab and a case-insensitive search', async () => {
     const user = userEvent.setup()
     render(<DashboardCreatorHome />)
-
-    const image = screen.getByRole('button', { name: 'Image' })
-    const video = screen.getByRole('button', { name: 'Video' })
-    expect(image).toHaveAttribute('aria-expanded', 'false')
-
-    await user.click(image)
-    expect(image).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('link', { name: 'Create an image' })).toHaveAttribute(
-      'href',
-      '/dashboard/ai-images'
-    )
-
-    await user.click(video)
-    expect(image).toHaveAttribute('aria-expanded', 'false')
-    expect(video).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('link', { name: 'Create a video' })).toHaveAttribute(
-      'href',
-      '/dashboard/ai-videos'
-    )
+    await user.click(screen.getByRole('tab', { name: 'Trending' }))
+    expect(screen.getByText('After-hours edition')).toBeInTheDocument()
+    await user.type(screen.getByRole('searchbox', { name: 'Search inspiration' }), 'AFTER-HOURS')
+    expect(screen.getByText('After-hours edition')).toBeInTheDocument()
+    await user.clear(screen.getByRole('searchbox', { name: 'Search inspiration' }))
+    await user.type(screen.getByRole('searchbox', { name: 'Search inspiration' }), 'no match')
+    expect(screen.getByText('No inspiration matches that search.')).toBeInTheDocument()
   })
 
-  it.each([
-    ['Voice', 'Create a voiceover', '/dashboard/ai-voice'],
-    ['Library', 'Open the library', '/dashboard/library'],
-  ])('opens the %s launcher', async (label, actionLabel, href) => {
+  it('saves a prompt-only video prefill before studio routing', async () => {
     const user = userEvent.setup()
     render(<DashboardCreatorHome />)
-
-    await user.click(screen.getByRole('button', { name: label }))
-    expect(screen.getByRole('link', { name: actionLabel })).toHaveAttribute('href', href)
+    await user.click(screen.getByRole('button', { name: 'Video' }))
+    await user.type(screen.getByLabelText('What do you want to make?'), 'A night train through rain')
+    await user.click(screen.getByRole('button', { name: 'Create video' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'A night train through rain' })
   })
 
-  it('shows the static creator choices and continue-working links', () => {
-    render(<DashboardCreatorHome />)
-
-    expect(screen.getByRole('heading', { name: 'What would you like to create?' })).toBeInTheDocument()
-    expect(
-      screen.getByText('Start with the format your story needs, and A47 turns your newsroom idea into a finished media asset.')
-    ).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Quick access' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Image studio' })).toHaveAttribute(
-      'href',
-      '/dashboard/ai-images'
-    )
-    expect(screen.getByRole('link', { name: 'Video studio' })).toHaveAttribute(
-      'href',
-      '/dashboard/ai-videos'
-    )
-    expect(screen.getByRole('link', { name: 'Voice studio' })).toHaveAttribute(
-      'href',
-      '/dashboard/ai-voice'
-    )
-    expect(screen.getByRole('link', { name: 'Media library' })).toHaveAttribute(
-      'href',
-      '/dashboard/library'
-    )
-    expect(screen.queryByText(/Avatar/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Story Studio/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Reels/i)).not.toBeInTheDocument()
-  })
-
-  it('uses editorial states and accessible targets for creator controls', async () => {
+  it('opens a variation sheet and routes its selected video mode', async () => {
     const user = userEvent.setup()
     render(<DashboardCreatorHome />)
+    await user.click(screen.getByRole('button', { name: 'Make something like Coastal dispatch' }))
+    const sheet = screen.getByRole('dialog', { name: 'Make something like Coastal dispatch' })
+    await user.click(within(sheet).getByRole('button', { name: 'video' }))
+    await user.click(within(sheet).getByRole('button', { name: 'Create video' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: expect.any(String) })
+  })
 
-    const imageLauncher = screen.getByRole('button', { name: 'Image' })
-    const imageIcon = imageLauncher.querySelector('svg')
-    expect(imageIcon).toHaveClass('text-muted-foreground')
-    expect(screen.getByText('Image')).toHaveClass('font-sans')
-
-    await user.click(imageLauncher)
-    expect(imageLauncher.querySelector('svg')).toHaveClass('text-primary')
-
-    expect(screen.getByRole('link', { name: 'Create an image' })).toHaveClass('min-h-11')
-    expect(screen.getByRole('link', { name: 'Image studio' })).toHaveClass('min-h-11')
+  it('uses a two-column gallery and mobile-safe sticky composer', () => {
+    render(<DashboardCreatorHome />)
+    expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2')
+    expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]')
+    expect(screen.getByRole('heading', { name: 'Find a starting point' })).toHaveClass('font-display')
   })
 })
