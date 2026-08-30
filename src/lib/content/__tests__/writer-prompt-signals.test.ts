@@ -242,6 +242,44 @@ describe('redLinesPromptBlock', () => {
     expect(redLinesPromptBlock('## §15\n\n- **Things we always do:** Lead with the fact.')).toBe('')
     expect(redLinesPromptBlock(null)).toBe('')
   })
+
+  // ─── The 2026-08-31 reformulation (Daman Markets, 23 blocked pieces 08-22..30) ───
+
+  it('tells the writer to re-attribute a finding rather than delete it', () => {
+    const block = redLinesPromptBlock(REAL_GUIDELINE)
+    // 21 of Daman's 23 blocks were `fidelity_refused`: the repair removed the claim, which changes
+    // what the piece says. The prompt has to name the edit that keeps the fact — re-attribution —
+    // or the model reaches for deletion again.
+    expect(block).toMatch(/re-?attribute/i)
+    expect(block).toMatch(/do not delete|Deleting the sentence is the wrong repair/i)
+    expect(block).toMatch(/finding stays a finding/i)
+  })
+
+  it('keeps the citation with the claim when the voice changes', () => {
+    // Re-attribution changes WHO is speaking, never which source the claim rests on. A rewrite
+    // that drops the marker would trade a guideline violation for a sourcing one.
+    expect(redLinesPromptBlock(REAL_GUIDELINE)).toMatch(/keep the citation/i)
+  })
+
+  it('does not settle for telling the writer to avoid the forbidden thing', () => {
+    // NEGATIVE ASSERTION, and the point of this whole change. The measured finding in
+    // `writer-prompt-signals.ts` is that restating a prohibition does not move compliance (~60%
+    // before and after the hoist). A future edit that collapses this section back into "avoid
+    // giving advice" would reproduce the failure while still passing every other test here,
+    // because the ABSOLUTE block above already contains that instruction.
+    const block = redLinesPromptBlock(REAL_GUIDELINE)
+    const guidance = block.slice(block.indexOf('### How to honour these'))
+    expect(guidance.length).toBeGreaterThan(0)
+    // It must show the transformation, not just forbid the output.
+    expect(guidance).toMatch(/The study found|reports the same result/i)
+    expect(guidance).toMatch(/rewrite it as analysis|Describe what happened/i)
+  })
+
+  it('still says nothing for a client with no red lines, guidance included', () => {
+    // The reformulation is scoped to clients that state red lines. A client with none has no
+    // prohibition to reformulate around, and must keep a byte-identical prompt.
+    expect(redLinesPromptBlock('## §15\n\n- **Competitors:** Dawn')).toBe('')
+  })
 })
 
 describe('wordCountFromDescription', () => {
