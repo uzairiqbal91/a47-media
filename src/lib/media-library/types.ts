@@ -8,6 +8,7 @@ export interface MediaLibraryItem {
   /** Optional generation-owned preview image. Never populated from a third-party placeholder. */
   posterUrl?: string | null
   durationSeconds: number | null; prompt: string | null; model: string | null
+  negativePrompt?: string | null; videoOptions?: Record<string, unknown> | null
 }
 export interface MediaLibraryCursor { v: 1; positions: Partial<Record<MediaType, { createdAt: string; id: string }>>; fingerprint: string }
 export interface MediaLibraryFilters { type: MediaType | 'all'; favorite: boolean; query: string; sort: MediaSort; limit: number; fingerprint: string }

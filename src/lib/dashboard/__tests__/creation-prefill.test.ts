@@ -60,4 +60,16 @@ describe('creation prefill', () => {
 
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'A valid prompt' })
   })
+
+  it('keeps an original video model, supported settings, and negative prompt while stripping media URLs', () => {
+    saveCreationPrefill({
+      mode: 'video', prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays',
+      options: { ratio: '9:16', duration: 8, resolution: '1080p', quantity: 2, generateAudio: true, firstFrameUrl: 'https://unsafe.example/frame.png', references: [{ url: 'https://unsafe.example/ref.png' }], unknown: 'drop me' },
+    } as any)
+
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video', prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays',
+      options: { ratio: '9:16', duration: 8, resolution: '1080p', quantity: 2, generateAudio: true },
+    })
+  })
 })

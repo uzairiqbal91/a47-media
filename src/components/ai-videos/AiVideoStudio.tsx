@@ -12,7 +12,7 @@ import { CreationSheet, type CreationSubmit } from '@/components/dashboard/Creat
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { consumeCreationPrefill, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
@@ -77,13 +77,13 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   const galleryRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    const draft = initialDraft ?? consumeCreationPrefill('video')
+    const draft = sanitizeVideoCreationPrefill(initialDraft ?? consumeCreationPrefill('video'))
     if (!draft) return
     setCreationPrefill({
       prompt: draft.prompt,
-      options: draft.referenceUrl
-        ? { references: [{ type: 'image', url: draft.referenceUrl, role: 'reference_image' }] }
-        : {},
+      model: draft.model,
+      negativePrompt: draft.negativePrompt,
+      options: draft.options ?? {},
     })
   }, [initialDraft])
 

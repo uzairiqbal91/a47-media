@@ -83,7 +83,10 @@ export function MediaLibrary() {
   }
   const createWith = (item: MediaLibraryItem, mode: MediaLibraryItem['type'] = item.type) => {
     if (mode === 'voice') { saveCreationPrefill({ mode: 'voice', script: item.prompt ?? '' }); router.push('/dashboard/ai-voice') }
-    else { saveCreationPrefill({ mode, prompt: item.prompt ?? '' }); router.push(mode === 'image' ? '/dashboard/ai-images' : '/dashboard/ai-videos') }
+    else if (mode === 'video') {
+      saveCreationPrefill({ mode, prompt: item.prompt ?? '', ...(item.type === 'video' && { model: item.model ?? undefined, negativePrompt: item.negativePrompt ?? undefined, options: item.videoOptions ?? undefined }) })
+      router.push('/dashboard/ai-videos')
+    } else { saveCreationPrefill({ mode, prompt: item.prompt ?? '' }); router.push('/dashboard/ai-images') }
   }
   const openItem = items.find(item => item.key === openKey) ?? null
 

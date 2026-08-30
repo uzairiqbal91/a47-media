@@ -30,7 +30,7 @@ describe('MediaDetailDialog', () => {
     render(<Controlled />)
     expect(screen.getByRole('button', { name: 'Previous creation' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Next creation' }))
-    expect(document.querySelector(`video[src="${video.mediaUrl}"]`)).toBeInTheDocument()
+    expect(document.querySelector(`video[src="${video.mediaUrl}"]`)).toHaveAttribute('autoplay')
   })
 
   it('validates inline rename and rolls a favorite update back when it fails', async () => {

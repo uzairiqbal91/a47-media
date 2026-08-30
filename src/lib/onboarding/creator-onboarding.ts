@@ -2,7 +2,7 @@ export type CreatorMode = 'image' | 'video' | 'voice'
 
 export type OnboardingDraft =
   | { mode: 'image'; prompt: string; referenceUrl?: string }
-  | { mode: 'video'; prompt: string; referenceUrl?: string }
+  | { mode: 'video'; prompt: string; referenceUrl?: string; model?: string; negativePrompt?: string; options?: Record<string, unknown> }
   | { mode: 'voice'; script: string }
 
 export const CREATOR_ONBOARDING_PREFILL_STORAGE_KEY = 'a47.creator-creation-prefill'

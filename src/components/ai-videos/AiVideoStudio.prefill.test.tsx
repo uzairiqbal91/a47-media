@@ -1,0 +1,22 @@
+import { render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+
+vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 10 }) }))
+vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
+vi.mock('./VideoHistoryList', () => ({ VideoHistoryList: () => null }))
+vi.mock('./VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
+vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
+vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData }: { prefillData: unknown }) => <output data-testid="video-prefill">{JSON.stringify(prefillData)}</output> }))
+
+import { AiVideoStudio } from './AiVideoStudio'
+
+describe('AiVideoStudio creation prefill', () => {
+  beforeEach(() => sessionStorage.clear())
+
+  it('consumes a safe refined-video prefill with original model, settings, and negative prompt', async () => {
+    saveCreationPrefill({ mode: 'video', prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p', firstFrameUrl: 'https://unsafe.example/frame.png' } })
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+    expect(JSON.parse(await screen.findByTestId('video-prefill').then(node => node.textContent ?? '{}'))).toEqual({ prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p' } })
+  })
+})

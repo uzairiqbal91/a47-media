@@ -8,7 +8,7 @@ import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-lib
 const tableFor: Record<MediaType, string> = { image: 'ai_image_generations', video: 'ai_video_generations', voice: 'ai_voice_generations' }
 const rowSelect: Record<MediaType, string> = {
   image: 'id,prompt,created_at,status,image_url,model,source,deleted_at',
-  video: 'id,prompt,created_at,status,video_url,duration_sec,credits_refunded,model,source',
+  video: 'id,prompt,negative_prompt,options,created_at,status,video_url,duration_sec,credits_refunded,model,source',
   voice: 'id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model',
 }
 export async function GET(request: NextRequest) {

@@ -15,6 +15,34 @@ type StoredCreationPrefill = {
   expiresAt: number
 }
 
+function sanitizeVideoOptions(model: keyof typeof AI_VIDEO_MODELS, value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const source = value as Record<string, unknown>
+  const definitions = AI_VIDEO_MODELS[model].options as Record<string, { type: string; choices?: readonly unknown[]; min?: number; max?: number; step?: number }>
+  const safe: Record<string, unknown> = {}
+  for (const [key, definition] of Object.entries(definitions)) {
+    const candidate = source[key]
+    if (candidate === undefined) continue
+    if (definition.type === 'boolean' && typeof candidate === 'boolean') safe[key] = candidate
+    else if (definition.choices?.includes(candidate)) safe[key] = candidate
+    else if (definition.type === 'range' && typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= (definition.min ?? -Infinity) && candidate <= (definition.max ?? Infinity) && (!definition.step || Number.isInteger((candidate - (definition.min ?? 0)) / definition.step))) safe[key] = candidate
+  }
+  return safe
+}
+
+export function sanitizeVideoCreationPrefill(value: unknown): Extract<OnboardingDraft, { mode: 'video' }> | null {
+  if (!value || typeof value !== 'object') return null
+  const draft = value as { mode?: unknown; prompt?: unknown; model?: unknown; negativePrompt?: unknown; options?: unknown }
+  if (draft.mode !== 'video' || typeof draft.prompt !== 'string') return null
+  const model = typeof draft.model === 'string' && draft.model in AI_VIDEO_MODELS ? draft.model as keyof typeof AI_VIDEO_MODELS : null
+  const maxPromptChars = model ? AI_VIDEO_MODELS[model].maxPromptChars : AI_VIDEO_MODELS['seedance-2-0'].maxPromptChars
+  if (draft.prompt.length > maxPromptChars) return null
+  if (!model) return { mode: 'video', prompt: draft.prompt }
+  if (draft.negativePrompt !== undefined && (typeof draft.negativePrompt !== 'string' || draft.negativePrompt.length > AI_VIDEO_MODELS[model].maxNegativePromptChars)) return null
+  const options = sanitizeVideoOptions(model, draft.options)
+  return { mode: 'video', prompt: draft.prompt, model, ...(typeof draft.negativePrompt === 'string' && { negativePrompt: draft.negativePrompt }), ...(Object.keys(options).length > 0 && { options }) }
+}
+
 function getStorage(): Storage | null {
   return typeof window === 'undefined' ? null : window.sessionStorage
 }
@@ -26,6 +54,9 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
     prompt?: unknown
     script?: unknown
     referenceUrl?: unknown
+    model?: unknown
+    negativePrompt?: unknown
+    options?: unknown
   }
   if (!isCreatorMode(draft.mode)) return null
 
@@ -35,11 +66,10 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
       : null
   }
 
-  const maxPromptChars = draft.mode === 'image'
-    ? MAX_PROMPT_LENGTH
-    : AI_VIDEO_MODELS['seedance-2-0'].maxPromptChars
+  if (draft.mode === 'video') return sanitizeVideoCreationPrefill(draft)
+  const maxPromptChars = MAX_PROMPT_LENGTH
   return typeof draft.prompt === 'string' && draft.prompt.length <= maxPromptChars
-    ? { mode: draft.mode, prompt: draft.prompt }
+    ? { mode: 'image', prompt: draft.prompt }
     : null
 }
 
