@@ -53,6 +53,11 @@ describe('VoiceHistoryList refund state', () => {
     expect(screen.queryByText(/were refunded/i)).toBeNull()
   })
 
+  it('renders the shared failure panel from persisted charge and refund fields', () => {
+    show(gen({ credits_charged: 7, credits_refunded: true }))
+    expect(screen.getByRole('alert')).toHaveTextContent('7 credits were refunded')
+  })
+
   it('says nothing about money on a row whose charge is unknown', () => {
     // `validation` = the deduct errored and may or may not have committed. Asserting
     // either way would be a guess about the user's money.

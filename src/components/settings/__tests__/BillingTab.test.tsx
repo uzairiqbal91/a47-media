@@ -29,6 +29,16 @@ describe('BillingTab', () => {
     expect(screen.getByText('Most popular')).toBeInTheDocument()
   })
 
+  it('shows a retryable transaction error without changing checkout controls', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(response({ error: 'History unavailable' }, 500)).mockResolvedValueOnce(response({ transactions: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<BillingTab />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('History unavailable')
+    await userEvent.click(screen.getByRole('button', { name: 'Retry activity' }))
+    expect(await screen.findByText('No credit activity yet.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Choose Pro' })).toBeEnabled()
+  })
+
   it('opens review before checkout and sends only the selected canonical tier on confirmation', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(response({ transactions: [] })).mockResolvedValueOnce(response({}))
     vi.stubGlobal('fetch', fetchMock)

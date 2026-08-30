@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Download, Trash2 } from 'lucide-react'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
+import { GenerationStatePanel } from '@/components/shared/GenerationStatePanel'
 
 interface VoiceHistoryListProps {
   generations: AiVoiceGeneration[]
@@ -88,30 +89,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
               wrong in exactly the case the user most needs to know about — the
               refund itself failing.
             */}
-            {g.status === 'failed' && (
-              <p className="mt-2 text-xs text-destructive">
-                Failed — {g.error_message ?? 'unknown error'}
-                {/*
-                  `validation` rows are skipped entirely: the deduct errored and may
-                  or may not have committed, so both "refunded" and "could not be
-                  returned" would assert a charge we cannot confirm. An ops alert
-                  already carries those for a human to reconcile.
-                */}
-                {g.credits_charged > 0 && g.error_code !== 'validation' && (
-                  g.credits_refunded ? (
-                    <> Your {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'} {g.credits_charged === 1 ? 'was' : 'were'} refunded.</>
-                  ) : (
-                    <>
-                      {' '}
-                      <span className="font-medium">
-                        Your {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'} could not be
-                        returned automatically — our team has been notified.
-                      </span>
-                    </>
-                  )
-                )}
-              </p>
-            )}
+            {g.status === 'failed' && <div className="mt-3"><GenerationStatePanel status="failed" errorMessage={g.error_message} creditsCharged={g.credits_charged} creditsRefunded={g.credits_refunded} chargeKnown={g.error_code !== 'validation'} /></div>}
             {(g.status === 'pending' || g.status === 'processing') && (
               <p className="mt-2 text-xs text-muted-foreground">Generating…</p>
             )}
