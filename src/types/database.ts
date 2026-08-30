@@ -4249,6 +4249,7 @@ export type Database = {
           bio: string | null
           brand_synthesis: Json | null
           created_at: string | null
+          creator_onboarding_completed_at: string | null
           default_format: string | null
           default_lens_id: string | null
           display_name: string | null
@@ -4258,6 +4259,7 @@ export type Database = {
           is_staff: boolean
           name: string | null
           phone: string | null
+          preferred_creation_mode: string | null
           timezone: string | null
           updated_at: string | null
         }
@@ -4267,6 +4269,7 @@ export type Database = {
           bio?: string | null
           brand_synthesis?: Json | null
           created_at?: string | null
+          creator_onboarding_completed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
@@ -4276,6 +4279,7 @@ export type Database = {
           is_staff?: boolean
           name?: string | null
           phone?: string | null
+          preferred_creation_mode?: string | null
           timezone?: string | null
           updated_at?: string | null
         }
@@ -4285,6 +4289,7 @@ export type Database = {
           bio?: string | null
           brand_synthesis?: Json | null
           created_at?: string | null
+          creator_onboarding_completed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
@@ -4294,6 +4299,7 @@ export type Database = {
           is_staff?: boolean
           name?: string | null
           phone?: string | null
+          preferred_creation_mode?: string | null
           timezone?: string | null
           updated_at?: string | null
         }

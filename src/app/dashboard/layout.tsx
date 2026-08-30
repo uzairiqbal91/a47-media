@@ -25,14 +25,30 @@ export default async function DashboardLayout({
 
   const [creditsResult, publisherResult] = await Promise.all([
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
-    supabase.from('publishers').select('full_platform_access, is_staff').eq('id', user.id).single(),
+    supabase
+      .from('publishers')
+      .select('full_platform_access, is_staff, creator_onboarding_completed_at')
+      .eq('id', user.id)
+      .single(),
   ])
+
+  if (publisherResult.error || !publisherResult.data) {
+    console.error('[dashboard] failed to read publisher onboarding state', {
+      userId: user.id,
+      error: publisherResult.error?.message,
+    })
+    throw new Error('Unable to load publisher onboarding state')
+  }
+
+  if (!publisherResult.data.creator_onboarding_completed_at) {
+    redirect('/onboarding')
+  }
 
   // `full_platform_access` is a dormant legacy flag — it no longer gates nav (dashboard-consolidation,
   // Jul 2026). It still keys the client-side route guard, which harmlessly redirects any non-allowlisted
   // route to Home now that the ops pages are gone.
-  const isUnlocked = publisherResult.data?.full_platform_access ?? false
-  const isStaff = publisherResult.data?.is_staff ?? false
+  const isUnlocked = publisherResult.data.full_platform_access
+  const isStaff = publisherResult.data.is_staff
 
   // Auto-initialize credits for new users who don't have a row yet
   let creditBalance = creditsResult.data?.balance ?? null
