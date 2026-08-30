@@ -396,3 +396,82 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('do not invent italic styling')
   })
 })
+
+describe("an attachment strips the brand palette's AUTHORITY, not just its images", () => {
+  /**
+   * The last channel. Even with the brand's reference images gone and its style profile
+   * neutralised, the guidance contract still handed the model three hexes at full strength — and a
+   * prescribed colour outranks any instruction to follow a picture. On staging 2026-08-30 that is
+   * what kept repainting the operator's bright reference in the house palette.
+   *
+   * The shape is unchanged so the contract holds; what drops is authority — sourced to the
+   * attachment, zero confidence, `visual_only`, the same level the layout reference already uses
+   * for "look at this, do not obey it as a spec".
+   */
+  const baseInput = {
+    runId: 'run-ref-led',
+    contentOutputId: 'output-ref-led',
+    width: 1080,
+    height: 1350,
+    slides: [{ position: 1 }],
+    styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+    theme: {
+      background: '#586435',
+      surface: '#586435',
+      foreground: '#ffffff',
+      muted: '#888888',
+      accent: '#00b889',
+      headingFont: 'Inter',
+      bodyFont: 'Inter',
+      brandName: 'Example',
+    },
+  }
+  const slide = {
+    position: 1,
+    kind: 'cover',
+    headline: 'Headline',
+    body: '',
+    asset: { assetType: 'real_photo', reasonCode: 'matched' },
+  } as never
+
+  it('a reference-led render marks every colour visual_only and sources it to the attachment', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: { ...baseInput, referenceLed: true } as never,
+      slide,
+    })
+    for (const role of ['background', 'foreground', 'accent'] as const) {
+      expect(guidance.colors[role].enforcement).toBe('visual_only')
+      expect(guidance.colors[role].source).toBe('attached_style_reference')
+      expect(guidance.colors[role].confidence).toBe(0)
+    }
+  })
+
+  it('without an attachment a SELECTED-STYLE palette keeps its full authority', () => {
+    // The control carries `colorProvenance`, so it exercises a colour that genuinely has authority.
+    // A theme with no provenance is already `visual_only` on both branches, and asserting against
+    // that would have passed no matter what this change did.
+    const guidance = buildCarouselAiGuidanceContract({
+      input: {
+        ...baseInput,
+        theme: { ...baseInput.theme, colorProvenance: { background: 'selected_style' } },
+      } as never,
+      slide,
+    })
+    expect(guidance.colors.background.source).toBe('selected_style')
+    expect(guidance.colors.background.enforcement).toBe('strong')
+    expect(guidance.colors.background.value).toBe('#586435')
+  })
+
+  it('and the SAME selected-style palette loses that authority once a reference is attached', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: {
+        ...baseInput,
+        referenceLed: true,
+        theme: { ...baseInput.theme, colorProvenance: { background: 'selected_style' } },
+      } as never,
+      slide,
+    })
+    expect(guidance.colors.background.enforcement).toBe('visual_only')
+    expect(guidance.colors.background.source).toBe('attached_style_reference')
+  })
+})

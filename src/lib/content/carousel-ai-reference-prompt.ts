@@ -238,6 +238,14 @@ export function buildCarouselAiGuidanceContract(params: {
     }
   }
 
+  /** A colour the model may see but must not treat as a spec — the attached reference decides. */
+  const referenceLedColor = (value: string): CarouselAiGuidanceValue<string> => ({
+    value,
+    source: 'attached_style_reference',
+    confidence: 0,
+    enforcement: 'visual_only',
+  })
+
   const layoutValue = <T>(params: {
     value: T
     source: string
@@ -353,11 +361,23 @@ export function buildCarouselAiGuidanceContract(params: {
           })
         : { source: 'layout_reference', enforcement: 'visual_only' },
     },
-    colors: {
-      background: color(input.theme.background, 'background'),
-      foreground: color(input.theme.foreground, 'text'),
-      accent: color(input.theme.accent, 'accent'),
-    },
+    // With an operator attachment in play the theme is the neutral house default, not this
+    // client's look. Handing those hexes over at their usual strength is the channel that beat the
+    // reference on staging 2026-08-30 — a prescribed `#586435` outranks any instruction to follow
+    // an image. Same shape, so the contract is unchanged; what drops is the AUTHORITY: sourced to
+    // the attachment, zero confidence, `visual_only`, which is the level the layout reference
+    // already uses for "look at this, do not obey it as a spec".
+    colors: input.referenceLed
+      ? {
+          background: referenceLedColor(input.theme.background),
+          foreground: referenceLedColor(input.theme.foreground),
+          accent: referenceLedColor(input.theme.accent),
+        }
+      : {
+          background: color(input.theme.background, 'background'),
+          foreground: color(input.theme.foreground, 'text'),
+          accent: color(input.theme.accent, 'accent'),
+        },
     fonts: {
       heading: params.typographyResolution
         ? {

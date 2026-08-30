@@ -10,6 +10,9 @@ import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graph
 import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import type { BrandIdentity } from '@/lib/brand/brand-identity'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
 import {
@@ -128,6 +131,8 @@ export interface HtmlCarouselContext {
   imageMatch: CarouselImageMatchResult
   visualSearch: PerplexityVisualSearchResult
   styleReferenceAssetIds: string[]
+  /** Signed URLs of chat attachments. Non-empty means they REPLACE the configured style refs. */
+  adHocStyleReferenceUrls: string[]
   /** Per-slide subject/event contract (ENG-409), available to search, matching, render and audit. */
   subjectRequirements: CarouselSubjectRequirement[]
   /** Durable per-position photo decision the exports replay instead of re-deriving. */
@@ -378,6 +383,48 @@ export function unresolvedCarouselPhotoReason(params: {
  * Content leads the array because providers truncate at their own limits, and the reference that
  * gets dropped must not be the factual one. (ENG-409)
  */
+/**
+ * The attachment URLs `loadClientImageBranding` already signed, when there are any.
+ *
+ * Reads `adHocReferenceCount`, which is the count of SIGNED attachments — not the count that was
+ * requested. The distinction is load-bearing: if signing fails, the attachments stand down and
+ * brand images fill the slots again, and slicing by the requested count would hand the carousel a
+ * BRAND photo as its style anchor.
+ *
+ * This previously read `brand.adHocCount`, a field `BrandIdentity` never had. Typed optional, it
+ * compiled, returned `[]` on every render, and left the entire reference-led carousel path dead
+ * while its tests passed — the attachment reached the branding layer and got no further. The field
+ * is now required on `BrandIdentity` so the compiler catches that shape of mistake.
+ */
+function adHocStyleReferenceUrls(brand: BrandIdentity): string[] {
+  const count = brand.adHocReferenceCount
+  if (count <= 0) return []
+  return brand.referenceImageUrls.slice(0, count)
+}
+
+/**
+ * The brand's style profile with its LOOK removed and its SKELETON kept.
+ *
+ * Everything visual — colours, per-slide-class layout, image treatment, heading family, frame —
+ * comes from the neutral house default so the attached reference is the only style signal the
+ * renderer carries. `middle.copyCapacity` is carried over from the client's own profile because it
+ * is a fit constraint, not a look: it says how many words a headline and body can hold at this
+ * layout, and a poster cannot supply it. (`cover` carries no capacity in the schema.)
+ *
+ * `referenceSequence` / `slideArchetypes` deliberately do NOT come across. They map slide positions
+ * onto the brand's own reference deck, and anchoring a reference-led render to a deck it is not
+ * copying is how one carousel ended up wearing two different brand templates.
+ */
+function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): CarouselStyleProfile {
+  return {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    middle: {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
+      ...(brandProfile.middle?.copyCapacity ? { copyCapacity: brandProfile.middle.copyCapacity } : {}),
+    },
+  }
+}
+
 export function buildAiReferencePayload(params: {
   contentReferenceUrls?: string[]
   brandReferenceUrls: string[]
@@ -588,6 +635,7 @@ export async function loadHtmlCarouselContext(
       .from('runs')
       .select(`
         client_workspace_id,
+        metadata,
         news!runs_news_id_fkey ( title, summary, date, image_scrape_url, sources )
       `)
       .eq('id', runId)
@@ -603,9 +651,40 @@ export async function loadHtmlCarouselContext(
 
   const newsValue = (run as { news?: RunNews | RunNews[] | null } | null)?.news
   const news = (Array.isArray(newsValue) ? newsValue[0] : newsValue) ?? {}
-  const brand = await loadBrandIdentity(workspaceId, serviceClient, { withImageBranding: true })
+  // The operator's chat attachment has to reach the SAME two levers here that it reaches on the
+  // graphic paths — `paletteDirective` and `referenceImageUrls`, both consumed below when the AI
+  // slide prompt is built. Omitting it made the reference-led rule silently inert for carousels:
+  // the code ran, `adHocReferences` was always undefined, so every branch took the no-attachment
+  // path and the piece came out in the client's usual palette no matter what was attached.
+  // Same shape as `graphics-queue.ts` and `render-native-graphic.ts`; the guard re-validates the
+  // client-writable `runs.metadata` against THIS workspace.
+  const adHocReferences = workspaceId
+    ? sanitizeAdHocReferencePaths(
+        (run as { metadata?: { ad_hoc_references?: unknown } } | null)?.metadata?.ad_hoc_references,
+        workspaceId,
+      )
+    : []
+  const brand = await loadBrandIdentity(workspaceId, serviceClient, {
+    withImageBranding: true,
+    ...(adHocReferences.length > 0 ? { adHocReferences } : {}),
+  })
   const baseTheme = resolveCarouselTheme(brand)
-  const styleProfile = await resolveCarouselStyleProfile(brand, serviceClient)
+  // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
+  //
+  // Replacing the reference IMAGES was not enough, because the brand's look reaches the render
+  // through a second, stronger channel: `visual_identity.carousel_style_profile` carries exact
+  // hexes and a per-slide-class layout spec, and line ~690 below spreads `styleProfile.colors`
+  // OVER the theme. On staging 2026-08-30 that profile's `background: '#586435'` painted the olive
+  // green the operator saw while their bright reference sat in the slots being ignored. A prompt
+  // asking a model to follow a reference cannot outvote a hex applied literally.
+  //
+  // So the visual half yields to the neutral house profile, and only the structural half is
+  // carried across: `copyCapacity` is how much text a slide can hold. A single attached poster
+  // cannot tell us that, and dropping it overflows or starves every slide.
+  const brandStyleProfile = await resolveCarouselStyleProfile(brand, serviceClient)
+  const styleProfile = adHocReferences.length > 0
+    ? referenceLedStyleProfile(brandStyleProfile)
+    : brandStyleProfile
   const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
   let resolvedFonts: CarouselRenderInput['theme']['fontProvenance'] = {}
   let fontFaces: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', { dataUrl: string; weight: number; variable: boolean }>> = {}
@@ -805,6 +884,7 @@ export async function loadHtmlCarouselContext(
         provider: 'openrouter', model: 'disabled-for-export', status: 'skipped',
         requestedImages: 0, candidatePages: [],
       },
+      adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
       styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
         ? brand.visualIdentity.style_reference_asset_ids.filter(
             (id): id is string => typeof id === 'string',
@@ -819,6 +899,7 @@ export async function loadHtmlCarouselContext(
         height: CAROUSEL_RENDER_HEIGHT,
         theme,
         styleProfile,
+        referenceLed: adHocReferences.length > 0,
         slides,
       },
     }
@@ -1020,6 +1101,7 @@ export async function loadHtmlCarouselContext(
     requestedImageCount: storedSlides.length,
     imageMatch,
     visualSearch,
+    adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
     styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
       ? brand.visualIdentity.style_reference_asset_ids.filter(
           (id): id is string => typeof id === 'string',
@@ -1034,6 +1116,7 @@ export async function loadHtmlCarouselContext(
       height: CAROUSEL_RENDER_HEIGHT,
       theme,
       styleProfile,
+      referenceLed: adHocReferences.length > 0,
       slides,
     },
   }

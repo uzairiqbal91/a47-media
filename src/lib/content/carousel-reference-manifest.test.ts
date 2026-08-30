@@ -261,3 +261,123 @@ describe('raw reference mapping', () => {
     expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 4, 7])
   })
 })
+
+describe("an operator's attachment REPLACES the workspace's configured style references", () => {
+  /**
+   * The gap this closes, verified on staging 2026-08-30 (run 9a5ec636): the run carried the
+   * attachment, `client-image-branding` logged "1 ad-hoc reference(s) LEAD", and every slide still
+   * anchored to the brand's own style assets — because the per-slide anchors are built HERE, from
+   * `styleReferenceAssetIds`, and an attachment can never appear among them: it is a transient
+   * storage path, not a `brand_kit_assets` row. Eight of nine slides came out on-brand.
+   *
+   * So the rule is replacement, not blending. "Any reference attachment must supersede whatever is
+   * preset on the brand settings" (Andre, 2026-08-30).
+   */
+  const ATT = 'https://signed.example/attachment.png'
+
+  it('anchors slides on the attachment and never loads the configured style refs at all', async () => {
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input,
+      styleReferenceAssetIds: ['brand-asset-1', 'brand-asset-2'],
+      adHocStyleReferenceUrls: [ATT],
+    })
+    const urls = manifests[0].entries.map((e) => e.url)
+    expect(urls).toContain(ATT)
+    // Not merely first — the brand's style loader must not even be consulted.
+    expect(loadStyleUrlsMock).not.toHaveBeenCalled()
+  })
+
+  it('does not label the attachment with a brand asset id', async () => {
+    // `sourceAssetId` is provenance. Borrowing `brand-asset-1` for an operator upload would
+    // misattribute every downstream record to a brand-kit row that had no part in the render.
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input,
+      styleReferenceAssetIds: ['brand-asset-1', 'brand-asset-2'],
+      adHocStyleReferenceUrls: [ATT],
+    })
+    for (const entry of manifests[0].entries.filter((e) => e.url === ATT)) {
+      expect(entry.sourceAssetId).toBeUndefined()
+    }
+  })
+
+  it('with NO attachment the configured style references are used exactly as before', async () => {
+    loadStyleUrlsMock.mockResolvedValueOnce(['https://signed.example/brand-1.png'])
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input,
+      styleReferenceAssetIds: ['brand-asset-1'],
+    })
+    expect(loadStyleUrlsMock).toHaveBeenCalledWith(['brand-asset-1'], {})
+    expect(manifests[0].entries.map((e) => e.url)).toContain('https://signed.example/brand-1.png')
+  })
+
+  it('an empty attachment list is treated as no attachment, not as "no style"', async () => {
+    loadStyleUrlsMock.mockResolvedValueOnce(['https://signed.example/brand-1.png'])
+    await buildCarouselReferenceManifests({
+      client: {} as never,
+      input,
+      styleReferenceAssetIds: ['brand-asset-1'],
+      adHocStyleReferenceUrls: [],
+    })
+    expect(loadStyleUrlsMock).toHaveBeenCalled()
+  })
+})
+
+describe('every slide anchors on the attachment, not just the first', () => {
+  /**
+   * Verified on staging run 76b2a0d1: slide 1 reproduced the attached reference faithfully and
+   * slides 2 and 3 drifted into a generic editorial look. The distribution was
+   *   slide1=[layout] slide2..5=[style]
+   * because the role/class matching keys on metadata only the brand's own reference deck carries,
+   * so an attachment fell through to `styleUrls[index]` — which exists only at index 0 when one
+   * image was attached. Slide 1 got the strong anchor; the rest got a hint and improvised.
+   */
+  const slidesFor = (n: number) => [...Array(n)].map((_, i) => ({
+    position: i + 1,
+    kind: i === 0 ? 'cover' : i === n - 1 ? 'close' : 'middle',
+    headline: `H${i + 1}`,
+    asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+  }))
+  const inputFor = (n: number) => ({
+    runId: 'r', contentOutputId: 'o', width: 1080, height: 1350,
+    theme: { background: '#000', surface: '#111', foreground: '#fff', muted: '#888', accent: '#0a8', headingFont: 'I', bodyFont: 'I', brandName: 'X' },
+    styleProfile: {} as never,
+    slides: slidesFor(n),
+  })
+
+  const layoutUrls = (m: Awaited<ReturnType<typeof buildCarouselReferenceManifests>>) =>
+    m.map((slide) => slide.entries.find((e) => e.role === 'layout')?.url)
+
+  it('one attachment becomes the layout anchor for all five slides', async () => {
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: inputFor(5) as never,
+      styleReferenceAssetIds: [],
+      adHocStyleReferenceUrls: ['ATT'],
+    })
+    expect(layoutUrls(manifests)).toEqual(['ATT', 'ATT', 'ATT', 'ATT', 'ATT'])
+  })
+
+  it('several attachments cycle across the slides rather than stopping at the first', async () => {
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: inputFor(5) as never,
+      styleReferenceAssetIds: [],
+      adHocStyleReferenceUrls: ['A', 'B'],
+    })
+    expect(layoutUrls(manifests)).toEqual(['A', 'B', 'A', 'B', 'A'])
+  })
+
+  it('no attachment leaves the brand deck role-matching exactly as it was', async () => {
+    loadStyleUrlsMock.mockResolvedValueOnce(['BRAND-1'])
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: inputFor(3) as never,
+      styleReferenceAssetIds: ['brand-asset-1'],
+    })
+    // Only the index-0 slide anchors, as before — this branch is untouched.
+    expect(layoutUrls(manifests)).toEqual(['BRAND-1', undefined, undefined])
+  })
+})

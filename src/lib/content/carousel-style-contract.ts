@@ -290,6 +290,40 @@ function resolveAgainstSelectedStyle(
       }
     }
 
+    // THE OPERATOR'S COUNT WINS (Andre, 2026-08-30). It used to lose: this branch shipped the
+    // reference's count and merely explained itself in `warning`, so "5 slides" against a saved
+    // 9-slide reference produced NINE. The documented escape needed the model to ask first and then
+    // set two flags; it did not ask, and an operator should not have to negotiate with a default
+    // they never set.
+    //
+    // The structural cost is real and still recorded rather than hidden: with fewer slides than
+    // reference positions there is no position-for-position match, so `exactPositionMapping` is
+    // false and the extra slides are extrapolated from the same design language. That is a worse
+    // STRUCTURAL match and a better answer to what was actually asked for.
+    // Compare like with like. `requestedSlideCount` here is already clamped to the FORMAT ceiling,
+    // so a deck deeper than that ceiling (12 references, 10-slide max) would otherwise read as the
+    // operator wanting fewer and lose its deliberate deeper-deck render. The operator only wants
+    // something different when their own clamped ask differs from the reference's own count.
+    const operatorWantsDifferentCount =
+      clampSlideCount(input.requestedSlideCount) !== resolvedReferenceSlideCount
+    if (countMismatch && operatorWantsDifferentCount) {
+      return {
+        slideCount: requestedSlideCount,
+        requestedSlideCount,
+        requestedSlideCountSource,
+        source: 'selected_style',
+        selectedReferenceCount,
+        referenceSlideCount,
+        referenceComplete,
+        fidelityMode: 'brand_adapted',
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'selected_style_count_override_confirmed',
+        warning:
+          `Selected style has ${referenceSlideCount} reference slide(s); the requested ${requestedSlideCount} were generated. `
+          + 'Slides without a matching reference position are extrapolated from the same design language.',
+      }
+    }
     return {
       slideCount: resolvedReferenceSlideCount,
       requestedSlideCount,
@@ -299,14 +333,10 @@ function resolveAgainstSelectedStyle(
       referenceSlideCount,
       referenceComplete,
       fidelityMode: 'exact_reference',
-      countMismatch,
+      countMismatch: false,
       exactPositionMapping: true,
-      reasonCode: countMismatch
-        ? 'selected_style_slide_count_enforced'
-        : 'selected_style_count_matches',
-      warning: countMismatch
-        ? `Selected style has ${referenceSlideCount} reference slide(s). Generated ${resolvedReferenceSlideCount} instead of the requested ${requestedSlideCount} to preserve exact position-by-position structure.`
-        : null,
+      reasonCode: 'selected_style_count_matches',
+      warning: null,
     }
   }
 

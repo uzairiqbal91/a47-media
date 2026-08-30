@@ -169,6 +169,16 @@ export interface BrandIdentity {
   referenceImageUrls: string[]
   /** Provenance of `referenceImageUrls` (R10 metadata): 'uploaded' | 'scraped' | 'none'. */
   referenceTier: 'uploaded' | 'scraped' | 'none'
+  /**
+   * How many LEADING entries of `referenceImageUrls` are the operator's chat attachments.
+   *
+   * REQUIRED, not optional, and that is the point. `ClientImageBranding` always carried this and
+   * `BrandIdentity` silently dropped it, so a caller reading `brand.adHocCount` got `undefined`
+   * forever — and because the reader typed its parameter as optional, TypeScript accepted it and
+   * the carousel's whole reference-led path was dead while its tests passed. Declared here so the
+   * compiler, not a smoke test, catches the next caller that forgets it.
+   */
+  adHocReferenceCount: number
   /** Brand palette hexes (the graphic text-layer accent). */
   palette: string[]
   /** Per-workspace video defaults (presenter · voice · style · aspect · model). ALWAYS present:
@@ -220,6 +230,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',
+    adHocReferenceCount: 0,
     palette: [],
     video: defaultVideoConfig(),
     voice: { tts: null, narrationSlug: null },
@@ -909,6 +920,7 @@ export async function loadBrandIdentity(
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
       referenceTier: imageBranding.refTier,
+      adHocReferenceCount: imageBranding.adHocCount,
       palette,
       video,
       voice: { tts, narrationSlug: video.voiceSlug },
