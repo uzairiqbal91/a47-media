@@ -1,6 +1,7 @@
 import userEvent from '@testing-library/user-event'
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
 
@@ -32,7 +33,8 @@ describe('CreatorOnboarding', () => {
 
     expect(screen.getByText('Step 2 of 2')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Reference image URL (optional)' })).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Reference image URL (optional)' })).not.toBeInTheDocument()
+    expect(screen.getByText(`${DEFAULT_CREDIT_BALANCE} credits`)).toBeInTheDocument()
   })
 
   it('skips without a preferred mode and returns to Home', async () => {

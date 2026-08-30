@@ -4,7 +4,6 @@ import { useState } from 'react'
 import { ImageIcon, Mic, Video } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import {
@@ -13,6 +12,7 @@ import {
   type OnboardingDraft,
 } from '@/lib/onboarding/creator-onboarding'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 const MODES: Array<{ mode: CreatorMode; label: string; description: string; icon: typeof ImageIcon }> = [
   { mode: 'image', label: 'Image', description: 'Turn an idea into an original visual.', icon: ImageIcon },
@@ -26,9 +26,9 @@ const STUDIO_ROUTES: Record<CreatorMode, string> = {
   voice: '/dashboard/ai-voice',
 }
 
-function draftFor(mode: CreatorMode, prompt: string, referenceUrl: string): OnboardingDraft {
+function draftFor(mode: CreatorMode, prompt: string): OnboardingDraft {
   if (mode === 'voice') return { mode, script: prompt }
-  return { mode, prompt, ...(referenceUrl.trim() ? { referenceUrl: referenceUrl.trim() } : {}) }
+  return { mode, prompt }
 }
 
 export function CreatorOnboarding() {
@@ -36,7 +36,6 @@ export function CreatorOnboarding() {
   const [mode, setMode] = useState<CreatorMode | null>(null)
   const [step, setStep] = useState(1)
   const [prompt, setPrompt] = useState('')
-  const [referenceUrl, setReferenceUrl] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -58,7 +57,7 @@ export function CreatorOnboarding() {
     setIsSubmitting(true)
     try {
       await completeCreatorOnboarding(mode)
-      saveCreationPrefill(draftFor(mode, prompt, referenceUrl))
+      saveCreationPrefill(draftFor(mode, prompt))
       router.replace(STUDIO_ROUTES[mode])
     } catch {
       setError('We could not save your choice. Please try again.')
@@ -75,7 +74,7 @@ export function CreatorOnboarding() {
           <span className="font-sans text-4xl font-bold tracking-tight text-primary">A47</span>
           <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border px-4 text-base font-medium text-foreground">
             <span className="text-primary" aria-hidden="true">ϟ</span>
-            30 credits
+            {DEFAULT_CREDIT_BALANCE} credits
           </span>
         </div>
 
@@ -129,12 +128,6 @@ export function CreatorOnboarding() {
                 className="min-h-32 w-full rounded-sm border border-input bg-transparent px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
-            {mode !== 'voice' && (
-              <div className="space-y-2">
-                <Label htmlFor="onboarding-reference">Reference image URL (optional)</Label>
-                <Input id="onboarding-reference" value={referenceUrl} onChange={(event) => setReferenceUrl(event.target.value)} type="url" />
-              </div>
-            )}
             <div className="flex gap-3">
               <Button variant="outline" className="min-h-11 flex-1" onClick={() => setStep(1)} disabled={isSubmitting}>
                 Back
