@@ -22,6 +22,17 @@ describe('DashboardCreatorHome', () => {
     expect(screen.getByText('No inspiration matches that search.')).toBeInTheDocument()
   })
 
+  it('lists the newest catalog entries on the New tab instead of older ranked entries', async () => {
+    const user = userEvent.setup()
+    render(<DashboardCreatorHome />)
+
+    await user.click(screen.getByRole('tab', { name: 'New' }))
+
+    expect(screen.getByText('Coastal dispatch')).toBeInTheDocument()
+    expect(screen.getByText('After-hours edition')).toBeInTheDocument()
+    expect(screen.queryByText('Field notes')).not.toBeInTheDocument()
+  })
+
   it('saves a prompt-only video prefill before studio routing', async () => {
     const user = userEvent.setup()
     render(<DashboardCreatorHome />)
@@ -48,5 +59,11 @@ describe('DashboardCreatorHome', () => {
     expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2')
     expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]')
     expect(screen.getByRole('heading', { name: 'Find a starting point' })).toHaveClass('font-display')
+  })
+
+  it('keeps desktop gallery content clear of the fixed composer', () => {
+    render(<DashboardCreatorHome />)
+
+    expect(screen.getByRole('heading', { name: 'Find a starting point' }).closest('div')).toHaveClass('lg:pb-32')
   })
 })

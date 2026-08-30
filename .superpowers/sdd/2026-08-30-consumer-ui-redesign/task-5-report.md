@@ -34,3 +34,23 @@ Coverage includes catalog local-placeholder invariants, gallery selection, filte
 - Confirmed the Home composer reserves `pb-44` so the final gallery content is clear of the fixed composer, and the composer uses the mobile bottom-navigation safe-area offset.
 - `git diff --check` passed.
 - Full `npx tsc --noEmit` remains blocked by an existing error in `src/workflows/__tests__/agent-turn.test.ts:335`, where a mocked tool result no longer satisfies the current `ModelMessage` type. This task's focused tests and diff checks pass.
+
+## Fix round 1
+
+### RED
+
+Added two regression tests to `DashboardCreatorHome.test.tsx` and ran:
+
+`npx vitest run src/components/dashboard/__tests__/DashboardCreatorHome.test.tsx`
+
+Result: 2 failures as expected.
+
+- `New` displayed `Field notes` and did not display newer `Coastal dispatch`, proving that the former `rank >= 4` branch selected older catalog entries.
+- The outer Home container lacked `lg:pb-32`; `lg:py-10` applied only 2.5rem of desktop bottom padding while the composer remains fixed at the desktop bottom.
+
+### GREEN
+
+- `New` now sorts the catalog by `publishedAt` descending and selects its newest three entries before applying search.
+- The Home container now uses `lg:pb-32 lg:pt-10`, reserving 8rem below the gallery for the fixed desktop composer.
+
+Re-ran the targeted test command: 1 file passed, 6 tests passed.
