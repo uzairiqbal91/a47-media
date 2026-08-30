@@ -9,9 +9,10 @@ interface Props {
   onImageClick: (index: number) => void
   onDelete: (id: string) => void
   onRetry: (image: AiImageGeneration) => void
+  view?: 'grid' | 'list'
 }
 
-export function ImageGrid({ images, onImageClick, onDelete, onRetry }: Props) {
+export function ImageGrid({ images, onImageClick, onDelete, onRetry, view = 'grid' }: Props) {
   if (images.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-24 text-center">
@@ -31,13 +32,14 @@ export function ImageGrid({ images, onImageClick, onDelete, onRetry }: Props) {
   }
 
   return (
-    // R12 — one column at 320px. Two columns there gave ~140px thumbnails with the
-    // action row on top of them; the desktop count (3 from `sm` up) is unchanged.
-    <div className="columns-1 min-[420px]:columns-2 sm:columns-3 gap-3">
+    // Results-first mobile uses two equal slots, matching the approved 390px studio.
+    // Desktop gains a fourth column only when the flexible results canvas has room.
+    <div className={view === 'grid' ? 'grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4' : 'grid grid-cols-1 gap-3'}>
       {images.map((image, index) => (
         <div
           key={image.id}
-          className="break-inside-avoid mb-3"
+          data-testid="image-result"
+          className="min-w-0"
           {...(image.status === 'processing' ? { 'data-processing': '' } : {})}
         >
           <ImageCard

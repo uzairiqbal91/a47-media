@@ -21,12 +21,17 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
   const frameTestId = isLibraryPresentation ? 'library-image-frame' : undefined
   const actionButtonBase = 'flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1.5 text-white transition-colors lg:min-h-0 lg:min-w-0'
   const actionButtonClass = `${actionButtonBase} bg-white/20 hover:bg-white/40`
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(image.created_at).getTime()) / 1000))
+  const elapsed = elapsedSeconds >= 60
+    ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s`
+    : `${elapsedSeconds}s`
 
   if (image.status === 'processing' || image.status === 'pending') {
     return (
-      <div data-testid={frameTestId} className={`relative overflow-hidden rounded-[4px] bg-muted animate-pulse ${frameClass || 'aspect-square'}`}>
-        <div className="absolute inset-0 flex items-center justify-center">
+      <div data-testid={frameTestId} className={`relative overflow-hidden rounded-[4px] border border-border bg-muted ${frameClass || 'aspect-square'}`}>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
           <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
+          <p className="text-xs font-medium text-foreground">Generating · {elapsed}</p>
         </div>
       </div>
     )

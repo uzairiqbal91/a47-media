@@ -465,7 +465,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                 Generating...
               </>
             ) : (
-              <>Generate</>
+              <>Generate images</>
             )}
           </Button>
         </div>

@@ -7,6 +7,7 @@ import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, AI_IMAGE_MODELS } from '
 import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
+import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
 import { ImageLightbox } from './ImageLightbox'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
@@ -31,6 +32,8 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
+  const [resultSort, setResultSort] = useState<ImageResultSort>('newest')
+  const [resultView, setResultView] = useState<ImageResultView>('grid')
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
 
@@ -45,6 +48,13 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     () => images.filter(img => img.status === 'processing').length,
     [images]
   )
+
+  const visibleImages = useMemo(() => (
+    [...images].sort((a, b) => {
+      const direction = resultSort === 'newest' ? -1 : 1
+      return direction * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+    })
+  ), [images, resultSort])
 
   // Memoize lightbox-eligible images (P2 #283: prevent -1 index)
   const lightboxImages = useMemo(
@@ -221,10 +231,22 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
   const resultsGrid = (
     <ImageGrid
-      images={images}
-      onImageClick={(index) => setLightboxIndex(index)}
+      images={visibleImages}
+      onImageClick={(index) => setLightboxIndex(images.findIndex(image => image.id === visibleImages[index]?.id))}
       onDelete={handleDelete}
       onRetry={handleRetry}
+      view={resultView}
+    />
+  )
+
+  const resultsToolbar = (compact = false) => (
+    <ImageResultsToolbar
+      resultCount={images.length}
+      sort={resultSort}
+      view={resultView}
+      onSortChange={setResultSort}
+      onViewChange={setResultView}
+      compact={compact}
     />
   )
 
@@ -246,12 +268,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   if (isPhone) {
     return (
       <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
-        <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
-          <h2 className="font-display text-sm font-semibold text-foreground">My Images</h2>
-          {images.length > 0 && (
-            <span className="text-xs text-muted-foreground">({images.length})</span>
-          )}
-        </div>
+        <div className="sticky top-0 z-10">{resultsToolbar(true)}</div>
 
         <div className="flex-1 py-4">{resultsGrid}</div>
 
@@ -260,7 +277,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
           onOpenChange={setIsCreateOpen}
           title="New image"
           description="Describe the image you want."
-          triggerLabel="Create image"
+          triggerLabel="Create images"
         >
           {(submit) => (
             <div className="space-y-4">
@@ -275,13 +292,14 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     )
   }
 
-  // ── DESKTOP: the split-pane, unchanged ──
+  // ── DESKTOP: bordered controls + results workspace ──
   // `hidden lg:flex` — see AiVideoStudio: the hook reports desktop for the first render,
   // and a phone must not paint the split-pane while waiting for it.
   return (
-    <div className="hidden lg:flex h-[calc(100vh-80px)] bg-background text-foreground">
+    <div className="hidden lg:block bg-background px-6 py-6 text-foreground">
+      <div className="mx-auto flex min-h-[calc(100vh-12rem)] w-full max-w-7xl border border-border bg-card">
       {/* ── LEFT PANEL ── */}
-      <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
+      <div className="flex w-[340px] flex-shrink-0 flex-col border-r border-border bg-background">
         {/* Model selector dropdown */}
         <div className="px-6 pt-4 pb-0">{modelSelector}</div>
 
@@ -289,18 +307,8 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       </div>
 
       {/* ── RIGHT GALLERY ── */}
-      <div className="flex-1 flex flex-col min-w-0 relative">
-        {/* Gallery header */}
-        <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-foreground font-display">
-            My Images
-          </h2>
-          {images.length > 0 && (
-            <span className="text-xs text-muted-foreground">
-              ({images.length})
-            </span>
-          )}
-        </div>
+      <div className="relative flex min-w-0 flex-1 flex-col bg-background">
+        {resultsToolbar()}
 
         {/* Scrollable gallery */}
         <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
@@ -316,6 +324,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
       {/* Lightbox */}
       {lightbox}
+      </div>
     </div>
   )
 }
