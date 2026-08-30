@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
+import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 
 export const metadata = {
@@ -28,6 +29,7 @@ export default async function AiImagesPage() {
   // would have put a second scroll container between `<main>` and the phone layout.
   return (
     <>
+      <CreationModeNav />
       <LowCreditBanner />
       <AiImageStudio
         initialImages={(images ?? []) as AiImageGeneration[]}

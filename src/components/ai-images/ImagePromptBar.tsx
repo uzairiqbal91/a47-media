@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, forwardRef, useImperativeHandle, useRef } from 'react'
+import { useEffect, useState, forwardRef, useImperativeHandle, useRef } from 'react'
 import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -21,6 +21,7 @@ import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import { cn } from '@/lib/utils'
 
 interface Props {
+  initialPrompt?: string
   /**
    * Returns the submit-result contract (KTD12) so the caller can decide where a refusal
    * is shown — a toast on desktop, inside the creation sheet on a phone. The bar itself
@@ -51,7 +52,7 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ onGenerate, isGenerating, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = maxReferenceImagesFor(model)
     // Switching to a lower-cap model with too many refs attached blocks generation —
@@ -65,6 +66,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const [isUploading, setIsUploading] = useState(false)
     const [isDragOver, setIsDragOver] = useState(false)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+    useEffect(() => {
+      if (initialPrompt !== undefined) setPrompt(initialPrompt)
+    }, [initialPrompt])
 
     const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 

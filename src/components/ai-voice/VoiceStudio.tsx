@@ -15,13 +15,16 @@ import {
   type AiVoiceGeneration,
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
 interface VoiceStudioProps {
   voices: VoiceWithSample[]
   initialGenerations: AiVoiceGeneration[]
+  initialDraft?: Extract<OnboardingDraft, { mode: 'voice' }>
 }
 
-export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
+export function VoiceStudio({ voices, initialGenerations, initialDraft }: VoiceStudioProps) {
   const [generations, setGenerations] = useState<AiVoiceGeneration[]>(initialGenerations)
   const [text, setText] = useState('')
   const [model] = useState(ILMU_TTS_MODEL) // single model at launch; the picker shell is ready for more
@@ -29,6 +32,11 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
   const [submitting, setSubmitting] = useState(false)
   const [playingSample, setPlayingSample] = useState<string | null>(null)
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null)
+
+  useEffect(() => {
+    const draft = initialDraft ?? consumeCreationPrefill('voice')
+    if (draft) setText(draft.script)
+  }, [initialDraft])
 
   const maxChars = maxCharsFor(model)
   // The SAME measure the server bills on. Using `countWords` here while the route

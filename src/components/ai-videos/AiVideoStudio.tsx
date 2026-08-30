@@ -12,6 +12,8 @@ import { CreationSheet, type CreationSubmit } from '@/components/dashboard/Creat
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
@@ -44,13 +46,14 @@ interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
   initialHasMore?: boolean
   maxConcurrent: number
+  initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
 }
 
 const creditFormatter = new Intl.NumberFormat(
   typeof navigator !== 'undefined' ? navigator.language : 'en-US'
 )
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcurrent }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcurrent, initialDraft }: AiVideoStudioProps) {
   const { balance: displayCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
@@ -60,6 +63,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   const [serverVideoCount, setServerVideoCount] = useState(initialVideos.length)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
+  const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
   const [isRefining, setIsRefining] = useState(false)
   const [refinementVideo, setRefinementVideo] = useState<AiVideoGeneration | null>(null)
   // Derive available slots from local video state — always in sync
@@ -71,6 +75,17 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   // Ref to form handle for focusing prompt textarea on retry
   const formRef = useRef<VideoGeneratorFormHandle>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const draft = initialDraft ?? consumeCreationPrefill('video')
+    if (!draft) return
+    setCreationPrefill({
+      prompt: draft.prompt,
+      options: draft.referenceUrl
+        ? { references: [{ type: 'image', url: draft.referenceUrl, role: 'reference_image' }] }
+        : {},
+    })
+  }, [initialDraft])
 
   async function pollJob(id: string) {
     const controller = new AbortController()
@@ -418,7 +433,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
                 ref={formRef}
                 onSubmit={(formData) => submit(() => submitGeneration(formData))}
                 isSubmitting={isSubmitting}
-                prefillData={retryData}
+                prefillData={retryData ?? creationPrefill}
                 availableSlots={availableSlots}
               />
             )
@@ -449,7 +464,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
             ref={formRef}
             onSubmit={submitAndToast}
             isSubmitting={isSubmitting}
-            prefillData={retryData}
+            prefillData={retryData ?? creationPrefill}
             availableSlots={availableSlots}
           />
         )}

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { VoiceStudio } from '../VoiceStudio'
 import { calculateVoiceCreditCost, countWords, ILMU_TTS_MODEL } from '@/lib/ai/ai-voice-models'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 import { toast } from 'sonner'
@@ -37,6 +38,15 @@ describe('VoiceStudio', () => {
   it('disables submit when the script is empty', () => {
     setup()
     expect(generateButton()).toBeDisabled()
+  })
+
+  it('consumes a matching one-use voice draft into the script field', async () => {
+    saveCreationPrefill({ mode: 'voice', script: 'A ready-to-record introduction.' })
+
+    setup()
+
+    await waitFor(() => expect(scriptBox()).toHaveValue('A ready-to-record introduction.'))
+    expect(sessionStorage.getItem('a47.creator-creation-prefill')).toBeNull()
   })
 
   it('disables submit over the character cap and names the reason', () => {

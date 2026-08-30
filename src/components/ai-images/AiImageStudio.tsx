@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useRef, useMemo } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
 import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
@@ -12,23 +12,34 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
 interface Props {
   initialImages: AiImageGeneration[]
+  initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
 }
 
-export function AiImageStudio({ initialImages }: Props) {
+export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
+  const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const draft = initialDraft ?? consumeCreationPrefill('image')
+    if (!draft) return
+    setCreationPrompt(draft.prompt)
+    if (draft.referenceUrl) setReferenceImages([{ url: draft.referenceUrl }])
+  }, [initialDraft])
 
   const processingCount = useMemo(
     () => images.filter(img => img.status === 'processing').length,
@@ -189,6 +200,7 @@ export function AiImageStudio({ initialImages }: Props) {
   const promptBar = (onGenerate: typeof handleGenerate) => (
     <ImagePromptBar
       ref={promptBarRef}
+      initialPrompt={creationPrompt}
       onGenerate={onGenerate}
       isGenerating={isGenerating}
       model={selectedModel}

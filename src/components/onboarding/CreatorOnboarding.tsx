@@ -9,10 +9,10 @@ import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import {
   completeCreatorOnboarding,
-  CREATOR_ONBOARDING_PREFILL_STORAGE_KEY,
   type CreatorMode,
   type OnboardingDraft,
 } from '@/lib/onboarding/creator-onboarding'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 const MODES: Array<{ mode: CreatorMode; label: string; description: string; icon: typeof ImageIcon }> = [
   { mode: 'image', label: 'Image', description: 'Turn an idea into an original visual.', icon: ImageIcon },
@@ -58,10 +58,7 @@ export function CreatorOnboarding() {
     setIsSubmitting(true)
     try {
       await completeCreatorOnboarding(mode)
-      sessionStorage.setItem(
-        CREATOR_ONBOARDING_PREFILL_STORAGE_KEY,
-        JSON.stringify({ draft: draftFor(mode, prompt, referenceUrl), expiresAt: Date.now() + 10 * 60 * 1000 }),
-      )
+      saveCreationPrefill(draftFor(mode, prompt, referenceUrl))
       router.replace(STUDIO_ROUTES[mode])
     } catch {
       setError('We could not save your choice. Please try again.')

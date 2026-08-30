@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { VoiceStudio } from '@/components/ai-voice/VoiceStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
+import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import {
   AI_VOICE_BUCKET,
   AI_VOICE_MODELS,
@@ -65,6 +66,7 @@ export default async function AiVoicePage() {
 
   return (
     <>
+      <CreationModeNav />
       <LowCreditBanner />
       <VoiceStudio voices={voices} initialGenerations={generations} />
     </>

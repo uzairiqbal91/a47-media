@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { AiVideoStudio } from '@/components/ai-videos/AiVideoStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
+import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
 export const metadata = {
@@ -26,6 +27,7 @@ export default async function AiVideosPage() {
 
   return (
     <>
+      <CreationModeNav />
       <LowCreditBanner />
       <AiVideoStudio
         initialVideos={(videos ?? []) as AiVideoGeneration[]}
