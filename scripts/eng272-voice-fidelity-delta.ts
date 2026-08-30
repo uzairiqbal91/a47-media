@@ -201,6 +201,8 @@ interface ClientRow {
 }
 interface Corpus {
   pulledAt: string
+  /** ENG-448 — the `--since` cut this corpus was pulled with, when one was given. */
+  since?: string
   rawTriggerCount: number
   pairs: RawPair[]
   clients: ClientRow[]
@@ -264,16 +266,77 @@ select json_build_object(
 );
 `.trim()
 
+/**
+ * ENG-448 — `--since <ISO>` narrows the pulled population to pairs created at or after a timestamp.
+ *
+ * ENG-447's R16 does not ask "is the edited text closer to the client's voice"; ENG-272 answered
+ * that in August for the four-rule loop. It asks the question about pieces generated AFTER the live
+ * filter was switched on. Those two populations now sit in the same table, and a pooled run would
+ * dilute the new signal with the old one and report the mixture as the answer.
+ *
+ * A FLAG RATHER THAN A HAND-EDITED CORPUS FILE. The cut is then stated in the command that produced
+ * the result, recorded in the corpus, and reproducible by anyone re-running it. Editing the file
+ * between `pull` and `screen` would have produced the same numbers with no way to say what
+ * population they came from — and the screen's sealed marker would have certified the edit.
+ *
+ * Absent, the behaviour is unchanged: every qualifying row.
+ */
 function pull(): void {
   loadEnv()
   const dbUrl = requireEnv('SUPABASE_DB_URL')
+  const sinceIdx = process.argv.indexOf('--since')
+  const since = sinceIdx >= 0 ? process.argv[sinceIdx + 1] : undefined
+  // Compared as INSTANTS, never as text. Postgres renders createdAt in the psql session's
+  // timezone, so `'2026-08-29T22:00:00+08:00' >= '2026-08-29T15:00:00Z'` is true as a string and
+  // false as a time. A non-UTC session would mis-cut the population by the offset and the run
+  // would still print a clean count — the wrong number with nothing to show it was wrong.
+  //
+  // AN EXPLICIT OFFSET IS REQUIRED for the same reason. `Date.parse` reads an offsetless
+  // '2026-08-29T18:15:00' as LOCAL time, so the same command would cut a different population on a
+  // laptop in Kuala Lumpur than on one in London — and the corpus would record the ambiguous string
+  // as if it named a moment. Demanding `Z` or `±HH:MM` makes the recorded cut mean one instant.
+  const sinceMs = since === undefined ? undefined : Date.parse(since)
+  if (sinceIdx >= 0) {
+    if (!since || sinceMs === undefined || Number.isNaN(sinceMs)) {
+      throw new Error(`--since expects an ISO timestamp, got ${JSON.stringify(since)}`)
+    }
+    if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(since)) {
+      throw new Error(
+        `--since must carry an explicit UTC offset so the cut names one instant, got ` +
+          `${JSON.stringify(since)} — write it as e.g. 2026-08-29T18:15:00Z or 2026-08-30T02:15:00+08:00`,
+      )
+    }
+  }
   const res = spawnSync('psql', [dbUrl, '-At', '-c', PULL_SQL], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   if (res.status !== 0) throw new Error(`psql failed: ${res.stderr}`)
-  const corpus = JSON.parse(res.stdout.trim()) as Corpus
+  const pulled = JSON.parse(res.stdout.trim()) as Corpus
+  // The pinned ANCHOR run is a CONTROL, not a measured pair, so the population cut must never
+  // remove it. It is pinned by run id in the prereg precisely so it does not vary between runs, and
+  // it predates any post-flip cut by construction. Dropping it made `pair` refuse outright —
+  // correctly, and loudly, before spending anything: an instrument without its validity control
+  // cannot say whether its own reads mean anything (see ENG-394, voided for exactly that).
+  const kept =
+    sinceMs === undefined
+      ? pulled.pairs
+      : pulled.pairs.filter((p) => Date.parse(p.createdAt) >= sinceMs || p.runId === ANCHOR_FOREIGN_RUN)
+  const corpus: Corpus = {
+    ...pulled,
+    pairs: kept,
+    // Recorded ON the corpus, so `screen`'s sealed fingerprint covers the population as well as its
+    // contents and a later reader can see which question the numbers answer.
+    ...(since === undefined ? {} : { since }),
+  }
   writeFileSync(CORPUS, JSON.stringify(corpus, null, 2))
   console.log(
     `pulled ${corpus.pairs.length} pair rows (raw trigger count ${corpus.rawTriggerCount}), ${corpus.clients.length} client workspaces → ${CORPUS}`,
   )
+  if (since !== undefined && sinceMs !== undefined) {
+    const anchorKept = kept.some((p) => p.runId === ANCHOR_FOREIGN_RUN && Date.parse(p.createdAt) < sinceMs)
+    console.log(
+      `  --since ${since}: kept ${kept.length} of ${pulled.pairs.length} pulled rows` +
+        (anchorKept ? ' (+ the pinned anchor control, which predates the cut)' : ''),
+    )
+  }
 }
 
 function loadCorpus(): Corpus {
@@ -386,7 +449,15 @@ export function usablePairs(pairs: RawPair[]): { usable: UsablePair[]; excluded:
   const afterExclusions: UsablePair[] = []
   for (const p of pairs) {
     const pre = reconstructWriterOriginal(p)
-    if (p.shipped === null || p.shipped.trim() === '') {
+    if (p.runId === ANCHOR_FOREIGN_RUN) {
+      // ENG-448 — the anchor's foreign piece is a CONTROL and must never also be a measured
+      // observation. `buildReads` reads it from the RAW pairs for exactly that reason ("the foreign
+      // piece must exist even if its own pair was deduped or excluded"), so excluding it here costs
+      // nothing and removes two problems at once: the same text being both the thing judged and the
+      // thing proving the judge works, and — under `--since` — a pre-cut run sitting inside a
+      // post-cut population.
+      excluded.push({ runId: p.runId, reason: 'the pinned anchor control — never measured as a pair' })
+    } else if (p.shipped === null || p.shipped.trim() === '') {
       excluded.push({ runId: p.runId, reason: 'no current output body (run failed or empty)' })
     } else if (p.versions !== 1) {
       excluded.push({ runId: p.runId, reason: `output has ${p.versions} versions — post-enforcement edit, shipped text unrecoverable` })
