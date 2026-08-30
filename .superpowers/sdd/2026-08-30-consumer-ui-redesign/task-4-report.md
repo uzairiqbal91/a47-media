@@ -45,3 +45,39 @@ npx vitest run src/lib/dashboard/__tests__/creation-prefill.test.ts src/componen
 - The creation navigation only links among existing routes; it does not mount additional studios.
 - The existing mobile branch remains a single-studio branch, with the shared mode switch above it.
 - Existing Task 3 onboarding tests remain green.
+
+## Fix round 1 — upload-only references
+
+### Root cause
+
+The initial client-side prefill guard accepted syntactically valid HTTPS and root-relative URLs. The image route accepts only the authenticated user's own `ai-generated-images` storage URL; the video route accepts only the authenticated user's upload or an approved BytePlus CDN URL. Onboarding does not upload an image or carry the user identity needed to validate ownership, so its raw reference field cannot become a submit-ready studio reference.
+
+### RED
+
+Command:
+
+```text
+npx vitest run src/lib/dashboard/__tests__/creation-prefill.test.ts
+```
+
+Result: 4 expected failures. Arbitrary HTTPS, root-relative, and `/\\cdn.example.test/ref.jpg` bypass values remained in consumed drafts.
+
+### GREEN
+
+Creation-prefill now normalizes image and video drafts to prompt-only before storage and again at consumption, omitting every onboarding reference rather than passing an API-rejected URL to a studio. Voice drafts remain unchanged.
+
+Command:
+
+```text
+npx vitest run src/lib/dashboard/__tests__/creation-prefill.test.ts src/components/onboarding/__tests__/CreatorOnboarding.test.tsx src/components/ai-voice/__tests__/VoiceStudio.test.tsx
+```
+
+Result: 3 test files passed, 22 tests passed.
+
+Final focused verification:
+
+```text
+npx vitest run src/lib/dashboard/__tests__/creation-prefill.test.ts src/components/creation/__tests__/CreationModeNav.test.tsx src/components/onboarding/__tests__/CreatorOnboarding.test.tsx src/components/ai-voice/__tests__/VoiceStudio.test.tsx src/components/ai-videos/VideoGeneratorForm.test.ts
+```
+
+Result: 5 test files passed, 25 tests passed.

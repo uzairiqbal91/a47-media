@@ -19,35 +19,28 @@ function getStorage(): Storage | null {
   return typeof window === 'undefined' ? null : window.sessionStorage
 }
 
-function isReferenceUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  if (value.startsWith('/') && !value.startsWith('//')) return true
-  try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-function isValidDraft(value: unknown): value is OnboardingDraft {
-  if (!value || typeof value !== 'object') return false
+function sanitizeDraft(value: unknown): OnboardingDraft | null {
+  if (!value || typeof value !== 'object') return null
   const draft = value as {
     mode?: unknown
     prompt?: unknown
     script?: unknown
     referenceUrl?: unknown
   }
-  if (!isCreatorMode(draft.mode)) return false
-  if ('referenceUrl' in draft && draft.referenceUrl !== undefined && !isReferenceUrl(draft.referenceUrl)) return false
+  if (!isCreatorMode(draft.mode)) return null
 
   if (draft.mode === 'voice') {
     return typeof draft.script === 'string' && draft.script.length <= maxCharsFor(ILMU_TTS_MODEL)
+      ? { mode: 'voice', script: draft.script }
+      : null
   }
 
   const maxPromptChars = draft.mode === 'image'
     ? MAX_PROMPT_LENGTH
     : AI_VIDEO_MODELS['seedance-2-0'].maxPromptChars
   return typeof draft.prompt === 'string' && draft.prompt.length <= maxPromptChars
+    ? { mode: draft.mode, prompt: draft.prompt }
+    : null
 }
 
 export function saveCreationPrefill(draft: OnboardingDraft): void {
@@ -55,11 +48,12 @@ export function saveCreationPrefill(draft: OnboardingDraft): void {
   if (!storage) return
 
   storage.removeItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY)
-  if (!isValidDraft(draft)) return
+  const safeDraft = sanitizeDraft(draft)
+  if (!safeDraft) return
 
   storage.setItem(
     CREATOR_ONBOARDING_PREFILL_STORAGE_KEY,
-    JSON.stringify({ draft, expiresAt: Date.now() + PREFILL_TTL_MS } satisfies StoredCreationPrefill),
+    JSON.stringify({ draft: safeDraft, expiresAt: Date.now() + PREFILL_TTL_MS } satisfies StoredCreationPrefill),
   )
 }
 
@@ -72,14 +66,15 @@ export function consumeCreationPrefill<M extends CreatorMode>(mode: M): Extract<
 
   try {
     const stored = JSON.parse(raw) as Partial<StoredCreationPrefill>
-    if (typeof stored.expiresAt !== 'number' || !Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now() || !isValidDraft(stored.draft)) {
+    const draft = sanitizeDraft(stored.draft)
+    if (typeof stored.expiresAt !== 'number' || !Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now() || !draft) {
       storage.removeItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY)
       return null
     }
-    if (stored.draft.mode !== mode) return null
+    if (draft.mode !== mode) return null
 
     storage.removeItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY)
-    return stored.draft as Extract<OnboardingDraft, { mode: M }>
+    return draft as Extract<OnboardingDraft, { mode: M }>
   } catch {
     storage.removeItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY)
     return null
