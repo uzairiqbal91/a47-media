@@ -188,7 +188,12 @@ interface RawPair {
    * recover the text the WRITER produced. Null on a pre-ENG-447 run, where `original` already IS
    * the writer's text because nothing ran before the loop.
    */
-  slopRecord: { edits: SlopEditRecord[]; rewrites: { applied: number } } | null
+  slopRecord: {
+    edits: SlopEditRecord[]
+    rewrites: { applied: number }
+    /** ENG-448 — the writer's text, recorded at the article seam. Absent on pre-ENG-448 runs. */
+    preSwapText?: string
+  } | null
 }
 interface ClientRow {
   workspace: string
@@ -209,6 +214,7 @@ const PULL_SQL = `
 with pair_runs as (
   select r.id, w.name as ws, r.created_at,
          r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText' as original,
+         -- Includes ENG-448's preSwapText when present; the whole record rides through.
          r.metadata->'slop_filter_record'->'pipeline-text' as slop_record
   from runs r
   join client_workspaces w on w.id = r.client_workspace_id
@@ -337,7 +343,19 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
  * half the filter's, and the judge would rate its voice without complaint.
  */
 export function reconstructWriterOriginal(p: RawPair): { text: string } | { error: string } {
+  // ENG-448 — the recorded writer text wins outright when it exists. It IS the answer; everything
+  // below is reconstruction from a later copy, which only works when that copy is still the string
+  // the filter produced.
+  if (p.slopRecord?.preSwapText) return { text: p.slopRecord.preSwapText }
+
   // The loop's own basis when it ran; the shipped body when only the swaps did.
+  //
+  // ⚠ THE SHIPPED FALLBACK IS UNSOUND FOR A SWAPS-ONLY RUN and is kept only for pre-ENG-448 runs,
+  // where it is the sole option. Between the seam and storage the pipeline appends the Sources
+  // footnote, inserts inline images, and may repair the body for article requirements — so the
+  // record's offsets point at different characters, or at an image placeholder that did not exist
+  // when the record was written. Measured on the first 22 post-flip runs: 7 refused, all of them
+  // swaps-only. The refusal is correct; `preSwapText` is what removes the need for it.
   const swapped = p.original ?? p.shipped
   if (swapped === null || swapped.trim() === '') return { error: 'no text to reconstruct from' }
   if (!p.slopRecord) {
@@ -1007,6 +1025,21 @@ function selftest(): void {
         // swap would sit on BOTH sides of the comparison and none would ever be judged.
         const { usable } = usablePairs([
           mkPair('run-looped', 'ws', '2026-08-30T00:00:00Z', 'B story', DASH_SWAPPED, 'A shipped body.', 1, false, swapsOnlyRecord),
+        ])
+        return usable.length === 1 && usable[0]!.original === DASH_ORIGINAL
+      },
+    ],
+    [
+      'ENG-448: a recorded preSwapText WINS over any reconstruction, including a broken one',
+      () => {
+        // The reconstruction path would refuse this pair — the offsets do not match the body, which
+        // is exactly the live failure `preSwapText` exists to remove. The recorded text must be used
+        // without consulting them at all.
+        const { usable } = usablePairs([
+          mkPair('run-recorded', 'ws', '2026-08-30T00:00:00Z', 'E story', null, 'a body the offsets do not match', 1, false, {
+            ...swapsOnlyRecord,
+            preSwapText: DASH_ORIGINAL,
+          }),
         ])
         return usable.length === 1 && usable[0]!.original === DASH_ORIGINAL
       },

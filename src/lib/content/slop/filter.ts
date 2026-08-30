@@ -412,6 +412,18 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     declaredPatterns: resolved.declared,
     words: countWords(out),
     shippedFired,
+    // ENG-448 — the writer's text, kept only where it cannot be recovered any other way.
+    //
+    // `stages === 'deterministic'` is the ARTICLE seam's signature (KTD3): it is the one call that
+    // deliberately stops before the sentence rewrite, because the enforcement loop is the repairer
+    // there. On that path a swaps-only run leaves no other copy of the pre-filter text — the loop
+    // stores `originalText` only when IT edits, and the shipped body has since gained a Sources
+    // footnote and inline images, which move every offset the record's edits refer to.
+    //
+    // Conditional on the text actually changing, so a clean article stores nothing.
+    ...(input.stages === 'deterministic' && deterministic.text !== input.text
+      ? { preSwapText: input.text }
+      : {}),
     fired: firedCounts([
       ...deterministic.applied.map((e) => ({ patternId: e.patternId }) as SlopFlag),
       ...deterministic.skipped.map((s) => ({ patternId: s.patternId }) as SlopFlag),

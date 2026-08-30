@@ -156,3 +156,56 @@ describe('the arithmetic itself', () => {
     expect(result).toEqual({ ok: true, text: 'the a myriad of options here', undone: 1 })
   })
 })
+
+describe('ENG-448 — why the record carries the writer’s text rather than relying on this module', () => {
+  it('reconstruction from a body that gained content AFTER the seam refuses, as it must', async () => {
+    // The live failure, reproduced. A swaps-only article's only later copy is the SHIPPED body, and
+    // between the seam and storage the pipeline appends a Sources footnote and inserts inline
+    // images. The record's offsets then point at characters that were not there when it was
+    // written. Measured on the first 22 post-flip production runs: 7 refused, every one swaps-only.
+    //
+    // Refusing is correct — a half-undone body is the one string it would be worst to judge — but
+    // the pairs it discards are the PURE ENG-447 effect, so `SlopChangeRecord.preSwapText` records
+    // the answer instead of asking this module to infer it.
+    const writer = 'The regulator moved first — a rare step. It utilized a robust tool.'
+    const filtered = await filterText({
+      text: writer,
+      surface: 'written',
+      config: LIVE_SLOP_CONFIG,
+      language: 'en',
+      stages: 'deterministic',
+      disclaimerTexts: [],
+      outletNames: [],
+      rewrite: noRewrite,
+    })
+    expect(filtered.changed).toBe(true)
+
+    // The body as STORED: an image placeholder inserted ahead of the swapped spans, then a footnote.
+    const asStored = `![](https://cdn/x.png)\n\n${filtered.text}\n\n---\nSources: one, two.`
+    const fromStored = reverseDeterministicSwaps(asStored, filtered.record)
+    expect(fromStored.ok).toBe(false)
+
+    // …and the recorded answer needs none of that arithmetic.
+    expect(filtered.record.preSwapText).toBe(writer)
+  })
+
+  it('records the writer’s text only on the article path, and only when the swaps changed something', async () => {
+    const base = {
+      surface: 'written' as const,
+      config: LIVE_SLOP_CONFIG,
+      language: 'en' as const,
+      disclaimerTexts: [],
+      outletNames: [],
+      rewrite: noRewrite,
+    }
+    // A clean article stores nothing — no point keeping a second copy of an identical string.
+    const clean = await filterText({ ...base, text: 'The central bank raised its rate on Tuesday.', stages: 'deterministic' })
+    expect(clean.record.preSwapText).toBeUndefined()
+
+    // A SHORT piece (both stages) stores nothing either: its repairer is the sentence rewrite, it is
+    // not an article, and the voice test does not pair it.
+    const short = await filterText({ ...base, text: 'The team utilized a tool.', stages: 'both' })
+    expect(short.changed).toBe(true)
+    expect(short.record.preSwapText).toBeUndefined()
+  })
+})

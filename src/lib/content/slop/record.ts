@@ -126,6 +126,34 @@ export interface SlopChangeRecord {
    */
   readonly words?: number
   readonly shippedFired?: ReadonlyArray<{ readonly patternId: PatternId; readonly instances: number }>
+  /**
+   * ENG-448 — the text as the WRITER produced it, before the deterministic swaps touched it.
+   *
+   * Stored ONLY on the article seam's deterministic pass, and only when the swaps actually changed
+   * something. It exists for one consumer: the ENG-272 voice test's PRE arm.
+   *
+   * WHY IT CANNOT BE RECONSTRUCTED INSTEAD, which was the first design and it failed on live data.
+   * ---------------------------------------------------------------------------------------------
+   * The record's `edits` carry offsets into the writer's text, so reverse-applying them looks like
+   * it should recover it from a later copy. It does — but only from a copy that is still the string
+   * the filter produced. The enforcement loop's `originalText` IS that string, so a loop-edited run
+   * reconstructs perfectly.
+   *
+   * A SWAPS-ONLY run has no such copy. The only later text is the SHIPPED body, and between the
+   * seam and storage the pipeline appends the Sources footnote, inserts inline images, and may run
+   * the article-requirements repair — so the offsets point into different characters, or into an
+   * image placeholder that did not exist when the record was written. Measured on the first 22
+   * post-flip runs: 7 of them (32%) refused reconstruction, and every one was a swaps-only run.
+   *
+   * Refusing is the safe behaviour — a half-undone body is the one string it would be worst to judge
+   * — but the pairs it discards are precisely the PURE ENG-447 effect, the ones where the swaps are
+   * the only thing that changed. Excluding them would have biased R16 toward re-measuring the loop,
+   * which ENG-272 already measured in August.
+   *
+   * The cost is one extra copy of an article body on runs the swaps changed. `originalText` on the
+   * loop's record is the same trade for the same reason.
+   */
+  readonly preSwapText?: string
 }
 
 /**
