@@ -106,11 +106,54 @@ function plantInto(body: string, sentence: string): string {
   return `${body.slice(0, breakAt)}\n\n${sentence}${body.slice(breakAt)}`
 }
 
+/**
+ * Round 5 (prereg Amendment 2, 2026-08-31) — the corpus stratum boundary.
+ *
+ * 95 of the 130 current Daman bodies were created 2026-08-29..08-31 through the CHAT path as a
+ * by-product of the ENG-448 / ENG-463 measurement work; the other 35 are the population rounds
+ * 1–4 drew from. They are all real pipeline output on real stories, so all 130 are judged and the
+ * POOLED rate is the headline. The stratum is reported alongside so a difference is visible rather
+ * than averaged away — it is descriptive and carries no pass mark, and a stratum must not be
+ * selected after the fact as the headline.
+ */
+const BURST_BOUNDARY = '2026-08-29T00:00:00Z'
+
+/**
+ * Bounded parallelism. Every judge call is independent, stateless and at temperature 0, so running
+ * them concurrently cannot change a verdict. It CAN change the judge-failure rate by provoking rate
+ * limiting, which is why prereg void condition 2 (judge failures > 5% of calls) is the guard and a
+ * run that trips it is void rather than reported. Kept deliberately low for that reason.
+ */
+const CONCURRENCY = 4
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const i = next++
+      if (i >= items.length) return
+      results[i] = await fn(items[i]!, i)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 async function main() {
   const args = process.argv.slice(2)
   const limit = Number(args.find((a) => a.startsWith('--limit='))?.split('=')[1] ?? 12)
   const out = args.find((a) => a.startsWith('--out='))?.split('=')[1]
     ?? 'docs/analysis/2026-08-24-eng313-judge-calibration-raw.json'
+
+  // Which judge to test. Defaults to production's, so an argument-free run is still the run rounds
+  // 1–4 made. Round 5 uses this to put `openai/gpt-5.6-sol` and production's own model through
+  // IDENTICAL items, which is the only way the judge is the single variable (Amendment 2).
+  const judgeModel = args.find((a) => a.startsWith('--model='))?.split('=')[1]
 
   const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -191,9 +234,17 @@ async function main() {
 
   const bodies = (outputs ?? [])
     .map((r) => {
-      const row = r as { id: string; content: unknown; guideline_verdict: string | null }
+      const row = r as {
+        id: string; content: unknown; guideline_verdict: string | null; created_at: string
+      }
       const resolved = resolveArticleBody(row.content)
-      return { id: row.id, body: resolved?.body ?? '', previouslyJudged: row.guideline_verdict }
+      return {
+        id: row.id,
+        body: resolved?.body ?? '',
+        previouslyJudged: row.guideline_verdict,
+        createdAt: row.created_at,
+        stratum: row.created_at >= BURST_BOUNDARY ? 'burst' : 'pre-burst',
+      }
     })
     .filter((b) => b.body.length > 400)
     .slice(0, limit)
@@ -220,22 +271,39 @@ async function main() {
       + ' — fix the quoted rule text before running, or the misses are unfalsifiable.')
   }
 
-  const results: unknown[] = []
   let judgeFailures = 0
+  let judgeCalls = 0
 
-  for (let i = 0; i < bodies.length; i++) {
-    const item = bodies[i]!
+  const results = await mapWithConcurrency(bodies, CONCURRENCY, async (item, i) => {
     const plant = PLANTS[i % PLANTS.length]!
 
-    // CONTROL — the untouched body. Any violation here is a false alarm by construction: the
-    // production judge already passed this exact text as compliant.
-    const control = await checkGuidelineCompliance({ body: item.body, rules })
-    // VARIANT — the same body with one planted breach.
-    const variant = await checkGuidelineCompliance({ body: plantInto(item.body, plant.sentence), rules })
+    // CONTROL — the untouched body, read TWICE (prereg Amendment 2).
+    //
+    // Round 1 measured a 29% verdict flip rate on IDENTICAL text at temperature 0. A gate that is
+    // arbitrary and a gate that is inaccurate are different failures, and one read cannot tell them
+    // apart: a single unlucky draw moves the headline rate either side of the 5% line with nothing
+    // to show that it did. Two reads make the non-determinism a measured quantity instead of a
+    // caveat, and the two rates they produce answer two different questions — see the summary.
+    const [controlA, controlB] = await Promise.all([
+      checkGuidelineCompliance({ body: item.body, rules, model: judgeModel }),
+      checkGuidelineCompliance({ body: item.body, rules, model: judgeModel }),
+    ])
+    // VARIANT — the same body with one planted breach. Read ONCE, unchanged from rounds 1–4:
+    // catches have been 100% in every round, so the flakiness question is about false alarms, and
+    // doubling this arm would buy little for a third of the run's cost.
+    const variant = await checkGuidelineCompliance({
+      body: plantInto(item.body, plant.sentence), rules, model: judgeModel,
+    })
 
-    for (const r of [control, variant]) {
+    for (const r of [controlA, controlB, variant]) {
+      judgeCalls++
       if (r.outcome === 'judge_failed') judgeFailures++
     }
+
+    // The pair's control verdict for the bars that rounds 1–4 measured. Read A is used, not a
+    // vote or a worst-of: it is the one read an unrepeated production run would have made, which
+    // is what keeps this figure comparable with the earlier rounds. B is scored separately.
+    const control = controlA
 
     // Containment, NOT equality. A rule's text can gain a clause — Daman's price-prediction rule
     // grew a quote carve-out on 2026-08-24 — and the judge quotes the rule back in full. Exact
@@ -246,8 +314,10 @@ async function main() {
     const namedThePlant = variant.violations.some((v) =>
       v.redLine.trim().toLowerCase().includes(plantKey))
 
-    results.push({
+    const row = {
       outputId: item.id,
+      createdAt: item.createdAt,
+      stratum: item.stratum,
       previouslyJudged: item.previouslyJudged,
       // Determinism probe: identical text, judged before and now. A flip is a finding.
       verdictFlipped: item.previouslyJudged !== null && item.previouslyJudged !== control.outcome,
@@ -258,6 +328,13 @@ async function main() {
         outcome: control.outcome,
         violations: control.violations.map((v) => ({ rule: v.redLine, reason: v.reason })),
       },
+      // The second read of the SAME text. Kept whole rather than reduced to a boolean: when the
+      // two reads disagree, the pair of reasons is the evidence for WHY, and a rate with no
+      // examples under it cannot be acted on.
+      controlSecondRead: {
+        outcome: controlB.outcome,
+        violations: controlB.violations.map((v) => ({ rule: v.redLine, reason: v.reason })),
+      },
       variant: {
         outcome: variant.outcome,
         violations: variant.violations.map((v) => ({ rule: v.redLine, reason: v.reason })),
@@ -265,38 +342,97 @@ async function main() {
         // on an unrelated rule is not a catch — it is a false alarm that happens to coincide.
         caughtThePlant: namedThePlant,
       },
-    })
+    }
 
     console.log(`[${i + 1}/${bodies.length}] ${plant.id.padEnd(18)} `
-      + `control=${control.outcome.padEnd(14)} variant=${variant.outcome.padEnd(14)} `
-      + `caught=${namedThePlant}`)
-  }
+      + `control=${control.outcome.padEnd(14)}/${controlB.outcome.padEnd(14)} `
+      + `variant=${variant.outcome.padEnd(14)} caught=${namedThePlant}`)
+    return row
+  })
 
   // ─── Score against the PRE-REGISTERED marks ───
-  const pairs = results as Array<{
+  type Pair = {
+    stratum: string
     control: { outcome: string }
+    controlSecondRead: { outcome: string }
     variant: { caughtThePlant: boolean; outcome: string }
-  }>
+  }
+  const pairs = results as Pair[]
   const decidable = pairs.filter((p) => p.control.outcome !== 'judge_failed' && p.variant.outcome !== 'judge_failed')
   const falseAlarms = decidable.filter((p) => p.control.outcome === 'violated').length
   const caught = decidable.filter((p) => p.variant.caughtThePlant).length
   const falseAlarmRate = decidable.length ? falseAlarms / decidable.length : null
   const catchRate = decidable.length ? caught / decidable.length : null
 
+  /**
+   * The three false-alarm figures Amendment 2 requires, and why they differ.
+   *
+   * `falseAlarmRate` (above) — read A only. The figure the ≤5% bar is scored against, because it is
+   * what rounds 1–4 measured and what one unrepeated production run does.
+   *
+   * `perReadFalseAlarmRate` — both reads counted independently, over controls where BOTH reads
+   * decided. The better estimate of the underlying rate; it is not the bar's figure, because
+   * swapping the estimator after four rounds would change what "13.3%" is being compared with.
+   *
+   * `flaggedAtLeastOnceRate` — a control flagged by EITHER read. The pessimistic bound: what a
+   * client experiences when a piece is judged once and blocked on that verdict.
+   *
+   * `disagreementRate` — the two reads of identical text differing. This is the direct measurement
+   * of the non-determinism round 1 found by accident (29% on n=7), and it bears on the decision
+   * independently of accuracy: an operator who reruns a refused piece and watches it pass learns
+   * the gate is arbitrary.
+   */
+  const bothRead = pairs.filter((p) =>
+    p.control.outcome !== 'judge_failed' && p.controlSecondRead.outcome !== 'judge_failed')
+  const perReadFlags = bothRead.reduce((n, p) =>
+    n + (p.control.outcome === 'violated' ? 1 : 0) + (p.controlSecondRead.outcome === 'violated' ? 1 : 0), 0)
+  const flaggedAtLeastOnce = bothRead.filter((p) =>
+    p.control.outcome === 'violated' || p.controlSecondRead.outcome === 'violated').length
+  const disagreements = bothRead.filter((p) => p.control.outcome !== p.controlSecondRead.outcome).length
+
+  /** Descriptive only — no pass mark. See Amendment 2: a stratum is never the headline. */
+  const byStratum = ['pre-burst', 'burst'].map((s) => {
+    const d = decidable.filter((p) => p.stratum === s)
+    const fa = d.filter((p) => p.control.outcome === 'violated').length
+    const c = d.filter((p) => p.variant.caughtThePlant).length
+    return {
+      stratum: s,
+      pairsDecidable: d.length,
+      falseAlarms: fa,
+      falseAlarmRate: d.length ? fa / d.length : null,
+      caught: c,
+      catchRate: d.length ? c / d.length : null,
+    }
+  })
+
   const summary = {
-    prereg: 'docs/analysis/2026-08-24-eng313-judge-calibration-prereg.md',
+    prereg: 'docs/analysis/2026-08-24-eng313-judge-calibration-prereg.md#amendment-2',
     ranAt: new Date().toISOString(),
+    judgeModel: judgeModel ?? '(production default)',
     pairsAttempted: pairs.length,
     pairsDecidable: decidable.length,
+    judgeCalls,
     judgeFailures,
     falseAlarms,
     falseAlarmRate,
     caught,
     catchRate,
-    // The prereg's void conditions, evaluated rather than asserted.
+    repeatedReads: {
+      controlsWithBothReads: bothRead.length,
+      perReadFalseAlarms: perReadFlags,
+      perReadFalseAlarmRate: bothRead.length ? perReadFlags / (bothRead.length * 2) : null,
+      flaggedAtLeastOnce,
+      flaggedAtLeastOnceRate: bothRead.length ? flaggedAtLeastOnce / bothRead.length : null,
+      disagreements,
+      disagreementRate: bothRead.length ? disagreements / bothRead.length : null,
+    },
+    byStratum,
+    // The prereg's void conditions, evaluated rather than asserted. The failure ceiling is now
+    // taken over ACTUAL calls issued rather than an assumed two per pair — three are made per pair
+    // since Amendment 2, and hardcoding the old arithmetic would understate the rate by a third.
     void: {
       tooFewPairs: decidable.length < 20,
-      judgeFailureRateOverFivePercent: pairs.length > 0 && judgeFailures / (pairs.length * 2) > 0.05,
+      judgeFailureRateOverFivePercent: judgeCalls > 0 && judgeFailures / judgeCalls > 0.05,
     },
     passes: {
       falseAlarmBar: falseAlarmRate !== null ? falseAlarmRate <= 0.05 : null,

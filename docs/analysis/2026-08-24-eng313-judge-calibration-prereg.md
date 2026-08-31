@@ -143,3 +143,115 @@ temperature 0.
 
 **Unchanged:** both pass marks (≤5% false alarms, ≥90% catches), the void conditions, and the
 decision rule.
+
+---
+
+## Amendment 2 — round 5: the corpus, a second judge, and repeated reads, 2026-08-31
+
+**Recorded before any judge call in round 5 was made.** Committed first, for the same reason
+Amendment 1 was: so that nothing below can be read as chosen to fit a number that already exists.
+
+### Why round 5 exists at all
+
+PR #726 stopped round 5 from running, on a power argument rather than a judge argument: the Daman
+corpus was **35 bodies**, and at n=30 even a perfect round has a 95% upper bound of 11.4%. The ≤5%
+bar was not testable at that size, so a fifth round could not have changed the answer.
+
+That constraint is gone. Counted against production on 2026-08-31, using this harness's own corpus
+rule (`content_outputs`, `is_current`, resolved article body > 400 chars, Daman Markets (prod)):
+**130 usable bodies, 130 of them textually distinct, across 126 distinct stories.** #726 forecast
+this for late October; it arrived two months early because measurement work for ENG-448 and ENG-463
+generated Daman articles as a by-product.
+
+**Stated plainly, because it bears on interpretation:** 95 of the 130 were created between
+2026-08-29 and 08-31, all through the chat path (`runs.conversation_id` set), **none** from
+automation. They are real pipeline output on real stories against Daman's real lens, which is what
+the corpus rule asks for — but they are not evidence that Daman's client throughput grew, and they
+were generated over three days rather than four weeks.
+
+### Change 1 — the corpus is every current body, reported in two strata
+
+All 130 are judged. The result is reported **split**:
+
+| stratum | n | what it is |
+| -- | --: | -- |
+| **pre-burst** | 35 | created before 2026-08-29 — the population rounds 1–4 drew from |
+| **burst** | 95 | created 2026-08-29 to 08-31 during measurement work |
+
+The headline figure is the pooled rate over all 130. The split is reported alongside it so that a
+difference between the strata is visible rather than averaged away. **The split is descriptive and
+carries no pass mark**; it is not a second test, and a stratum is not to be selected after the fact
+as the headline.
+
+This is consistent with Amendment 1, which already set the pool to every current Daman body.
+
+### Change 2 — two judges, head-to-head on identical items
+
+Round 5 runs the same 130 bodies, the same extracted rules and the same seven plants through **two
+judges**:
+
+| | model | status |
+| -- | -- | -- |
+| **Production arm** | `anthropic/claude-sonnet-4.5` | what `RED_LINE_JUDGE_MODEL` runs today |
+| **Candidate arm** | `openai/gpt-5.6-sol` | Andre's call, 2026-08-31; the second judge from the ENG-338 study |
+
+**Why both and not just the candidate.** Round 5 changes two variables at once — the judge *and* a
+4× larger corpus. A candidate-only number could not be compared with round 4's 13.3%, because that
+figure was measured on a different and smaller sample. Running both arms on identical items makes
+the judge the only variable, and that is the question this ticket actually closes on: the original
+text says that if rounds keep plateauing, *"a prose judge cannot hit this bar and the design needs
+changing, not tuning."* Changing the judge model **is** changing the design, and a head-to-head is
+how you tell a design fix from a sampling accident.
+
+**What a candidate-arm pass would and would not mean.** Production judges with Sonnet 4.5. A pass
+by `openai/gpt-5.6-sol` is a statement about a gate we could build, not about the gate that exists.
+Acting on it would require changing `RED_LINE_JUDGE_MODEL`, which is a separate decision and
+explicitly **not** in scope here (see ENG-438, "Not in scope").
+
+### Change 3 — every control is read twice
+
+Round 1 measured a **29% verdict flip rate on identical text at temperature 0** — seven bodies
+carried a prior production verdict, and two came back different. A gate that is arbitrary is a
+different problem from a gate that is inaccurate, and a single read cannot tell them apart.
+
+So each control body is judged **twice per arm**, and three figures are reported per arm:
+
+- **per-read false-alarm rate** — every control read counted independently. This is the figure
+  compared against the ≤5% bar, because it is the closest analogue to what rounds 1–4 measured and
+  to what a single production run does.
+- **flagged-at-least-once rate** — the pessimistic bound a client would actually experience if a
+  piece is judged once and blocked.
+- **disagreement rate** — controls where the two reads differ. This is the direct measurement of
+  the non-determinism round 1 found by accident.
+
+**Variants are read once**, unchanged. Catches have been 100% in every round; the flakiness question
+is about false alarms, and doubling the variant arm would buy little for a third of the run's cost.
+
+### Change 4 — concurrency
+
+Calls are issued with bounded parallelism instead of strictly serially, because 780 sequential
+calls take hours. Each call is independent, stateless and at temperature 0, so this cannot change a
+verdict. It **can** change the judge-failure rate if it provokes rate limiting — so void condition 2
+(judge failures > 5% of calls) is the guard, unchanged, and a run that trips it is void rather than
+reported.
+
+### Checked before running, because it would have invalidated the comparison
+
+Daman's editorial guideline moved from **v2 to v3** on 2026-08-31 (the resync recorded in #758), and
+this harness reads the **current** version, not the last approved one — matching production, per
+ENG-404. A changed rule set would make round 5 incomparable to rounds 1–4, and a same-meaning
+paraphrase of a §15 rule has been measured to move enforcement behaviour by 28 points.
+
+**The rules are byte-identical.** Both versions were run through `extractStrictGuidelineRules`, the
+same extractor the harness and the pipeline use: 10 red lines and 2 never-do rules, character for
+character the same in v2 and v3. The merge in #758 protected them as it claimed. Round 5 is
+comparable on the rule side.
+
+⚠ v3 is `is_approved = false`. That is not a defect here: production reads the current guideline,
+not the last approved one, and this harness deliberately follows production.
+
+### Unchanged
+
+Both pass marks (**≤5% false alarms, ≥90% catches**), all four void conditions, the decision rule,
+the seven plants, the plant-to-rule orphan guard, and the requirement that flagged controls get a
+hand-check before any figure is called a *confirmed* false-alarm rate.
