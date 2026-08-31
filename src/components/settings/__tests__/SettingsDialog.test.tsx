@@ -57,14 +57,18 @@ describe('SettingsDialog', () => {
   it('returns through browser history when the intercepted route is closed', async () => {
     const userEventApi = userEvent.setup()
     const opener = document.createElement('button')
-    opener.dataset.settingsReturnFocus = ''
+    const explicitOpener = document.createElement('button')
+    explicitOpener.dataset.settingsReturnFocus = ''
     document.body.append(opener)
-    const focus = vi.spyOn(opener, 'focus')
-    render(<SettingsDialog user={user} publisher={null} closeMode="back" />)
+    document.body.append(explicitOpener)
+    opener.focus()
+    const { unmount } = render(<SettingsDialog user={user} publisher={null} closeMode="back" />)
 
     await userEventApi.click(screen.getByRole('button', { name: 'Close' }))
     expect(back).toHaveBeenCalledOnce()
     expect(replace).not.toHaveBeenCalled()
-    await waitFor(() => expect(focus).toHaveBeenCalledOnce())
+    unmount()
+    await waitFor(() => expect(explicitOpener).toHaveFocus())
+    expect(explicitOpener).not.toHaveAttribute('data-settings-return-focus')
   })
 })
