@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseDistilled } from './distill'
+import { assertDreamQuality, distillDreamPreference, distillPassivePreference, parseDistilled } from './distill'
 
 describe('parseDistilled', () => {
   it('keeps a preference line', () => {
@@ -29,5 +29,63 @@ describe('parseDistilled', () => {
 
   it('fails closed on garbage', () => {
     expect(parseDistilled('not json')).toMatchObject({ keep: false, drop_reason: 'unparseable' })
+  })
+})
+
+describe('distillPassivePreference', () => {
+  it('drops an empty window without calling a model', async () => {
+    await expect(distillPassivePreference([], [])).resolves.toMatchObject({
+      keep: false,
+      drop_reason: 'empty',
+    })
+  })
+})
+
+describe('assertDreamQuality', () => {
+  it('keeps a specific production recipe', () => {
+    expect(
+      assertDreamQuality({
+        keep: true,
+        rule_text: 'Default to LinkedIn carousel format.',
+        signature: 'default_format_linkedin',
+        drop_reason: '',
+      }).keep,
+    ).toBe(true)
+  })
+
+  it('drops thin, personal, and vague lines', () => {
+    expect(
+      assertDreamQuality({
+        keep: true,
+        rule_text: 'Use UK spelling.',
+        signature: 'spelling_uk',
+        drop_reason: '',
+      }).drop_reason,
+    ).toBe('too_thin')
+    expect(
+      assertDreamQuality({
+        keep: true,
+        rule_text: 'Remember that this desk likes ice cream a lot.',
+        signature: 'ice_cream',
+        drop_reason: '',
+      }).drop_reason,
+    ).toBe('personal')
+    expect(
+      assertDreamQuality({
+        keep: true,
+        rule_text: 'Make it punchier.',
+        signature: 'punchier',
+        drop_reason: '',
+      }).drop_reason,
+    ).toBe('vague')
+  })
+})
+
+describe('distillDreamPreference', () => {
+  it('drops an empty window without calling a model', async () => {
+    await expect(distillDreamPreference([], [])).resolves.toMatchObject({
+      keep: false,
+      drop_reason: 'empty',
+    })
   })
 })

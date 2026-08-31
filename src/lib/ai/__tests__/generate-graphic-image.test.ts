@@ -20,6 +20,12 @@ vi.mock('@/lib/ai/openrouter', async (orig) => {
   return { ...actual, callOpenRouterImageGen: (...a: unknown[]) => imageGenMock(...a) }
 })
 
+const geminiImageGenMock = vi.fn()
+vi.mock('@/lib/ai/gemini-image', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/gemini-image')>()
+  return { ...actual, callGeminiImageGen: (...a: unknown[]) => geminiImageGenMock(...a) }
+})
+
 const seedreamMock = vi.fn()
 vi.mock('@/lib/ai/seedream', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/seedream')>()
@@ -36,7 +42,7 @@ import {
   generateGraphicImage,
   GraphicModerationError,
 } from '@/lib/ai/generate-graphic-image'
-import { GPT_IMAGE_2_OPENROUTER_MODEL, NANO_BANANA_PRO_MODEL } from '@/lib/ai/openrouter'
+import { GPT_IMAGE_2_OPENROUTER_MODEL } from '@/lib/ai/openrouter'
 
 /** A 1x1 PNG, base64 — real bytes so the magic-byte-shaped assertions stay honest. */
 const PNG_B64 =
@@ -49,6 +55,7 @@ function imageOk() {
 beforeEach(() => {
   vi.clearAllMocks()
   imageGenMock.mockResolvedValue(imageOk())
+  geminiImageGenMock.mockResolvedValue(imageOk())
   seedreamMock.mockResolvedValue({ tempUrl: 'https://cdn.example/out.png' })
   safeFetchMock.mockImplementation(async () =>
     new Response(new Uint8Array(Buffer.from(PNG_B64, 'base64')) as unknown as BodyInit, {
@@ -81,8 +88,8 @@ describe('an explicit model choice is exclusive', () => {
   it('runs only Nano Banana Pro when selected', async () => {
     const result = await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro' })
     expect(result.model).toBe('nano-banana-pro')
-    expect(imageGenMock).toHaveBeenCalledTimes(1)
-    expect(modelOf(imageGenMock.mock.calls[0])).toBe(NANO_BANANA_PRO_MODEL)
+    expect(geminiImageGenMock).toHaveBeenCalledTimes(1)
+    expect(imageGenMock).not.toHaveBeenCalled()
     expect(seedreamMock).not.toHaveBeenCalled()
   })
 
@@ -94,7 +101,7 @@ describe('an explicit model choice is exclusive', () => {
     expect(seedreamMock).not.toHaveBeenCalled()
   })
 
-  it('gives an explicitly selected OpenRouter model the full safe rung allocation', async () => {
+  it('gives an explicitly selected GPT model the full safe rung allocation', async () => {
     await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', budgetMs: 65_000 })
     const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
     expect(opts.timeoutMs).toBeGreaterThanOrEqual(64_000)
@@ -108,10 +115,20 @@ describe('an explicit model choice is exclusive', () => {
     expect(opts.timeoutMs).toBeLessThanOrEqual(180_000)
   })
 
-  it('caps selected Nano Banana Pro at its 90s provider window', async () => {
+  // Pinned at a budget a REAL caller supplies (render-html-carousel and the clean-plate path both
+  // pass 150_000), not at one only this test provides. A ceiling asserted above every caller's
+  // budget proves nothing about production: the ladder takes the smaller of the two.
+  it('caps selected Nano Banana Pro at its 180s provider window', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro', budgetMs: 300_000 })
+    const opts = geminiImageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBe(180_000)
+  })
+
+  it('gives selected Nano Banana Pro the whole caller budget when it is under the cap', async () => {
     await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro', budgetMs: 150_000 })
-    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
-    expect(opts.timeoutMs).toBe(90_000)
+    const opts = geminiImageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeGreaterThanOrEqual(149_000)
+    expect(opts.timeoutMs).toBeLessThanOrEqual(150_000)
   })
 
   it('runs Seedream directly when selected', async () => {
@@ -122,21 +139,63 @@ describe('an explicit model choice is exclusive', () => {
   })
 })
 
+describe('an explicit primary may declare a bounded fallback', () => {
+  it('uses GPT Image 2 first and does not call Seedream when GPT succeeds', async () => {
+    const result = await generateGraphicImage({
+      prompt: 'a text-free carousel background',
+      model: 'gpt-image-2',
+      fallbackModels: ['seedream'],
+    })
+
+    expect(result.model).toBe('gpt-image-2')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_2_OPENROUTER_MODEL)
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('falls directly from GPT Image 2 to Seedream and records the provider failure', async () => {
+    imageGenMock.mockRejectedValue(new Error('OpenRouter unavailable'))
+
+    const result = await generateGraphicImage({
+      prompt: 'a text-free carousel background',
+      model: 'gpt-image-2',
+      fallbackModels: ['seedream'],
+    })
+
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(seedreamMock).toHaveBeenCalledTimes(1)
+    expect(result.model).toBe('seedream')
+    expect(result.fellBackFrom).toEqual([
+      { model: 'gpt-image-2', error: 'OpenRouter unavailable' },
+    ])
+  })
+
+  it('does not fall back after a moderation refusal', async () => {
+    imageGenMock.mockRejectedValue(new Error('Request blocked by content policy'))
+
+    await expect(generateGraphicImage({
+      prompt: 'a text-free carousel background',
+      model: 'gpt-image-2',
+      fallbackModels: ['seedream'],
+    })).rejects.toBeInstanceOf(GraphicModerationError)
+
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('falling back', () => {
   it('GPT failing falls to Nano Banana Pro, and RECORDS that it did', async () => {
-    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
-      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('502 upstream')
-      return imageOk()
-    })
+    imageGenMock.mockRejectedValue(new Error('502 upstream'))
     const result = await generateGraphicImage({ prompt: 'a doodle' })
     expect(result.model).toBe('nano-banana-pro')
-    expect(modelOf(imageGenMock.mock.calls[1])).toBe(NANO_BANANA_PRO_MODEL)
+    expect(geminiImageGenMock).toHaveBeenCalledTimes(1)
     // The failure is explainable after the fact rather than invisible.
     expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2', error: '502 upstream' }])
   })
 
-  it('both OpenRouter rungs failing falls to Seedream', async () => {
+  it('GPT and Gemini failing falls to Seedream', async () => {
     imageGenMock.mockRejectedValue(new Error('gateway down'))
+    geminiImageGenMock.mockRejectedValue(new Error('Gemini unavailable'))
     const result = await generateGraphicImage({ prompt: 'a doodle', seedreamSize: '1024x1024' })
     expect(result.model).toBe('seedream')
     expect(seedreamMock).toHaveBeenCalledTimes(1)
@@ -146,6 +205,7 @@ describe('falling back', () => {
 
   it('all three failing raises ONE error naming all three, not a stack of unrelated messages', async () => {
     imageGenMock.mockRejectedValue(new Error('gateway down'))
+    geminiImageGenMock.mockRejectedValue(new Error('Gemini unavailable'))
     seedreamMock.mockRejectedValue(new Error('ark timeout'))
     await expect(generateGraphicImage({ prompt: 'a doodle' })).rejects.toThrow(
       /gpt-image-2[\s\S]*nano-banana-pro[\s\S]*seedream/,
@@ -166,10 +226,7 @@ describe('a moderation refusal is a verdict, not an outage', () => {
 
   it('an ordinary transport failure is NOT read as moderation — the ladder still works', async () => {
     // The guard is deliberately loose, so this is the control that keeps it from swallowing outages.
-    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
-      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('fetch failed: ECONNRESET')
-      return imageOk()
-    })
+    imageGenMock.mockRejectedValue(new Error('fetch failed: ECONNRESET'))
     const result = await generateGraphicImage({ prompt: 'a doodle' })
     expect(result.model).toBe('nano-banana-pro')
   })
@@ -197,20 +254,14 @@ describe('the style reference reaches whichever rung runs', () => {
   it('is attached to the Nano Banana Pro FALLBACK too', async () => {
     // The regression this guards: while references were GPT-only, a fallback silently produced an
     // unconditioned image that looked like a successful render.
-    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
-      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('502')
-      return imageOk()
-    })
+    imageGenMock.mockRejectedValue(new Error('502'))
     await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
-    const opts = imageGenMock.mock.calls[1][1] as { referenceImageBase64s?: unknown[] }
+    const opts = geminiImageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }
     expect(opts.referenceImageBase64s).toHaveLength(1)
   })
 
   it('is fetched ONCE and shared, so a fallback does not re-pay for the same bytes', async () => {
-    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
-      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('502')
-      return imageOk()
-    })
+    imageGenMock.mockRejectedValue(new Error('502'))
     await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
     expect(safeFetchMock).toHaveBeenCalledTimes(1)
   })
@@ -225,6 +276,7 @@ describe('the style reference reaches whichever rung runs', () => {
 
   it('Seedream gets reference URLs, not base64 — its own contract', async () => {
     imageGenMock.mockRejectedValue(new Error('gateway down'))
+    geminiImageGenMock.mockRejectedValue(new Error('Gemini unavailable'))
     const result = await generateGraphicImage({
       prompt: 'a doodle',
       referenceImageUrls: refs,
@@ -283,11 +335,9 @@ describe('the ladder cannot outlive its caller', () => {
     await generateGraphicImage({ prompt: 'a doodle', resolution: '1K' })
     expect((imageGenMock.mock.calls[0][1] as { resolution?: string }).resolution).toBe('1K')
 
-    // Nano Banana remains on the chat-completions image_config contract and does not receive this
-    // dedicated Images API parameter.
-    imageGenMock.mockClear()
+    // Nano Banana remains on Gemini's own image config and does not receive GPT's resolution knob.
     await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro', resolution: '1K' })
-    expect((imageGenMock.mock.calls[0][1] as { resolution?: string }).resolution).toBeUndefined()
+    expect((geminiImageGenMock.mock.calls[0][1] as { resolution?: string }).resolution).toBeUndefined()
   })
 
   it('SKIPS a rung it cannot finish rather than starting one that will be cut off', async () => {

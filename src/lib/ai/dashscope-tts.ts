@@ -19,6 +19,96 @@ const DASHSCOPE_CUSTOMIZATION_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/ap
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
 
+export interface DashScopeTtsDiagnostic {
+  stage: 'synthesis' | 'synthesis-response' | 'audio-download' | 'transport'
+  status: number | null
+  code: string | null
+  requestId: string | null
+  host?: string | null
+  transportCode?: string | null
+}
+
+export class DashScopeTtsRequestError extends Error {
+  constructor(message: string, public readonly diagnostic: DashScopeTtsDiagnostic) {
+    super(message)
+  }
+}
+
+function safeProviderIdentifier(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(value)) return null
+  return value
+}
+
+function safeUrlHost(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  try {
+    const hostname = new URL(value).hostname
+    return /^[A-Za-z0-9.-]{1,253}$/.test(hostname) ? hostname : null
+  } catch {
+    return null
+  }
+}
+
+function safeTransportCode(error: unknown): string | null {
+  const record = typeof error === 'object' && error !== null ? error as Record<string, unknown> : null
+  const cause = typeof record?.cause === 'object' && record.cause !== null ? record.cause as Record<string, unknown> : null
+  return safeProviderIdentifier(cause?.code) ?? safeProviderIdentifier(record?.code)
+}
+
+function rejectionMetadata(stage: DashScopeTtsDiagnostic['stage'], status: number, body?: string): DashScopeTtsDiagnostic {
+  let payload: unknown = null
+  if (body) {
+    try { payload = JSON.parse(body) } catch { /* non-JSON error bodies have no safe structured fields */ }
+  }
+  const record = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null
+
+  return {
+    stage,
+    status,
+    code: safeProviderIdentifier(record?.code),
+    requestId: safeProviderIdentifier(record?.request_id),
+  }
+}
+
+/**
+ * Rewrite the two length fields of a canonical 44-byte-header WAV to match the bytes we actually
+ * received. DashScope's streaming synthesis cannot know the total length when it writes the header,
+ * so it emits a sentinel — but the sentinel has no single shape (some responses set RIFF and data to
+ * the same max value, others differ by the header's 36 bytes), and pattern-matching one shape leaves
+ * the rest with a header that lies about its own size. The guard below is the only thing that has to
+ * be exact: the layout must be RIFF/WAVE + a 16-byte `fmt ` + `data` at offset 36, and within THAT
+ * layout the correct sizes are arithmetic, not a guess. Anything else is returned untouched.
+ */
+function normalizeDashScopeStreamingWav(buffer: ArrayBuffer): ArrayBuffer {
+  if (buffer.byteLength < 44) return buffer
+
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  if (
+    String.fromCharCode(...bytes.subarray(0, 4)) !== 'RIFF'
+    || String.fromCharCode(...bytes.subarray(8, 12)) !== 'WAVE'
+    || String.fromCharCode(...bytes.subarray(12, 16)) !== 'fmt '
+    || view.getUint32(16, true) !== 16
+    || String.fromCharCode(...bytes.subarray(36, 40)) !== 'data'
+  ) {
+    return buffer
+  }
+
+  const expectedRiffSize = buffer.byteLength - 8
+  const expectedDataSize = buffer.byteLength - 44
+  if (view.getUint32(4, true) === expectedRiffSize && view.getUint32(40, true) === expectedDataSize) {
+    return buffer
+  }
+
+  const normalized = buffer.slice(0)
+  const normalizedView = new DataView(normalized)
+  normalizedView.setUint32(4, normalized.byteLength - 8, true)
+  normalizedView.setUint32(40, normalized.byteLength - 44, true)
+  return normalized
+}
+
 // Default models
 const STOCK_TTS_MODEL_INSTRUCT = 'qwen3-tts-instruct-flash'
 const STOCK_TTS_MODEL_FLASH = 'qwen3-tts-flash'
@@ -113,9 +203,11 @@ interface SynthesizeOptions {
   language?: string
   instructions?: string
   optimizeInstructions?: boolean
+  /** Optional absolute deadline. Omitted by legacy callers to preserve their behavior. */
+  deadlineMs?: number
 }
 
-interface SynthesizeResult {
+export interface SynthesizeResult {
   audioBuffer: ArrayBuffer
   requestId: string
 }
@@ -134,6 +226,7 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     language = 'English',
     instructions,
     optimizeInstructions = true,
+    deadlineMs,
   } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
@@ -154,7 +247,7 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     },
   }
 
-  return synthesizeTTS(requestBody, apiKey)
+  return synthesizeTTS(requestBody, apiKey, deadlineMs)
 }
 
 /**
@@ -165,8 +258,24 @@ export async function synthesizeCloneSpeech(options: {
   text: string
   dashscopeVoiceId: string
   model?: string
+  /** Optional absolute deadline shared by every fetch and caller-owned chunk. */
+  deadlineMs?: number
+  /** Adapter-specific transport overrides. Omitted by legacy callers to preserve their behavior. */
+  endpoint?: string
+  format?: 'wav'
+  sampleRate?: number
+  prepareAudioUrl?: (url: string) => string | null
 }): Promise<SynthesizeResult> {
-  const { text, dashscopeVoiceId, model = CLONE_TTS_MODEL } = options
+  const {
+    text,
+    dashscopeVoiceId,
+    model = CLONE_TTS_MODEL,
+    deadlineMs,
+    endpoint,
+    format,
+    sampleRate,
+    prepareAudioUrl,
+  } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
@@ -178,10 +287,12 @@ export async function synthesizeCloneSpeech(options: {
     input: {
       text,
       voice: dashscopeVoiceId,
+      ...(format ? { format } : {}),
+      ...(sampleRate ? { sample_rate: sampleRate } : {}),
     },
   }
 
-  return synthesizeTTS(requestBody, apiKey)
+  return synthesizeTTS(requestBody, apiKey, deadlineMs, prepareAudioUrl, endpoint)
 }
 
 /**
@@ -209,10 +320,9 @@ export async function synthesizeSpeechWithConfig(
       // instructions intentionally omitted — not supported by Voice Design model
     })
   } else {
-    return synthesizeCloneSpeech({
+    return getDashScopeVoiceCloneAdapter(config.providerAdapter).synthesize({
       text,
-      dashscopeVoiceId: config.dashscopeVoiceId,
-      model: config.model,
+      voiceId: config.dashscopeVoiceId,
     })
   }
 }
@@ -223,51 +333,131 @@ export async function synthesizeSpeechWithConfig(
  */
 async function synthesizeTTS(
   requestBody: Record<string, unknown>,
-  apiKey: string
+  apiKey: string,
+  deadlineMs?: number,
+  prepareAudioUrl?: (url: string) => string | null,
+  endpoint = DASHSCOPE_ENDPOINT,
 ): Promise<SynthesizeResult> {
   let lastError: Error | null = null
 
+  const deadlineSignal = (): AbortSignal | undefined => {
+    if (deadlineMs === undefined) return undefined
+    const remainingMs = deadlineMs - Date.now()
+    if (remainingMs <= 0) throw new Error('[dashscope-timeout] Voice synthesis timed out.')
+    return AbortSignal.timeout(remainingMs)
+  }
+
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
-      const response = await fetch(DASHSCOPE_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(requestBody),
-      })
+      const requestSignal = deadlineSignal()
+      let response: Response
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(requestBody),
+          ...(requestSignal ? { signal: requestSignal } : {}),
+        })
+      } catch (error) {
+        const name = typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : ''
+        if (name === 'AbortError' || name === 'TimeoutError') throw error
+        throw new DashScopeTtsRequestError('DashScope synthesis connection failed.', {
+          stage: 'transport', status: null, code: null, requestId: null, transportCode: safeTransportCode(error),
+        })
+      }
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '')
-        throw new Error(`DashScope API error ${response.status}: ${errorBody}`)
+        console.error(
+          `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
+          rejectionMetadata('synthesis', response.status, errorBody),
+        )
+        throw new DashScopeTtsRequestError(`DashScope API error ${response.status}`, rejectionMetadata('synthesis', response.status, errorBody))
       }
 
       const data = await response.json()
       const audioUrl = data?.output?.audio?.url
 
       if (!audioUrl) {
-        throw new Error('DashScope response missing audio URL')
+        // A 200 with no audio URL is still a provider failure. The response can
+        // contain user-controlled text, so extract only its structured request ID.
+        console.error(
+          `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
+          rejectionMetadata('synthesis-response', response.status, JSON.stringify(data)),
+        )
+        throw new DashScopeTtsRequestError('DashScope response missing audio URL', rejectionMetadata('synthesis-response', response.status, JSON.stringify(data)))
+      }
+
+      const preparedAudioUrl = prepareAudioUrl ? prepareAudioUrl(audioUrl) : audioUrl
+      if (!preparedAudioUrl) {
+        throw new DashScopeVoiceCloneError(
+          'PROVIDER',
+          'DashScope returned an unapproved voice audio URL.',
+        )
       }
 
       // Download the WAV binary immediately before URL expires
-      const audioResponse = await fetch(audioUrl)
+      const downloadSignal = deadlineSignal()
+      let audioResponse: Response
+      try {
+        audioResponse = downloadSignal
+          ? await fetch(preparedAudioUrl, { signal: downloadSignal })
+          : await fetch(preparedAudioUrl)
+      } catch (error) {
+        const name = typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : ''
+        if (name === 'AbortError' || name === 'TimeoutError') throw error
+        throw new DashScopeTtsRequestError('DashScope audio download connection failed.', {
+          stage: 'audio-download', status: null, code: null,
+          requestId: safeProviderIdentifier(data?.request_id), host: safeUrlHost(audioUrl), transportCode: safeTransportCode(error),
+        })
+      }
       if (!audioResponse.ok) {
-        throw new Error(`Failed to download audio WAV: ${audioResponse.status}`)
+        console.error(
+          `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
+          rejectionMetadata('audio-download', audioResponse.status),
+        )
+        throw new DashScopeTtsRequestError(`Failed to download audio WAV: ${audioResponse.status}`, rejectionMetadata('audio-download', audioResponse.status))
       }
 
-      const audioBuffer = await audioResponse.arrayBuffer()
+      const audioBuffer = normalizeDashScopeStreamingWav(await audioResponse.arrayBuffer())
 
       return {
         audioBuffer,
         requestId: data.request_id || '',
       }
     } catch (error) {
+      if (error instanceof DashScopeVoiceCloneError) throw error
+      const errorName = typeof error === 'object' && error !== null && 'name' in error
+        ? String(error.name)
+        : ''
       lastError = error instanceof Error ? error : new Error(String(error))
-      console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed:`, lastError.message)
+      if (
+        deadlineMs !== undefined
+        && (
+          errorName === 'TimeoutError'
+          || errorName === 'AbortError'
+          || lastError.message.includes('[dashscope-timeout]')
+          || Date.now() >= deadlineMs
+        )
+      ) {
+        throw new Error('[dashscope-timeout] Voice synthesis timed out.')
+      }
+      // Provider payloads may echo input or identifiers. Keep logs classifiable
+      // without copying their text into a consumer-adjacent server log.
+      if (error instanceof DashScopeTtsRequestError && error.diagnostic.status === null) {
+        console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`, error.diagnostic)
+      } else if (!(error instanceof DashScopeTtsRequestError)) {
+        console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`)
+      }
 
       if (attempt < MAX_RETRIES - 1) {
         const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt)
+        if (deadlineMs !== undefined && deadlineMs - Date.now() <= delay) {
+          throw new Error('[dashscope-timeout] Voice synthesis timed out.')
+        }
         await new Promise(resolve => setTimeout(resolve, delay))
       }
     }
@@ -313,6 +503,7 @@ export class DashScopeProvider implements TTSProvider {
         type: 'clone',
         dashscopeVoiceId: voiceId.slice(CLONE_PREFIX.length),
         model: CLONE_TTS_MODEL,
+        providerAdapter: 'qwen_tts_legacy',
       }
     }
     return { type: 'stock', voiceId: voiceId as QwenTTSVoice }
@@ -337,6 +528,37 @@ interface RegisterVoiceResult {
   requestId: string
 }
 
+export type DashScopeVoiceErrorCode =
+  | 'VOICE_NOT_FOUND'
+  | 'AUTH'
+  | 'CONFIG'
+  | 'VALIDATION'
+  | 'TIMEOUT'
+  | 'PROVIDER'
+
+export class DashScopeVoiceCloneError extends Error {
+  public readonly providerCode: string | undefined
+  public readonly requestId: string | undefined
+
+  constructor(
+    public readonly code: DashScopeVoiceErrorCode,
+    message: string,
+    public readonly status?: number,
+    public readonly providerRequestStarted = true,
+    options?: ErrorOptions,
+    diagnostics?: { providerCode?: string; requestId?: string },
+  ) {
+    super(message, options)
+    this.name = 'DashScopeVoiceCloneError'
+    this.providerCode = diagnostics?.providerCode
+    this.requestId = diagnostics?.requestId
+  }
+}
+
+export function isDashScopeVoiceNotFound(error: unknown): boolean {
+  return error instanceof DashScopeVoiceCloneError && error.code === 'VOICE_NOT_FOUND'
+}
+
 interface ListVoicesResult {
   voices: DashScopeVoiceInfo[]
   totalCount: number
@@ -359,6 +581,8 @@ export async function registerVoiceClone(options: {
   refText?: string
   language?: string
   targetModel?: string
+  /** Absolute caller deadline; enrollment is intentionally one-shot, never retried. */
+  deadlineMs?: number
 }): Promise<RegisterVoiceResult> {
   const {
     audioBuffer,
@@ -367,11 +591,12 @@ export async function registerVoiceClone(options: {
     refText,
     language = 'en',
     targetModel = CLONE_TTS_MODEL,
+    deadlineMs = Date.now() + 90_000,
   } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
-    throw new Error('DASHSCOPE_API_KEY is not configured')
+    throw new DashScopeVoiceCloneError('CONFIG', 'DASHSCOPE_API_KEY is not configured', undefined, false)
   }
 
   // Convert to base64 data URI
@@ -391,25 +616,48 @@ export async function registerVoiceClone(options: {
     },
   }
 
-  const response = await fetch(DASHSCOPE_CUSTOMIZATION_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(requestBody),
-  })
+  const remainingMs = deadlineMs - Date.now()
+  if (remainingMs <= 0) {
+    throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment deadline exhausted.', undefined, false)
+  }
+
+  let response: Response
+  try {
+    // Enrollment is NOT retried: a lost success response could otherwise create a
+    // second provider voice. The route durably records the attempt before this call.
+    response = await fetch(DASHSCOPE_CUSTOMIZATION_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(remainingMs),
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment timed out.', undefined, true, { cause: error })
+    }
+    throw new DashScopeVoiceCloneError('PROVIDER', 'Voice enrollment request failed.', undefined, true, { cause: error })
+  }
 
   if (!response.ok) {
     const errorBody = await response.text().catch(() => '')
-    throw new Error(`DashScope voice registration error ${response.status}: ${errorBody}`)
+    const code: DashScopeVoiceErrorCode = response.status === 401 || response.status === 403
+      ? 'AUTH'
+      : response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429
+        ? 'VALIDATION'
+        : response.status === 408 || response.status === 504
+          ? 'TIMEOUT'
+          : 'PROVIDER'
+    throw new DashScopeVoiceCloneError(code, `DashScope voice registration error ${response.status}: ${errorBody}`, response.status)
   }
 
   const data = await response.json()
   const voiceId = data?.output?.voice
 
   if (!voiceId) {
-    throw new Error(`DashScope voice registration failed: ${JSON.stringify(data)}`)
+    throw new DashScopeVoiceCloneError('PROVIDER', `DashScope voice registration returned no voice: ${JSON.stringify(data)}`)
   }
 
   return {
@@ -468,10 +716,13 @@ export async function listDashScopeVoices(options?: {
 /**
  * Delete a cloned voice from DashScope.
  */
-export async function deleteDashScopeVoice(voiceId: string): Promise<string> {
+export async function deleteDashScopeVoice(
+  voiceId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<string> {
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
-    throw new Error('DASHSCOPE_API_KEY is not configured')
+    throw new DashScopeVoiceCloneError('CONFIG', 'DASHSCOPE_API_KEY is not configured')
   }
 
   const requestBody = {
@@ -489,15 +740,56 @@ export async function deleteDashScopeVoice(voiceId: string): Promise<string> {
       'Authorization': `Bearer ${apiKey}`,
     },
     body: JSON.stringify(requestBody),
+    signal: options.signal,
   })
 
   if (!response.ok) {
     const errorBody = await response.text().catch(() => '')
-    throw new Error(`DashScope delete voice error ${response.status}: ${errorBody}`)
+    let providerCode: unknown
+    try { providerCode = JSON.parse(errorBody)?.code } catch { /* non-JSON gateway/proxy body */ }
+    // DashScope documents a missing/deleted voice as this exact structured 400 code. HTTP 404 alone
+    // can mean a bad endpoint, proxy, or regional route and must remain a fatal provider error.
+    if (response.status === 400 && providerCode === 'BadRequest.VoiceNotFound') {
+      throw new DashScopeVoiceCloneError('VOICE_NOT_FOUND', 'DashScope voice does not exist.', response.status)
+    }
+    const code: DashScopeVoiceErrorCode = response.status === 401 || response.status === 403 ? 'AUTH' : 'PROVIDER'
+    throw new DashScopeVoiceCloneError(code, `DashScope delete voice error ${response.status}: ${errorBody}`, response.status)
   }
 
   const data = await response.json()
   return data.request_id || ''
+}
+
+export interface DashScopeVoiceCloneAdapter {
+  deleteVoice(voiceId: string, options?: { signal?: AbortSignal }): Promise<string>
+  synthesize(options: { text: string; voiceId: string; deadlineMs?: number }): Promise<SynthesizeResult>
+}
+
+/** Selects clone management/synthesis behavior from the adapter persisted on the clone row. */
+export function getDashScopeVoiceCloneAdapter(
+  providerAdapter: import('./voice-clones').VoiceCloneProviderAdapter,
+): DashScopeVoiceCloneAdapter {
+  if (providerAdapter === 'qwen_tts_legacy') {
+    return {
+      deleteVoice: deleteDashScopeVoice,
+      synthesize: ({ text, voiceId, deadlineMs }) => synthesizeCloneSpeech({
+        text,
+        dashscopeVoiceId: voiceId,
+        deadlineMs,
+      }),
+    }
+  }
+
+  return {
+    deleteVoice: async (voiceId, options) => {
+      const { deleteQwenAudioVoice } = await import('./dashscope-qwen-audio-voice-clones')
+      return deleteQwenAudioVoice(voiceId, options)
+    },
+    synthesize: async (options) => {
+      const { synthesizeQwenAudioCloneSpeech } = await import('./dashscope-qwen-audio-voice-clones')
+      return synthesizeQwenAudioCloneSpeech(options)
+    },
+  }
 }
 
 // Provider-agnostic WAV utilities — canonical source is audio-utils.ts.

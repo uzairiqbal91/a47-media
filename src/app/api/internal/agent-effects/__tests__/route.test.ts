@@ -476,6 +476,37 @@ describe('executeAgentEffectCommand', () => {
     }))
   })
 
+  it('widens the effect lease only for the carousel render operation', async () => {
+    const current = executorDeps({ handlers: { generate_full_pipeline: vi.fn() } })
+    const claim = current.effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>
+    claim.mockReset()
+    claim.mockRejectedValue(new Error('stop after observing claim input'))
+
+    const carouselCommand: AgentEffectCommand = {
+      ...pipelineCommand('render-carousel'),
+      args: {
+        ...pipelineArgs,
+        modality: 'carousel',
+        target_slides: 5,
+      },
+    }
+    await expect(executeAgentEffectCommand(carouselCommand, current.dependencies))
+      .rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({
+      operationKey: 'render-carousel',
+      leaseSeconds: 330,
+    }))
+
+    claim.mockClear()
+    await expect(executeAgentEffectCommand(
+      pipelineCommand('generate-content'),
+      current.dependencies,
+    )).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ leaseSeconds: expect.anything() }),
+    )
+  })
+
   it.each([
     ['unsupported tool version', { ...researchCommand, toolVersion: 2 }],
     ['unsupported operation', { ...researchCommand, operationKey: 'not-registered' }],
@@ -693,7 +724,6 @@ describe('executeAgentEffectCommand', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 0.9,
         article: 'Briefing',
         gatedForApproval: false,
       },
@@ -925,7 +955,6 @@ describe('executeAgentEffectCommand', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 0.9,
         article: 'Briefing',
         gatedForApproval: false,
         output: { raw: true },
@@ -1492,7 +1521,6 @@ describe('executeAgentEffectCommand', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 0.9,
         article: 'Briefing',
         gatedForApproval: false,
       },

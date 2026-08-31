@@ -105,6 +105,7 @@ describe('saveGuidelineInPlace — NEEDS_TECH immutability guard', () => {
       jsonPayloadPatch: patchOf(NEEDS_TECH_KEY, 'vault://x', 'NEEDS_TECH'),
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result).toEqual({ status: 'needs_tech_immutable', fieldKey: NEEDS_TECH_KEY })
@@ -123,6 +124,7 @@ describe('saveGuidelineInPlace — NEEDS_TECH immutability guard', () => {
       jsonPayloadPatch: patchOf(NEEDS_TECH_KEY, 'vault://x', 'NEEDS_TECH'),
       expectedVersion: 1,
       editSource: 'extractor_apply',
+      actor: null,
     })
 
     expect(result).toEqual({ status: 'needs_tech_immutable', fieldKey: NEEDS_TECH_KEY })
@@ -140,6 +142,7 @@ describe('saveGuidelineInPlace — NEEDS_TECH immutability guard', () => {
       jsonPayloadPatch: patchOf(EDITABLE_KEY, 'Primary CMS', 'INFERRED'),
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -167,6 +170,7 @@ describe('saveGuidelineInPlace — NEEDS_TECH immutability guard', () => {
       jsonPayloadPatch: patchOf(NEEDS_TECH_KEY, 'vault://y', 'NEEDS_TECH'),
       expectedVersion: 1,
       editSource: 'system',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')

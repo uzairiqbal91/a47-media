@@ -23,7 +23,7 @@ import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG, type SlopFilterConfig } fr
 import { runDeterministicStage, type DeterministicResult } from './deterministic'
 import { pieceFloorChars } from './guards'
 import { resolveRuleSet, type SlopFilterDeclaration } from './lens-exemptions'
-import { computeProtectedRanges } from './protected-ranges'
+import { computeProtectedRanges, maskProtected } from './protected-ranges'
 import {
   MAX_STRUCTURAL_REWRITES,
   REWRITE_WORST_CASE_MS,
@@ -32,7 +32,7 @@ import {
 } from './rewrite-span'
 import { emptyRecord, toRefusalRecords, type SlopChangeRecord, type SlopEditRecord, type SlopRefusalRecord, type SlopUnfilteredRecord } from './record'
 import { splitSentences, type SentenceSpan } from './sentences'
-import type { SlopFlag } from './rules'
+import { countWords, scanText, type SlopFlag } from './rules'
 import { makeLensConstraintRules } from './lens-constraints-rules'
 import type { DerivedConstraints } from '../../lens/writer-constraints'
 
@@ -45,6 +45,36 @@ export interface FilterInput {
   /** R10 + R7 — required, so a caller cannot lose a protection by forgetting an argument. */
   readonly disclaimerTexts: readonly string[]
   readonly outletNames: readonly string[]
+  /**
+   * ENG-447 (R14, KTD8) — the piece's resolved language. `'en'` edits; ANYTHING else, `null`
+   * included, records and never edits.
+   *
+   * REQUIRED, and that is the whole guard. Every rule in this catalogue is English-shaped: the
+   * lexicons are English words, the sentence splitter is English punctuation, the Title Case rule
+   * is an English casing convention, and `looksLikeColonSubstitute` counts English commas. Run over
+   * Malay or Arabic they do not degrade gracefully — they mis-measure, and the live config then
+   * EDITS on the mis-measurement.
+   *
+   * As an optional field this would have degraded silently in the worst possible direction: a seam
+   * that forgot it would either fail open (English rules on every language) or fail closed and
+   * quietly disable the whole feature on five seams of six, and both look identical from the
+   * outside. `null` is a legitimate answer — a personal run, a workspace with no language set — and
+   * it means "do not edit". Not answering is not an answer, so there is no default.
+   */
+  readonly language: string | null
+  /**
+   * ENG-447 U6 (KTD3, KTD5) — which stages this call runs. Defaults to both.
+   *
+   * `'deterministic'` runs the swaps and stops: no sentence rewrite, no model call. The ARTICLE
+   * seam passes it, because on an article the sentence-shaped tells are repaired by the Enforcement
+   * loop instead — the mechanism that was measured voice-improving over 34 pairs (ENG-272), and
+   * the one both safety instruments read the record of. Running BOTH repairers on the same article
+   * would spend two model budgets to have them disagree about the same sentence.
+   *
+   * Every other surface passes `'both'`: the loop declines anything that is not article text, so
+   * the filter's own sentence rewrite is the only repairer a carousel slide or a caption has.
+   */
+  readonly stages?: 'deterministic' | 'both'
   /** A hard field ceiling (carousel slide, caption). Undefined for a body. */
   readonly charCap?: number
   /**
@@ -163,10 +193,18 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     }
   }
 
+  // R14 (KTD8) — a non-English piece is RECORDED and never edited.
+  //
+  // Implemented by making every pattern detect-only for this call rather than by skipping the scan:
+  // the operator still needs to know what the piece contains, and a workspace publishing in Malay
+  // should show up on the tile as measured-and-left rather than as absent. The reason is rewritten
+  // below so the record says `non-english` instead of `detect-only`, which is a different fact.
+  const isEnglish = input.language === 'en'
+
   const deterministic: DeterministicResult = runDeterministicStage({
     text: input.text,
     patternIds: resolved.patternIds,
-    detectOnly: config.detectOnly,
+    detectOnly: isEnglish ? config.detectOnly : resolved.patternIds,
     disclaimerTexts: input.disclaimerTexts,
     outletNames: input.outletNames,
     ...(input.charCap === undefined ? {} : { charCap: input.charCap }),
@@ -197,7 +235,10 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
       start: s.start,
       end: s.end,
       match: s.match,
-      reason: s.reason,
+      // `detect-only` and `non-english` are different facts about the same untouched span, and the
+      // second is the one an operator asks about. Every other reason (a protected range, an
+      // overlap) is reported as itself.
+      reason: !isEnglish && s.reason === 'detect-only' ? 'non-english' : s.reason,
       // Carry the sub-classification through. Dropping it made every logged em dash an
       // undifferentiated "—", which is the one column that answers "how much would the structural
       // stage cost if we switched this on".
@@ -211,7 +252,23 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
   // edit already applied.
   const afterDeterministic = deterministic.text
   const rescanSpans = splitSentences(afterDeterministic)
-  const rewriteTargets = selectSentencesToRewrite(afterDeterministic, remapCandidates(deterministic))
+  // A non-English piece never reaches the rewriter either: `detectOnly` above already emptied the
+  // structural candidates (R28's rule that a detect-only pattern must not become one), and this
+  // states the same bound at the second stage so a future change to that branch cannot reopen it.
+  //
+  // ENG-447 (KTD3): a `'deterministic'` call stops here too. On an article the Enforcement loop is
+  // the repairer, and it runs on THIS function's output — so a sentence rewrite here would edit a
+  // span the loop is about to be annotated against, and the two would be repairing the same
+  // sentence from two different pictures of it.
+  //
+  // ENG-457: the CONFIG also decides. `LIVE_SLOP_CONFIG.structuralStage` is false, so the live
+  // configuration performs swaps and stops — no model rewrites a sentence anywhere, on any surface.
+  // Stated on the config rather than left to each call site so that a record reading
+  // `configName: 'live'` implies exactly one answer to "did a model rewrite a sentence here".
+  const rewriteTargets =
+    isEnglish && input.stages !== 'deterministic' && config.structuralStage
+      ? selectSentencesToRewrite(afterDeterministic, remapCandidates(deterministic))
+      : []
 
   // The protected ranges the deterministic stage computed index into the PRE-edit text, and the
   // sentence offsets above index into the post-edit one. Handing the two to `protectedRangeGuard`
@@ -327,6 +384,30 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     })
   }
 
+  // ENG-447 (KTD10) — what a READER actually meets, measured on the text that ships.
+  //
+  // Scanned through the same mask the deterministic stage uses, with the same resolved rule set and
+  // the same lens overrides, so a tell inside a verbatim quotation or a compliance disclaimer is as
+  // absent from this count as it is from `fired`. Anything less would make the tile's denominator
+  // and numerator disagree about which characters are in scope, and the residual would never reach
+  // zero because of text the filter is forbidden to touch.
+  const shippedFired = firedCounts(
+    scanText(
+      maskProtected(
+        out,
+        computeProtectedRanges({
+          text: out,
+          disclaimerTexts: input.disclaimerTexts,
+          outletNames: input.outletNames,
+        }),
+      ),
+      resolved.patternIds,
+      input.lensConstraints === undefined
+        ? undefined
+        : new Map(makeLensConstraintRules(input.lensConstraints).map((r) => [r.patternId, r])),
+    ),
+  )
+
   const record: SlopChangeRecord = {
     version: 1,
     filteredAt,
@@ -334,6 +415,20 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     surface: input.surface,
     disabled: false,
     declaredPatterns: resolved.declared,
+    words: countWords(out),
+    shippedFired,
+    // ENG-448 — the writer's text, kept only where it cannot be recovered any other way.
+    //
+    // `stages === 'deterministic'` is the ARTICLE seam's signature (KTD3): it is the one call that
+    // deliberately stops before the sentence rewrite, because the enforcement loop is the repairer
+    // there. On that path a swaps-only run leaves no other copy of the pre-filter text — the loop
+    // stores `originalText` only when IT edits, and the shipped body has since gained a Sources
+    // footnote and inline images, which move every offset the record's edits refer to.
+    //
+    // Conditional on the text actually changing, so a clean article stores nothing.
+    ...(input.stages === 'deterministic' && deterministic.text !== input.text
+      ? { preSwapText: input.text }
+      : {}),
     fired: firedCounts([
       ...deterministic.applied.map((e) => ({ patternId: e.patternId }) as SlopFlag),
       ...deterministic.skipped.map((s) => ({ patternId: s.patternId }) as SlopFlag),

@@ -93,6 +93,10 @@ export type PatternId =
   | 'lens-paragraph-too-long'
   | 'lens-body-question'
   | 'lens-body-exclamation'
+  // ── ENG-447: emoji anywhere, not just in a heading. Its own id rather than a widening of
+  //    `emoji-in-heading` because the two differ on the axis that decides whether a NARRATION line
+  //    is scanned at all: a heading emoji is `reader_only`, and an emoji in a spoken line is not.
+  | 'emoji-anywhere'
 
 export interface CataloguePattern {
   readonly id: PatternId
@@ -149,6 +153,9 @@ export const R2_NEW_PATTERN_IDS = [
   'knowledge-cutoff-disclaimer',
   'challenges-future-prospects',
 ] as const satisfies readonly PatternId[]
+
+/** ENG-447's addition. Named so the catalogue's cohorts stay countable one by one. */
+export const ENG447_PATTERN_IDS = ['emoji-anywhere'] as const satisfies readonly PatternId[]
 
 export const CATALOGUE: readonly CataloguePattern[] = [
   {
@@ -232,6 +239,23 @@ export const CATALOGUE: readonly CataloguePattern[] = [
     audience: 'reader_only',
     sources: ['wikipedia', 'humanizer'],
     repairNote: 'The emoji run and its trailing space are the whole tell; deleting them changes no words.',
+  },
+  {
+    id: 'emoji-anywhere',
+    title: 'Emoji outside a heading',
+    repair: 'mechanical',
+    /**
+     * ENG-447 (KTD7) — AUDIENCE-AGNOSTIC, unlike its heading sibling.
+     *
+     * A voice engine either reads an emoji aloud ("rocket") or garbles it, so it reaches a LISTENER
+     * as well as a reader. Classing it agnostic keeps the catalogue's two axes intact with no
+     * per-pattern surface override: the spoken rule set is still "every audience-agnostic pattern",
+     * derived rather than enumerated, and this rule is simply in it.
+     */
+    audience: 'audience_agnostic',
+    sources: ['wikipedia', 'humanizer'],
+    repairNote:
+      'The emoji run and its trailing space are the whole tell; deleting them changes no words. Headings belong to emoji-in-heading — the two ids partition the text so one emoji is never counted twice.',
   },
   {
     id: 'title-case-heading',

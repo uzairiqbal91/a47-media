@@ -18,7 +18,11 @@ export default defineConfig({
     // one-file-at-a-time and time out in a full run, which is the signature of a budget, not a bug.
     testTimeout: 20_000,
     hookTimeout: 20_000,
-    include: ['__tests__/**/*.{test,spec}.{ts,tsx}', 'src/**/*.{test,spec}.{ts,tsx}'],
+    include: [
+      '__tests__/**/*.{test,spec}.{ts,tsx}',
+      'scripts/**/*.{test,spec}.{ts,tsx}',
+      'src/**/*.{test,spec}.{ts,tsx}',
+    ],
     // The real-Postgres suite lives in __tests__/integration and needs a node environment,
     // a database, and a global setup that builds one. It runs under
     // `npm run test:integration` (vitest.integration.config.ts), never here.
@@ -35,6 +39,15 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      // `server-only` is a build-time MARKER: Next resolves it to a module that throws if a client
+      // bundle ever imports it, and it is not installed as a real package here. Vitest could not
+      // resolve the specifier at all, so every module carrying the marker was UNTESTABLE — the
+      // import failed before a single test ran, and the natural response was to not write the test.
+      //
+      // ENG-427 is what that cost: `carousel-ocr-worker.ts` carries the marker, had no test, and
+      // shipped a worker that hung its caller forever when its runtime was missing from the lambda.
+      // Aliasing the marker to an empty module makes the whole server-only surface testable.
+      'server-only': path.resolve(__dirname, './vitest.server-only-stub.ts'),
     },
   },
 });

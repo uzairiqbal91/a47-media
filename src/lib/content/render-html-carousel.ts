@@ -1,11 +1,18 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { composeSatoriCarouselSlide, layoutSatoriSlideText, DEFAULT_LAYERED_LOGO_BOX } from '@/lib/content/carousel-satori-compositor'
+import {
+  composeSatoriCarouselSlide,
+  layoutSatoriSlideText,
+  resolveArchetypeRenderTheme,
+} from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
 import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import type { BrandIdentity } from '@/lib/brand/brand-identity'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
 import {
@@ -15,12 +22,19 @@ import {
 import {
   carouselSlideKindForPosition,
   evaluateCarouselCopyFit,
+  fitCarouselSecondaryCopy,
   hasHardCarouselCopyFailure,
   normalizeCarouselCopyForSlots,
+  resolveCarouselCopySlots,
   resolveCarouselTextMode,
   rewriteCarouselCopyToFit,
   type CarouselCopyFitReason,
 } from '@/lib/content/carousel-copy-fit'
+import {
+  carouselSafeAreaReasonCodes,
+  type CarouselSafeAreaAudit,
+} from '@/lib/content/carousel-safe-area-audit'
+import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselQaSnapshot,
   summarizeCarouselQa,
@@ -45,7 +59,7 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import {
-  resolveCarouselSlideTextSlots,
+  resolveCarouselReferenceEntry,
   resolveCarouselStyleProfile,
   type CarouselArchetypeRole,
   type CarouselStyleProfile,
@@ -54,6 +68,19 @@ import {
   discoverPerplexityVisualSources,
   type PerplexityVisualSearchResult,
 } from '@/lib/content/perplexity-visual-search'
+import {
+  deriveCarouselSubjectRequirements,
+  personLikeNames,
+  redactProtectedPersonNames,
+  type CarouselSubjectKind,
+  type CarouselSubjectRequirement,
+} from '@/lib/content/carousel-subject-requirement'
+import {
+  inspectCarouselSemanticAssignments,
+  replayAssignedPhoto,
+  serializeCarouselSemanticAssignments,
+  type CarouselSemanticAssignmentRecord,
+} from '@/lib/content/carousel-semantic-assignment'
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
@@ -110,6 +137,18 @@ export interface HtmlCarouselContext {
   imageMatch: CarouselImageMatchResult
   visualSearch: PerplexityVisualSearchResult
   styleReferenceAssetIds: string[]
+  /** Signed URLs of chat attachments. Non-empty means they REPLACE the configured style refs. */
+  adHocStyleReferenceUrls: string[]
+  /** Per-slide subject/event contract (ENG-409), available to search, matching, render and audit. */
+  subjectRequirements: CarouselSubjectRequirement[]
+  /** Durable per-position photo decision the exports replay instead of re-deriving. */
+  semanticAssignments: CarouselSemanticAssignmentRecord[]
+  /**
+   * Positions whose source footer had to be shortened or dropped to fit its resolved slot
+   * (ENG-416). Optional because the export path rebuilds a context without re-fitting copy; an
+   * absent array means "not measured here", never "measured and clean".
+   */
+  sourceLineOverBudgetPositions?: number[]
 }
 
 export interface RenderHtmlCarouselResult {
@@ -157,10 +196,19 @@ interface CarouselLayoutMetric {
   copyFitStatus: 'pass' | 'rewrite_failed' | 'blocked'
   copyFitReasons: CarouselCopyFitReason[]
   copyRewriteAttempts: number
+  /** ENG-416 evidence: resolved margins, slot bounds, copy budgets and the geometry verdict. */
+  safeArea?: CarouselSafeAreaAudit | null
+  safeAreaStatus?: CarouselSafeAreaAudit['status']
+  safeAreaReasonCodes?: string[]
   /** Clean text-free background persisted per slide — the Canva export's media layer (plan U4). */
   backgroundUrl?: string
   fontsUsed?: { headline: string | null; body: string | null }
   uploadedFont?: 'used' | 'unusable' | 'absent'
+  colorsUsed?: {
+    headlineBase: string | null
+    headlineEmphasis: string | null
+    bodyBase: string | null
+  }
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -241,30 +289,56 @@ export function selectCarouselSlideArchetype(
   }
 }
 
-function sourceNames(sources: unknown): string {
+/**
+ * The carousel's source footer: PUBLISHER names, never article headlines.
+ *
+ * ENG-416. This resolved `name → title → publisher → url`, but production `news.sources` rows carry
+ * `source_name` — sampled 17 live rows: 0 had `name`, 0 had `publisher`, 17 had `title`. The chain
+ * therefore fell through to `title` on EVERY run and emitted three concatenated headlines, ~190
+ * characters, into a footer slot sized for ~45. `source_name` was not in the chain at all.
+ *
+ * Measured cost (2026-08-30, slide 1 of a live carousel): rendered text reached y=1347 on a 1350px
+ * canvas — 2px clearance where 68px is required. The AI whole-slide prompt carried the safe margin
+ * explicitly and was simultaneously handed copy that could not fit inside it; it kept the copy.
+ *
+ * `title` is deliberately NOT a fallback: an article headline is never a source's name, so falling
+ * back to it cannot produce a correct answer, only a long wrong one. The host is the right
+ * degradation — it still identifies the publisher. The whole line is bounded because this slot's
+ * geometry is fixed and a footer that outgrows it is the defect above.
+ */
+const CAROUSEL_SOURCE_LINE_MAX_CHARS = 120
+
+export function carouselSourceLine(sources: unknown): string {
   if (!Array.isArray(sources)) return ''
-  return sources
+  const host = (value: string): string => {
+    try {
+      return new URL(value).hostname.replace(/^www\./, '')
+    } catch {
+      return value
+    }
+  }
+  const line = sources
     .map((source) => {
-      if (typeof source === 'string') {
-        try {
-          return new URL(source).hostname.replace(/^www\./, '')
-        } catch {
-          return source
-        }
-      }
+      if (typeof source === 'string') return host(source)
       if (!source || typeof source !== 'object') return ''
       const row = source as Record<string, unknown>
-      return text(row.name) || text(row.title) || text(row.publisher) || text(row.url)
+      const named = text(row.source_name) || text(row.publisher) || text(row.name)
+      if (named) return named
+      const url = text(row.final_url) || text(row.url)
+      return url ? host(url) : ''
     })
     .filter(Boolean)
     .slice(0, 3)
-    .join(' · ')
+    .join(' \u00b7 ')
+  return line.length > CAROUSEL_SOURCE_LINE_MAX_CHARS
+    ? `${line.slice(0, CAROUSEL_SOURCE_LINE_MAX_CHARS - 1).trimEnd()}\u2026`
+    : line
 }
 
-async function loadBrandMarkUrl(
+async function loadBrandMark(
   workspaceId: string | null,
   serviceClient: SupabaseClient,
-): Promise<string | undefined> {
+): Promise<{ signedUrl: string; storagePath: string } | undefined> {
   if (!workspaceId) return undefined
   try {
     const { data } = await serviceClient
@@ -281,7 +355,7 @@ async function loadBrandMarkUrl(
     const { data: signed } = await serviceClient.storage
       .from(BRAND_KIT_BUCKET)
       .createSignedUrl(storagePath, 3600)
-    return signed?.signedUrl || undefined
+    return signed?.signedUrl ? { signedUrl: signed.signedUrl, storagePath } : undefined
   } catch {
     return undefined
   }
@@ -294,16 +368,155 @@ export function buildAiImagePrompt(params: {
   headline: string
   body: string
   brandContext: string
+  /**
+   * Named people this slide's copy is about. Reaching this function at all means NO verified
+   * photograph of them survived the subject gate — so the model is told to depict nobody, and
+   * those names are stripped from the copy before it reaches the prompt. (ENG-409)
+   */
+  protectedPersonNames?: string[]
 }): string {
+  const names = (params.protectedPersonNames ?? []).filter(Boolean)
+  const redact = (value: string): string => redactProtectedPersonNames(value, names)
+  const identityPolicy = names.length
+    ? [
+        'This story concerns real, named individuals and no verified photograph of them is available.',
+        'Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.',
+        'Produce a non-person composition instead: the setting, objects, documents, architecture, or',
+        'an abstract editorial treatment. Any incidental human presence must be unidentifiable —',
+        'no discernible faces.',
+      ]
+    : ['Do not depict any identifiable real individual.']
   return [
     `Create a text-free editorial news photograph for slide ${params.position} of ${params.total} in a social carousel.`,
     'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
     'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
-    `Article: ${params.articleTitle}`,
-    `Slide headline: ${params.headline}`,
-    params.body ? `Slide meaning: ${params.body}` : '',
+    ...identityPolicy,
+    `Article: ${redact(params.articleTitle)}`,
+    `Slide headline: ${redact(params.headline)}`,
+    params.body ? `Slide meaning: ${redact(params.body)}` : '',
     params.brandContext,
   ].filter(Boolean).join('\n')
+}
+
+export function unresolvedCarouselPhotoReason(params: {
+  matcherStatus: 'matched' | 'vision_unavailable'
+  candidateCount: number
+  assigned: boolean
+  gateResults: Array<{ passed: boolean; reasonCodes: string[] }>
+  requirementKind?: CarouselSubjectKind
+}): CarouselRenderSlide['asset']['reasonCode'] {
+  if (params.matcherStatus === 'vision_unavailable') return 'vision_matcher_unavailable'
+  if (params.assigned) return 'real_image_fetch_failed'
+  const allGatedOut = params.gateResults.length > 0 && params.gateResults.every((gate) => !gate.passed)
+  if (allGatedOut) {
+    const codes = params.gateResults.flatMap((gate) => gate.reasonCodes)
+    if (codes.includes('exact_event_not_confirmed')) return 'exact_event_photo_unavailable'
+    if (params.requirementKind === 'named_person') return 'exact_person_photo_unavailable'
+    return 'no_semantic_image_match'
+  }
+  return params.candidateCount > 0 ? 'no_semantic_image_match' : 'no_eligible_real_image'
+}
+
+/**
+ * Order and label the references handed to an image model.
+ *
+ * The two kinds are not interchangeable and must never be flattened into one anonymous list: a
+ * brand reference says how the slide should LOOK, a content reference says what is factually IN it.
+ * Content leads the array because providers truncate at their own limits, and the reference that
+ * gets dropped must not be the factual one. (ENG-409)
+ */
+/**
+ * The attachment URLs `loadClientImageBranding` already signed, when there are any.
+ *
+ * Reads `adHocReferenceCount`, which is the count of SIGNED attachments — not the count that was
+ * requested. The distinction is load-bearing: if signing fails, the attachments stand down and
+ * brand images fill the slots again, and slicing by the requested count would hand the carousel a
+ * BRAND photo as its style anchor.
+ *
+ * This previously read `brand.adHocCount`, a field `BrandIdentity` never had. Typed optional, it
+ * compiled, returned `[]` on every render, and left the entire reference-led carousel path dead
+ * while its tests passed — the attachment reached the branding layer and got no further. The field
+ * is now required on `BrandIdentity` so the compiler catches that shape of mistake.
+ */
+function adHocStyleReferenceUrls(brand: BrandIdentity): string[] {
+  const count = brand.adHocReferenceCount
+  if (count <= 0) return []
+  return brand.referenceImageUrls.slice(0, count)
+}
+
+/**
+ * The brand's style profile with its LOOK removed and its SKELETON kept.
+ *
+ * Everything visual — colours, per-slide-class layout, image treatment, heading family, frame —
+ * comes from the neutral house default so the attached reference is the only style signal the
+ * renderer carries. `middle.copyCapacity` is carried over from the client's own profile because it
+ * is a fit constraint, not a look: it says how many words a headline and body can hold at this
+ * layout, and a poster cannot supply it. (`cover` carries no capacity in the schema.)
+ *
+ * `referenceSequence` / `slideArchetypes` deliberately do NOT come across. They map slide positions
+ * onto the brand's own reference deck, and anchoring a reference-led render to a deck it is not
+ * copying is how one carousel ended up wearing two different brand templates.
+ */
+function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): CarouselStyleProfile {
+  return {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    middle: {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
+      ...(brandProfile.middle?.copyCapacity ? { copyCapacity: brandProfile.middle.copyCapacity } : {}),
+    },
+  }
+}
+
+export function buildAiReferencePayload(params: {
+  contentReferenceUrls?: string[]
+  brandReferenceUrls: string[]
+}): { referenceImageUrls: string[]; referenceLabels: string[] } {
+  const content = (params.contentReferenceUrls ?? []).filter(Boolean)
+  const brand = params.brandReferenceUrls.filter((url) => Boolean(url) && !content.includes(url))
+  return {
+    referenceImageUrls: [...content, ...brand],
+    referenceLabels: [...content.map(() => 'content'), ...brand.map(() => 'style')],
+  }
+}
+
+/**
+ * Researched photographs good enough to ground a GENERATED background.
+ *
+ * These passed a slide's subject gate but lost the one-to-one assignment to another slide, so the
+ * slide is being generated instead. Person-free candidates ONLY: handing a real face to an image
+ * model is asking it to reproduce a likeness, which is precisely what this work forbids. A photo of
+ * the building, the street, or the document carries no such claim and grounds the render in
+ * something real. (ENG-409)
+ */
+export function selectContentReferenceUrls(params: {
+  match: Pick<CarouselImageMatchResult, 'analyses' | 'scores' | 'gateResults'>
+  candidates: CarouselImageCandidate[]
+}): Map<number, string[]> {
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  const personFree = new Set(
+    params.match.analyses
+      .filter((analysis) =>
+        !analysis.depictsIdentifiablePeople && personLikeNames(analysis.entities).length === 0,
+      )
+      .map((analysis) => analysis.candidateId),
+  )
+  const gatePassed = new Set(
+    params.match.gateResults
+      .filter((gate) => gate.passed)
+      .map((gate) => `${gate.slidePosition}:${gate.candidateId}`),
+  )
+  const byPosition = new Map<number, string[]>()
+  for (const score of [...params.match.scores].sort((a, b) => b.totalScore - a.totalScore)) {
+    if (byPosition.has(score.slidePosition)) continue
+    if (!gatePassed.has(`${score.slidePosition}:${score.candidateId}`)) continue
+    if (!personFree.has(score.candidateId)) continue
+    const imageUrl = candidateById.get(score.candidateId)?.imageUrl
+    // https only: a reference is fetched server-side, and this is the one place a publisher URL
+    // reaches the image provider's inliner.
+    if (!imageUrl || !imageUrl.startsWith('https://')) continue
+    byPosition.set(score.slidePosition, [imageUrl])
+  }
+  return byPosition
 }
 
 async function resolveAiAsset(params: {
@@ -314,31 +527,52 @@ async function resolveAiAsset(params: {
   body: string
   brandContext: string
   referenceImageUrls: string[]
+  /**
+   * Researched photographs approved for this slide, carried as CONTENT references. Kept in a
+   * separate field from the brand references so the two roles cannot blur: brand imagery says how
+   * the slide should look, a content reference says what is factually in it. (ENG-409)
+   */
+  contentReferenceUrls?: string[]
+  protectedPersonNames?: string[]
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   model?: GraphicModel
+  fallbackModels?: GraphicModel[]
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   const prompt = buildAiImagePrompt(params)
+  const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
+    contentReferenceUrls: params.contentReferenceUrls,
+    brandReferenceUrls: params.referenceImageUrls,
+  })
   if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
     try {
       const generated = await generateGraphicImage({
         prompt,
         aspectRatio: '4:5',
         seedreamSize: '2K',
-        referenceImageUrls: params.referenceImageUrls.length ? params.referenceImageUrls : undefined,
+        referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
+        referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
         budgetMs: 150_000,
         ...(params.model ? { model: params.model } : {}),
+        ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
       })
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
         .png()
         .toBuffer()
+      // Sent a factual reference and the provider carried none of it: the generated image is not
+      // grounded in the researched photo, and the audit record has to say so.
+      const contentReferences = generated.referenceTrace.filter((entry) => entry.label === 'content')
+      const contentReferenceDropped = contentReferences.length > 0
+        && contentReferences.every((entry) => entry.status === 'dropped')
       return {
         resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
         asset: {
           assetType: 'ai_fallback',
           reasonCode: params.fallbackReason,
+          ...(contentReferenceDropped ? { reasonCodes: ['content_reference_unsupported'] } : {}),
           generationModel: generated.model,
           generationPrompt: prompt,
+          referenceTrace: generated.referenceTrace,
           fellBackFrom: generated.fellBackFrom,
         },
       }
@@ -413,6 +647,13 @@ export async function loadHtmlCarouselContext(
   options: {
     assetResolution?: 'full' | 'stored_only'
     /**
+     * Render metadata to replay the ENG-409 semantic assignment from. The HTML renderer writes the
+     * manifest onto `carousel_copy.render_metadata`; the ai_reference renderer writes it onto the
+     * VARIANT instead, and an export holding an ai_reference variant must be handed that one or it
+     * silently falls back to pairing photos by array position.
+     */
+    semanticAssignmentSource?: unknown
+    /**
      * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes 'seedream':
      * these images are only CONTENT REFERENCES fed into Seedream Pro's whole-slide manifest, and
      * the auto ladder's GPT-Image-2 first rung burned ~45s per slide timing out (measured live
@@ -421,6 +662,8 @@ export async function loadHtmlCarouselContext(
      * legacy HTML path, whose composites use these images directly.
      */
     contentAssetModel?: GraphicModel
+    /** Ordered provider fallbacks that keep producing only the text-free content layer. */
+    contentAssetFallbackModels?: GraphicModel[]
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -434,6 +677,7 @@ export async function loadHtmlCarouselContext(
       .from('runs')
       .select(`
         client_workspace_id,
+        metadata,
         news!runs_news_id_fkey ( title, summary, date, image_scrape_url, sources )
       `)
       .eq('id', runId)
@@ -449,9 +693,40 @@ export async function loadHtmlCarouselContext(
 
   const newsValue = (run as { news?: RunNews | RunNews[] | null } | null)?.news
   const news = (Array.isArray(newsValue) ? newsValue[0] : newsValue) ?? {}
-  const brand = await loadBrandIdentity(workspaceId, serviceClient, { withImageBranding: true })
+  // The operator's chat attachment has to reach the SAME two levers here that it reaches on the
+  // graphic paths — `paletteDirective` and `referenceImageUrls`, both consumed below when the AI
+  // slide prompt is built. Omitting it made the reference-led rule silently inert for carousels:
+  // the code ran, `adHocReferences` was always undefined, so every branch took the no-attachment
+  // path and the piece came out in the client's usual palette no matter what was attached.
+  // Same shape as `graphics-queue.ts` and `render-native-graphic.ts`; the guard re-validates the
+  // client-writable `runs.metadata` against THIS workspace.
+  const adHocReferences = workspaceId
+    ? sanitizeAdHocReferencePaths(
+        (run as { metadata?: { ad_hoc_references?: unknown } } | null)?.metadata?.ad_hoc_references,
+        workspaceId,
+      )
+    : []
+  const brand = await loadBrandIdentity(workspaceId, serviceClient, {
+    withImageBranding: true,
+    ...(adHocReferences.length > 0 ? { adHocReferences } : {}),
+  })
   const baseTheme = resolveCarouselTheme(brand)
-  const styleProfile = await resolveCarouselStyleProfile(brand, serviceClient)
+  // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
+  //
+  // Replacing the reference IMAGES was not enough, because the brand's look reaches the render
+  // through a second, stronger channel: `visual_identity.carousel_style_profile` carries exact
+  // hexes and a per-slide-class layout spec, and line ~690 below spreads `styleProfile.colors`
+  // OVER the theme. On staging 2026-08-30 that profile's `background: '#586435'` painted the olive
+  // green the operator saw while their bright reference sat in the slots being ignored. A prompt
+  // asking a model to follow a reference cannot outvote a hex applied literally.
+  //
+  // So the visual half yields to the neutral house profile, and only the structural half is
+  // carried across: `copyCapacity` is how much text a slide can hold. A single attached poster
+  // cannot tell us that, and dropping it overflows or starves every slide.
+  const brandStyleProfile = await resolveCarouselStyleProfile(brand, serviceClient)
+  const styleProfile = adHocReferences.length > 0
+    ? referenceLedStyleProfile(brandStyleProfile)
+    : brandStyleProfile
   const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
   let resolvedFonts: CarouselRenderInput['theme']['fontProvenance'] = {}
   let fontFaces: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', { dataUrl: string; weight: number; variable: boolean }>> = {}
@@ -493,6 +768,7 @@ export async function loadHtmlCarouselContext(
   } catch (error) {
     console.warn('[html-carousel] font resolution unavailable:', error)
   }
+  const brandMark = await loadBrandMark(workspaceId, serviceClient)
   const theme: CarouselRenderTheme = applyManualColorOverrides({
     ...baseTheme,
     ...(styleProfile.colors ?? {}),
@@ -518,18 +794,35 @@ export async function loadHtmlCarouselContext(
     accentFontWeight: fontFaces.accent?.weight,
     accentFontVariable: fontFaces.accent?.variable,
     fontProvenance: resolvedFonts,
-    brandMarkUrl: await loadBrandMarkUrl(workspaceId, serviceClient),
+    brandMarkUrl: brandMark?.signedUrl,
+    brandMarkStoragePath: brandMark?.storagePath,
   }, brand.colorOverrides)
   const verifiedSources = normalizeSources(news.sources)
-  const sourceLine = sourceNames(news.sources)
+  const sourceLine = carouselSourceLine(news.sources)
+  const sourceLineOverBudgetPositions: number[] = []
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
     const content = slide.content ?? {}
     const kind = carouselSlideKindForPosition(index + 1, storedSlides.length)
-    const referenceLayout = styleProfile.referenceSequence.find(
-      (entry) => entry.position === index + 1,
-    )?.layout
+    const referenceLayout = resolveCarouselReferenceEntry(styleProfile, {
+      position: index + 1,
+      kind,
+    })?.layout
     const dateBadge = referenceLayout?.dateBadge
     const sourceDate = text(news.date) || verifiedSources.find((source) => source.published_date)?.published_date
+    const fittedSourceLine = referenceLayout?.sourceFooter?.present
+      ? fitCarouselSecondaryCopy(
+          sourceLine,
+          resolveCarouselSafeAreaContract({
+            profile: styleProfile,
+            slide: { position: index + 1, kind },
+            canvas: { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT },
+            hasBrandMark: Boolean(brandMark?.signedUrl),
+            copySample: sourceLine,
+          }).slots.footer,
+          { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT },
+        )
+      : undefined
+    if (fittedSourceLine?.overBudget) sourceLineOverBudgetPositions.push(index + 1)
     return {
       position: index + 1,
       kind,
@@ -545,7 +838,14 @@ export async function loadHtmlCarouselContext(
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),
       attribution: text(content.credit) || text(content.attribution),
-      sourceLine: referenceLayout?.sourceFooter?.present ? sourceLine : undefined,
+      // ENG-416 — bound to the footer slot's measured capacity. `carouselSourceLine` already caps
+      // the raw string; this caps it against THIS slide's resolved geometry, which is what the
+      // renderer actually paints into. Unbounded copy here reached the canvas edge on 2026-08-30.
+      //
+      // `overBudget` is recorded, not discarded: a shortened or dropped attribution is exactly the
+      // kind of change that must not ship silently, and this is the only place that knows it
+      // happened. It reaches QA through `sourceLineOverBudgetPositions` below.
+      sourceLine: fittedSourceLine?.text || undefined,
       asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
     }
   })
@@ -565,18 +865,55 @@ export async function loadHtmlCarouselContext(
         (!primaryImageUrl || candidate.sourceUrl !== verifiedSources[0]?.url),
     ),
   ].slice(0, storedSlides.length)
+
+  const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
+  const subjectRequirements = deriveCarouselSubjectRequirements({
+    articleTitle,
+    articleSummary: text(news.summary),
+    slides: slideDrafts.map((slide) => ({
+      position: slide.position,
+      headline: slide.headline,
+      body: slide.body,
+    })),
+    verifiedSources: verifiedSources.map((source) => ({
+      title: source.title,
+      excerpt: source.excerpt,
+    })),
+  })
+  const requirementByPosition = new Map(
+    subjectRequirements.map((requirement) => [requirement.position, requirement]),
+  )
+
   if (options.assetResolution === 'stored_only') {
+    // Replay the render's own semantic assignment. Pairing source N with slide N — which is what
+    // this path used to do — has no relationship to what the matcher decided, so an export could
+    // put slide 3's photo on slide 1 and attribute it to the wrong outlet. A legacy variant with no
+    // persisted manifest keeps the old positional behaviour, flagged in its reason code.
+    const variantManifest = options.semanticAssignmentSource !== undefined
+      ? inspectCarouselSemanticAssignments(options.semanticAssignmentSource)
+      : { status: 'absent' as const, assignments: [] as const }
+    const copyManifest = inspectCarouselSemanticAssignments(carouselCopy.render_metadata)
+    const persistedManifest = variantManifest.status === 'absent' ? copyManifest : variantManifest
     const slides = slideDrafts.map((slide, index) => {
-      const candidate = verifiedRealImageRows[index]
-      const resolved = candidate
+      const replayed = replayAssignedPhoto({
+        position: slide.position,
+        index,
+        manifest: persistedManifest,
+        legacyRows: verifiedRealImageRows,
+      })
+      const resolved = replayed
         ? {
             ...slide,
-            resolvedImageUrl: candidate.imageUrl,
+            resolvedImageUrl: replayed.imageUrl,
             asset: {
               assetType: 'real_photo' as const,
-              reasonCode: 'verified_source_relevant_image' as const,
-              sourceUrl: candidate.sourceUrl,
-              credit: candidate.sourceName,
+              reasonCode: replayed.reasonCode,
+              sourceUrl: replayed.sourceUrl,
+              credit: replayed.credit,
+              candidateId: replayed.candidateId,
+              matchScore: replayed.matchScore,
+              subjectGate: replayed.subjectGate,
+              reasonCodes: replayed.reasonCodes,
             },
           }
         : slide
@@ -596,17 +933,29 @@ export async function loadHtmlCarouselContext(
       resolvedRealImageCount: verifiedRealImageRows.length,
       requestedImageCount: storedSlides.length,
       imageMatch: {
-        model: 'stored-source-order', status: 'matched', analyses: [], scores: [], assignments: [],
+        model: persistedManifest.status === 'present'
+          ? 'persisted-semantic-assignment'
+          : persistedManifest.status === 'unreadable'
+            ? 'unreadable-semantic-assignment'
+            : 'stored-source-order',
+        status: 'matched',
+        analyses: [],
+        scores: [],
+        gateResults: [],
+        assignments: [],
       },
       visualSearch: {
         provider: 'openrouter', model: 'disabled-for-export', status: 'skipped',
         requestedImages: 0, candidatePages: [],
       },
+      adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
       styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
         ? brand.visualIdentity.style_reference_asset_ids.filter(
             (id): id is string => typeof id === 'string',
           )
         : [],
+      subjectRequirements,
+      semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
       input: {
         runId,
         contentOutputId: contentOutput.id,
@@ -614,6 +963,7 @@ export async function loadHtmlCarouselContext(
         height: CAROUSEL_RENDER_HEIGHT,
         theme,
         styleProfile,
+        referenceLed: adHocReferences.length > 0,
         slides,
       },
     }
@@ -627,19 +977,26 @@ export async function loadHtmlCarouselContext(
     ...candidate,
     id: `verified-source-image-${index + 1}`,
   }))
-  const initialMatch = await matchCarouselImages(matchSlides, verifiedCandidates)
+  const initialMatch = await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements)
   const initiallyCoveredSlides = initialMatch.status === 'matched'
     ? initialMatch.assignments.length
     : 0
   const initialShortfall = Math.max(0, storedSlides.length - initiallyCoveredSlides)
   const visualSearch = await discoverPerplexityVisualSources({
-    articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+    articleTitle,
     slides: slideDrafts.map((slide) => ({
       position: slide.position,
       headline: slide.headline,
       body: slide.body,
     })),
     requestedImages: initialShortfall,
+    protectedEntities: Array.from(new Set(
+      subjectRequirements.flatMap((requirement) => requirement.protectedEntities),
+    )),
+    eventLabel: subjectRequirements.find((requirement) => requirement.eventLabel)?.eventLabel,
+    sourceOutlets: Array.from(new Set(
+      verifiedSources.map((source) => source.source_name).filter((name): name is string => Boolean(name)),
+    )).slice(0, 6),
   })
   const seenImageUrls = new Set(verifiedRealImageRows.map((row) => row.imageUrl))
   const discoveryRows: ResolvedSourceImage[] = visualSearch.candidatePages
@@ -653,6 +1010,7 @@ export async function loadHtmlCarouselContext(
       imageUrl: candidate.imageUrl!,
       sourceUrl: candidate.pageUrl,
       sourceName: candidate.pageTitle,
+      outlet: candidate.outlet,
     }))
   // Candidate count is a SEARCH/vision safety cap, not the number of output slides. Keep the full
   // usable pool so the matcher can compare several photos against each slide's copy.
@@ -664,7 +1022,7 @@ export async function loadHtmlCarouselContext(
       : `visual-search-image-${index - verifiedRealImageRows.length + 1}`,
   }))
   const imageMatch = discoveryRows.length > 0
-    ? await matchCarouselImages(matchSlides, realImageCandidates)
+    ? await matchCarouselImages(matchSlides, realImageCandidates, subjectRequirements)
     : initialMatch
   // Fail closed: an unavailable matcher must never approve candidates in source order. That path
   // admitted a Wikipedia circuit schematic after an unrelated publisher URL returned 403.
@@ -688,25 +1046,50 @@ export async function loadHtmlCarouselContext(
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
   const assetConcurrency = options.contentAssetModel ? CAROUSEL_AI_MAX_CONCURRENCY : 1
+  // Which slides had every candidate refused by the subject gate, and why. This is the difference
+  // between "we found nothing" and "we found something and would not stand behind it" — the second
+  // has to reach both the reason code and the operator.
+  const gateRefusalByPosition = new Map<number, string[]>()
+  for (const gate of imageMatch.gateResults) {
+    if (gate.passed) continue
+    const existing = gateRefusalByPosition.get(gate.slidePosition) ?? []
+    gateRefusalByPosition.set(gate.slidePosition, [...existing, ...gate.reasonCodes])
+  }
+
+  const candidateById = new Map(realImageCandidates.map((candidate) => [candidate.id, candidate]))
+  const contentReferencesByPosition = selectContentReferenceUrls({
+    match: imageMatch,
+    candidates: realImageCandidates,
+  })
+
   const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide) => {
-    const fallbackReason: CarouselRenderSlide['asset']['reasonCode'] =
-      realImageCandidates.length < slide.position
-        ? 'research_source_limit_exhausted'
-        : assignmentByPosition.has(slide.position)
-          ? 'real_image_fetch_failed'
-          : realImageCandidates.length > 0
-            ? 'no_semantic_image_match'
-            : 'no_eligible_real_image'
+    const requirement = requirementByPosition.get(slide.position)
+    const fallbackReason = unresolvedCarouselPhotoReason({
+      matcherStatus: imageMatch.status,
+      candidateCount: realImageCandidates.length,
+      assigned: assignmentByPosition.has(slide.position),
+      gateResults: imageMatch.gateResults.filter((gate) => gate.slidePosition === slide.position),
+      requirementKind: requirement?.kind,
+    })
     return resolveAiAsset({
       position: slide.position,
       total: slideDrafts.length,
-      articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+      articleTitle,
       headline: slide.headline,
       body: slide.body || '',
       brandContext: brand.paletteDirective,
       referenceImageUrls: brand.referenceImageUrls,
+      // The slide names people and no verified photograph of them survived the gate. Naming them to
+      // the model would be asking it to invent the face we just refused to approximate.
+      protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
+      // Never on a named-person slide: the only researched photo worth grounding on there would be
+      // of the person, and that is a likeness the model must not be asked to reproduce.
+      contentReferenceUrls: requirement?.kind === 'named_person'
+        ? undefined
+        : contentReferencesByPosition.get(slide.position),
       fallbackReason,
       model: options.contentAssetModel,
+      fallbackModels: options.contentAssetFallbackModels,
     })
   })
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
@@ -728,20 +1111,69 @@ export async function loadHtmlCarouselContext(
   })
   const resolvedRealImageCount = [...realAssetsByPosition.values()].length
 
+  const gateForAssigned = new Map(
+    imageMatch.gateResults
+      .filter((gate) => gate.passed)
+      .map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate]),
+  )
+  const semanticAssignments: CarouselSemanticAssignmentRecord[] = slides.map((slide) => {
+    const requirement = requirementByPosition.get(slide.position)
+    const assignment = assignmentByPosition.get(slide.position)
+    const candidate = assignment ? candidateById.get(assignment.candidateId) : undefined
+    const gate = assignment ? gateForAssigned.get(`${slide.position}:${assignment.candidateId}`) : undefined
+    const refusals = gateRefusalByPosition.get(slide.position) ?? []
+    return {
+      position: slide.position,
+      assetType: slide.asset.assetType,
+      reasonCode: slide.asset.reasonCode,
+      requirement: {
+        kind: requirement?.kind ?? 'generic',
+        protectedEntities: requirement?.protectedEntities ?? [],
+        requiresExactEvent: requirement?.requiresExactEvent ?? false,
+        eventLabel: requirement?.eventLabel,
+      },
+      // The candidate's OWN image URL, not the article page — an export has to re-fetch the picture.
+      imageUrl: slide.asset.assetType === 'real_photo' ? candidate?.imageUrl : undefined,
+      sourceUrl: slide.asset.sourceUrl,
+      credit: slide.asset.credit,
+      outlet: candidate?.outlet,
+      candidateId: slide.asset.candidateId,
+      matchScore: slide.asset.matchScore,
+      gate: gate
+        ? { passed: true, reasonCodes: gate.reasonCodes }
+        : refusals.length
+          ? { passed: false, reasonCodes: Array.from(new Set(refusals)) }
+          : undefined,
+      contentReferencesSent: slide.asset.referenceTrace
+        ?.filter((entry) => entry.label === 'content')
+        .map((entry) => ({
+          role: 'content',
+          host: entry.host,
+          status: entry.status,
+          reason: entry.reason,
+        })),
+      fallbackReason: slide.asset.assetType === 'real_photo' ? undefined : slide.asset.reasonCode,
+    }
+  })
+
   return {
     carouselCopy,
-    articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+    articleTitle,
     articleSummary: text(news.summary),
     researchSourceCount: verifiedSources.length,
     resolvedRealImageCount,
     requestedImageCount: storedSlides.length,
     imageMatch,
     visualSearch,
+    adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
     styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
       ? brand.visualIdentity.style_reference_asset_ids.filter(
           (id): id is string => typeof id === 'string',
         )
       : [],
+    subjectRequirements,
+    semanticAssignments,
+    sourceLineOverBudgetPositions,
     input: {
       runId,
       contentOutputId: contentOutput.id,
@@ -749,6 +1181,7 @@ export async function loadHtmlCarouselContext(
       height: CAROUSEL_RENDER_HEIGHT,
       theme,
       styleProfile,
+      referenceLed: adHocReferences.length > 0,
       slides,
     },
   }
@@ -826,7 +1259,19 @@ async function saveSlideUrls(
       error: context.imageMatch.error,
       analyses: context.imageMatch.analyses,
       scores: context.imageMatch.scores,
+      gate_results: context.imageMatch.gateResults,
     },
+    subject_requirements: context.subjectRequirements.map((requirement) => ({
+      position: requirement.position,
+      kind: requirement.kind,
+      protected_entities: requirement.protectedEntities,
+      requires_exact_event: requirement.requiresExactEvent,
+      event_label: requirement.eventLabel,
+      reason_codes: requirement.reasonCodes,
+    })),
+    // The durable per-position decision the PPTX and Canva exports replay. Written LAST in spirit:
+    // everything above explains it, this is the thing another surface actually acts on.
+    semantic_image_assignments: serializeCarouselSemanticAssignments(context.semanticAssignments),
     visual_search: {
       provider: context.visualSearch.provider,
       model: context.visualSearch.model,
@@ -837,10 +1282,13 @@ async function saveSlideUrls(
         page_url: candidate.pageUrl,
         page_title: candidate.pageTitle,
         image_url: candidate.imageUrl,
+        outlet: candidate.outlet,
         status: candidate.status,
       })),
     },
-    asset_decisions: context.input.slides.map((slide) => ({
+    asset_decisions: context.input.slides.map((slide) => {
+      const referenceEntry = resolveCarouselReferenceEntry(context.input.styleProfile, slide)
+      return {
       position: slide.position,
       asset_type: slide.asset.assetType,
       reason_code: slide.asset.reasonCode,
@@ -851,18 +1299,17 @@ async function saveSlideUrls(
       reason_codes: slide.asset.reasonCodes,
       rationale: slide.asset.rationale,
       matcher_model: slide.asset.matcherModel,
+      subject_gate: slide.asset.subjectGate,
+      reference_trace: slide.asset.referenceTrace,
       generation_model: slide.asset.generationModel,
       generation_prompt: slide.asset.generationPrompt,
       fell_back_from: slide.asset.fellBackFrom,
       style_archetype_id: slide.styleArchetypeId,
       style_archetype_role: slide.styleArchetypeRole,
       style_archetype_reason: slide.styleArchetypeReason,
-      reference_position: context.input.styleProfile.referenceCount === context.input.slides.length
-        ? slide.position
-        : undefined,
-      reference_archetype: context.input.styleProfile.referenceSequence.find(
-        (entry) => entry.position === slide.position,
-      )?.archetypeId,
+      reference_position: referenceEntry?.position,
+      reference_archetype: referenceEntry?.archetypeId,
+      reference_slide_class: referenceEntry?.slideClass,
       media_mode: context.input.styleProfile.slideArchetypes.find(
         (entry) => entry.id === slide.styleArchetypeId,
       )?.mediaMode,
@@ -876,7 +1323,8 @@ async function saveSlideUrls(
       palette_source: context.input.styleProfile.slideArchetypes.find(
         (entry) => entry.id === slide.styleArchetypeId,
       )?.colors ? 'archetype' : 'global',
-    })),
+      }
+    }),
   }
   const qaSnapshot = buildCarouselQaSnapshot({
     runId: context.input.runId,
@@ -902,10 +1350,11 @@ export async function renderHtmlCarouselForRun(
   expectedWorkspaceId?: string | null,
 ): Promise<RenderHtmlCarouselResult> {
   // Layered-path backgrounds are TEXT-FREE fields that later carry satori-drawn typography, so
-  // explicit GPT Image 2 with its real budget: measured live 2026-08-17 at 53s/no-fallback — the
-  // auto ladder's 45s first rung was starving a ~53s model on every QA-day slide.
+  // GPT Image 2 gets its measured foreground budget; Seedream is an availability fallback for the
+  // same TEXT-FREE layer. Satori still owns typography, so provider fallback cannot bake in copy.
   const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId, {
     contentAssetModel: 'gpt-image-2',
+    contentAssetFallbackModels: ['seedream'],
   })
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
@@ -933,7 +1382,12 @@ export async function renderHtmlCarouselForRun(
 
     for (let index = 0; index < context.input.slides.length; index++) {
       const slide = context.input.slides[index]
-      const copySlots = resolveCarouselSlideTextSlots(context.input.styleProfile, slide)
+      const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
+        hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
+        copySample: `${slide.headline} ${slide.body ?? ''}`,
+        canvas: { width: context.input.width, height: context.input.height },
+      })
+      const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
       const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
       if (normalized.changed) {
         Object.assign(slide, {
@@ -960,9 +1414,7 @@ export async function renderHtmlCarouselForRun(
       >
 
       const slideBackground = await backgroundBufferFor(slide)
-      const logoBox = context.input.styleProfile.referenceSequence.find(
-        (entry) => entry.position === slide.position,
-      )?.layout?.logoSlot?.box ?? DEFAULT_LAYERED_LOGO_BOX
+      const referenceLayout = resolveCarouselReferenceEntry(context.input.styleProfile, slide)?.layout
       const composeParams = () => ({
         slide: {
           headline: slide.headline,
@@ -973,15 +1425,16 @@ export async function renderHtmlCarouselForRun(
         archetype: copySlots.archetype,
         headlineSlot: copySlots.headline,
         bodySlot: copySlots.body,
-        theme,
+        theme: slideTheme,
         width: context.input.width,
         height: context.input.height,
         background: slideBackground,
         logo,
-        logoBox,
+        referenceLayout,
+        safeArea: copySlots.safeArea,
       })
       while (true) {
-        const laidOut = layoutSatoriSlideText(composeParams())
+        const laidOut = await layoutSatoriSlideText(composeParams())
         const rendered = laidOut.metrics
         metric = {
           headingFontLoaded: rendered.uploadedFont !== 'unusable',
@@ -999,6 +1452,17 @@ export async function renderHtmlCarouselForRun(
           slotMetrics: undefined,
           fontsUsed: rendered.fontsUsed,
           uploadedFont: rendered.uploadedFont,
+          colorsUsed: rendered.colorsUsed,
+          safeArea: rendered.safeArea,
+          safeAreaStatus: rendered.safeArea?.status,
+          safeAreaReasonCodes: [
+            ...(rendered.safeArea ? carouselSafeAreaReasonCodes(rendered.safeArea) : []),
+            // The source footer is fitted before render, so no painted placement can report it.
+            // Without this the shortening is invisible to QA. (ENG-416)
+            ...(context.sourceLineOverBudgetPositions?.includes(slide.position)
+              ? ['source_line_over_budget']
+              : []),
+          ],
         }
 
         const siblingSlides = context.input.slides.filter((candidate) => candidate.position !== slide.position)
@@ -1084,6 +1548,12 @@ export async function renderHtmlCarouselForRun(
         continue
       }
       const compose = await composeSatoriCarouselSlide(composeParams())
+      layoutMetrics[index] = {
+        ...layoutMetrics[index],
+        fontsUsed: compose.metrics.fontsUsed,
+        uploadedFont: compose.metrics.uploadedFont,
+        colorsUsed: compose.metrics.colorsUsed,
+      }
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
       // text-free media layer instead of the flattened fallback. Best-effort — a bg upload failure

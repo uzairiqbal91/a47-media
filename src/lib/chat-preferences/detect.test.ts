@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { looksLikeExplicitRemember, looksLikeUrl, normalizePreferenceSignature, rememberDeskHabitHandledInMessages } from './detect'
+import { looksLikeExplicitRemember, looksLikeUrl, normalizePreferenceSignature, rememberDeskHabitHandledInMessages, shouldRunPassiveNap } from './detect'
 
 describe('looksLikeExplicitRemember', () => {
   it('matches remember / from now on / always / never', () => {
@@ -12,6 +12,17 @@ describe('looksLikeExplicitRemember', () => {
   it('ignores ordinary production requests', () => {
     expect(looksLikeExplicitRemember('Write a post about the budget.')).toBe(false)
     expect(looksLikeExplicitRemember('Make this one shorter.')).toBe(false)
+  })
+})
+
+describe('shouldRunPassiveNap', () => {
+  it('fires on every 4th user message and not otherwise', () => {
+    expect(shouldRunPassiveNap(0)).toBe(false)
+    expect(shouldRunPassiveNap(1)).toBe(false)
+    expect(shouldRunPassiveNap(3)).toBe(false)
+    expect(shouldRunPassiveNap(4)).toBe(true)
+    expect(shouldRunPassiveNap(7)).toBe(false)
+    expect(shouldRunPassiveNap(8)).toBe(true)
   })
 })
 

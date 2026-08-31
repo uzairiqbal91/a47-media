@@ -31,6 +31,9 @@ import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
+import { resolveRunLanguage, type RunLanguageRow } from '@/lib/i18n/resolve-run-language'
+import { WriterInputCollector, hashPromptBlock } from '@/lib/agent/writer-input-manifest'
+import { recordWriterInputs } from '@/lib/agent/writer-input-recorder'
 import {
   normalizeSources,
   appendFootnoteToTextContent,
@@ -66,6 +69,18 @@ import {
   isMissingArticleRequirementsColumn,
   type ArticleRequirementsStatus,
 } from '@/lib/content/article-requirements-flag'
+import {
+  isMissingWritingRuleColumn,
+  type WritingRuleCheck,
+  type WritingRuleStatus,
+} from '@/lib/content/writing-rule-flag'
+import {
+  buildUncheckedWritingRuleCheck,
+  buildWritingRuleCheck,
+  countIndependentSources,
+  countWritingRuleViolations,
+} from '@/lib/content/writing-rule-count'
+import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
@@ -90,6 +105,7 @@ import {
   type GuidelineVerdict,
 } from '@/lib/content/guideline-verdict'
 import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
+import { readingLevel, type ReadingLevel } from '@/lib/content/reading-level'
 import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
 import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
@@ -102,7 +118,7 @@ import {
 } from '@/lib/lens/writer-constraints'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
-import type { VoiceConfig } from '@/lib/ai/tts-provider'
+import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
 import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
@@ -116,19 +132,27 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // (ENG-179) — it is only needed at render time, and keeping it here would leave one more await on
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
-import { readFormatIntent, clampSlideCount, operatorDirectionBlock } from '@/lib/content/format-intent'
+import {
+  readFormatIntent,
+  clampSlideCount,
+  operatorDirectionBlock,
+  CRAFT_PRECEDENCE_SENTENCE,
+} from '@/lib/content/format-intent'
 import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from '@/lib/content/slop/lens-exemptions'
 import { emptyRecord, mergeRecords, withFilterMetadata, withFilterRecordOnly, type SlopChangeRecord } from '@/lib/content/slop/record'
-import { filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
+import { resolveSlopFilterConfig } from '@/lib/content/slop/live-switch'
+import { createSeamBudget, filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import {
   CAROUSEL_BODY_CAP,
   CAROUSEL_CAPTION_CAP,
   CAROUSEL_HEADLINE_CAP,
   STORYBOARD_READER_FACING_PATHS,
   readSpokenScriptFields,
+  readVideoStructureFields,
+  writeVideoStructureField,
   readStoryboardField,
   writeSpokenScriptField,
   writeStoryboardField,
@@ -415,6 +439,11 @@ export async function generateStoryboardForRun(
   const angles = anglesArtifact.content as any
   const selectedAngleIndex = run.selected_angle_index
 
+  // ENG-447 (R14, KTD8) — the storyboard seam's language, from the same resolver the content funnel
+  // uses. Resolved here rather than passed in because this function loads its own run row; `null`
+  // means record, do not edit.
+  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
+
   if (selectedAngleIndex === null || selectedAngleIndex === undefined) {
     throw new Error('No angle selected on this run.')
   }
@@ -473,7 +502,10 @@ export async function generateStoryboardForRun(
   // text because the column measures ARTICLES; applying it to a carousel or a podcast would be the
   // same category error in the other direction. When nothing is left the field is dropped: a model
   // asked for a length with no answer available will supply one, and the only fix is to stop asking.
-  const storyboardLensLength = articleLengthPhrase(storyboardConstraints.targetArticleWords)
+  const storyboardLensLength = articleLengthPhrase(
+    storyboardConstraints.targetArticleWords,
+    storyboardConstraints.articleLength ?? null,
+  )
   const targetLength =
     intentLength
     || specDetails.duration
@@ -505,7 +537,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 Output Format Specification:
 **FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
 Format Name: ${format.spec_name}
-Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${storyboardIntent?.instructions ? `\nOperator Direction (how to write it — follow this): ${storyboardIntent.instructions}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
+Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${storyboardIntent?.instructions ? `\nOperator Direction (how to write it — follow this): ${storyboardIntent.instructions} ${CRAFT_PRECEDENCE_SENTENCE}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
 Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
 
 IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
@@ -567,6 +599,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         seam: 'graphic-storyboard',
         surface: 'written',
         workspaceId: run.client_workspace_id ?? null,
+        // ENG-447 (R14, KTD8) — resolved from the run row, the same source the content funnel uses.
+        // `null` means record, do not edit: English rules on non-English prose mis-measure, and the
+        // live config then edits on the mis-measurement.
+        language: recordedLanguage,
         client,
         metadata: run.metadata,
         disclaimerTexts: [],
@@ -732,6 +768,9 @@ export async function generateContentForRun(
       ),
       news!runs_news_id_fkey (
         id, title, search_keyword, summary, deep_research_article, image_scrape_url, sources, source_type
+      ),
+      client_workspaces!runs_client_workspace_id_fkey (
+        content_language, content_languages
       )
     `)
     .eq('id', runId)
@@ -740,6 +779,20 @@ export async function generateContentForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+
+  // ─── ENG-447 U3 (R14, KTD8) — the piece's LANGUAGE, resolved ONCE, as early as the row allows ───
+  //
+  // It used to be computed at the `content_outputs` insert at the very bottom of this function.
+  // ENG-447 needs it far earlier — the slop filter's every rule is English-shaped, and the live
+  // config EDITS on what those rules measure — so it is resolved here instead and both the filter
+  // and the insert read this one value. Two derivations of "what language is this piece" are two
+  // answers waiting to differ, and the one deciding whether English rules may rewrite the prose is
+  // not the one to leave implicit.
+  //
+  // Pure: `resolveRunLanguage` reads the run row already in hand and makes no query. `null` — a run
+  // with no client workspace, or a workspace with no language set — means "record, do not edit",
+  // which is the fail-closed answer for a piece whose language nobody can state.
+  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
 
   const { data: storyboardArtifact, error: storyboardError } = await client
     .from('artifacts')
@@ -830,7 +883,30 @@ export async function generateContentForRun(
    * verdict is now read by a gate. The old key is retired rather than dual-written: two records of
    * one judgement is two things to drift, and the one a client can edit must not be either of them.
    */
+  /**
+   * ENG-391 — the shipped body's reading level, DETECT-ONLY. Run-scoped because it is measured deep
+   * inside the §15 block (the only place the body is final) and persisted with the writer
+   * diagnostics at the end. `null` until a body resolves; a run with no article never sets it.
+   */
+  let shippedReadingLevel: ReadingLevel | null = null
   let guidelineVerdict: GuidelineVerdict | undefined
+  /**
+   * ENG-372 — WHY the §15 check did not run, when it did not.
+   *
+   * A NULL `guideline_verdict` meant four different things and no stored field told them apart:
+   * the row predates the feature, the format is not article text, the body was unresolved, or the
+   * workspace switch was off. The last of those left only a `console.warn`, and serverless log
+   * retention does not span the fortnight anyone asks about — so "why is this piece unjudged?"
+   * cost ENG-368 a three-table join plus a git-history lookup.
+   *
+   * Set at each of the three places the check declines to enter, and written on the SAME insert as
+   * the verdict. `undefined` means the check ran: verdict and reason are complementary, never both
+   * present. A NULL verdict with no reason then becomes a genuine anomaly instead of the normal case.
+   *
+   * ⚠ DIAGNOSTIC ONLY, exactly like the ENG-326 columns below — read by the coverage report and by
+   * nothing else. It must never join a gate-read select list.
+   */
+  let guidelineSkipReason: 'not_article_format' | 'body_unresolved' | 'enforcement_disabled' | undefined
   let guidelineCheckRecord: GuidelineCheckRecord | undefined
   /** The EXACT text the verdict was made about — the hash's input (KTD13). */
   let guidelineJudgedBody: string | undefined
@@ -861,6 +937,21 @@ export async function generateContentForRun(
   let articleRequirementsBodyUnresolved = false
   /** Did the §15 arm's accepted repair replace the body the requirements arm judged? (KTD8) */
   let guidelineRepairReplacedBody = false
+  /**
+   * ENG-371 (KTD1) — the writing-rule count, travelling the same way, on its own pair of columns.
+   *
+   * A SECOND pair rather than more values on the ENG-326 status, because the two arms answer
+   * different questions for different populations. That arm counts paragraph words and the opening
+   * summary, and only for a workspace whose lens confirmation covers the newer five-control set —
+   * `article_requirements_status` is NULL on 1,739 of the 1,740 current outputs. This one counts
+   * words per sentence, sentences per paragraph and independent sources, for every workspace that
+   * confirmed them, on whichever confirmation generation it holds.
+   *
+   * `undefined` means no rule was confirmed, so nothing was counted; the keys stay absent and the
+   * columns stay NULL. ⚠ NON-GATING BY CONSTRUCTION (KTD1, R4).
+   */
+  let writingRuleStatus: WritingRuleStatus | undefined
+  let writingRuleCheck: WritingRuleCheck | undefined
 
   const rawMetadata = run.metadata && typeof run.metadata === 'object' && !Array.isArray(run.metadata)
     ? run.metadata as Record<string, unknown>
@@ -968,10 +1059,14 @@ export async function generateContentForRun(
       status: 'final',
     }
   } else if (isCarouselFormat) {
-    // CAROUSEL (native): one copy pass — headline + body per slide + a post caption. NO Figma
-    // templates: renderNativeGraphicForRun (routeByFormat Step 5) generates each slide's imagery
-    // natively from the client's brand references. The selected Instagram style is also a copy
-    // contract: generation receives its exact position-specific slot capacities before rendering.
+    // CAROUSEL: one copy pass — headline + body per slide + a post caption. NO Figma templates.
+    // routeByFormat Step 5 renders through `renderCarouselVariantsForRun`, which dispatches to
+    // `renderHtmlCarouselForRun` (satori-typeset copy over a deliberately TEXT-FREE photograph) and
+    // /or `renderAiReferenceCarouselForRun`, per the run's `carouselRenderMethod`. This comment used
+    // to name `renderNativeGraphicForRun`; that renderer lost its last caller and was deleted, so
+    // the name outlived the code path by long enough to be worth stating plainly.
+    // The selected Instagram style is also a copy contract: generation receives its exact
+    // position-specific slot capacities before rendering.
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
     const requestedSlideCount = clampSlideCount(
@@ -985,6 +1080,8 @@ export async function generateContentForRun(
         carouselBrand?.visualIdentity?.style_reference_slide_count,
       selectedReferenceComplete:
         carouselBrand?.visualIdentity?.style_reference_complete,
+      selectedReferenceKind:
+        carouselBrand?.visualIdentity?.style_reference_kind,
       requestedSlideCount,
       requestedSlideCountSource: intent?.slides
         ? 'operator_request'
@@ -1034,7 +1131,7 @@ ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 {
   "slides": [ {
     "headline": "copy that follows this position's exact headline contract",
-    "highlight_phrase": "an exact 1-4 word substring of headline to render in the brand accent",
+    "highlight_phrase": "an exact 1-4 word substring of headline to render in the detected semantic emphasis colour",
     "body": "copy that follows this position's exact body contract"
   } ],
   "caption": "post caption: a hook line, then 3-6 relevant hashtags"
@@ -1047,7 +1144,7 @@ Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story; only make it a call to action when the selected reference style actually contains a CTA/outro.
 ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
-- Every highlight_phrase must occur verbatim inside its headline and identify the phrase carrying the hook.
+- Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
@@ -1092,6 +1189,7 @@ ${selectedStyleRule}
       seam: 'carousel',
       surface: 'written',
       workspaceId: run.client_workspace_id ?? null,
+      language: recordedLanguage,
       client,
       metadata: run.metadata,
       disclaimerTexts: [],
@@ -1285,12 +1383,21 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // carries per-section word budgets, so "no fixed length" was overridden by an outline the
       // writer treated as the spec. Saying NOTHING leaves the storyboard as the only voice on
       // length, which is honest, and the storyboard no longer invents one (see its own comment).
-      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords)
+      //
+      // The CONFIRMED band is passed because it is what the finished piece is counted against
+      // (`articleBand` below, at the guideline check). Instructing a ±25% range and judging a ±15%
+      // one is two derivations of the same length disagreeing, which manufactures violations the
+      // writer was never asked to avoid.
+      const confirmedBand = writerConstraints.articleLength ?? null
+      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords, confirmedBand)
+      const hasConfirmedBand = confirmedBand?.min != null || confirmedBand?.max != null
       const operatorWords = operatorWordTarget(intent)
       const lengthLine = operatorWords
         ? `Target length: about ${operatorWords} words.`
         : lensLengthPhrase
-          ? `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
+          ? hasConfirmedBand
+            ? `Target length: ${lensLengthPhrase} — the length this publication requires, and the piece is checked against it.`
+            : `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
           : ''
 
       // The run already paid for angle selection + an intent-aware storyboard
@@ -1594,6 +1701,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
     {
       const seamContext = {
         seam: (isTextFormat ? 'pipeline-text' : 'pipeline-audio') as 'pipeline-text' | 'pipeline-audio',
+        // ENG-447 (R14, KTD8) — the piece's language, resolved ONCE for this run above and reused
+        // by the `content_outputs` insert below, so the language the filter obeyed and the language
+        // the row records can never disagree. A second derivation of "what language is this" is a
+        // second answer waiting to differ from the first.
+        language: recordedLanguage,
         surface: (isTextFormat ? 'written' : 'spoken') as 'written' | 'spoken',
         workspaceId: run.client_workspace_id ?? null,
         client,
@@ -1627,7 +1739,16 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // (review F13): an absent declaration must carry no key at all, and two copies of that rule
       // are two places for it to drift.
       const declarationArg = sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }
-      const seamContextWithDeclaration = { ...seamContext, ...declarationArg }
+      // ENG-447 U6 (KTD5) — ONE clock and ONE rewrite allowance for the whole seam, created here.
+      //
+      // Today the loop derives its own deadline from the ceiling table and each filter call derives
+      // another, so an article that goes through both is bounded by 45s + 45s against a residual
+      // the ceilings table sizes at 45s TOTAL. Two stages each believing they own the whole
+      // remainder is how a seam quietly doubles its documented budget. Shared, the loop's spend
+      // comes out of the same allowance the filter then reads, and the piece ships inside the
+      // number `seam-ceilings.ts` actually promises.
+      const seamBudget = createSeamBudget(seamContext.seam)
+      const seamContextWithDeclaration = { ...seamContext, ...declarationArg, budget: seamBudget }
 
       // #542 F14 — records accumulate across the ARTICLE and SPOKEN branches instead of the last
       // branch clobbering the first: a dual-shape payload (article body + script segments) used to
@@ -1644,16 +1765,42 @@ Transform this storyboard into publish-ready content that matches the creator's 
         // (#542 F8: `isArticleTextFormat`, not `isTextFormat` — the free-form text modality also
         // carries video scripts, shot lists and captions, whose bracketed cues and stage
         // directions are exactly what a prose-shape rewriter damages; the file's own comment on
-        // the placeholder strip draws this line). It runs BEFORE the detect-and-record filter, so
-        // the filter's record describes the body that ships, and BEFORE the Sources footnote
-        // below, so the closing carve-out window is genuinely the prompt + CTA. Thresholds:
+        // the placeholder strip draws this line). It runs AFTER the filter's deterministic swaps
+        // since ENG-447 (see the ordering note below) and BEFORE the Sources footnote below, so the
+        // closing carve-out window is genuinely the prompt + CTA. Thresholds:
         // `writerConstraints.constraints` — the SAME per-artifact `resolveWriterConstraints`
         // resolution the seam context threads to the scan (R43); never
         // `deriveConstraintsFromLens`. Kill switch: `CONSTRAINT_ENFORCEMENT_ENABLED` (default
         // OFF, #542 F13). TWO outcomes now return an edited body: 'enforced' (converged clean) and
         // 'improved' (gate-clean and strictly fewer violations, ENG-268 — R42 retired). Every other
         // outcome is byte-identical to the writer's. Do not reason from "not enforced ⇒ untouched".
+        // ─── ENG-447 U6 (KTD5) — THE ORDER IS SWAPS, THEN THE LOOP ───
+        //
+        // It used to be the loop first and the filter after. Reversed, because the loop is the
+        // expensive stage and it should not be handed a piece whose punctuation, casing and emoji
+        // are still wrong: an em dash that a comma repairs for free would otherwise arrive at the
+        // model as one more thing to annotate, and the model's whole-piece rewrite would then have
+        // to preserve every swap the deterministic stage was about to make anyway.
+        //
+        // The filter runs its DETERMINISTIC stage only here (KTD3). Its sentence rewrite is the
+        // repairer for SHORT pieces; on an article the loop is the repairer, and running both would
+        // spend two model budgets to have them edit the same sentence from two different pictures
+        // of it.
         let bodyForFilter = resolvedBody.body
+        const swaps = await filterAtSeam(bodyForFilter, {
+          ...seamContextWithDeclaration,
+          metadata: metadataForSeam,
+          ...(isArticleTextFormat ? { stages: 'deterministic' as const } : {}),
+        })
+        if (swaps.changed) bodyForFilter = swaps.text
+        if (swaps.record) artifactRecords.push(swaps.record)
+        bodyRan = swaps.skipped === null
+        // ⚠ `swaps.metadata` is DELIBERATELY not assigned to `metadataForSeam` here, and this is the
+        // subtle half of the reorder. It carries this seam's R17 MARKER, and the spoken branch below
+        // runs at the SAME seam id — so feeding it forward would make a dual-shape payload (article
+        // body + script segments) read its own article marker and skip every script segment as
+        // 're-entry', having never scanned them. That is precisely the class of defect #542 F14 was
+        // filed for. The marker is written ONCE, at the end of the branch, from the merged record.
         if (isTextFormat) {
           // ENG-269 — the call is UNCONDITIONAL for a text body now, and the two conditions that
           // used to sit here are inputs instead. They still decline, before any scan or model call;
@@ -1685,18 +1832,43 @@ Transform this storyboard into publish-ready content that matches the creator's 
             declarationLoadFailed: Boolean(run.client_workspace_id) && sharedDeclaration === undefined,
             disclaimerTexts: seamContext.disclaimerTexts,
             outletNames: seamContext.outletNames,
+            // ENG-447 U6 (KTD5): the seam's ONE deadline, not a second derivation of it. The loop's
+            // own `ceilingFor` fallback stays for callers that pass none (the parity harness, the
+            // tests), but at this seam the swaps have already spent from this clock.
+            ...(seamBudget.deadlineAt === undefined ? {} : { deadlineAt: seamBudget.deadlineAt }),
             ...declarationArg,
           })
           bodyForFilter = enforcement.text
           metadataForSeam = withConstraintEnforcementRecord(run.metadata, 'pipeline-text', enforcement.record)
         }
-        const seamResult = await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })
-        if (seamResult.changed || bodyForFilter !== resolvedBody.body) {
-          parsed = replaceArticleBody(parsed, resolvedBody, seamResult.text) as typeof parsed
+        if (bodyForFilter !== resolvedBody.body) {
+          parsed = replaceArticleBody(parsed, resolvedBody, bodyForFilter) as typeof parsed
         }
-        if (seamResult.record) artifactRecords.push(seamResult.record)
-        bodyRan = seamResult.skipped === null
-        slopFilterMetadata = seamResult.metadata
+        // The article's marker and record, written once, on top of the enforcement-augmented bag.
+        // The spoken branch below overwrites this with the fuller merge when both shapes are
+        // present; when only the body is, this is the whole write.
+        //
+        // ⚠ GATED ON THE SEAM HAVING ACTUALLY RUN. On an R17 re-entry `artifactRecords` is EMPTY,
+        // `mergeRecords([], …)` returns the empty-record fallback, and writing it would replace the
+        // artifact's real record with an empty one AND re-stamp its marker with a fresh timestamp —
+        // destroying the only trace of what the first pass did, on exactly the artifacts the
+        // re-entry guard exists to leave alone. The pre-ENG-447 code could not reach this: it
+        // assigned `seamResult.metadata`, which on re-entry is the caller's metadata untouched.
+        if (swaps.skipped !== null) {
+          slopFilterMetadata = swaps.metadata
+        } else {
+          const articleMerged = mergeRecords(
+            artifactRecords,
+            emptyRecord({
+              filteredAt: new Date().toISOString(),
+              configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+              surface: seamContext.surface,
+            }),
+          )
+          slopFilterMetadata = articleMerged.disabled
+            ? withFilterRecordOnly(metadataForSeam, articleMerged, seamContext.seam)
+            : withFilterMetadata(metadataForSeam, articleMerged, seamContext.seam)
+        }
 
         // ⚠ THE §15 COMPLIANCE CHECK USED TO SIT HERE, AND THAT WAS THE WRONG SEAM (KTD12).
         //
@@ -1740,7 +1912,15 @@ Transform this storyboard into publish-ready content that matches the creator's 
           // strictly smaller than the whole-bag clobber it replaces.)
           const merged = mergeRecords(
             [...artifactRecords, ...filtered.records],
-            emptyRecord({ filteredAt: new Date().toISOString(), configName: 'shipped', surface: seamContext.surface }),
+            // ENG-447 (U1): the fallback's config name is RESOLVED, never the literal 'shipped'. A
+            // dual-shape artifact that produced no per-field record would otherwise persist a
+            // record claiming the shipped path ran while the live one had — and the tile, which
+            // keeps only live-config records, would drop the piece from its denominator.
+            emptyRecord({
+              filteredAt: new Date().toISOString(),
+              configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+              surface: seamContext.surface,
+            }),
           )
           slopFilterMetadata = merged.disabled
             ? withFilterRecordOnly(metadataForSeam, merged, seamContext.seam)
@@ -1748,6 +1928,99 @@ Transform this storyboard into publish-ready content that matches the creator's 
         } else {
           slopFilterMetadata = filtered.metadata
         }
+      }
+
+      // ─── ENG-447 U4 (R13, R18; KTD9) — the PIPELINE VIDEO shape ───
+      //
+      // Five completed video runs in the 30 days to 2026-08-29 wrote no filter record at all. This
+      // is one of the two shapes behind that: a video storyboard whose listener- and reader-facing
+      // text lives under `video_structure.acts[].beats[]`, which none of the three existing field
+      // readers looked at. The seam ran, found nothing, and wrote an empty record indistinguishable
+      // from a clean piece.
+      //
+      // TWO SURFACES, TWO CALLS, ONE BUDGET. `narration` is heard and `on_screen_text` is read, in
+      // the same beat, and R13 is explicit that a spoken output receives only the tells a listener
+      // can hear. Every other seam picks one surface for the whole artifact; this one cannot. The
+      // two calls SHARE one `createFilterBudget`, or a storyboard with a dozen beats would arm the
+      // rewrite cap and the deadline twice over — the same defect `filterFieldsAtSeam` exists to
+      // prevent between fields, one level up.
+      const videoFields = readVideoStructureFields(parsed)
+      if (videoFields.length > 0) {
+        // The SEAM's budget, not a second one: whatever the article and spoken branches already
+        // spent comes out of the same allowance. Two budgets would arm the rewrite cap and the
+        // deadline twice against a single 45s residual.
+        const videoBudget = seamBudget
+        let next: unknown = parsed
+        const videoRecords: SlopChangeRecord[] = []
+        for (const surface of ['spoken', 'written'] as const) {
+          const forSurface = videoFields.filter((f) => f.surface === surface)
+          if (forSurface.length === 0) continue
+          const filteredVideo = await filterFieldsAtSeam(
+            forSurface.map((f) => ({ value: f.value })),
+            {
+              ...seamContextWithDeclaration,
+              surface,
+              metadata: metadataForSeam,
+              budget: videoBudget,
+              // The four lens rules measure article prose. A beat's narration is one or two spoken
+              // lines, so a paragraph-length limit is meaningless against it — the audio arm's
+              // house-default reasoning (R44), applied to the same kind of text.
+              lensConstraints: undefined,
+            },
+          )
+          forSurface.forEach((field, index) => {
+            const value = filteredVideo.values[index]
+            if (typeof value === 'string' && value !== field.value) {
+              next = writeVideoStructureField(next, field.path, value)
+            }
+          })
+          videoRecords.push(...filteredVideo.records)
+        }
+        parsed = next as typeof parsed
+        // One merged record for the artifact, on top of whatever the branches above wrote, for the
+        // reason F14 gives: assigning each in turn keeps only the last.
+        const mergedVideo = mergeRecords(
+          [...artifactRecords, ...videoRecords],
+          emptyRecord({
+            filteredAt: new Date().toISOString(),
+            configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+            surface: seamContext.surface,
+          }),
+        )
+        slopFilterMetadata = mergedVideo.disabled
+          ? withFilterRecordOnly(metadataForSeam, mergedVideo, seamContext.seam)
+          : withFilterMetadata(metadataForSeam, mergedVideo, seamContext.seam)
+      } else if (!resolvedBody?.body && spokenFields.length === 0) {
+        // ─── R18 — a payload whose shape NOTHING recognised still writes a record ───
+        //
+        // "No record" cannot say which of three things it means: the piece had no reader-facing
+        // text, the seam was never reached, or a reader is missing for a shape that does have
+        // text. The five unrecorded video runs cost real time precisely because of that ambiguity.
+        // A `no-recognised-shape` record turns the third case into a visible, greppable fact
+        // instead of an absence — the same reasoning ENG-269 applied to the enforcement loop's
+        // correct stand-downs.
+        //
+        // The condition tests the PAYLOAD, not the outcome. `bodyRan` is false for an artifact the
+        // R17 marker skipped as re-entry — a piece that plainly HAS an article body — so keying on
+        // it would stamp "no recognised shape" onto exactly the pieces that were recognised and
+        // deliberately left alone, and overwrite the metadata the re-entry path returned untouched.
+        slopFilterMetadata = withFilterRecordOnly(
+          metadataForSeam,
+          {
+            ...emptyRecord({
+              filteredAt: new Date().toISOString(),
+              configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+              surface: seamContext.surface,
+            }),
+            refusals: [
+              {
+                guard: 'no-recognised-shape',
+                detail: `no article body, spoken script, or video structure in this payload (keys: ${Object.keys((parsed ?? {}) as Record<string, unknown>).slice(0, 12).join(', ') || 'none'})`,
+              },
+            ],
+          },
+          seamContext.seam,
+        )
       }
     }
 
@@ -1948,10 +2221,20 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // outer try/catch is the second belt behind `checkGuidelineCompliance`'s never-throws contract
     // and `repairGuidelineViolations`'s: a judge outage costs a record, never an article.
     // ─────────────────────────────────────────────────────────────────────────────────────────
+    // ENG-372 — each arm of this condition records WHY it declined, so a NULL verdict is never
+    // silent. Ordered to match the condition: a non-article format is the reason even when the body
+    // is also unresolved, because the check would not have entered on format alone.
+    if (!isArticleTextFormat) {
+      guidelineSkipReason = 'not_article_format'
+    } else if (articleRequirementsBodyUnresolved) {
+      guidelineSkipReason = 'body_unresolved'
+    }
+
     if (isArticleTextFormat && !articleRequirementsBodyUnresolved) {
       try {
         const enforcementLive = isGuidelineEnforcementEnabledForWorkspace(run.client_workspace_id ?? null)
         if (!enforcementLive) {
+          guidelineSkipReason = 'enforcement_disabled'
           // KTD6 — the flag gates the JUDGE, the REPAIR and the BLOCK together. Gating only the
           // block would leave a falsely-flagged article still being rewritten by a model with no
           // operator lever. Logged so a fleet-wide disablement is visible rather than inferred
@@ -1964,6 +2247,31 @@ Transform this storyboard into publish-ready content that matches the creator's 
           const strictRules = extractStrictGuidelineRules(brandContext)
           const resolvedForJudge = resolveArticleBody(parsed)
           const judgedBody = resolvedForJudge?.body ?? ''
+
+          /**
+           * ENG-391 — record how hard this piece is to read. DETECT-ONLY: nothing gates on it.
+           *
+           * At least two clients carry a plain-language rule in their guideline (Daman Markets,
+           * takaful emarat). Those rules reach the writer on every run — verified across 12
+           * consecutive Daman runs — and until now NOTHING measured whether the output obeyed them,
+           * so a piece that ignored the rule outright passed every gate and the client's "technical
+           * and jargon-heavy" complaint was unfalsifiable.
+           *
+           * MEASURED HERE, on `judgedBody`, for the same reason §15 is judged here (KTD12): this is
+           * the first point at which the body is FINAL. Enforcement, the anti-slop filter and the
+           * requirements repair have all had their edits. Measured at the writer seam instead, this
+           * would describe text that never shipped — the exact mistake §15 made before it moved.
+           *
+           * Splitter-free by necessity: our own superscript citation markers defeat the sentence
+           * splitter on exactly these clients (ENG-377), so words-per-sentence is unusable and the
+           * two instruments are characters-per-word and the share of 8+ character words.
+           *
+           * IT IS A TRIPWIRE, NOT A VERDICT. ENG-272 measured a cheap stylometric proxy against a
+           * forced-choice judge on the same day and they disagreed: the proxy said the rewriter
+           * moved prose away from the client's voice, the judge preferred the rewritten text 30–4.
+           * Read these numbers as "look at this piece", never as "the rule was obeyed".
+           */
+          shippedReadingLevel = judgedBody ? readingLevel(judgedBody) : null
 
           // R21 / KTD16 — rules that have muted themselves. A no-op read (returns an empty set
           // without querying) until an operator sets `GUIDELINE_RULE_MUTE_THRESHOLD`, which is the
@@ -2042,6 +2350,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
           preRepair: null,
           repair: null,
           unenforcedCountable: [],
+          lengthViolations: [],
           judgedAt: failedAt,
         }
       }
@@ -2094,6 +2403,74 @@ Transform this storyboard into publish-ready content that matches the creator's 
         // value and says plainly that it describes the pre-§15 body.
         const message = error instanceof Error ? error.message : String(error)
         console.error('[article-requirements] post-§15 re-count did not complete', { runId, error: message })
+      }
+    }
+
+    // ─── ENG-371 — THE WRITING-RULE COUNT, ON THE BODY THAT ACTUALLY SHIPS (KTD2, KTD3) ───
+    //
+    // HERE, and not at the writer's return, because five things can still rewrite the body after
+    // the writer hands it over: the enforcement loop, the anti-slop filter, the ENG-326 repair, the
+    // §15 replacement folded in immediately above — and, a few lines below, the canonical Sources
+    // footnote, whose outlet lines would inflate a paragraph-sentence count against a rule they are
+    // not prose for. This is the last point at which the string in hand is the string that ships.
+    //
+    // TWO INDEPENDENT GATES, because the two rules are confirmed in two different places. The caps
+    // live on `lens_versions` and are only this client's rule when `provenance === 'confirmed'` —
+    // an unconfirmed workspace resolves to HOUSE numbers, not to nulls, so a presence check would
+    // hold thirteen clients to a limit none of them agreed to (AE2). The §9 source minimum lives on
+    // the approved guideline and is only this client's rule when a human confirmed the FIELD; the
+    // seeded `2` is the seeder's suggestion (KTD5). Either gate alone is enough to write a record;
+    // both closed leaves both columns absent, which reads as "never counted" everywhere.
+    //
+    // ⚠ MEASUREMENT ONLY. The one guarded fix attempt already happened, upstream, in the existing
+    // `enforceConstraints` loop (KTD4) — and only where its own switch is on for this workspace.
+    // Nothing here repairs, replaces or refuses: on 2026-08-17 a length arm that REFUSED destroyed
+    // three of this very client's articles in thirteen minutes. A breach flags and ships (R4).
+    if (isTextFormat) {
+      const capsConfirmed = writerConstraints.provenance === 'confirmed'
+      // Never throws; a guideline outage costs the source half of the count, never the article.
+      const sourceMinimum = await readConfirmedSourceMinimum(run.client_workspace_id ?? '', client)
+      if (capsConfirmed || sourceMinimum !== null) {
+        // The same discriminator the KTD8 block resolves: both values describe the shipping body,
+        // and this one says the §15 repair is what produced it. Without it, a later reader cannot
+        // tell a writer's own breach from one the repair introduced.
+        const describesBody = guidelineRepairReplacedBody ? 'guideline_repaired' : 'shipping'
+        const countedBody = resolveArticleBody(parsed)?.body ?? ''
+        if (!countedBody) {
+          writingRuleCheck = buildUncheckedWritingRuleCheck({
+            failureReason: 'no article body resolved from the writer payload',
+            describesBody: 'unresolved',
+          })
+        } else {
+          try {
+            writingRuleCheck = buildWritingRuleCheck({
+              capsCounted: capsConfirmed,
+              // `writerConstraints.constraints` — the SAME per-artifact resolution the writer
+              // prompt and the enforcement loop consume. Never a second `resolveWriterConstraints`
+              // call: the writer and the counter disagreeing about a client's limit is the
+              // two-formula failure ENG-317 already paid for once.
+              violations: capsConfirmed
+                ? countWritingRuleViolations(countedBody, writerConstraints.constraints)
+                : [],
+              // `provenanceSources` is the SAME array persisted as `insertPayload.sources` below;
+              // `insertPayload` itself does not exist yet at this seam.
+              sourceCount: sourceMinimum === null ? null : countIndependentSources(provenanceSources),
+              sourceMinimum,
+              describesBody,
+            })
+          } catch (error) {
+            // A lexer failure costs the count, never the piece — and it is RECORDED rather than
+            // dropped, so "nobody confirmed a rule", "the code is not deployed" and "the count
+            // threw" stay three distinguishable states on disk (the ENG-269 lesson).
+            const message = error instanceof Error ? error.message : String(error)
+            console.error('[writing-rule] count did not complete', { runId, error: message })
+            writingRuleCheck = buildUncheckedWritingRuleCheck({
+              failureReason: `the count threw: ${message.slice(0, 300)}`,
+              describesBody,
+            })
+          }
+        }
+        writingRuleStatus = writingRuleCheck.status
       }
     }
 
@@ -2195,6 +2572,12 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.guideline_check = guidelineCheckRecord ?? null
   }
 
+  // ENG-372 — the complement of the verdict, on the same insert. Written ONLY when the check did
+  // not run, so the two are never both present and a row can always answer "judged, or why not".
+  if (guidelineVerdict === undefined && guidelineSkipReason !== undefined) {
+    insertPayload.guideline_skip_reason = guidelineSkipReason
+  }
+
   // ─── ENG-326 — the requirements outcome, on the SAME insert (KTD1) ───
   //
   // ⚠ NON-GATING BY CONSTRUCTION, AND DELIBERATELY SO (KTD3, R8). These two columns are read by the
@@ -2211,6 +2594,136 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.article_requirements_status = articleRequirementsStatus
     insertPayload.article_requirements_check = articleRequirementsCheck ?? null
   }
+
+  // ─── ENG-371 — the writing-rule count, on the SAME insert (KTD1) ───
+  //
+  // ⚠ THE SAME NON-GATING RULE AS THE PAIR ABOVE, AND FOR THE SAME REASON (R4). These two columns
+  // are read by the content feed and by NOTHING else. They must never be added to
+  // `verify-ownership.ts`'s two gate-read select lists, to the publish route's select, or to the
+  // `gateReadFiles` array in `src/lib/automation/__tests__/pipeline-content-class.test.ts`.
+  // `content_class` and `guideline_verdict` carry the OPPOSITE instruction, and a sweep that treats
+  // all four pairs alike would turn "a human should read this piece" into a publish refusal with no
+  // clearance path — `flagged` has no route back to `passed` except a body edit, which nulls it.
+  //
+  // Absent keys, not a sentinel: a workspace that confirmed no cap and no source minimum leaves the
+  // columns NULL, which reads as "never counted" everywhere.
+  if (writingRuleStatus !== undefined) {
+    insertPayload.writing_rule_status = writingRuleStatus
+    insertPayload.writing_rule_check = writingRuleCheck ?? null
+  }
+
+  // ─── ENG-404 U3 — the piece's LANGUAGE, recorded at creation (R3, R28) ───
+  //
+  // One language per piece, written where the piece is written. Before this, nothing on this path
+  // recorded a language at all and compliance intake stamped `'en'` onto every regulated piece
+  // seconds later — which is how a Malay client's regulated articles were all filed as English.
+  //
+  // `resolveRunLanguage` prefers what the caller stamped on the run (chat callers resolve their own
+  // language, including an explicit operator choice) and otherwise derives it from the workspace,
+  // with chat-vs-pipeline origin taken from server-owned run state. `null` — a run with no client
+  // workspace — leaves the key absent, exactly as today.
+  // `recordedLanguage` is resolved once, far above, before the slop-filter seam block: ENG-447's
+  // language gate reads the SAME value this insert records (KTD8).
+  if (recordedLanguage) insertPayload.language = recordedLanguage
+
+  // ─── ENG-404 U6 (R9, R10, R12; KTD5) — record WHICH versioned inputs fed this piece ───
+  //
+  // Built here, from the values this stage already resolved, rather than re-derived afterwards. A
+  // second derivation of "which lens version fed this piece" can disagree with the one that fed it,
+  // and a record that can disagree with reality is worse than no record — it is the invisible-
+  // dead-edit problem wearing a badge that says it is fixed.
+  //
+  // References and hashes only, never the prompt text. `guidelineSha256` is already computed above
+  // for the diagnostics block: the guideline row MUTATES IN PLACE, so its version id alone cannot
+  // tell an operator whether the text that fed this piece is the text sitting there now.
+  const writerInputs = new WriterInputCollector('pipeline_writer')
+  if (run.lens_versions) {
+    // PostgREST returns an embedded one-to-one either as an object or as a single-element array
+    // depending on how the relationship is inferred; handle both rather than guessing.
+    const lvRaw = run.lens_versions as unknown
+    const lv = (Array.isArray(lvRaw) ? lvRaw[0] : lvRaw) as
+      | { id?: string; version_number?: number; created_at?: string }
+      | null
+    writerInputs.record({
+      section: 'house_lens',
+      label: 'House Lens (run-pinned version)',
+      sourceTable: 'lens_versions',
+      sourceId: lv?.id ?? null,
+      version: lv?.version_number ?? null,
+      savedAt: lv?.created_at ?? null,
+    })
+  } else {
+    writerInputs.absent('house_lens', 'House Lens')
+  }
+  if (guidelineMarkdown) {
+    writerInputs.record({
+      section: 'editorial_guideline',
+      label: 'Editorial guideline',
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      contentHash:
+        typeof guideline?.sha256 === 'string'
+          ? guideline.sha256
+          : hashPromptBlock(guidelineMarkdown),
+    })
+  } else {
+    // An explicit absence, not a null-version entry. "No guideline fed this piece" and "a guideline
+    // fed it and we lost the version" must never render the same.
+    writerInputs.absent('editorial_guideline', 'Editorial guideline')
+  }
+  // ENG-404 U11 — the facts block was pinned onto the run at prepare, so the record describes what
+  // this piece was actually written from rather than what the guideline says now.
+  const pinnedFacts = (generationContext as { confirmedFacts?: { block?: string; rendered?: number; totalConfirmed?: number } })
+    .confirmedFacts
+  if (pinnedFacts?.block) {
+    writerInputs.record({
+      section: 'confirmed_facts',
+      label: `Confirmed company facts (${pinnedFacts.rendered ?? 0} of ${pinnedFacts.totalConfirmed ?? 0})`,
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      contentHash: hashPromptBlock(pinnedFacts.block),
+    })
+  } else {
+    writerInputs.absent('confirmed_facts', 'Confirmed company facts')
+  }
+  if (recordedLanguage) {
+    writerInputs.record({
+      section: 'language',
+      label: 'Language settings',
+      sourceTable: 'client_workspaces',
+      sourceId: run.client_workspace_id ?? null,
+      contentHash: hashPromptBlock(recordedLanguage),
+    })
+  }
+  // ENG-459 — the six sections THIS surface does not read, stated rather than left to silence.
+  //
+  // The manifest declares ten sections; the article writer's prompt is built from four. Before
+  // this, the other six were recorded neither present nor absent, so a reader of a pipeline
+  // record could not tell "this surface does not use that input" from "nobody has measured it
+  // yet" — the two answers the collector's own docblock says must never render the same. ENG-408
+  // had to re-derive all six verdicts by hand from the source to finish its trace; that is the
+  // cost this pays off.
+  //
+  // These are ABSENT FOR A DIFFERENT REASON than `confirmed_facts` above, and the labels carry
+  // the difference because the entry shape cannot: `confirmed_facts` is read on every run and was
+  // empty, while these are never read here at all. `get_writer_inputs` hands these entries to a
+  // model that answers "did my edit reach that piece?", so a bare "Brand kit / not set" would
+  // have it tell an operator to go and fill in a field that would change nothing.
+  //
+  // Chat reads several of these for real (`workspace-context.ts`), so do NOT copy its labels here
+  // and do NOT delete a line because the chat path records the same section.
+  writerInputs.absent('brand_kit', 'Brand kit (not read by the article writer)')
+  writerInputs.absent('visual_identity', 'Visual identity (not read by the article writer)')
+  writerInputs.absent('learned_rules', 'Learned rules (not read by the article writer)')
+  writerInputs.absent(
+    'recent_production',
+    'Recent production and feedback (not read by the article writer)',
+  )
+  writerInputs.absent(
+    'custom_instructions',
+    'Operator custom instructions (not read by the article writer)',
+  )
+  writerInputs.absent('desk_habits', 'How this desk likes to work (not read by the article writer)')
 
   // Insert content output.
   //
@@ -2248,8 +2761,50 @@ Transform this storyboard into publish-ready content that matches the creator's 
     contentError = retriedInsert.error
   }
 
+  // ENG-371 — the same tolerance for the same reason, and DELIBERATELY A SECOND BLOCK rather than
+  // one retry that drops all four keys. The two migrations are applied by hand on two different
+  // days, so "the ENG-326 columns exist and the ENG-371 columns do not" is a real state; a single
+  // retry keyed on either error would silently throw away a flag whose column was present. Each
+  // predicate matches only its OWN column names, so an error naming neither pair still rethrows.
+  if (
+    contentError
+    && insertPayload.writing_rule_status !== undefined
+    && isMissingWritingRuleColumn(contentError)
+  ) {
+    console.warn(
+      '[generateContentForRun] writing_rule_* columns are missing — saving without the writing-rule '
+      + `count (apply supabase/migrations/20260821_content_output_writing_rule_flag.sql): ${contentError.message}`,
+      { runId, status: writingRuleStatus },
+    )
+    delete insertPayload.writing_rule_status
+    delete insertPayload.writing_rule_check
+    const retriedInsert = await client
+      .from('content_outputs')
+      .insert(insertPayload)
+      .select('id')
+      .single()
+    insertedRow = retriedInsert.data
+    contentError = retriedInsert.error
+  }
+
   if (contentError || !insertedRow) {
     throw new Error(`Failed to save content: ${contentError?.message}`)
+  }
+
+  // ENG-404 U6 — write the record, AFTER the piece is safely persisted and never blocking it.
+  //
+  // A piece that was written is worth more than a note about how it was written: `recordWriterInputs`
+  // retries once and then swallows with a loud log, and the panel shows an explicit
+  // "recording failed" state for that piece. Making generation depend on an observability write
+  // would turn a reporting outage into a content outage.
+  if (run.client_workspace_id) {
+    await recordWriterInputs({
+      client,
+      workspaceId: run.client_workspace_id as string,
+      runId,
+      contentOutputId: insertedRow.id as string,
+      manifest: writerInputs.build(),
+    })
   }
 
   // ENG-126 U9/R17 — persist the filtered-at marker and the change record onto `runs.metadata`.
@@ -2272,8 +2827,17 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // `content_outputs.guideline_*` columns, where a trigger refuses every non-service write. Keeping
   // a copy here would give the same judgement two homes, one of them forgeable, and the next
   // argument about a verdict would start by asking which copy is real.
-  const metadataToPersist = writerDiagnosticsMetadata
-    ? { ...metadataRecord, writer_diagnostics: writerDiagnosticsMetadata }
+  // ENG-391 — the reading level rides `writer_diagnostics`, which is where ENG-391's own evidence
+  // came from (`sections.guidelineChars`). Advisory by construction: `runs.metadata` is
+  // client-writable under `runs_update_own`, so nothing may ever gate on this — which is exactly
+  // the disposition a detect-only measurement wants.
+  const diagnosticsWithReadingLevel = writerDiagnosticsMetadata
+    ? { ...writerDiagnosticsMetadata, ...(shippedReadingLevel ? { readingLevel: shippedReadingLevel } : {}) }
+    : shippedReadingLevel
+      ? { readingLevel: shippedReadingLevel }
+      : undefined
+  const metadataToPersist = diagnosticsWithReadingLevel
+    ? { ...metadataRecord, writer_diagnostics: diagnosticsWithReadingLevel }
     : slopFilterMetadata
   if (metadataToPersist !== undefined) {
     const { error: metadataError } = await client
@@ -2540,18 +3104,13 @@ export async function resolveAutomationVoice(
     if (brandKit?.cloned_voice_id) {
       const { data: voice } = await client
         .from('cloned_voices')
-        .select('dashscope_voice_id, dashscope_model, status')
+        .select('dashscope_voice_id, dashscope_model, provider_adapter, status')
         .eq('id', brandKit.cloned_voice_id)
         .eq('status', 'ready')
         .single()
 
-      if (voice?.dashscope_voice_id) {
-        return {
-          type: 'clone',
-          dashscopeVoiceId: voice.dashscope_voice_id,
-          model: voice.dashscope_model,
-        }
-      }
+      const cloneVoice = voiceCloneConfigFromStoredRow(voice)
+      if (cloneVoice) return cloneVoice
     }
   } catch {
     // Non-fatal — fall back to stock voice

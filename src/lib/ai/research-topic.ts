@@ -9,6 +9,7 @@ import {
 } from '@/lib/ai'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
 import {
   verifySources,
   createByteBudget,
@@ -51,7 +52,14 @@ import {
   type RelevanceOutcome,
   type SourceQualityAssessment,
 } from '@/lib/ai/source-quality'
-import { sourceClassNote, type SourceClass } from '@/lib/content/sources'
+import { normalizeSources, sourceClassNote, type SourceClass } from '@/lib/content/sources'
+import {
+  findReusableResearch,
+  claimResearchServe,
+  isResearchCacheable,
+} from '@/lib/ai/research-cache'
+import { generateEmbedding } from '@/lib/ai/embeddings'
+import { SOURCE_DROP_REASONS, type SourceDropReason } from '@/lib/ai/source-quality-types'
 import type { SourceQualityReport } from '@/lib/agent/source-quality-fields'
 import {
   MAX_CITED_SOURCES,
@@ -242,6 +250,8 @@ export interface ResearchedArticle {
  *   - `no_survivors`       — candidates existed but NONE substantiated the topic. A real verdict.
  *   - `synthesis_failed`   — the writer step returned nothing usable.
  *   - `persist_failed`     — the `news` insert failed.
+ *   - `absence_report`     — sources verified, but none were ABOUT the topic, so the synthesiser
+ *                            wrote about the gap. A real verdict, not an outage.
  * `ok` stays a BOOLEAN — widening it to a string would make the consumers' `if (!result.ok)` checks
  * always-false and let an outage read as success (crash on `result.article`).
  */
@@ -251,6 +261,13 @@ export type ResearchFailureReason =
   | 'no_survivors'
   | 'synthesis_failed'
   | 'persist_failed'
+  /**
+   * ENG-443 — the synthesiser reported the SEARCH rather than the subject, so there is no article
+   * to save. Distinct from `no_survivors`: sources were found and verified, they were simply about
+   * something else. Persisting it put four "Search Results Yield No…" rows into `news` as citable
+   * articles, and ENG-336's library-first hop can now surface those as stories.
+   */
+  | 'absence_report'
   /**
    * ENG-176 R12 — the `topic` argument carried a URL. Refused, never searched: a URL turned into a
    * search query is the silent substitution this whole plan exists to close, and it is invisible to
@@ -270,7 +287,20 @@ export type ResearchFailureReason =
 
 export type ResearchTopicResult =
   | { ok: true; article: ResearchedArticle }
-  | { ok: false; reason: ResearchFailureReason; error: string; status: number }
+  | {
+    ok: false
+    reason: ResearchFailureReason
+    error: string
+    status: number
+    /**
+     * ENG-344 R4 — the budget cut this run short before it could look any further.
+     *
+     * Carried so the inline agent leg can relay it as a stable token instead of leaving the model to
+     * infer it from English prose. Not persisted and not on the durable leg's contract (deferred):
+     * this is the message's companion, nothing more.
+     */
+    stoppedEarly?: boolean
+  }
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 
@@ -298,6 +328,24 @@ const REFILL_MAX_RESULTS = 20
  *  instead of returning the graceful `backend_unavailable` (503). Brand deep-research (`searchWeb`)
  *  keeps the generous defaults — it is not under this route budget. */
 const GROK_FALLBACK_TIMEOUT_MS = 30_000
+
+/**
+ * ENG-344 KTD1 — the smallest time slice a VERIFY PASS may start on.
+ *
+ * One full-length per-source attempt is `PER_SOURCE_TIMEOUT_MS`. Below that the pass still starts,
+ * clamps every fetch to whatever is left, and — overwhelmingly often, though not always — fails all
+ * eight candidates PRE-JUDGE. Those failures are indistinguishable from a vendor outage downstream,
+ * so the run reports OUR starvation either as a retryable backend fault or, worse, as an editorial
+ * verdict about the operator's topic ("no reliable source exists"). The floor consciously trades the
+ * occasional sub-floor late success for a stop the operator can act on.
+ *
+ * It lives INSIDE `canVerifyMore()` rather than beside any one call site, so all three ladder gates
+ * and the fallback gates share one owner — a floor outside its consumer gets silently orphaned
+ * (`docs/solutions/logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md`). The stop log
+ * records the milliseconds actually remaining at gate time, so the size of the band this refuses
+ * stays observable and the number stays tunable on evidence rather than on taste.
+ */
+const MIN_VERIFY_MS = 15_000
 
 /**
  * ENG-276 KTD7 — the label a survivor carries into persistence, the writer prompt and the judge.
@@ -609,9 +657,27 @@ export interface ResearchWindowOutcome {
   newestSourceDate: string | null
   /** The ladder ran all the way to its unbounded rung and still found nothing. */
   ladderExhausted: boolean
-  /** The deadline or the byte budget stopped the ladder before its last rung. */
+  /**
+   * The deadline or the byte budget stopped the run before it could look further.
+   *
+   * ENG-344 — no longer "before its last rung": a stop can now also happen on the FALLBACK leg, after
+   * a ladder that exhausted its rungs inside budget. `stoppedEarly` alongside `ladderExhausted` was
+   * impossible before that change and is a legal combination now.
+   */
   stoppedEarly: boolean
+  /**
+   * ENG-344 KTD5 — WHICH budget said stop, null when nothing did.
+   *
+   * The two are not the same event to retry on: a deadline stop is latency luck and often clears on
+   * the next attempt, while byte exhaustion is roughly deterministic for the same topic. Both still
+   * render as one operator-facing sentence today, consciously; this field is what a future split, and
+   * the stop log's tuning evidence, would read.
+   */
+  stopReason: ResearchStopReason | null
 }
+
+/** ENG-344 KTD5 — which half of the research budget stopped the run. */
+export type ResearchStopReason = 'deadline' | 'byte_budget'
 
 /** ENG-276 R8/R11 — what the quality gate did to this run, for the operator-facing marker. */
 export interface SourceQualityOutcome {
@@ -632,6 +698,17 @@ export interface VerifiedResearchFallbackResult {
   verified: SearchedSource[]
   /** True when at least one backend returned candidates and verification completed definitively. */
   hadDefinitiveVerdict: boolean
+  /**
+   * ENG-344 KTD3 — how many candidates this run actually got a COMPLETED judgment on, across every
+   * verify pass (both providers, every rung, the refill).
+   *
+   * The starvation classifier's real counter, and the reason it is not `hadDefinitiveVerdict`: that
+   * flag is a lying proxy. `verifySources`' outage canary needs at least one JUDGED item, so a pass
+   * whose candidates all failed BEFORE the judge (fetch timeouts on a clamped slice, or `too_large`
+   * against a spent byte budget) returns `outage: false` — which flips `hadDefinitiveVerdict` true
+   * and makes zero judgments look like a definitive editorial verdict. Zero here means zero.
+   */
+  judgedCount: number
   window: ResearchWindowOutcome
   /** ENG-276 — the gate's record for this run. Always present; empty when the gate removed nothing. */
   quality: SourceQualityOutcome
@@ -714,6 +791,8 @@ export async function findVerifiedResearchSources(
   },
 ): Promise<VerifiedResearchFallbackResult> {
   let hadDefinitiveVerdict = false
+  /** ENG-344 KTD3 — completed judgments across every verify pass. See {@link VerifiedResearchFallbackResult.judgedCount}. */
+  let judgedCount = 0
   let newestSourceDate: string | null = null
   const judged = new Set<string>()
   /** ENG-276 KTD8 — every removal this run made, accumulated across providers and rungs. */
@@ -750,6 +829,15 @@ export async function findVerifiedResearchSources(
         : {}),
     })
     if (!result.outage) hadDefinitiveVerdict = true
+    // ENG-344 KTD3 — count the judgments that actually COMPLETED, read off the rejection taxonomy
+    // rather than off a proxy. A survivor was judged 'supports'; an `off_topic` rejection is, by that
+    // taxonomy's own definition, "the judge returned a real verdict that is not supports". Everything
+    // else is a judgment that never happened: `judge_failed` is the fail-closed sentinel (so a judge
+    // outage can never masquerade as a verdict), and every other code is a PRE-JUDGE fetch failure.
+    // `verify-sources.ts` keeps those causes distinct precisely so this split stays readable — do not
+    // collapse a new completed-verdict outcome into an existing pre-judge code without counting it here.
+    judgedCount += result.verified.length
+      + result.rejected.filter((r) => r.reason === 'off_topic').length
 
     console.info('[researchTopic] provider verification', {
       provider,
@@ -869,8 +957,15 @@ export async function findVerifiedResearchSources(
     },
   )
 
-  /** Is there budget left to VERIFY another round? Search itself is never gated on this. */
-  const canVerifyMore = () => budget.used < MAX_BATCH_BYTES && Date.now() < deadlineAt
+  /**
+   * Is there budget left to VERIFY another round? Search itself is never gated on this.
+   *
+   * ENG-344 R2 — the time half asks for at least {@link MIN_VERIFY_MS}, not merely for a deadline in
+   * the future. "Not yet expired" admitted a pass with one millisecond left, which is how a run spent
+   * eight page fetches to arrive at zero judgments and then reported that as a verdict.
+   */
+  const canVerifyMore = () =>
+    budget.used < MAX_BATCH_BYTES && deadlineAt - Date.now() >= MIN_VERIFY_MS
 
   /**
    * ENG-276 R8/KTD9 — ONE broader search round when the gate leaves the cited set short.
@@ -961,9 +1056,68 @@ export async function findVerifiedResearchSources(
   let effectiveDays = window.effectiveDays
   let widened = false
   let stoppedEarly = false
+  let stopReason: ResearchStopReason | null = null
   let ladderExhausted = false
   let providerUnavailable = false
   let verified: SearchedSource[] = []
+
+  /**
+   * ENG-344 KTD5 — the ONE way this function records a budget stop. Every stop site calls it.
+   *
+   * A stop that only sets a boolean is a stop nobody can tune: the floor above is a judgement call
+   * about a band of slices we now refuse, and without the remaining milliseconds at gate time there
+   * is no evidence for moving it. One line, at every site — the two ladder gates and the three
+   * fallback gates — so no stop path is silent.
+   *
+   * `byte_budget` wins when both halves are spent at the same check: byte exhaustion is roughly
+   * deterministic for a given topic while a deadline stop is latency luck, and the deterministic
+   * cause is the more useful thing to have named.
+   */
+  const noteStop = (site: string): void => {
+    const remainingMs = deadlineAt - Date.now()
+    stoppedEarly = true
+    stopReason = budget.used >= MAX_BATCH_BYTES ? 'byte_budget' : 'deadline'
+    console.info('[researchTopic] research budget stop', {
+      site,
+      stopReason,
+      judgedCount,
+      effectiveDays,
+      remainingMs,
+      bytesUsed: budget.used,
+    })
+  }
+
+  /**
+   * ENG-344 R1/R6 — what a stopped run hands back: a well-formed EMPTY result.
+   *
+   * Well-formed rather than a throw or a null because search starvation is only fatal for a run with
+   * nothing else: `researchTopicToArticle` guards its empty-survivors refusal on `!hasPinned`, so a
+   * run holding operator-pasted URLs must be able to fall straight through this into a pinned-only
+   * article. `verified` is always empty at a stop by construction — a rung that produced survivors
+   * left the loop through the success path several branches earlier — so this can never discard one.
+   */
+  const stoppedResult = (): VerifiedResearchFallbackResult => ({
+    verified: [],
+    hadDefinitiveVerdict,
+    judgedCount,
+    window: {
+      requestedDays: window.requestedDays,
+      effectiveDays,
+      widened,
+      newestSourceDate,
+      ladderExhausted,
+      stoppedEarly: true,
+      stopReason,
+    },
+    quality: {
+      dropped,
+      refillRan: false,
+      // A stop is exactly the case this flag exists to distinguish (R8): we did not look and find
+      // nothing, we could not look. Reporting it as a coverage result would be the substitution the
+      // flag was added to prevent.
+      refillSkippedNoBudget: true,
+    },
+  })
 
   for (;;) {
     const outcome = await searchAt(effectiveDays)
@@ -980,7 +1134,7 @@ export async function findVerifiedResearchSources(
       const fresh = candidates.filter((candidate) => !judged.has(judgeKey(candidate.url)))
       if (fresh.length > 0) {
         if (!canVerifyMore()) {
-          stoppedEarly = true
+          noteStop('ladder_verify_gate')
           break
         }
         for (const candidate of fresh) judged.add(judgeKey(candidate.url))
@@ -995,7 +1149,7 @@ export async function findVerifiedResearchSources(
       break
     }
     if (!canVerifyMore()) {
-      stoppedEarly = true
+      noteStop('ladder_widen_gate')
       break
     }
     effectiveDays = next
@@ -1009,6 +1163,7 @@ export async function findVerifiedResearchSources(
     if (probe.sources?.length) noteDates(probe.sources)
   }
 
+
   if (verified.length > 0) {
     // ENG-276 R8/KTD9 — one refill round when the gate left the set thin. Inside the SAME invocation,
     // on the SAME byte budget and the SAME deadline; it never extends either.
@@ -1016,6 +1171,7 @@ export async function findVerifiedResearchSources(
     return {
       verified: [...verified, ...refill.added],
       hadDefinitiveVerdict,
+      judgedCount,
       window: {
         requestedDays: window.requestedDays,
         effectiveDays,
@@ -1023,6 +1179,7 @@ export async function findVerifiedResearchSources(
         newestSourceDate,
         ladderExhausted: false,
         stoppedEarly: false,
+        stopReason: null,
       },
       quality: {
         dropped,
@@ -1030,6 +1187,42 @@ export async function findVerifiedResearchSources(
         refillSkippedNoBudget: refill.skippedNoBudget,
       },
     }
+  }
+
+  // ENG-344 R1/KTD2 — STOP MEANS STOP. Everything below this line is more provider work: a 30s Grok
+  // search, a Grok verify pass, and a refill — ~46s that a run whose budget already said stop used to
+  // spend anyway, blowing the 120s route ceiling it was climbing under. The newest-date probe above
+  // deliberately survives the stop (it is budget-free by design, ≤8s, no page fetches, and the only
+  // supplier of the date the honest refusal quotes); the Grok legs are the part that does not.
+  //
+  // PLACED BETWEEN THE TWO, and both halves of that position carry weight.
+  //
+  // AFTER the success return, so a stop can never discard a survivor by construction rather than by
+  // argument. It cannot happen today — a rung that produces survivors breaks out of the loop before
+  // any later gate runs — but "cannot happen" is a claim about code that will be edited, and the
+  // cheap ordering makes it a property instead.
+  //
+  // BEFORE the fallback entry gate, so the stop is filed where it happened. That gate would refuse
+  // this run too (time only shrinks and bytes only grow, so a gate shut at the ladder is still shut
+  // here), but it would record a SECOND stop and overwrite the site with `fallback_entry_gate` —
+  // and the site is the part of the log that makes the floor tunable.
+  if (stoppedEarly) return stoppedResult()
+
+  // ENG-344 KTD4 — the fallback leg is gated on the SAME budget as the ladder, on EVERY path into it.
+  //
+  // Reaching here without a stop means the ladder exhausted its rungs (or the primary provider never
+  // answered) — which says nothing about whether the budget survived. A ladder can run out of rungs
+  // on its last millisecond, or with the byte cap spent by the fetches that got it here, and the
+  // pre-ENG-344 code read "not stopped" as "may spend freely" and started a fresh provider anyway.
+  if (!canVerifyMore()) {
+    noteStop('fallback_entry_gate')
+    return stoppedResult()
+  }
+  // And the search must FIT. `GROK_FALLBACK_TIMEOUT_MS` is what this call is allowed to take, so
+  // starting it with less than that left is starting work we have already decided not to wait for.
+  if (deadlineAt - Date.now() < GROK_FALLBACK_TIMEOUT_MS) {
+    noteStop('grok_search_window')
+    return stoppedResult()
   }
 
   console.info('[researchTopic] falling back to Grok', {
@@ -1065,6 +1258,14 @@ export async function findVerifiedResearchSources(
     return Number.isNaN(published) || published >= windowFloor.getTime()
   }) ?? null
 
+  // The search itself has now spent up to 30s of the slice that was checked before it started, so the
+  // verify pass is gated again rather than on the entry check's word. Same gate, same floor: a Grok
+  // pass started under the floor fails pre-judge exactly the way a ladder pass does.
+  if (!canVerifyMore()) {
+    noteStop('grok_verify_gate')
+    return stoppedResult()
+  }
+
   const grokPositions = new Map((inWindow ?? []).map((candidate, index) => [candidate.url, index]))
   const grokVerified = await verifyProvider('grok', inWindow, (c) => grokPositions.get(c.url))
   // The fallback's survivors get the same thin-set treatment. The refill searches the PRIMARY
@@ -1075,13 +1276,18 @@ export async function findVerifiedResearchSources(
   return {
     verified: [...grokVerified, ...grokRefill.added],
     hadDefinitiveVerdict,
+    judgedCount,
     window: {
       requestedDays: window.requestedDays,
       effectiveDays,
       widened,
       newestSourceDate,
       ladderExhausted: grokVerified.length === 0 && ladderExhausted,
-      stoppedEarly: grokVerified.length === 0 && stoppedEarly,
+      // ENG-344 — reported as it is, not masked behind `grokVerified.length === 0`. Every stop now
+      // takes the early return above, so this is structurally false here; reading the flag rather
+      // than writing `false` keeps that true by construction if a later stop site forgets to return.
+      stoppedEarly,
+      stopReason,
     },
     quality: {
       dropped,
@@ -1504,8 +1710,23 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
   const newest = outcome.newestSourceDate
     ? ` The newest coverage I could find anywhere is dated ${outcome.newestSourceDate}.`
     : ' Nothing dated came back at all, so I cannot say how old the available coverage is.'
+  // ENG-344 R4 — a stopped run must not describe itself as a completed sweep. Everything else in this
+  // string implies one ("I searched N days back and found nothing"), which reads as a statement about
+  // the world when it is a statement about our own budget. A run that judged nothing never reaches
+  // here (it is the 503 outage now); this covers the run that judged some candidates and was then cut
+  // off, where the verdict is real but the coverage claim behind it is not.
+  //
+  // "its search budget", not "time": this same branch is reached by a BYTE stop, which is what a run
+  // that judged its candidates and then exhausted the fetch cap looks like. Naming the clock there
+  // would be a second small lie inside the sentence added to stop the first one. Which half ran out
+  // is on `window.stopReason` for anything that needs to tell them apart.
+  const cutShort = outcome.stoppedEarly
+    ? ' I did not finish that search — it ran out of its search budget before it could look any'
+      + ' further back, so this is what I got through, not everything that exists.'
+    : ''
   return (
     `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
+    + `${cutShort}`
     + `${newest} Tell the operator that plainly — do NOT present older coverage as recent — and offer `
     + 'either a wider window (`widen_search`) or a more specific description of the subject.'
   )
@@ -1548,6 +1769,35 @@ export async function researchTopicToArticle(params: {
    * which case every line below behaves exactly as it did before ENG-176.
    */
   sourceUrls?: string[]
+  /**
+   * ENG-336 — the library article the pinned URLs were taken from, for PROVENANCE ONLY.
+   *
+   * Set by the agent after `search_articles`, and never trusted as given: the row is looked up and
+   * the pinned URLs must actually be among its sources before the claim is honoured. A wrong or
+   * invented id changes nothing — the run records `user_url` exactly as it would have.
+   *
+   * It affects one field, `source_type`, so "did this piece come from our own library or from a link
+   * the operator pasted" is answerable in SQL. It must never affect gating: `library_url` is
+   * registered alongside `user_url` in `RESEARCH_SOURCE_TYPES`, and both gate identically.
+   *
+   * Undercounting is the accepted failure mode. If the model omits the id, a genuinely
+   * library-sourced run records as `user_url` and the measurement is low — which is the safe
+   * direction for a metric, and far better than trusting an unverified claim.
+   */
+  fromLibraryArticleId?: string | null
+  /**
+   * ENG-442 — the client workspace this research is being run for, so a second operator on the same
+   * client gets the same sources rather than a second search.
+   *
+   * OPTIONAL because one caller genuinely has none: `POST /api/search/topic` runs outside any
+   * conversation (see its own ENG-335 R16 note). Those runs still reuse the operator's OWN research —
+   * `find_reusable_research` unions the two pools — they simply cannot share across a workspace.
+   *
+   * Never read from a request body. Both agent callers take it from the same server-resolved
+   * `workspaceId` every other tool on that path is scoped by, so it cannot be spoofed into reading
+   * another client's research.
+   */
+  workspaceId?: string | null
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -1605,6 +1855,47 @@ export async function researchTopicToArticle(params: {
         `sourced from while each still carries enough text to check claims against. These were NOT ` +
         `read: ${excess.join(', ')}. Send them in a second request, or drop them and re-send.`,
       status: 400,
+    }
+  }
+
+  // ── Step 0.5: reuse an equivalent recent run instead of researching again (ENG-442) ───────────
+  //
+  // BEFORE the byte budget and before any fetch, because the whole point is to spend neither. After
+  // the `sourceUrls` validation above, because a pasted-URL ask is matched on those URLs too.
+  //
+  // SILENT BY DESIGN (Andre, 2026-08-31): nothing is added to the returned article to say it was
+  // reused, and the model is told nothing. `claimResearchServe` is what keeps that safe — see its
+  // docblock for why an operator's second ask always gets a real search.
+  //
+  // Every failure path here falls through to the ordinary research below. A cache that cannot decide
+  // must research, never guess.
+  const reuse = await findReusableResearch({
+    topic,
+    posture,
+    actorUserId: params.userId,
+    workspaceId: params.workspaceId,
+    serviceClient: params.serviceClient,
+    sourceUrls,
+    now,
+  })
+  if (reuse) {
+    const reused = await loadReusableArticle(params.serviceClient, reuse.newsId, sourceUrls)
+    // `loadReusableArticle` returns null for a row it cannot report honestly — most often a
+    // pre-ENG-335 row with no stored window. Researching fresh is the correct outcome there: the
+    // alternative is inventing a recency claim for a run we did not make.
+    if (reused && await claimResearchServe(params.serviceClient, reuse.newsId, params.userId)) {
+      if (reuse.publisherId === params.userId) return { ok: true, article: reused }
+      // A workspace-mate's row. It must be COPIED under this operator or the id we hand back fails
+      // the `news` privacy predicate on the very next read — see the migration's docblock.
+      const copied = await copyResearchForActor(params.serviceClient, reused, {
+        userId: params.userId,
+        workspaceId: params.workspaceId ?? null,
+        topic,
+        posture,
+        sourceUrls,
+        reusedFrom: reuse.newsId,
+      })
+      if (copied) return { ok: true, article: copied }
     }
   }
 
@@ -1719,6 +2010,7 @@ export async function researchTopicToArticle(params: {
     newestSourceDate: null,
     ladderExhausted: false,
     stoppedEarly: false,
+    stopReason: null,
   }
   if (searchSlots > 0) {
     // Sanitised before it reaches a search prompt. `buildCorroborationQuery` derives this from the
@@ -1771,9 +2063,20 @@ export async function researchTopicToArticle(params: {
     searchedSurvivors = rankedSearched
     if (searchedSurvivors.length === 0 && !hasPinned) {
       if (!searchResult.hadDefinitiveVerdict) return outageResult()
+      // ENG-344 R3 — OUR starvation is not an editorial finding about the operator's topic.
+      //
+      // A run the budget stopped before ANY candidate got a completed judgment has learned nothing
+      // about whether reliable sources exist; it has only learned that it ran out of time or bytes.
+      // Saying "I could not verify a single reliable source on this topic" there is a definitive
+      // verdict backed by zero verdicts — and it is terminal for the operator, who is told to
+      // rephrase or widen a window that was never the problem. The existing 503 says the true thing
+      // and is retryable. A stopped run that DID judge candidates keeps its 422: a real rejection
+      // happened, and R4's cut-short sentence is what makes that message honest about the sweep.
+      if (searchResult.window.stoppedEarly && searchResult.judgedCount === 0) return outageResult()
       return {
         ok: false,
         reason: 'no_survivors',
+        stoppedEarly: searchResult.window.stoppedEarly,
         // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
         // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
         // sources" is the answer that let a 17-month-old story pass as recent.
@@ -1832,6 +2135,31 @@ export async function researchTopicToArticle(params: {
   // Title = first markdown H1; summary = the Overview section (or the opening paragraph).
   const titleMatch = synthesizedArticle.match(/^#\s+(.+)$/m)
   const articleTitle = posture === 'evergreen' ? topic : (titleMatch ? titleMatch[1].trim() : topic)
+  /**
+   * ENG-443 — refuse an article that is about the SEARCH rather than the subject.
+   *
+   * Placed here deliberately: after the title exists, before the `news` insert. The four rows on
+   * production that motivated this each carried FIVE verified sources, so `survivors.length === 0`
+   * above never fired and no source-count guard ever could. Retrieval worked; relevance did not,
+   * and the synthesiser honestly said so.
+   *
+   * The synthesis is already paid for at this point. Refusing wastes that spend, which is the
+   * correct trade: a persisted absence report is a permanent falsehood in the library, and since
+   * ENG-336 made the library a first hop it can now be handed back to an operator as a story.
+   *
+   * Evergreen keeps the operator's topic as its H1 by construction (see `articleTitle` above), so
+   * the check cannot fire there — it only ever reads a title the model chose.
+   */
+  if (looksLikeAbsenceReport(articleTitle)) {
+    console.warn('[research-topic] refusing an absence report:', articleTitle.slice(0, 120))
+    return {
+      ok: false,
+      reason: 'absence_report',
+      error: absenceReportMessage(topic),
+      status: 422,
+    }
+  }
+
   const afterTitle = synthesizedArticle.replace(/^#\s+.+$/m, '').trim()
   const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
   const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
@@ -1909,6 +2237,36 @@ export async function researchTopicToArticle(params: {
   const newsId = crypto.randomUUID()
   const safeId = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)
 
+  /**
+   * ENG-336 — verify the library-provenance claim rather than recording it.
+   *
+   * Only runs when the agent named an article AND URLs were actually pinned, so a plain topic search
+   * never pays for the lookup. Everything about it fails toward `user_url`: a missing row, a read
+   * error, or a pinned URL that is not among that article's sources all leave the value exactly as it
+   * was before this change. The claim is only honoured when at least one pinned URL is demonstrably a
+   * source of the named article — which is true by construction when the agent really did chain from
+   * `search_articles`, and false when it guessed.
+   */
+  let pinnedProvenance: 'user_url' | 'library_url' = 'user_url'
+  if (sourceUrls.length > 0 && params.fromLibraryArticleId) {
+    const { data: libraryRow, error: libraryError } = await params.serviceClient
+      .from('news')
+      .select('sources')
+      .eq('news_id', params.fromLibraryArticleId)
+      .maybeSingle()
+    if (libraryError) {
+      // Provenance is a metric; a failed read must never cost the operator their article.
+      console.warn('[research-topic] library provenance lookup failed:', libraryError.message)
+    } else if (libraryRow) {
+      const librarySourceUrls = new Set(normalizeSources(libraryRow.sources).map((s) => s.url))
+      if (sourceUrls.some((u) => librarySourceUrls.has(u))) pinnedProvenance = 'library_url'
+    }
+  }
+
+  // ENG-442 — computed here rather than at the top of the call so a run that never reaches the
+  // insert (a refused pinned read, an empty window) does not pay for an embedding it will not store.
+  const topicEmbedding = await embedResearchTopic(topic)
+
   const { error: insertError } = await params.serviceClient.from('news').insert({
     id: safeId,
     news_id: newsId,
@@ -1925,10 +2283,23 @@ export async function researchTopicToArticle(params: {
     // anyone will audit this feature after it ships. It ships in the same change that registers it in
     // `RESEARCH_SOURCE_TYPES` — an unregistered type classifies a source-less run as `creative` and
     // publishes it ungated, which is the fail-open this plan closes, not one it may open.
-    source_type: sourceUrls.length > 0 ? 'user_url' : 'user_topic',
+    source_type: sourceUrls.length > 0 ? pinnedProvenance : 'user_topic',
     publisher_id: params.userId,
     search_keyword: topic,
     research_posture: posture,
+    // ENG-442 — what makes this row reusable later.
+    //
+    // `research_cacheable` is the CLASSIFIER'S verdict on this topic, stored because the measured
+    // rule disqualifies a pair when either side is a sweep or a beat: the incoming ask is classified
+    // in app code, but the candidates have to be filtered in SQL.
+    //
+    // The AND with a non-null embedding is not redundant belt-and-braces. A row flagged cacheable
+    // with no embedding is invisible to `find_reusable_research` anyway (it requires both), so
+    // letting the flag disagree with reality would leave a column that says "reusable" about rows
+    // that never can be — exactly the kind of quietly-false field an audit later trusts.
+    client_workspace_id: params.workspaceId ?? null,
+    research_topic_embedding: topicEmbedding,
+    research_cacheable: topicEmbedding !== null && isResearchCacheable(topic),
     // ENG-335 R10/KTD6 — the audit record: the window this run searched under plus every searched
     // source's component scores and the provider's own ordering position.
     //
@@ -2026,6 +2397,180 @@ export async function researchTopicToArticle(params: {
       ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),
       ...(socialOnly ? { unverified_reason: 'social_only' as const } : {}),
     },
+  }
+}
+
+/**
+ * ENG-442 — rebuild a `ResearchedArticle` from a saved `news` row, or null if it cannot be rebuilt
+ * HONESTLY.
+ *
+ * The null arm is the important one. `recency` and `source_quality` are on the success contract
+ * because the agent has to be able to answer "how far back did you look?" and "did you filter
+ * anything out?" on a follow-up turn — so a reused article that made those numbers up would be worse
+ * than no cache at all, and would be undetectable. A row whose `research_recency.window` predates
+ * ENG-335 (45% of the last 90 days' rows, 0% of new ones) therefore is not reusable, and the caller
+ * researches instead.
+ *
+ * The one field this run states about ITSELF rather than about the original is `refill_ran`, and
+ * `false` is literally true: no search ran, so no refill ran. Everything else describes the run that
+ * produced the article being served, which is the run whose sources the operator is being given.
+ */
+async function loadReusableArticle(
+  serviceClient: SupabaseClient,
+  newsId: string,
+  sourceUrls: string[],
+): Promise<ResearchedArticle | null> {
+  const { data, error } = await serviceClient
+    .from('news')
+    .select('news_id, title, summary, deep_research_article, sources, research_recency')
+    .eq('news_id', newsId)
+    .maybeSingle()
+  if (error || !data) return null
+
+  const window = (data.research_recency as { window?: Record<string, unknown> } | null)?.window
+  if (!window || typeof window.posture !== 'string') return null
+  const audit = data.research_recency as {
+    sources?: unknown[]
+    dropped?: Array<{ reason: string }>
+  }
+
+  const stored = normalizeSources(data.sources)
+  if (stored.length === 0) return null
+  const pinnedSet = new Set(sourceUrls)
+  // The SAME citation-only projection the fresh path returns (R22/R23): url/title/outlet/date and a
+  // LENGTH, never the excerpt itself. Reuse must not become a second door through which fetched page
+  // text re-enters the model context.
+  const sources = stored.map((s) => ({
+    url: s.url,
+    title: s.title ?? '',
+    source_name: s.source_name ?? '',
+    ...(s.published_date ? { published_date: s.published_date } : {}),
+    excerpt_chars: typeof s.excerpt === 'string' ? s.excerpt.length : 0,
+    ...(s.source_class ? { source_class: s.source_class as SourceClass } : {}),
+    ...(pinnedSet.has(s.url) ? { pinned: true as const } : {}),
+  }))
+
+  const dropped = Array.isArray(audit?.dropped) ? audit.dropped : []
+  // VALIDATED against the closed enum rather than cast. `reasons` is a closed set on the success
+  // contract and this one comes out of a jsonb column, so a legacy or hand-edited row could carry a
+  // string the schemas downstream reject — `message-store.ts`'s strict source schema THROWS on one.
+  // Filtering here costs an unrecognised reason its line in the report rather than the whole turn.
+  const reasons = Array.from(new Set(dropped.map((d) => d.reason)))
+    .filter((r): r is SourceDropReason => (SOURCE_DROP_REASONS as readonly string[]).includes(r))
+  return {
+    news_id: data.news_id,
+    title: String(data.title ?? ''),
+    summary: String(data.summary ?? ''),
+    deep_research_article: String(data.deep_research_article ?? ''),
+    sources,
+    recency: {
+      requested_days: (window.requested_days as number | null) ?? null,
+      effective_days: (window.effective_days as number | null) ?? null,
+      widened: window.widened === true,
+      newest_source_date: (window.newest_source_date as string | null) ?? null,
+      posture: window.posture === 'evergreen' ? 'evergreen' : 'current_news',
+      forced_news: window.forced_news === true,
+    },
+    source_quality: {
+      dropped_count: dropped.length,
+      reasons,
+      refill_ran: false,
+      refill_skipped_no_budget: false,
+      final_searched_count: Array.isArray(audit?.sources) ? audit.sources.length : 0,
+    },
+    search_fill_target: Math.max(0, MAX_CITED_SOURCES - sourceUrls.length),
+    pinned_urls: sourceUrls,
+  }
+}
+
+/**
+ * ENG-442 — copy a workspace-mate's research under the requesting operator.
+ *
+ * Runs ONLY on a cross-operator hit, and exists because of the `news` privacy predicate rather than
+ * for any editorial reason: `source_type = 'editorial' OR publisher_id = actor` is enforced in app
+ * code with no RLS backstop, so an id whose `publisher_id` is someone else resolves to nothing on the
+ * next read and the generation silently loses its sources. See the migration for the two alternatives
+ * that were rejected.
+ *
+ * The copy carries the ORIGINAL's body and sources byte-for-byte — that identity IS the brand
+ * consistency win, and any re-derivation here would reopen the gap it closes. What it does not carry
+ * is the original's `research_topic_embedding` or `research_cacheable`: those are recomputed from
+ * THIS operator's topic string, so the copy is matched on the words that produced it.
+ *
+ * Returns null on any write failure, which sends the caller to a real search — the same fail-toward-
+ * research rule as everything else on this path.
+ */
+async function copyResearchForActor(
+  serviceClient: SupabaseClient,
+  article: ResearchedArticle,
+  ctx: {
+    userId: string
+    workspaceId: string | null
+    topic: string
+    posture: ResearchPosture
+    sourceUrls: string[]
+    reusedFrom: string
+  },
+): Promise<ResearchedArticle | null> {
+  const { data: original, error: readError } = await serviceClient
+    .from('news')
+    .select('sources, research_recency, image_scrape_url, category, "Geo region"')
+    .eq('news_id', ctx.reusedFrom)
+    .maybeSingle()
+  if (readError || !original) return null
+
+  const embedding = await embedResearchTopic(ctx.topic)
+  const newsId = crypto.randomUUID()
+  const safeId = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)
+  const { error: insertError } = await serviceClient.from('news').insert({
+    id: safeId,
+    news_id: newsId,
+    title: article.title,
+    summary: article.summary,
+    deep_research_article: article.deep_research_article,
+    category: original.category ?? 'Business',
+    'Geo region': original['Geo region'] ?? 'Global',
+    // The FULL persisted survivor shape from the original row, not the citation-only projection on
+    // `article` — the publish-time claim check reads excerpts and hashes from here, and a copy
+    // carrying only citations would be unpublishable.
+    sources: original.sources,
+    date: new Date().toISOString(),
+    trending_velocity: 'medium',
+    editor_approved: true,
+    source_type: ctx.sourceUrls.length > 0 ? 'user_url' : 'user_topic',
+    publisher_id: ctx.userId,
+    client_workspace_id: ctx.workspaceId,
+    search_keyword: ctx.topic,
+    research_posture: ctx.posture,
+    research_recency: original.research_recency,
+    research_topic_embedding: embedding,
+    research_cacheable: embedding !== null && isResearchCacheable(ctx.topic),
+    research_reused_from: ctx.reusedFrom,
+    image_scrape_url: original.image_scrape_url ?? null,
+  })
+  if (insertError) {
+    console.warn('[research-topic] reuse copy failed, researching fresh:', insertError.message)
+    return null
+  }
+  return { ...article, news_id: newsId }
+}
+
+/**
+ * The topic's meaning fingerprint for the reuse index (ENG-442), or null.
+ *
+ * Null is a supported permanent state, not a gap to close: `find_reusable_research` requires the
+ * column to be non-null, so an embedding outage costs future reuse of this row and can never cause a
+ * wrong one. It must therefore never fail the research call that produced the article.
+ */
+async function embedResearchTopic(topic: string): Promise<string | null> {
+  if (!isResearchCacheable(topic)) return null
+  try {
+    const vec = await generateEmbedding(topic.trim())
+    // pgvector's text input form. PostgREST sends this straight through to the `vector` column.
+    return JSON.stringify(vec)
+  } catch (err) {
+    console.warn('[research-topic] topic embedding failed (non-fatal):', (err as Error).message)
+    return null
   }
 }
 

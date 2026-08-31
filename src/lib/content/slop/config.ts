@@ -34,6 +34,16 @@ export interface SlopFilterConfig {
    * rate at all and EVERY rule lands here.
    */
   readonly detectOnly: readonly PatternId[]
+  /**
+   * ENG-457 — may this configuration invoke the MODEL sentence rewriter?
+   *
+   * Stated as data on the config rather than decided at each call site, for the reason this module
+   * exists: a variant has to be reproducible from its recorded name alone. A run that says
+   * `configName: 'live'` must imply exactly one answer to "did a model rewrite a sentence here".
+   *
+   * `false` on the live config since the R16 voice measurement (2026-08-30). See the note there.
+   */
+  readonly structuralStage: boolean
 }
 
 /**
@@ -71,6 +81,9 @@ export interface SlopFilterConfig {
 export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',
   patternIds: PATTERN_IDS,
+  // Moot under this config — every pattern is detect-only, so nothing reaches either stage — but
+  // stated `true` so "off is today's behaviour byte for byte" stays literally true of the field.
+  structuralStage: true,
   /**
    * EVERY pattern, including ENG-245's four lens-derived constraints — STILL, after ENG-250
    * turned enforcement on. That is not an oversight; it is the design.
@@ -80,6 +93,21 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
    * LEARNED CLASSIFICATION, and that a rule which COUNTS — words in a sentence, sentences in a
    * paragraph — has no corpus and so no false-positive rate to inherit. That argument stood, and
    * these four became the enforcement candidate.
+   *
+   * ⚠ THAT ARGUMENT WAS FALSIFIED ON 2026-08-21 (ENG-377). A counting rule has no LEARNED corpus,
+   * but it inherits the false-positive rate of the primitive it counts over. `splitSentences` used
+   * to end a sentence only where the terminator was followed by whitespace, so a house style that
+   * puts a citation marker after the full stop had several compliant sentences measured as one long
+   * violation — and the live rewriter edited real client prose on that measurement.
+   *
+   * THAT PARTICULAR DEFECT IS FIXED (ENG-377, 2026-08-22): the splitter now consumes a superscript
+   * marker run as part of its closing-delimiter run, measured across production first
+   * (`docs/analysis/2026-08-22-eng377-splitter-before-after.md`). THE GENERAL POINT STANDS AND IS
+   * WHY THIS NOTE REMAINS — what was falsified is the CLASS of argument, not one splitter bug. A
+   * counting rule is exactly as trustworthy as the unit it counts, and the next wrong boundary buys
+   * the same wrong edits. The withdrawal below still stands on its own reasoning; this records that
+   * the argument FOR the exemption does not hold either. See
+   * `docs/solutions/conventions/an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md`.
    *
    * The exemption was withdrawn because THIS list controls routing into the span-rewriter, and
    * that path could not deliver: `lens-paragraph-too-long` is not containable in one sentence
@@ -94,11 +122,75 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   detectOnly: PATTERN_IDS,
 }
 
+/**
+ * ENG-447 (KTD1) — the LIVE configuration: the 27 catalogue tells EDIT; the four lens measuring
+ * rules keep the route they already have.
+ *
+ * WHY A SECOND CONFIG RATHER THAN AN EDIT TO THE SHIPPED ONE.
+ * ----------------------------------------------------------
+ * `SHIPPED_SLOP_CONFIG` is pinned by name in two independent test files, and one of them
+ * (`claim-check-parity.test.ts`) frames that pin as the boundary of its own validity argument: its
+ * conclusion is "the claim check's calibration survives because the filter moves no text", and that
+ * conclusion is true of the shipped config and must go on being provable about it. Editing the
+ * shipped literal would not have moved that argument — it would have made it quietly false while
+ * every assertion still passed. Two named configs keep both facts checkable at once: the shipped
+ * one still edits nothing, and the live one is what production actually runs behind
+ * `live-switch.ts`.
+ *
+ * `detectOnly` IS A HAND-SET LITERAL HERE, NOT A RE-RUN OF R28's DERIVATION.
+ * ------------------------------------------------------------------------
+ * R28's false-positive arm still returns EVERY pattern, because there is still no human-reference
+ * corpus and `detectOnlyPatterns` is honest about that. ENG-447's Key Decision is not that the
+ * derivation changed its answer — it is that the corpus stops being a PRECONDITION for switching
+ * on, with "loosen per client on complaint" as the accepted mitigation. Keeping the derivation
+ * untouched and setting this list by hand is what keeps those two facts distinguishable to the next
+ * reader. Pinned by `config.test.ts`.
+ *
+ * THE FOUR LENS IDS STAY IN `detectOnly`, AND THAT IS NOT AN OVERSIGHT (R2, KD15).
+ * -------------------------------------------------------------------------------
+ * `detectOnly` controls routing into the SPAN REWRITER. The four measuring rules are edited by the
+ * whole-piece annotation loop instead, licensed by `SEAM_EDITABLE_PATTERN_IDS` below. Emptying
+ * `detectOnly` for them would ADD the span-rewriter path on top of the loop — the path that cannot
+ * contain `lens-paragraph-too-long` in one sentence span at all. They are exempted here for exactly
+ * that reason, not because they are trusted less.
+ */
+export const LIVE_SLOP_CONFIG: SlopFilterConfig = {
+  name: 'live',
+  patternIds: PATTERN_IDS,
+  detectOnly: LENS_CONSTRAINT_PATTERN_IDS,
+  /**
+   * ENG-457 — NO MODEL REWRITING. The swaps act; nothing else does.
+   *
+   * ENG-447 shipped this config with the sentence rewriter on and the enforcement loop widened to
+   * twenty rules, and the R16 voice measurement on 30 post-flip article pairs returned
+   * NO-DIRECTION: q = 0.566 against a bar of 0.30, with the judge preferring the writer's own text
+   * on 30 of 53 decisive reads. The instrument was sound — the foreign-piece anchor caught all four
+   * of its reads and the two rounds agreed at kappa 0.831 — so that is a real result, and the
+   * switch was reverted the same day.
+   *
+   * Splitting those same pairs by mechanism is what licenses this configuration:
+   *
+   *     swaps only, no model rewrite   18 pairs, 32 decisive reads   q = 0.500
+   *     the loop rewrote the piece     12 pairs, 21 decisive reads   q = 0.667
+   *
+   * A q of 0.500 is a coin flip: the judge could not tell a swapped piece from the writer's. The
+   * gap between the two is suggestive rather than established at those counts (z ≈ 1.2), and the
+   * doc says so — but it agrees with the mechanism (a swap changes no meaning; a rewrite decides
+   * what a sentence was for) and with a much stronger internal comparison: the SAME loop code under
+   * the SAME gates scored 0.118 with four rules in August and 0.667 with twenty.
+   *
+   * `docs/analysis/2026-08-30-slop-live-voice-fidelity.md`.
+   */
+  structuralStage: false,
+}
+
 /** Every rule auto-fixes. Used by unit tests that are about the transform, not about R28. */
 export const FULL_AGGRESSION_CONFIG: SlopFilterConfig = {
   name: 'full-aggression',
   patternIds: PATTERN_IDS,
   detectOnly: [],
+  // Tests about the TRANSFORM need both stages; nothing in production selects this config.
+  structuralStage: true,
 }
 
 /**
@@ -122,7 +214,19 @@ export const SEAM_EDITABLE_PATTERN_IDS: Partial<Record<SeamId, readonly PatternI
   'pipeline-text': LENS_CONSTRAINT_PATTERN_IDS,
 }
 
-/** The ids the enforcement loop may edit at this seam. Empty for every seam but the text one. */
+/**
+ * ENG-457 — THE LOOP IS BACK TO ITS FOUR MEASURED RULES, and the catalogue widening is gone.
+ *
+ * ENG-447 licensed the enforcement loop to repair sixteen catalogue tells beside the four lens
+ * measurements. The R16 voice measurement rejected it: on the 12 pairs the loop actually rewrote,
+ * the judge preferred the writer's own text on 14 of 21 decisive reads (q = 0.667). The four-rule
+ * loop's own August evidence (q = 0.118, IMPROVING) is untouched by that and stands.
+ *
+ * The list of sixteen ids is NOT kept here as an unwired constant. A literal nothing reads is a
+ * feature that looks shipped and is not, and this repo has paid for that before. It lives in
+ * `docs/analysis/2026-08-30-slop-live-voice-fidelity.md`, beside the measurement that retired it,
+ * which is where a future narrower attempt should start reading.
+ */
 export function enforceableIdsAt(seam: SeamId): readonly PatternId[] {
   return SEAM_EDITABLE_PATTERN_IDS[seam] ?? []
 }

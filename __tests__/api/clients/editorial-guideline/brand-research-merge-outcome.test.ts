@@ -58,6 +58,28 @@ vi.mock('@/lib/clients/brand-research-engine', () => ({
   })),
 }))
 // Run the locked body inline — the lock itself is exercised by its own unit tests.
+// ENG-421 U11 — the Refresh's precondition is a promoted LENS (leg 1 rebuilds the guideline), and
+// leg 1 itself is its own unit. Both stubbed so this file stays about the MERGE outcome.
+vi.mock('@/lib/lens/approved-lens', () => ({
+  findWorkspaceMasterLensId: vi.fn(async () => ({ ok: true, lensId: 'lens-1' })),
+  resolveApprovedLensVersion: vi.fn(async () => ({
+    outcome: 'definitive',
+    version: { id: 'lv-1', lens_type: 'master', json_payload: { master_lens_md: '# Lens' } },
+  })),
+}))
+vi.mock('@/lib/clients/guideline-regeneration', () => ({
+  regenerateEditorialGuideline: vi.fn(async () => ({
+    status: 'ok',
+    guidelineId: 'g-1',
+    versionId: 'gv-2',
+    versionNumber: 2,
+    payload: { sections: {} },
+    carriedFields: [],
+  })),
+}))
+vi.mock('@/lib/clients/lens-persistence', () => ({
+  getMasterLensMarkdown: vi.fn(() => '# Lens'),
+}))
 vi.mock('@/lib/api/advisory-lock', () => ({
   hashLockKey: (s: string) => s,
   withAdvisoryLock: vi.fn(async (_c: unknown, _k: unknown, fn: () => Promise<unknown>) => ({
@@ -192,7 +214,7 @@ describe('brand-research background merge — never blinds a live client', () =>
 
   /**
    * The merge must NOT stamp version_at_approval. That omission is load-bearing: leaving it behind
-   * while `version` bumps is exactly what lights "Edited since approval" and lets the subsequent
+   * while `version` bumps is exactly what lights "Recent changes are awaiting approval" and lets the subsequent
    * re-approve publish the merged findings. A tidy-up that "kept it in sync" would freeze the agent
    * at the pre-research text — with every other test still green.
    */
@@ -245,7 +267,7 @@ describe('brand-research background merge — never blinds a live client', () =>
    * first review).
    *
    * The row must then not be touched at all. Bumping `version` on an identical payload pushes it
-   * past `version_at_approval`, lights "Edited since approval — re-approve to update the agent",
+   * past `version_at_approval`, lights "Recent changes are awaiting approval",
    * and asks a human to re-approve a zero-byte diff — the false "completed" the route's own comment
    * says it exists to prevent. It is NOT a failure either: a retry would find the same thing.
    */

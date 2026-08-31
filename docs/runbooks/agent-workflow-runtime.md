@@ -1,6 +1,6 @@
 # Agent Workflow Runtime Runbook
 
-Last updated: July 24, 2026
+Last updated: August 20, 2026
 
 This runbook operates the production WorkflowAgent runtime. The default topology is one Next.js deployment:
 
@@ -9,6 +9,13 @@ This runbook operates the production WorkflowAgent runtime. The default topology
 An optional hardened topology deploys the same repository a second time as a private effect executor. The control plane then sends typed effect commands across Vercel OIDC instead of executing them in-process.
 
 WorkflowAgent is the only chat runtime. Do not reintroduce the request-bound loop, developer spike routes, or a runtime feature flag during rollback; rollback must use deployment SHA control and explicit task reconciliation.
+
+**Testing a change before it merges:** [`preview-smoke-test.md`](preview-smoke-test.md). A preview
+deployment can now exercise the whole workflow, but only once Preview is pointed at the `staging`
+Supabase branch — until then it reads and writes production. `agent_tasks.origin_env` records which
+Vercel environment owns each task, and the reconcile and reap crons skip tasks they do not own,
+because the Workflow backend isolates run data per environment and a foreign run is indistinguishable
+from a deleted one.
 
 ## Environment Matrix
 
@@ -28,10 +35,11 @@ WorkflowAgent is the only chat runtime. Do not reintroduce the request-bound loo
 | Provider keys | yes | only for non-agent owners | yes | DashScope, HeyGen, ElevenLabs, Postforme, TOS/storage. |
 | `CRON_SECRET` | yes | yes | no | Control-plane crons only. |
 
-In isolated mode, executor provider keys must not be configured on the control-plane project unless a non-agent route still owns that provider path. Current known non-agent owners:
+In isolated mode, executor provider keys must not be configured on the control-plane project unless a non-agent route still owns that provider path. Retired code is still an operational owner until its routes and jobs are safely disabled and removed; retirement alone is not permission to remove a key. Current known non-agent owners:
 
-- AI Videos and Story Studio: DashScope/video storage may still be required by dashboard routes and drain crons until those surfaces are split.
-- AI Avatars: HeyGen and ElevenLabs may still be required by dashboard avatar routes until isolated.
+- AI Videos: DashScope/video storage remains required by the supported dashboard route. Retired Story Studio may also retain that dependency until its routes and drain cron are safely removed.
+- Retired AI Avatars: HeyGen and ElevenLabs may still be required by legacy dashboard routes and maintenance jobs until safe removal.
+- Retired Reels/Paper Explainer: provider and storage keys may remain required by legacy jobs until safe removal.
 - Social posting: Postforme may still be required by non-agent publishing and webhook routes.
 
 Do not report a key as removed from WorkflowAgent access merely because it is still present for one of those non-agent owners. Record the owner and removal ticket.
@@ -165,6 +173,16 @@ The authenticated cron `/api/cron/agent-reconcile` runs every minute. It only pe
 - Mission Control escalation.
 
 It must never resubmit an external provider request. Submitted effects are observed through canonical provider IDs and stored checkpoints.
+
+### Stuck dispatch (`dispatching` / `workflow_bound`)
+
+After Workflow bind, the task is `dispatching` at stage `workflow_bound`. If it has not reached `running` within **2 minutes**, the reconciler marks it `failed` with `agent_dispatch_stuck` and writes a chat note ("The agent never started…"). `needs_reconciliation` is deliberately not used here: the chat spinner keeps spinning on that status.
+
+**Local DX:** restarting `next dev` after bind orphans the run — the local process will never execute it. Wait for the 2-minute age-out, hit Stop, or `POST /api/cron/agent-reconcile` with the cron bearer. Until then the UI shows Thinking.
+
+A run the Workflow store has already pruned (`WorkflowRunNotFoundError`) is settled `failed` with `workflow_run_not_found` on the same path, and the same chat note family, so a dead turn cannot leave Thinking up forever.
+
+The chat panel also polls `/active-task` while a turn looks busy. Two empty reads after it has seen a task id take the spinner down, using `latest.status` to distinguish a finished save from a death.
 
 ## Incident Procedures
 

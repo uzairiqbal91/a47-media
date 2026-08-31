@@ -1,13 +1,15 @@
 # A47 Media
 
-*Last Updated: August 9, 2026*
+*Last Updated: August 20, 2026*
 
 The **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story, in the masthead's voice via the "House Lens" system, no editors in the loop.
 
 **Stack**: Next.js 16 (App Router) · React 19 · TypeScript · Supabase · OpenRouter (Claude Sonnet 4.5)
 
-> **Docs**: [Design](DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Story Studio](docs/STORY-STUDIO.md) · [Reels](docs/UGC-REELS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md)
+> **Docs**: [Design](DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Tool catalog](docs/TOOL-CATALOG.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md). [Story Studio](docs/STORY-STUDIO.md) and [Reels](docs/UGC-REELS.md) are legacy removal references only.
 > **[`docs/solutions/`](docs/solutions/)** — past problem writeups; **grep before debugging**. Vocabulary: [`CONCEPTS.md`](CONCEPTS.md).
+
+> **RETIRED AND UNSUPPORTED — August 20, 2026:** Story Studio, Reels/Paper Explainer, and AI Avatars are outside the product even though their code, routes, jobs, tables, and provider integrations remain. Do not extend, market, onboard, or route new work to them. Only incident containment, data preservation, security, and safe removal are authorized. Preserve their safety invariants until the corresponding code and data are removed.
 
 ## How to talk to Andre (ALWAYS ON — every response)
 
@@ -25,7 +27,7 @@ npm run build    # `prebuild` fetches the manifest from GitHub first
 npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 ```
 
-**Signup credits**: 30. (Routes: `ls src/app`.)
+**Signup credits**: 30. Current package and generation pricing: [`docs/reference/credit-pricing.md`](docs/reference/credit-pricing.md).
 
 ## Critical Gotchas
 
@@ -38,6 +40,8 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` — **app-code only; RLS does not enforce it** (`news` SELECT policy is `USING (true)`), so a missed call site has no backstop: `prepareRun`'s was missed until #597. Which reads skip it deliberately: `docs/NEWS-TABLE.md` §6.
 - **Cursor pagination**: validate ISO timestamp + UUID before interpolating (injection).
 - **`credits` is in `supabase_realtime`** — every column ships to the browser; no sensitive columns.
+- **The writer reads the CURRENT SAVED editorial guideline, not the last approved one** (ENG-404, 2026-08-25). Approval is a recorded milestone, not a switch. Do NOT re-add an `is_approved` filter to the guideline read — it made every post-approval edit reach no model at all, silently. "Unapproved and live" is a real, surfaced state.
+- **A master-lens save carries ALL FIFTEEN writer-constraint columns forward**, not just `writer_target_article_words` (ENG-404 / KD19, prod 2026-08-25). Carrying only the target made every ordinary lens edit revert that client to `HOUSE_DEFAULT_CONSTRAINTS` — the resolver keys on the attestation, so a dropped `writer_constraints_confirmed_at` reads as "confirmed nothing". The carry-forward lives inside `save_master_lens_version`'s body; a mocked saver cannot see it, which is why `__tests__/integration/lens-review-attestation-carry.test.ts` is an integration test.
 - **Brand visual identity comes from `brand_kits.visual_identity`** — never guess colours/fonts. ENG-194's `loadResolvedVisualSystem()` is UNWIRED and now throws (it reads a §16 that ENG-241 deleted); do not wire it as-is — see `docs/ARCHITECTURE.md`.
 
 ### Authorization & publishing ([Workspaces](docs/WORKSPACE-MODEL.md) · [Social](docs/SOCIAL-POSTING.md))
@@ -52,8 +56,8 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **The social-host exemption is adapter-gated, not trust-gated**: only X has a reader. Widen by adding an adapter, never a host. Social-only cited set → `factual_unverified`, never `creative`.
 - **`ClaimCheckResult.overridable` is true ONLY for a COMPLETED adverse verdict** — never a judge failure or skip. The agent may never self-acknowledge; the server recomputes `body_hash`. Judge is **Opus 5**, whose 60s timeout means every calling surface declares a larger `maxDuration`. Detection is ~98.5%, **not 100%**.
 
-### Constraint enforcement — LIVE on all workspaces (**[full details](docs/CONSTRAINT-ENFORCEMENT.md)**)
-- Wired at the **writer ARTICLE seam ONLY**, via the whole-piece annotation loop — **never** the Haiku span-rewriter. `SHIPPED_SLOP_CONFIG.detectOnly` holds all 31; do NOT narrow it.
+### Constraint enforcement — LIVE on all workspaces (**[full details](docs/CONSTRAINT-ENFORCEMENT.md)** · [on/off runbook](docs/runbooks/slop-filter-live-switch.md))
+- Wired at the **writer ARTICLE seam ONLY**, via the whole-piece annotation loop — **never** the Haiku span-rewriter. `SHIPPED_SLOP_CONFIG.detectOnly` holds all 32; do NOT narrow it — ENG-447 switches rules on through a **second** config (`LIVE_SLOP_CONFIG`, `detectOnly` = the four lens ids), selected per workspace by `SLOP_FILTER_LIVE_ENABLED` + `SLOP_FILTER_LIVE_WORKSPACES` (fail-closed conjunction, unset = today's behaviour). The same switch widens the loop's licence from 4 ids to 20.
 - **The switch is a CONJUNCTION, both halves fail closed**: `CONSTRAINT_ENFORCEMENT_ENABLED === 'true'` AND `CONSTRAINT_ENFORCEMENT_WORKSPACES` names the workspace (prod = `'*'`, a deployed config, not a code default).
 - **Every decline writes a record** (ENG-269) — do NOT re-add a call-site gate. `declarationLoadFailed` is an explicit flag, never inferred from `declaration === undefined`.
 - **Unconfirmed workspaces get `HOUSE_DEFAULT_CONSTRAINTS`** (both `forbid*` FALSE) — never hold a client to a rule it never agreed to.
@@ -65,12 +69,12 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **`idempotencyKey` ≠ exactly-once**, and **no remaining-budget gate exists**: `registration.timeoutMs` binds only the isolated-executor HTTP path, not the default embedded one.
 - **Routing reuses the EXISTING generators** (ENG-186) — never add parallel ones, never store chain-of-thought.
 
-### Media pipelines (safety-critical — [AI Videos](docs/AI-VIDEOS.md) · [Story Studio](docs/STORY-STUDIO.md) · [Reels](docs/UGC-REELS.md))
+### Media pipelines (AI Videos/Voice supported; retired media remains safety-critical until removal)
 - **New provider = SSRF allowlist + `media-src` + `connect-src`** — a miss fails silently. New model = manual widening migration or inserts 500; never hardcode model IDs.
 - **Credits**: upfront `deduct_credits` → refund on failure; webhook + poll claim via CAS `processing → downloading`. **Always the model-specific refund RPC** (`refund_credits` / `refund_avatar_credits` / `refund_voice_credits`) — each hardcodes a different table in its idempotency guard, so reuse silently no-ops.
 - **Kling**: **HTTP 200 with a non-zero body `code` is a failure**; over-limit re-queues with the charge held, NEVER refunds. Always `klingSubmitOptionsFromStored()`. The webhook leg is **unproven**.
-- **Story Studio**: all `story_*` DDL is manual-run (probe `pg_proc` first); delete = ARCHIVE; re-render must null `video_generation_id` on **both** paths or the reconciler silently re-charges.
-- **AI Voice**: bill server-side via `billableWords`, never `countWords` (CJK/spaceless drains the shared prepaid pool).
+- **Retired Story Studio/Reels/Avatars**: do not add features or restore exposure. Existing safety rules still apply during incident containment and removal: all `story_*` DDL is manual-run (probe `pg_proc` first); Story Studio delete = ARCHIVE; re-render must null `video_generation_id` on **both** paths or the reconciler silently re-charges; use the generation-type-specific refund RPC.
+- **AI Voice**: bill server-side via `billableCharacters` → `calculateVoiceCreditCost` (1 credit per model `charsPerCredit`, min 1). `countWords` is display/analytics ONLY — it must never reach a charge, and the character measure is what closes the CJK/spaceless bypass that used to drain the shared prepaid pool. Rates: [`docs/reference/credit-pricing.md`](docs/reference/credit-pricing.md).
 
 ### TypeScript / build
 - No `next/dynamic` with `{ ssr: false }` in Server Components.
@@ -85,6 +89,10 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+**Two APPROVED image-only exceptions** (Andre, 2026-08-26): Seedream via BytePlus/Ark, and Nano
+Banana Pro **direct to Google** on `GEMINI_API_KEY` (`src/lib/ai/gemini-image.ts`). LLM/vision/search
+have none. The reasoning lives in `generate-graphic-image.ts`'s docblock — amend this line to add a third.
+
 ## Design System
 
 All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.md](PRODUCT.md). Benchmark: `a47media.com`.
@@ -95,6 +103,4 @@ All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.m
 
 ## Active Issues
 
-- **BytePlus webhook secret (P1)**: leaked via stored row `options` on 6,715 rows — **still needs rotating**.
 - **DashScope webhook gap (P2)**: Wan completion relies on 60s polling; prefer Seedance at scale.
-- **API timeout (P2)**: `src/app/api/runs/[id]/storyboard/route.ts` lacks a `maxDuration` export.

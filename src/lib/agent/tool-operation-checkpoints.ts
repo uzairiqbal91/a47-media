@@ -80,6 +80,7 @@ const carouselArtifactCheckpoint = z.union([
     runId: checkpointId,
     contentOutputId: checkpointId,
     skipped: z.literal(true),
+    qa: carouselQaSummaryCheckpoint.optional(),
   }),
 ])
 
@@ -155,6 +156,8 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
     }).strict(),
   },
   get_workspace_status: {},
+  // ENG-404 U8 — a pure read with no operationKeys, like get_workspace_status.
+  get_writer_inputs: {},
   review_content: {
     review_status: z.object({
       contentOutputId: checkpointId,
@@ -225,6 +228,9 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   reframe_as_opinion: {},
   read_image_url: {
     analyze_image: z.object({ completed: z.literal(true) }).strict(),
+  },
+  read_attachment: {
+    analyze_attachment: z.object({ completed: z.literal(true) }).strict(),
   },
   watch_video: {
     analyze_video: z.object({ completed: z.literal(true) }).strict(),

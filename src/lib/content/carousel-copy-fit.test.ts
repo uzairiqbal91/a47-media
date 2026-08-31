@@ -2,14 +2,19 @@ import { describe, expect, it } from 'vitest'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import {
   compileCarouselGenerationCopyContracts,
+  resolveCarouselCopySlots,
   evaluateCarouselCopyContract,
   evaluateCarouselCopyFit,
   hasHardCarouselCopyFailure,
   headlineSimilarity,
   isCompleteCarouselProse,
   normalizeCarouselCopyForSlots,
+  formatCarouselGenerationCopyContracts,
 } from '@/lib/content/carousel-copy-fit'
-import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  resolveCarouselSlideTextSlots,
+} from '@/lib/content/carousel-style-profile'
 
 const slide: CarouselRenderSlide = {
   position: 2,
@@ -78,6 +83,75 @@ describe('evaluateCarouselCopyFit', () => {
     expect(contracts[2].kind).toBe('receipt')
   })
 
+  it('passes reference information patterns to copy generation without reference facts', () => {
+    const cover = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.find(
+      (candidate) => candidate.role === 'cover',
+    )!
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'single_image_seed' as const,
+      referenceSequence: [{
+        position: 1,
+        archetypeId: cover.id,
+        slideClass: 'cover' as const,
+        layout: {
+          source: 'reconciled_component_analysis' as const,
+          confidence: 0.94,
+          warnings: [],
+          headlineSlot: {
+            ...cover.slots.headline,
+            colorSemantics: {
+              baseColor: '#ffffff', emphasisColor: '#e6bd32', emphasisMode: 'phrase' as const,
+              confidence: 0.92, observedRuns: [],
+            },
+          },
+          semanticElements: [{
+            componentId: 'speaker_name',
+            role: 'headline' as const,
+            box: { x: 0.07, y: 0.45, width: 0.25, height: 0.04 },
+            kind: 'person_name' as const,
+            intent: 'identify' as const,
+            entityType: 'person' as const,
+            observedText: 'Habib Akiki',
+            canonicalValue: 'Habib Akiki',
+            relations: [],
+            confidence: 0.94,
+          }],
+        },
+      }],
+      semanticStyleSystem: {
+        version: 1 as const,
+        paletteGroups: [],
+        textStyles: [{
+          id: 'cover-person-name',
+          slideClass: 'cover' as const,
+          archetypeRole: 'cover' as const,
+          visualRole: 'headline' as const,
+          contentKind: 'person_name' as const,
+          colorSemantics: {
+            baseColor: '#e6bd32',
+            emphasisMode: 'none' as const,
+            confidence: 0.94,
+            observedRuns: [{ text: 'Habib Akiki', color: '#e6bd32', role: 'base' as const }],
+          },
+          confidence: 0.94,
+          evidenceComponentIds: ['speaker_name'],
+        }],
+      },
+    }
+
+    const formatted = formatCarouselGenerationCopyContracts(
+      compileCarouselGenerationCopyContracts(profile, 5),
+    )
+    expect(formatted).toContain('headline=person_name (identify)')
+    expect(formatted).toContain('Use equivalent article facts only')
+    expect(formatted).toContain('base #ffffff; emphasis #e6bd32; phrase emphasis')
+    expect(formatted).toContain('headline=person_name base #e6bd32')
+    expect(formatted).toContain('category-specific base colour')
+    expect(formatted).toContain("new story's most meaningful entity, outcome, statistic, or action")
+    expect(formatted).not.toContain('Habib Akiki')
+  })
+
   it('flags copy that leaves a selected middle-slide archetype underfilled', () => {
     const verdict = evaluateCarouselCopyFit(
       slide,
@@ -97,7 +171,7 @@ describe('evaluateCarouselCopyFit', () => {
         headline: 'How Malaysia and Bahrain Split Formula One Revenue',
         body: 'Bahrain pays the hosting fee while Malaysia funds track preparation. Bahrain then receives ticket revenue and controls pricing under the proposed arrangement.',
       },
-      { headlineLines: 2, bodyLines: 4, fitScale: 1 },
+      { headlineLines: 2, bodyLines: 3, fitScale: 1 },
       DEFAULT_CAROUSEL_STYLE_PROFILE,
     )
 
@@ -230,5 +304,39 @@ describe('evaluateCarouselCopyFit', () => {
       { headlineLines: 2, bodyLines: 4, fitScale: 1 },
       profile,
     ).reasons).toContain('headline_overfilled')
+  })
+})
+
+describe('resolveCarouselCopySlots', () => {
+  it('reduces a declared line budget to what the slot geometry can actually show', () => {
+    const declared = resolveCarouselSlideTextSlots(DEFAULT_CAROUSEL_STYLE_PROFILE, slide)
+    const resolved = resolveCarouselCopySlots(DEFAULT_CAROUSEL_STYLE_PROFILE, slide)
+
+    expect(declared.body.maxLines).toBeGreaterThan(resolved.body.maxLines)
+    expect(resolved.body.maxWords).toBeLessThanOrEqual(declared.body.maxWords)
+    expect(resolved.body.maxCharacters).toBeGreaterThan(0)
+  })
+
+  it('keeps every tightened range internally consistent', () => {
+    for (const position of [1, 2, 3, 4, 5]) {
+      const resolved = resolveCarouselCopySlots(DEFAULT_CAROUSEL_STYLE_PROFILE, {
+        position,
+        kind: position === 1 ? 'cover' : 'news',
+      })
+      for (const slot of [resolved.headline, resolved.body]) {
+        expect(slot.minLines).toBeLessThanOrEqual(slot.targetLines)
+        expect(slot.targetLines).toBeLessThanOrEqual(slot.maxLines)
+        expect(slot.minWords).toBeLessThanOrEqual(slot.maxWords)
+      }
+    }
+  })
+
+  it('states the measured character budget in the generation contract', () => {
+    const formatted = formatCarouselGenerationCopyContracts(
+      compileCarouselGenerationCopyContracts(DEFAULT_CAROUSEL_STYLE_PROFILE, 5),
+    )
+
+    expect(formatted).toMatch(/headline: .*at most \d+ characters/)
+    expect(formatted).toMatch(/body: .*at most \d+ characters/)
   })
 })

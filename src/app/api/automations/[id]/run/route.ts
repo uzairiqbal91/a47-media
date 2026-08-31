@@ -68,7 +68,7 @@ export async function POST(
     const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000)
     const { data: fresh } = await serviceClient
       .from('automations')
-      .select('last_run_at')
+      .select('last_run_at, run_count')
       .eq('id', id)
       .single()
     if (fresh?.last_run_at && new Date(fresh.last_run_at) > twoMinutesAgo) {
@@ -78,11 +78,30 @@ export async function POST(
       )
     }
 
-    // Stamp claim time so a concurrent cron tick will not also pick it up mid-run.
-    await serviceClient
+    // CLAIM: stamp last_run_at AND bump run_count, exactly as the cron does. A manual run IS a run —
+    // omitting the bump here left every automation whose history was all "Run Now" reading "0 runs" on
+    // the card while its turns really executed (the `automations` row is the sole source of truth for
+    // that counter; the agent runner never stamps `runs.automation_id`).
+    //
+    // The bump is a read-modify-write off `fresh`, so it is CAS-guarded on the last_run_at we observed
+    // — the same guard, and for the same reason, as the cron's claim. Without it a cron tick landing in
+    // the gap would be double-run AND have its increment silently overwritten by our stale count.
+    const observedLastRun = fresh?.last_run_at ?? null
+    let claimQuery = serviceClient
       .from('automations')
-      .update({ last_run_at: new Date().toISOString() })
+      .update({ last_run_at: new Date().toISOString(), run_count: (fresh?.run_count ?? 0) + 1 })
       .eq('id', id)
+    claimQuery =
+      observedLastRun === null
+        ? claimQuery.is('last_run_at', null)
+        : claimQuery.eq('last_run_at', observedLastRun)
+    const { data: claimedRows } = await claimQuery.select('id')
+    if (!claimedRows || claimedRows.length === 0) {
+      return NextResponse.json(
+        { error: 'This automation just started running. Please wait before running again.' },
+        { status: 409 },
+      )
+    }
 
     // Fire the turn in the background, attributed to the OWNER, and respond immediately.
     after(async () => {

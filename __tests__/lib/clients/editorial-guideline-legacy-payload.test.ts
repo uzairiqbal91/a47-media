@@ -206,6 +206,7 @@ async function runSaveAndAssertPreserved(): Promise<void> {
     },
     expectedVersion: 1,
     editSource: 'am_inline',
+    actor: null,
   })
 
   expect(result.status).toBe('ok')

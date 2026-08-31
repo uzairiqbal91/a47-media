@@ -3,10 +3,17 @@
 // (see hero-render.smoke.test.ts, which documents the same artifact). Production is plain Node.
 import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
-import { composeSatoriCarouselSlide, DEFAULT_LAYERED_LOGO_BOX, layoutSatoriSlideText } from './carousel-satori-compositor'
+import {
+  composeSatoriCarouselSlide,
+  layoutSatoriSlideText,
+  resolveArchetypeRenderTheme,
+} from './carousel-satori-compositor'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
 import { hasOverlayFont } from './overlay-text-layer'
-import type { CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
+import type { CarouselRenderTheme } from './carousel-render-contract'
+import type { CarouselReferenceLayout, CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
+import { resolveCarouselSafeAreaContract } from './carousel-safe-areas'
 
 const W = 540
 const H = 675
@@ -49,13 +56,22 @@ describe('composeSatoriCarouselSlide', () => {
     expect(Buffer.compare(result.composite, result.background)).not.toBe(0)
   })
 
-  it('centered slots fall back to whole-headline color instead of mis-positioned runs', async () => {
+  it('renders semantic emphasis runs accurately for centered headlines', async () => {
     const result = await composeSatoriCarouselSlide({
       slide: { headline: 'Gold and the Dollar', highlightPhrase: 'Dollar' },
-      archetype, headlineSlot: slot({ align: 'center' }), bodySlot: slot({ presence: 'forbidden' }),
+      archetype, headlineSlot: slot({
+        align: 'center',
+        colorSemantics: {
+          baseColor: '#ffffff', emphasisColor: '#e6bd32', emphasisMode: 'phrase',
+          confidence: 0.92, observedRuns: [],
+        },
+      }), bodySlot: slot({ presence: 'forbidden' }),
       theme, width: W, height: H,
     })
-    expect(result.metrics.highlightRun).toBe('fallback_whole_headline')
+    expect(result.metrics.highlightRun).toBe('rendered')
+    expect(result.metrics.colorsUsed).toMatchObject({
+      headlineBase: '#ffffff', headlineEmphasis: '#e6bd32',
+    })
   })
 
   it('shrinks then truncates copy that cannot fit the slot, and records it', async () => {
@@ -68,22 +84,46 @@ describe('composeSatoriCarouselSlide', () => {
     expect(result.metrics.headline!.fitScale).toBeLessThan(1)
   })
 
-  it('composites a logo at measured aspect inside the Canva export box', async () => {
+  it('composites a logo at measured aspect inside the detected reference slot', async () => {
     const wideLogo = await sharp({ create: { width: 400, height: 80, channels: 4, background: '#ff0000' } }).png().toBuffer()
     const withLogo = await composeSatoriCarouselSlide({
       slide: { headline: 'Headline' }, archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
-      theme, width: W, height: H, logo: wideLogo, logoBox: DEFAULT_LAYERED_LOGO_BOX,
+      theme, width: W, height: H, logo: wideLogo,
+      referenceLayout: {
+        logoSlot: { box: { x: 0.7, y: 0.08, width: 0.2, height: 0.08 }, confidence: 0.94 },
+        source: 'reconciled_component_analysis', confidence: 0.94, warnings: [],
+      },
     })
+    // The detected slot is used, while the original 5:1 aspect remains intact inside it.
     const raw = await sharp(withLogo.composite).raw().toBuffer({ resolveWithObject: true })
     const px = (x: number, y: number) => {
       const i = (y * raw.info.width + x) * raw.info.channels
       return [raw.data[i], raw.data[i + 1], raw.data[i + 2]]
     }
-    const left = Math.round(DEFAULT_LAYERED_LOGO_BOX.x * W)
-    const top = Math.round(DEFAULT_LAYERED_LOGO_BOX.y * H)
-    expect(px(left + 4, top + 4)[0]).toBeGreaterThan(200)
-    expect(px(left + 4, top + 4)[1]).toBeLessThan(80)
-    expect(px(left + 4, top + 40)[0]).toBeLessThan(120)
+    expect(px(400, 75)[0]).toBeGreaterThan(200)
+    expect(px(400, 75)[1]).toBeLessThan(80)
+    expect(px(400, 100)[0]).toBeLessThan(120)
+  })
+
+  it('places a text-free generated visual inside the detected media box', async () => {
+    const visual = await sharp({ create: { width: 300, height: 300, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    const referenceLayout: CarouselReferenceLayout = {
+      mediaBox: { x: 0.1, y: 0.2, width: 0.5, height: 0.4 },
+      source: 'reconciled_component_analysis', confidence: 0.94, warnings: [],
+    }
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: '' },
+      archetype: { ...archetype, gradientOpacity: 0 } as CarouselSlideArchetype,
+      headlineSlot: slot({ presence: 'forbidden' }), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H, background: visual, referenceLayout,
+    })
+    const raw = await sharp(result.background).raw().toBuffer({ resolveWithObject: true })
+    const px = (x: number, y: number) => {
+      const i = (y * raw.info.width + x) * raw.info.channels
+      return [raw.data[i], raw.data[i + 1], raw.data[i + 2]]
+    }
+    expect(px(100, 180)[0]).toBeGreaterThan(220)
+    expect(px(20, 20)).toEqual([16, 20, 24])
   })
 
   it('empty copy renders background-only without throwing', async () => {
@@ -94,6 +134,54 @@ describe('composeSatoriCarouselSlide', () => {
     expect(result.metrics.headline).toBeNull()
     expect(result.metrics.body).toBeNull()
     expect((await sharp(result.composite).metadata()).width).toBe(W)
+  })
+
+  it('corrects dark reference text on a dark rendered background', async () => {
+    const darkTypography = {
+      family: 'sans' as const,
+      sizePx: 40,
+      weight: 700,
+      lineHeight: 1.1,
+      letterSpacingEm: 0,
+      color: '#111111',
+    }
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Readable headline', body: 'Readable supporting copy.' },
+      archetype: { ...archetype, gradientOpacity: 0 } as CarouselSlideArchetype,
+      headlineSlot: slot({ typography: darkTypography }),
+      bodySlot: slot({
+        box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 },
+        typography: darkTypography,
+      }),
+      theme: { ...theme, background: '#050505' },
+      width: W,
+      height: H,
+    })
+
+    expect(result.metrics.colorsUsed).toMatchObject({
+      headlineRequested: '#111111',
+      headlineBase: '#ffffff',
+      headlineAdjusted: true,
+      bodyRequested: '#111111',
+      bodyBase: '#ffffff',
+      bodyAdjusted: true,
+    })
+    expect(result.metrics.colorsUsed.headlineContrast).toBeGreaterThanOrEqual(3)
+    expect(result.metrics.colorsUsed.bodyContrast).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('uses one archetype palette while preserving manually approved roles', () => {
+    const renderTheme = {
+      ...theme,
+      surface: '#202428', muted: '#777777', headingFont: 'Arial', bodyFont: 'Arial',
+      brandName: 'A47',
+    } as CarouselRenderTheme
+    expect(resolveArchetypeRenderTheme(renderTheme, archetype)).toMatchObject(archetype.colors!)
+    expect(resolveArchetypeRenderTheme({
+      ...renderTheme,
+      background: '#222222',
+      colorProvenance: { background: 'manual' },
+    }, archetype).background).toBe('#222222')
   })
 })
 
@@ -126,7 +214,7 @@ describe('U2 — brand fonts', () => {
     expect(result.metrics.fontsUsed.headline).toBe('Montserrat')
   })
 
-  it('does not register bundled Newsreader-Variable into the shared overlay cache', () => {
+  it('does not register bundled Newsreader-Variable into the shared overlay cache', async () => {
     const dataUrl = `data:font/ttf;base64,${Buffer.alloc(32).toString('base64')}`
     const result = registerUploadedHeadingFont(dataUrl, 'Newsreader', {
       variable: true,
@@ -134,7 +222,7 @@ describe('U2 — brand fonts', () => {
     })
     expect(result).toEqual({ status: 'absent' })
     expect(hasOverlayFont('Newsreader')).toBe(false)
-    const laidOut = layoutSatoriSlideText({
+    const laidOut = await layoutSatoriSlideText({
       slide: { headline: 'Serif Headline' },
       archetype: { ...archetype, headingFamily: 'serif' } as never,
       headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
@@ -171,5 +259,93 @@ describe('U2 — brand fonts', () => {
     const results = await Promise.all([render('condensed_sans'), render('serif'), render('heavy_sans'), render('sans')])
     expect(results).toHaveLength(4)
     for (const r of results) expect(r.metrics.headline!.lines).toBeGreaterThan(0)
+  })
+})
+
+describe('safe-area enforcement (ENG-416)', () => {
+  // The default archetypes are authored for the production 1080x1350 plane; a contract must be
+  // resolved against the canvas its copy budgets will be measured on.
+  const PW = 1080
+  const PH = 1350
+  const contract = resolveCarouselSafeAreaContract({
+    profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+    slide: { position: 3, kind: 'receipt', styleArchetypeRole: 'text_editorial' },
+    canvas: { width: PW, height: PH },
+    hasBrandMark: true,
+  })
+
+  it('paints into the resolved slot box, not the raw slot box that crosses the logo', async () => {
+    const raw = slot({ box: { x: 0.0, y: 0.0, width: 1, height: 0.3 }, maxLines: 2 })
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee' },
+      archetype, headlineSlot: raw, bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: PW, height: PH, safeArea: contract,
+    })
+
+    const headline = result.items[0]
+    expect(headline.x).toBeGreaterThanOrEqual(contract.slots.headline.box.x * PW)
+    expect(result.metrics.safeArea?.status).toBe('pass')
+  })
+
+  it('reports a geometry verdict for what was painted', async () => {
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee', body: 'Malaysia funds track preparation.' },
+      archetype,
+      headlineSlot: slot({ box: contract.slots.headline.requestedBox }),
+      bodySlot: slot({ box: contract.slots.body.requestedBox }),
+      theme, width: PW, height: PH, safeArea: contract,
+    })
+
+    const audit = result.metrics.safeArea!
+    expect(audit.status).toBe('pass')
+    expect(audit.slots.map((entry) => entry.name)).toContain('headline')
+    expect(audit.protectedRegions.some((region) => region.kind === 'logo')).toBe(true)
+  })
+
+  it('leaves the raw slot geometry alone when no contract is supplied', async () => {
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+
+    expect(result.metrics.safeArea).toBeNull()
+    expect(result.items[0].x).toBe(Math.round(0.08 * W))
+  })
+
+  /**
+   * ENG-416 pre-merge review, 2026-08-31. A `forbidden` eyebrow means the contract found no STRIP
+   * above the headline — which it does for any reference layout whose headline is the topmost
+   * measured box, since `margins.top` is derived from a union that includes the headline. Reading
+   * that as "this slide has no eyebrow" deleted copy: every non-cover slide is given one by
+   * default, and the compositor painted it above the headline before this contract existed.
+   */
+  it('still paints the eyebrow when the contract resolved no strip for it', async () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: { position: 2, kind: 'receipt' },
+      canvas: { width: W, height: H },
+    })
+    const noStrip = {
+      ...contract,
+      slots: {
+        ...contract.slots,
+        eyebrow: {
+          ...contract.slots.eyebrow,
+          presence: 'forbidden' as const,
+          box: { ...contract.slots.eyebrow.box, height: 0 },
+        },
+      },
+    }
+
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee', eyebrow: 'Why it matters' },
+      archetype,
+      headlineSlot: slot({ box: contract.slots.headline.requestedBox }),
+      bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H, safeArea: noStrip,
+    })
+
+    expect(result.items.map((item) => item.text)).toContain('Why it matters')
   })
 })

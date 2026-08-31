@@ -97,36 +97,38 @@ Educate, signal taste.
 `
 
 /**
- * Build a thin Supabase client stub that mirrors saveMasterLens's call chain
- * (C-004 variant):
+ * Build a thin Supabase client stub that mirrors saveMasterLens's call chain (ENG-388 shape):
  *
  *   .from('lens_versions')
- *     .select(...).eq(...).eq(...).maybeSingle()                    ← READ current
- *     .update({ is_current: false })
- *        .eq('lens_id', X).eq('is_current', true)
- *        .eq('version_number', expectedVersion)
- *        .select('id, version_number')                              ← CAS clear
- *     (if CAS miss) .select('version_number').eq().eq().maybeSingle()  ← re-read
- *     .insert({...}).select(...).single()                           ← insert new
- *     .update({ is_definitive: false })
- *        .eq().neq().eq()                                           ← paranoia
+ *     .select(...).eq(...).eq(...).maybeSingle()      ← READ current (shape, inheritance, payload)
+ *     .select(...).eq('is_definitive', true)…         ← ENG-317 in-force target lookup
+ *   .rpc('save_master_lens_version', {…})             ← ALL THREE WRITES, one transaction
  *
- * The `casReturnedRows` option drives whether the CAS clear UPDATE matches
- * or not — empty array = stale, one row = ok.
+ * `insertedRow` describes the success case (it names what the RPC returns, and is synthesised into
+ * an `ok` row); `staleVersion` the conflict case; `rpcRow` / `rpcError` the rest.
  */
 function buildClient(options: {
   currentRow: Record<string, unknown> | null
   readError?: { message: string } | null
-  /** CAS clear UPDATE returned rows. Default: one row (matching the
-   * expectedVersion, simulating success). Empty array = stale. */
-  casReturnedRows?: Array<{ id: string; version_number: number }> | null
-  /** Re-read of current row when CAS misses — returns the actual current
-   * version_number. */
-  rereadVersion?: number | null
+  /**
+   * The row `save_master_lens_version` returns on success — described the way the old stub
+   * described its INSERT, so the tests read the same. Synthesised into an `ok` RPC row.
+   */
   insertedRow?: { id: string; version_number: number; is_definitive: boolean }
-  insertError?: { message: string } | null
-  /** Error returned by the sibling-demote UPDATE (U1 / KTD5). */
-  demoteError?: { message: string } | null
+  /** The RPC answered `stale`, reporting this as the version the operator must reload. */
+  staleVersion?: number | null
+  /** A raw RETURNS TABLE row, for verdicts the two shortcuts above cannot express. */
+  rpcRow?: Record<string, unknown> | null
+  /** The RPC call itself failed (deadlock, connection reset, …). */
+  rpcError?: { message: string } | null
+  /**
+   * The IN-FORCE (definitive) version row, as `resolveApprovedLensVersion` would return it.
+   *
+   * ENG-317 KTD6's fallback: when the version being replaced holds no target, the value on the
+   * version generation actually reads is used instead, so a null draft cannot launder away a live
+   * target through promotion.
+   */
+  definitiveRow?: Record<string, unknown> | null
 }) {
   // ── READ current ──
   const readMaybeSingle = vi
@@ -138,16 +140,26 @@ function buildClient(options: {
   const readEq2 = vi.fn().mockReturnValue({ maybeSingle: readMaybeSingle })
   const readEq1 = vi.fn().mockReturnValue({ eq: readEq2 })
 
-  // ── Re-read after CAS miss (.select('version_number').eq().eq().maybeSingle()) ──
-  const rereadMaybe = vi.fn().mockResolvedValue({
-    data:
-      options.rereadVersion !== undefined && options.rereadVersion !== null
-        ? { version_number: options.rereadVersion }
-        : null,
-    error: null,
-  })
-  const rereadEq2 = vi.fn().mockReturnValue({ maybeSingle: rereadMaybe })
-  const rereadEq1 = vi.fn().mockReturnValue({ eq: rereadEq2 })
+  // ── Every select AFTER the first is the ENG-317 carry-forward's in-force lookup
+  //    (`resolveApprovedLensVersion`, filtered on `is_definitive`). The CAS-miss re-read that used
+  //    to share this path is gone: the RPC reports the current version in its own `stale` row, so
+  //    there is nothing left to re-read. Still matched on the FILTER rather than a call counter — a
+  //    counter would silently reorder the moment either path gained a query. ──
+  const makeFilteredSelect = () => {
+    const filters: Record<string, unknown> = {}
+    const chain: Record<string, unknown> = {}
+    chain.eq = vi.fn((column: string, value: unknown) => {
+      filters[column] = value
+      return chain
+    })
+    chain.maybeSingle = vi.fn(async () => {
+      if (filters.is_definitive === true) {
+        return { data: options.definitiveRow ?? null, error: null }
+      }
+      return { data: null, error: null }
+    })
+    return chain
+  }
 
   let selectCallCount = 0
   const select = vi.fn().mockImplementation(() => {
@@ -156,84 +168,59 @@ function buildClient(options: {
       // First .select() comes from the READ current chain.
       return { eq: readEq1 }
     }
-    // Subsequent .select() calls come from the re-read after CAS miss.
-    return { eq: rereadEq1 }
+    return makeFilteredSelect()
   })
 
-  // ── CAS clear UPDATE: .update().eq().eq().eq().select('id, version_number') ──
-  const defaultCasRows = options.casReturnedRows
-  const clearSelect = vi.fn().mockResolvedValue({
-    data:
-      defaultCasRows ??
-      // Default: pretend the CAS matched and returned one row.
-      [
-        {
-          id: PRIOR_VERSION_ID,
-          version_number:
-            ((options.currentRow as { version_number?: number } | null)
-              ?.version_number ?? 1),
-        },
-      ],
-    error: null,
-  })
-  const clearEq3 = vi.fn().mockReturnValue({ select: clearSelect })
-  const clearEq2 = vi.fn().mockReturnValue({ eq: clearEq3 })
-  const clearEq1 = vi.fn().mockReturnValue({ eq: clearEq2 })
-
-  // ── Sibling-demote UPDATE (.update().eq().eq()) — runs only when the inherited row is
-  // Definitive, and now runs BEFORE the insert (U1 / KTD5). The old shape was
-  // `.eq().neq().eq()` AFTER the insert; it moved because the partial unique index
-  // `lens_versions_one_definitive_per_lens` rejects the two-Definitive window that ordering
-  // opened. The chain shape is part of the contract, so the stub mirrors the new one exactly —
-  // a stub that accepted both would let the ordering regress silently. ──
-  const demoteEq2 = vi.fn().mockResolvedValue({ error: options.demoteError ?? null })
-  const demoteEq1 = vi.fn().mockReturnValue({ eq: demoteEq2 })
-
-  // Call ORDER is the thing under test, so record it rather than inferring it from counters.
-  const callOrder: string[] = []
-
-  let updateCallCount = 0
-  const update = vi.fn().mockImplementation(() => {
-    updateCallCount++
-    if (updateCallCount === 1) {
-      // First update is the CAS clear path.
-      callOrder.push('cas-clear')
-      return { eq: clearEq1 }
+  // ── The three writes, now ONE rpc (ENG-388) ──
+  //
+  // This stub used to model a CAS-clear UPDATE, a sibling-demote UPDATE and an INSERT as three
+  // separate PostgREST chains, and asserted their ORDER. That order is no longer the saver's to get
+  // right: `save_master_lens_version` holds all three in one transaction, so the sequencing is a
+  // property of the function body, verified against a real database (see the migration's own
+  // BEGIN/ROLLBACK verification and `__tests__/integration/lens-definitive-guard.test.ts`).
+  //
+  // What remains testable HERE is the seam: what the saver reads, what it hands the RPC, and how it
+  // maps each verdict back. So `update` and `insert` are deliberately absent from the stub — if the
+  // saver ever reaches for a direct write again, it fails with a missing-method TypeError rather
+  // than quietly passing.
+  const rpcRow = (() => {
+    if (options.rpcRow !== undefined) return options.rpcRow
+    if (options.staleVersion !== undefined && options.staleVersion !== null) {
+      return {
+        status: 'stale',
+        version_id: null,
+        version_number: null,
+        is_definitive: null,
+        current_version: options.staleVersion,
+      }
     }
-    // Second+ update is the sibling demote.
-    callOrder.push('demote')
-    return { eq: demoteEq1 }
+    const inserted = options.insertedRow
+    if (!inserted) return null
+    return {
+      status: 'ok',
+      version_id: inserted.id,
+      version_number: inserted.version_number,
+      is_definitive: inserted.is_definitive,
+      current_version: inserted.version_number,
+    }
+  })()
+
+  const rpc = vi.fn().mockResolvedValue({
+    data: options.rpcError ? null : rpcRow ? [rpcRow] : [],
+    error: options.rpcError ?? null,
   })
 
-  const insertSingle = vi.fn().mockResolvedValue({
-    data: options.insertedRow ?? null,
-    error: options.insertError ?? null,
-  })
-  const insertSelect = vi.fn().mockReturnValue({ single: insertSingle })
-  const insert = vi.fn().mockImplementation(() => {
-    callOrder.push('insert')
-    return { select: insertSelect }
-  })
-
-  const from = vi.fn().mockReturnValue({ select, update, insert })
+  const from = vi.fn().mockReturnValue({ select })
   return {
-    client: { from } as never,
-    callOrder,
-    spies: {
-      from,
-      select,
-      update,
-      insert,
-      insertSingle,
-      readEq1,
-      clearEq1,
-      clearEq2,
-      clearEq3,
-      clearSelect,
-      demoteEq1,
-      demoteEq2,
-    },
+    client: { from, rpc } as never,
+    spies: { from, select, rpc, readEq1 },
   }
+}
+
+/** The arguments the saver handed `save_master_lens_version`. */
+function rpcArgs(spies: { rpc: ReturnType<typeof vi.fn> }): Record<string, unknown> {
+  expect(spies.rpc).toHaveBeenCalledWith('save_master_lens_version', expect.anything())
+  return spies.rpc.mock.calls[0][1] as Record<string, unknown>
 }
 
 beforeEach(() => {
@@ -277,12 +264,11 @@ describe('saveMasterLens', () => {
     expect(result).toEqual({ status: 'not_found' })
   })
 
-  it('returns stale when the CAS clear UPDATE matches zero rows (expected_version moved)', async () => {
-    // C-004: the JS-side version check is gone. The CAS clear UPDATE has
-    // version_number=expectedVersion in its predicate; if the database row
-    // has version_number=3 and the caller passed expected_version=2, the
-    // UPDATE matches zero rows. The saver then re-reads to surface the
-    // actual current version_number.
+  it('returns stale when the RPC reports the version moved (expected_version no longer current)', async () => {
+    // C-004: the JS-side version check is gone, and since ENG-388 the optimistic lock lives inside
+    // `save_master_lens_version` too. The saver hands it the version the caller read; the function
+    // compares under a lock on the parent `lenses` row and answers `stale` with the version to
+    // reload. Nothing is written.
     const { client, spies } = buildClient({
       currentRow: {
         id: PRIOR_VERSION_ID,
@@ -291,8 +277,7 @@ describe('saveMasterLens', () => {
         json_payload: {},
         lens_type: 'master',
       },
-      casReturnedRows: [], // CAS missed — expected_version did not match.
-      rereadVersion: 3,
+      staleVersion: 3,
     })
 
     const result = await saveMasterLens(client, {
@@ -304,12 +289,9 @@ describe('saveMasterLens', () => {
     })
 
     expect(result).toEqual({ status: 'stale', currentVersion: 3 })
-    // INSERT must NOT have fired — the CAS missed.
-    expect(spies.insert).not.toHaveBeenCalled()
-    // CAS predicate fires the three eqs in order: lens_id, is_current, version_number.
-    expect(spies.clearEq1).toHaveBeenCalledWith('lens_id', LENS_ID)
-    expect(spies.clearEq2).toHaveBeenCalledWith('is_current', true)
-    expect(spies.clearEq3).toHaveBeenCalledWith('version_number', 2)
+    // The version the caller believed current is what the lock is taken against — passing the
+    // freshly-read 3 instead would make the CAS unfalsifiable and every save win.
+    expect(rpcArgs(spies)).toMatchObject({ p_lens_id: LENS_ID, p_expected_version: 2 })
   })
 
   it('returns validation_error when supplied markdown is malformed', async () => {
@@ -364,34 +346,35 @@ describe('saveMasterLens', () => {
       expect(result.versionNumber).toBe(6)
     }
 
-    // The INSERT call should carry is_definitive: true.
-    expect(spies.insert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        lens_id: LENS_ID,
-        version_number: 6,
-        is_definitive: true,
-        lens_type: 'master',
-        created_by: USER_ID,
-      })
-    )
+    // Definitive INHERITANCE is the RPC's: it reads the flag off the row it is superseding rather
+    // than being told, so no caller can hand it `is_definitive: true` and promote a draft. The
+    // saver's side of the contract is the identity and the actor.
+    expect(rpcArgs(spies)).toMatchObject({
+      p_lens_id: LENS_ID,
+      p_expected_version: 5,
+      p_changed_by: USER_ID,
+    })
+    expect(Object.keys(rpcArgs(spies))).not.toContain('p_is_definitive')
 
-    // ...on the COLUMN, and NOWHERE ELSE (ENG-173). This save used to copy the
-    // column into the payload too, which is where the drift came from: the
-    // sibling-demote UPDATE below and `promote_master_to_definitive` both move the
-    // column only, so the blob went stale the moment either ran. This is the
-    // Definitive case specifically, because a `false` copy would be indistinguishable
-    // from an absent key in a truthiness check — only `true` proves the absence.
-    const insertArg = spies.insert.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(insertArg.json_payload).not.toHaveProperty('is_definitive')
+    // The flag lives on the COLUMN and NOWHERE ELSE (ENG-173). This save used to copy it into the
+    // payload too, which is where the drift came from: the demote and `promote_master_to_definitive`
+    // both move the column only, so the blob went stale the moment either ran. Asserted on the
+    // Definitive case specifically, because a `false` copy would be indistinguishable from an absent
+    // key in a truthiness check — only `true` proves the absence.
+    expect(rpcArgs(spies).p_json_payload).not.toHaveProperty('is_definitive')
   })
 
-  it('demotes the prior Definitive BEFORE inserting the new one (U1 / KTD5)', async () => {
-    // The ordering IS the fix. `lens_versions_one_definitive_per_lens` is a partial unique index
-    // on (lens_id) WHERE is_definitive, so the old insert-then-demote order put two Definitive
-    // rows on one lens transiently and every save of a Definitive lens would 23505 → 500.
-    // `__tests__/integration/lens-definitive-guard.test.ts` proves that against a real database;
-    // this asserts the statement order that avoids it.
-    const { client, callOrder, spies } = buildClient({
+  it('performs no direct write of its own — the three writes belong to the transaction (ENG-388)', async () => {
+    // The clear, the demote and the insert used to be three separate PostgREST calls here, and the
+    // demote COMMITTED before the insert: a failure in between left the lens with no Definitive
+    // version and `prepareRun` refusing to generate for that workspace. The ordering that avoids the
+    // `lens_versions_one_definitive_per_lens` collision, and the atomicity that makes the
+    // intermediate state unobservable, are now both inside `save_master_lens_version` — verified
+    // against a real database, not stubbed here.
+    //
+    // This asserts the property that keeps it that way: the stub exposes NO `update` and NO
+    // `insert`, so any direct write reintroduced into the saver throws instead of passing quietly.
+    const { client, spies } = buildClient({
       currentRow: {
         id: PRIOR_VERSION_ID,
         version_number: 5,
@@ -411,18 +394,15 @@ describe('saveMasterLens', () => {
     })
 
     expect(result.status).toBe('ok')
-    expect(callOrder).toEqual(['cas-clear', 'demote', 'insert'])
-    // The demote targets every Definitive row on the lens — there is no new row to exclude yet,
-    // which is why the old `.neq('id', inserted.id)` is gone rather than merely reordered.
-    expect(spies.demoteEq1).toHaveBeenCalledWith('lens_id', LENS_ID)
-    expect(spies.demoteEq2).toHaveBeenCalledWith('is_definitive', true)
+    expect(spies.rpc).toHaveBeenCalledTimes(1)
+    expect(spies.rpc).toHaveBeenCalledWith('save_master_lens_version', expect.anything())
   })
 
-  it('aborts the save when the demote fails, rather than logging and inserting anyway', async () => {
-    // The old code console.error'd and carried on. That is the failure this unit cannot tolerate
-    // any more: continuing to the insert either hits the unique index (a 500 the operator cannot
-    // act on) or, with the index dropped, silently recreates the two-Definitive state.
-    const { client, callOrder } = buildClient({
+  it('throws rather than reporting success when the transaction fails', async () => {
+    // The pre-ENG-388 code console.error'd a failed demote and carried on to the insert. Nothing
+    // may swallow a failure here: a save that half-happened and reports `ok` is how a lens ends up
+    // with no Definitive version and nobody looking.
+    const { client } = buildClient({
       currentRow: {
         id: PRIOR_VERSION_ID,
         version_number: 5,
@@ -430,8 +410,7 @@ describe('saveMasterLens', () => {
         json_payload: {},
         lens_type: 'master',
       },
-      demoteError: { message: 'connection reset' },
-      insertedRow: { id: NEW_VERSION_ID, version_number: 6, is_definitive: true },
+      rpcError: { message: 'connection reset' },
     })
 
     await expect(
@@ -442,35 +421,30 @@ describe('saveMasterLens', () => {
         masterLensMd: VALID_MASTER_MD,
         changedByUserId: USER_ID,
       })
-    ).rejects.toThrow(/demote prior Definitive/i)
-
-    expect(callOrder).toEqual(['cas-clear', 'demote'])
+    ).rejects.toThrow(/connection reset/i)
   })
 
-  it('does not demote at all when the current version is a draft', async () => {
-    // A draft save inserts is_definitive=false, which cannot collide with the index. Demoting
-    // here would strip Definitive off a sibling row for no reason.
-    const { client, callOrder } = buildClient({
+  it('throws rather than reporting success when the transaction returns no row', async () => {
+    const { client } = buildClient({
       currentRow: {
         id: PRIOR_VERSION_ID,
-        version_number: 2,
-        is_definitive: false,
+        version_number: 5,
+        is_definitive: true,
         json_payload: {},
         lens_type: 'master',
       },
-      insertedRow: { id: NEW_VERSION_ID, version_number: 3, is_definitive: false },
+      rpcRow: null,
     })
 
-    const result = await saveMasterLens(client, {
-      workspaceId: WORKSPACE_ID,
-      lensId: LENS_ID,
-      expectedVersion: 2,
-      masterLensMd: VALID_MASTER_MD,
-      changedByUserId: USER_ID,
-    })
-
-    expect(result.status).toBe('ok')
-    expect(callOrder).toEqual(['cas-clear', 'insert'])
+    await expect(
+      saveMasterLens(client, {
+        workspaceId: WORKSPACE_ID,
+        lensId: LENS_ID,
+        expectedVersion: 5,
+        masterLensMd: VALID_MASTER_MD,
+        changedByUserId: USER_ID,
+      })
+    ).rejects.toThrow(/no row/i)
   })
 
   it('on a draft version: inserts new version with is_definitive=false', async () => {
@@ -503,13 +477,10 @@ describe('saveMasterLens', () => {
       expect(result.versionNumber).toBe(3)
     }
 
-    expect(spies.insert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        lens_id: LENS_ID,
-        version_number: 3,
-        is_definitive: false,
-      })
-    )
+    // A draft stays a draft, and the RPC does not demote anything — a draft save cannot collide
+    // with the partial unique index, and demoting here would strip Definitive off a sibling row for
+    // no reason. That branch (`IF v_current.is_definitive`) lives in the function body.
+    expect(rpcArgs(spies)).toMatchObject({ p_lens_id: LENS_ID, p_expected_version: 2 })
   })
 
   it('C-004: concurrent saves race cleanly — the loser sees stale, not a 500', async () => {
@@ -518,12 +489,13 @@ describe('saveMasterLens', () => {
     // version_number=6 is inserted. The DB row for version 5 is now
     // is_current=false.
     //
-    // B's save arrives. The READ returns the new current row (v6), but
-    // B's CAS clear UPDATE looks for (is_current=true AND version_number=5)
-    // — that combination no longer matches any row. The UPDATE matches zero
-    // rows; the saver re-reads (v6) and returns stale with currentVersion=6.
-    // No 23505. No 500. Same status the JS check used to surface, but now
-    // honestly resolved by the database.
+    // B's save arrives carrying expected_version=5. Since ENG-388 the comparison happens inside the
+    // transaction, under a lock on the parent `lenses` row, and answers `stale` with 6 — the version
+    // B must reload. No 23505. No 500.
+    //
+    // The lock is on `lenses` rather than on the current-version row for exactly this case: locking
+    // the version row would let B's predicate stop matching once A flipped `is_current`, and B would
+    // get `not_found` — a 404 where the operator needs a 409 telling them to reload.
     const { client, spies } = buildClient({
       currentRow: {
         id: PRIOR_VERSION_ID,
@@ -532,8 +504,7 @@ describe('saveMasterLens', () => {
         json_payload: {},
         lens_type: 'master',
       },
-      casReturnedRows: [], // CAS misses — no row has (is_current=true, version_number=5)
-      rereadVersion: 6,
+      staleVersion: 6,
     })
 
     const result = await saveMasterLens(client, {
@@ -545,7 +516,7 @@ describe('saveMasterLens', () => {
     })
 
     expect(result).toEqual({ status: 'stale', currentVersion: 6 })
-    expect(spies.insert).not.toHaveBeenCalled()
+    expect(rpcArgs(spies).p_expected_version).toBe(5)
   })
 
   it('preserves prior client_metadata when the new parse misses it', async () => {
@@ -577,12 +548,138 @@ describe('saveMasterLens', () => {
       changedByUserId: USER_ID,
     })
 
-    expect(spies.insert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        json_payload: expect.objectContaining({
-          client_metadata: priorMeta,
-        }),
-      })
-    )
+    expect(rpcArgs(spies).p_json_payload).toMatchObject({ client_metadata: priorMeta })
+  })
+})
+
+/**
+ * ENG-317 R9 / KTD6 — the article-length target survives a markdown SAVE.
+ *
+ * The twin of the generator's carry-forward, and written separately on purpose: there are two
+ * producers of a master version, and a carry-forward wired into one of them ships half-working
+ * while looking done. An operator who edits the markdown and one who regenerates must both keep
+ * the length their client's own samples measured.
+ */
+describe('the target travels to the new version; attestations do not (R9, AE7)', () => {
+  function priorRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: PRIOR_VERSION_ID,
+      version_number: 3,
+      is_definitive: true,
+      json_payload: {},
+      lens_type: 'master',
+      ...overrides,
+    }
+  }
+
+  function save(client: never) {
+    return saveMasterLens(client, {
+      workspaceId: WORKSPACE_ID,
+      lensId: LENS_ID,
+      expectedVersion: 3,
+      masterLensMd: VALID_MASTER_MD,
+      changedByUserId: USER_ID,
+    })
+  }
+
+  // ENG-388 moved the write into `save_master_lens_version`, so the target now travels as the
+  // `p_carried_target` ARGUMENT rather than a column on a JS-built insert. The resolution itself is
+  // still TypeScript (`targetToCarryForward` falls back through `resolveApprovedLensVersion`), which
+  // is why this whole describe block is still a unit test and not a database one.
+  const carriedTarget = (spies: { rpc: ReturnType<typeof vi.fn> }) =>
+    rpcArgs(spies).p_carried_target
+
+  it('copies the replaced version’s target onto the new row (AE7)', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({
+        writer_target_article_words: 700,
+        // On the row and deliberately not copied — a band is an attestation about prose the new
+        // version does not contain.
+        writer_article_min_words: 600,
+        writer_article_max_words: 800,
+      }),
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: true },
+    })
+
+    const result = await save(client)
+
+    expect(result.status).toBe('ok')
+    expect(carriedTarget(spies)).toBe(700)
+  })
+
+  it('carries no band and no confirmation attribution (AE7, second half)', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({
+        writer_target_article_words: 700,
+        writer_article_min_words: 600,
+        writer_article_max_words: 800,
+        writer_constraints_confirmed_at: '2026-08-07T00:00:00Z',
+        writer_constraints_confirmed_by: USER_ID,
+        writer_constraints_confirmed_by_name: 'Andre',
+      }),
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: true },
+    })
+
+    await save(client)
+
+    // Since ENG-388 the row is built inside `save_master_lens_version` from a fixed column list, so
+    // the band and the confirmation columns cannot travel by construction. What is still worth
+    // pinning is the SEAM: the saver may hand the transaction exactly one writer value — the target
+    // — and nothing that carries an attestation. A person's name must never land on prose they
+    // never read, whichever side builds the row.
+    const args = rpcArgs(spies)
+    const payload = args.p_json_payload as Record<string, unknown>
+    for (const forbidden of [
+      'writer_article_min_words',
+      'writer_article_max_words',
+      'writer_constraints_confirmed_at',
+      'writer_constraints_confirmed_by',
+      'writer_constraints_confirmed_by_name',
+    ]) {
+      expect(Object.keys(args), `${forbidden} reached the RPC arguments`)
+        .not.toContain(`p_${forbidden}`)
+      expect(Object.keys(payload), `${forbidden} rode along inside the payload`)
+        .not.toContain(forbidden)
+    }
+    // The target is the ONE writer value that travels, and it travels alone.
+    expect(Object.keys(args).filter((k) => k.startsWith('p_carried'))).toEqual(['p_carried_target'])
+  })
+
+  it('falls back to the IN-FORCE version when the replaced one holds no target', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({ is_definitive: false, writer_target_article_words: null }),
+      definitiveRow: { id: 'v-definitive', writer_target_article_words: 700 },
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: false },
+    })
+
+    await save(client)
+
+    expect(carriedTarget(spies)).toBe(700)
+  })
+
+  it('invents nothing when neither version states a length', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({ is_definitive: false, writer_target_article_words: null }),
+      definitiveRow: null,
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: false },
+    })
+
+    await save(client)
+
+    expect(carriedTarget(spies)).toBeNull()
+  })
+
+  it('drops an out-of-band stored value rather than carrying it forward', async () => {
+    // A hand-run UPDATE bypasses both the API bound and the CHECK on an older database. Copying an
+    // implausible value forward would carry the defect into every future version.
+    const { client, spies } = buildClient({
+      currentRow: priorRow({ is_definitive: false, writer_target_article_words: 40_000 }),
+      definitiveRow: null,
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: false },
+    })
+
+    await save(client)
+
+    expect(carriedTarget(spies)).toBeNull()
   })
 })

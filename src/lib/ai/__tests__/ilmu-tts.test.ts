@@ -48,6 +48,42 @@ describe('ilmuSynthesize', () => {
     await expect(ilmuSynthesize('Ujian', 'zzz')).rejects.toThrow(/Unsupported voice/)
   })
 
+  it('never logs a provider body or echoed user text from a rejected request', async () => {
+    const userSecret = 'PRIVATE-SCRIPT-7Q'
+    const providerSecret = 'INTERNAL-SHARD-9Z'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse(
+      400,
+      JSON.stringify({ error: { message: `${providerSecret}: rejected ${userSecret}` } }),
+    )))
+
+    const error = await ilmuSynthesize(userSecret, 'voice_1').catch((caught) => caught)
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toMatch(/ILMU API error \(400\)/)
+    expect(logged).toContain('status=400')
+    expect(logged).toContain('category=client')
+    expect(logged).not.toContain(userSecret)
+    expect(logged).not.toContain(providerSecret)
+  })
+
+  it('never logs a raw fetch error while preserving controlled timeout classification', async () => {
+    const providerSecret = 'SOCKET-INTERNAL-4K'
+    const abort = new Error(`${providerSecret}: upstream socket aborted`)
+    abort.name = 'AbortError'
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abort))
+
+    const error = await ilmuSynthesize('Private article copy', 'voice_1').catch((caught) => caught)
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toMatch(/\[ilmu-timeout\]/)
+    expect(logged).toContain('attempt=1/3')
+    expect(logged).toContain('category=timeout')
+    expect(logged).not.toContain(providerSecret)
+    expect(logged).not.toContain('Private article copy')
+  })
+
   it('does not retry a non-retryable 4xx (single fetch call)', async () => {
     const fetchMock = vi.fn().mockResolvedValue(mockResponse(400, '{"error":{"message":"bad"}}'))
     vi.stubGlobal('fetch', fetchMock)

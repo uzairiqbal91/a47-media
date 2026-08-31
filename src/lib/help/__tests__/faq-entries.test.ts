@@ -1,5 +1,5 @@
 /**
- * U6 — `/dashboard/help` reads the same derived facts as the Help Assistant (R10).
+ * U6 — `/dashboard/help` reads derived facts from the same product registries as the studios.
  *
  * Asserted against the exported entries rather than the rendered page: there is no
  * server-component page test anywhere in `src/app`, and establishing async-RSC rendering in
@@ -102,6 +102,14 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(allText).not.toMatch(/avatar|story studio|reels|house lens|content workflow/i)
   })
 
+  it('uses navigation-neutral wording for the Library', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.question === 'Where can I find past generations?')
+    const text = faqEntryText(entry!)
+
+    expect(text).toMatch(/open Library from navigation/i)
+    expect(text).not.toMatch(/sidebar|delete/i)
+  })
+
   it('describes credits using only the three visible media types', () => {
     const entry = FAQ_ENTRIES.find((item) => item.question === 'What are credits and how do they work?')
     expect(entry?.answer).toMatch(/images, videos, and voiceovers/i)
@@ -198,12 +206,8 @@ describe('the page is a renderer, not a third copy of the facts', () => {
     expect(pageSource).not.toContain('GPT Image')
   })
 
-  it('mounts the Help Assistant on the help page, not the dashboard shell', () => {
-    expect(pageSource).toContain('FAQChatWidget')
-    const layoutSource = fs.readFileSync(
-      path.join(process.cwd(), 'src/app/dashboard/layout.tsx'),
-      'utf8',
-    )
-    expect(layoutSource).not.toContain('FAQChatWidget')
+  it('does not render the deprecated floating help chat widget', () => {
+    expect(pageSource).not.toContain('FAQChatWidget')
+    expect(fs.existsSync(path.join(process.cwd(), 'src/components/help/FAQChatWidget.tsx'))).toBe(false)
   })
 })

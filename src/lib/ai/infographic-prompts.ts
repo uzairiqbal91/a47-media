@@ -13,7 +13,8 @@ export interface ReservedTextZone {
  * Arm-B (probe-decided, 2026-07-19) infographic FIELD prompt: Seedream renders a text-free branded
  * visual field and the section text is drawn sharp-side by the overlay in
  * `src/lib/content/infographic-image.ts` — "the words are drawn by the overlay, never by the model"
- * (the `render-native-graphic.ts` philosophy). The live probe (scripts/probe-seedream-infographic.ts)
+ * (a philosophy the since-deleted `render-native-graphic.ts` shared). The live probe
+ * (scripts/probe-seedream-infographic.ts)
  * failed Arm A on 2 of 3 text densities: headline misspellings ("Capulal") and body pseudo-text with
  * a wrong digit ("2.1%" → "21%").
  *

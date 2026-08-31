@@ -23,7 +23,8 @@
  * validated against the record's own `violationsBefore` AND per-rule `firedBefore` before anything
  * is judged, so a body that is not the string production measured is skipped rather than counted.
  */
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 import { createClient } from '@supabase/supabase-js'
 
@@ -38,6 +39,28 @@ const WORKSPACE = '2526fc16-6d08-487a-80ec-805b88d9845f' // xyz-2 (test workspac
 // The loop must actually run, or every pair is unchanged and the measurement is vacuous.
 process.env.CONSTRAINT_ENFORCEMENT_ENABLED = 'true'
 process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = WORKSPACE
+
+/**
+ * ENG-447 — the loop's LICENCE is now a function of the anti-slop filter's live switch, so this
+ * script has to say which loop it is measuring.
+ *
+ * Default ON, because the question worth asking is about the loop that is going to ship: with the
+ * switch on it annotates twenty rules (the four lens measurements plus sixteen catalogue tells)
+ * instead of four, and every extra rule is another way for a rewrite to move a body the claim check
+ * then judges. Measuring the four-rule loop here would re-answer a question ENG-270 already
+ * answered in August and call it a gate for a change it does not cover.
+ *
+ * Pass `--four-rule-loop` to measure the pre-ENG-447 licence instead — useful for isolating whether
+ * a movement came from the widening or from the corpus.
+ *
+ * NOTE ON SCOPE: this script measures the LOOP path over production bodies. The deterministic swaps
+ * that now run before it are measured by `scripts/slop-live-claim-check-remeasure.ts`, which also
+ * carries the only detection arm either script has — production has no planted breaks.
+ */
+if (!process.argv.includes('--four-rule-loop')) {
+  process.env.SLOP_FILTER_LIVE_ENABLED = 'true'
+  process.env.SLOP_FILTER_LIVE_WORKSPACES = WORKSPACE
+}
 // The judge must NOT be killed by a stray env value: the kill switch is default-ON, but an explicit
 // 'false' in .env.local would turn every checkClaims call into a silent `{ok:true}` no-op and the
 // run would print a clean, meaningless agreement.
@@ -45,8 +68,16 @@ if (process.env.CLAIM_CHECK_ENABLED !== undefined && process.env.CLAIM_CHECK_ENA
   throw new Error(`CLAIM_CHECK_ENABLED is "${process.env.CLAIM_CHECK_ENABLED}" — the judge would no-op; refusing to run`)
 }
 
-const SCRATCH =
-  '/private/tmp/claude-501/-Users-andreteow-windsurf-projects-a47-projects-a47-newsroom-platform-andre/fc643652-b343-41e3-aec6-1111d676877c/scratchpad'
+/**
+ * Where the per-trial record lands.
+ *
+ * ⚠ This was a hardcoded absolute path into ONE long-dead session's scratchpad. The directory no
+ * longer exists, so the script judged every pair, spent the money, and then threw `ENOENT` on the
+ * write — losing the results file AND the pre-registered summary that prints after it. Found
+ * running this as ENG-447's second R20 gate: the measurement completed and the verdict never
+ * printed. A repo-relative directory the script creates itself cannot rot that way.
+ */
+const SCRATCH = resolve(process.cwd(), '.eng270-remeasure')
 
 const arg = (k: string, d: number): number => {
   const i = process.argv.indexOf(k)
@@ -177,8 +208,17 @@ async function main() {
       .from('runs')
       // Must name every column in `WRITER_CONSTRAINT_COLUMNS`; `resolveWriterConstraints` throws on
       // a row missing any of them rather than falling through to house defaults.
+      // ⚠ EVERY column in `WRITER_CONSTRAINT_COLUMNS`, plus `id` and `version_number`.
+      // `resolveWriterConstraints` THROWS on a row missing any of them rather than falling through
+      // to house defaults — which is the guard working, and it fired here: ENG-404 added
+      // `writer_target_article_words`, `writer_article_min_words` and `writer_article_max_words` to
+      // that list and this hardcoded select was never updated, so this script has been unrunnable
+      // since. Found running it as ENG-447's second R20 gate. Keep this list in lockstep with the
+      // constant, or the next person to need this measurement finds a broken instrument at the
+      // moment they need it.
       .select(`lens_versions!runs_lens_version_id_fkey (
         id, version_number,
+        writer_target_article_words, writer_article_min_words, writer_article_max_words,
         writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations,
         writer_opening_summary_enabled, writer_opening_summary_bullet_count,
@@ -278,6 +318,7 @@ async function main() {
 
   // ── the pre-registered verdicts ─────────────────────────────────────────────────────────────
   const out = `${SCRATCH}/eng270-claim-check-remeasure.json`
+  mkdirSync(SCRATCH, { recursive: true })
   writeFileSync(out, JSON.stringify(results, null, 2))
   const spent = (await usage()) - baseline
 

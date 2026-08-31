@@ -1,20 +1,24 @@
 /**
- * Builds the agent system prompt from workspace data.
- *
- * Assembles: House Lens identity (the DEFINITIVE version), brand kit, recent content
- * history, the workspace's tool policy, and operator custom instructions.
+ * Builds the agent system prompt from workspace data (House Lens, brand kit, tool policy, habits).
  */
 
+import {
+  WriterInputCollector,
+  hashPromptBlock,
+  type WriterInputManifest,
+} from './writer-input-manifest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
+import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
-import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import { workspaceLanguageDirective } from '@/lib/i18n/resolve-generation-language'
+import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import {
   formatAppliedRulesForPrompt,
@@ -33,11 +37,7 @@ interface RecentContentRow {
 }
 
 /**
- * A short, single-line preview of a `content_outputs.content` jsonb, for the agent's history.
- *
- * `content` is our OWN generated output (not attacker input), shaped like
- * `{ content: <text|object>, quality_checks, generation_meta }`. We only need a glance — a title
- * or opening line — so the agent can recognise what it already made, not the whole body.
+ * Single-line preview of `content_outputs.content` jsonb for recent-production context.
  */
 function contentSnippet(content: unknown): string {
   if (!content) return ''
@@ -53,22 +53,41 @@ function contentSnippet(content: unknown): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
-/**
- * ENG-335 KTD8 — the clock as a NAMED DEFAULT rather than a `new Date()` in the body.
- *
- * The prompt now states the date, so the builder has a clock, and a clock inside a function is a
- * function whose output nobody can pin. The default lives here, at the injection point, so a test can
- * assert that changing the clock changes the line — which is the only way to prove the date is real
- * rather than a constant somebody typed.
- */
+/** ENG-335 KTD8 — injectable clock default for tests (prompt date must not be a compile-time constant). */
 const systemClock = (): Date => new Date()
 
+/**
+ * The agent system prompt, as a string.
+ *
+ * ENG-404 U6 — a thin accessor over {@link buildAgentSystemPromptWithManifest}, which is the real
+ * assembly. There is exactly ONE assembly; this narrow entry point exists so the thirty-odd callers
+ * that only want the text do not have to destructure, and it can never drift from the manifest
+ * because it IS the manifest function's own output.
+ */
 export async function buildAgentSystemPrompt(
   workspaceId: string,
   userId: string,
   client: SupabaseClient,
   options: { now?: () => Date } = {},
 ): Promise<string> {
+  const { prompt } = await buildAgentSystemPromptWithManifest(workspaceId, userId, client, options)
+  return prompt
+}
+
+/**
+ * The agent system prompt AND the manifest of which versioned inputs produced it (ENG-404 U6).
+ *
+ * The manifest is a BYPRODUCT of assembly, collected as each section is built, not a second pass
+ * that re-derives which row fed which section. A second pass is a parallel reconstruction, and a
+ * reconstruction of "what the writer read" that can disagree with what the writer read is worse
+ * than nothing — it is the invisible-dead-edit problem wearing a badge that says it is fixed.
+ */
+export async function buildAgentSystemPromptWithManifest(
+  workspaceId: string,
+  userId: string,
+  client: SupabaseClient,
+  options: { now?: () => Date } = {},
+): Promise<{ prompt: string; manifest: WriterInputManifest }> {
   // Authorize the actor before reading the workspace's brand data. This used to filter the
   // fetch itself on `created_by = userId`, which is why a colleague's workspace briefed no
   // agent: the row simply didn't come back. `created_by = actor OR is_staff(actor)`.
@@ -77,10 +96,6 @@ export async function buildAgentSystemPrompt(
     throw new Error('Workspace not found')
   }
 
-  // The whole client Brand Identity from one shared read layer (lens + brand kit + visual identity +
-  // editorial guideline + image branding + masthead). resolveWorkspaceActor already validated the
-  // workspace exists and isn't archived, so `actor.workspace` supplies the non-brand fields
-  // (name, agent_config) without a second query.
   const workspace = actor.workspace
   const brand = await loadBrandIdentity(workspaceId, client, { canonicalMasterLens: true })
   if (brand.masterLensResult?.outcome === 'error') {
@@ -91,9 +106,26 @@ export async function buildAgentSystemPrompt(
   }
 
   const sections: string[] = []
+  const inputs = new WriterInputCollector('chat_turn')
 
-  // Is this a regulated workspace? If so the agent's approve/publish claims must be qualified —
-  // approval is a human-only gated action and publishing is blocked until a piece is gate-approved.
+  /**
+   * ENG-404 U8 (R29) — a version stamp on each section header, so the agent can answer "did my edit
+   * reach you?" by CITING what it is reading rather than guessing.
+   *
+   * SAVED-AT, never rendered-at. A timestamp that changes every turn would change the prompt prefix
+   * every turn, and this prompt is cached by prefix — a per-turn clock in the header would defeat
+   * that on every single call. The stamp only moves when the underlying row actually moves, which
+   * is also the only time it means anything.
+   */
+  const stamp = (parts: { version?: number | null; savedAt?: string | null; hash?: string | null }) => {
+    const bits: string[] = []
+    if (parts.version != null) bits.push(`v${parts.version}`)
+    if (parts.savedAt) bits.push(`saved ${parts.savedAt.slice(0, 10)}`)
+    if (!bits.length && parts.hash) bits.push(`content ${parts.hash.slice(0, 8)}`)
+    return bits.length ? ` [${bits.join(' · ')}]` : ''
+  }
+
+  // Regulated workspaces: approval/publish claims must match gate reality.
   const { data: complianceCfg } = await client
     .from('compliance_workspace_config')
     .select('jurisdiction')
@@ -102,9 +134,7 @@ export async function buildAgentSystemPrompt(
   const jurisdiction = (complianceCfg as { jurisdiction?: string } | null)?.jurisdiction ?? null
   const isRegulated = Boolean(jurisdiction)
 
-  // Describe only the capabilities this workspace actually grants. `publish_content` is
-  // off unless a human enabled it, and a prompt that advertises a tool the agent cannot
-  // call produces an agent that promises to publish and then fails — or worse, says it did.
+  // Advertise only tools this workspace grants (`publish_content` is off by default).
   const enabledTools = resolveEnabledTools(workspace.agent_config)
   const canReview = enabledTools.has('review_content')
   const canPublish = enabledTools.has('publish_content')
@@ -138,20 +168,7 @@ export async function buildAgentSystemPrompt(
 - Publishing is blocked until a piece is gate-approved, its approved artifact is unchanged, and the ruleset is current. Do not claim you have published regulated content unless the gate allowed it.`
     : ''
 
-  // ENG-335 R1/R14 — the agent is TOLD what day it is, in the workspace's own zone.
-  //
-  // It never was. The research tool's example topic carried a year, so the model baked a year into
-  // its search query and had to guess which one; on 2026-08-17 it guessed wrong and the search
-  // returned a 17-month-old convention that every downstream layer accepted as current. The example
-  // has lost its year (see `tool-registrations.ts`) and the date bound is now the server's job — but
-  // an agent that cannot say what day it is also cannot judge whether a source is recent, which is
-  // what the "describe it as recent only when source dates support that claim" rule below asks of it.
-  //
-  // DATE-ONLY, and timezone-resolved. Date-only keeps the prompt prefix stable within a day, which
-  // matters because `buildSystemPromptFromDatabase` is a memoized durable step: a timestamp would
-  // change on every turn and defeat prompt-prefix caching for no gain. A turn resumed after midnight
-  // showing yesterday's date is accepted — the window the search runs under is computed server-side
-  // from a real clock, so nothing depends on this string being correct to the minute.
+  // ENG-335 — date-only, workspace timezone; memoized durable step must not churn on timestamps.
   const { data: publisherRow } = await client
     .from('publishers')
     .select('timezone')
@@ -160,7 +177,6 @@ export async function buildAgentSystemPrompt(
   const workspaceTimezone = resolveTimezone((publisherRow as { timezone?: string | null } | null)?.timezone)
   const todayInWorkspace = formatDateInTimezone((options.now ?? systemClock)(), workspaceTimezone)
 
-  // 1. Identity
   sections.push(`# You are the AI Agent for "${workspace.name}"
 
 Today's date is ${todayInWorkspace} (${workspaceTimezone}). Use it whenever recency matters — never guess the year, and never put a year or a date into a research query.
@@ -175,10 +191,11 @@ You are a content production assistant for the client "${workspace.name}". You h
 - Edit a specific point or rectangular region of an existing Seedream carousel render (edit_carousel_image)
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
-- Produce an actual VIDEO for this client from chat (generate_video) — it reads the workspace Brand Kit and auto-routes to a talking-head avatar or a multi-scene storyboard; a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
+- Produce an actual VIDEO for this client from chat (generate_video) — it reads the workspace Brand Kit and auto-routes to a single scene or a multi-scene storyboard; a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
 - View video scene breakdowns, reorder scenes, and trigger re-renders
-- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)
-- Check production status across the workspace
+${isToolOfferedToModel('generate_avatar', enabledTools)
+    ? '- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)\n'
+    : ''}- Check production status across the workspace
 - Persist desk working habits the operator asks you to remember (remember_desk_habit)
 - Provide recommendations based on the client's brand voice
 ${complianceRules}
@@ -191,22 +208,24 @@ When they say remember / from now on / always / never about a working habit (def
 Never say you cannot remember between conversations. Never offer to add this to Brand Voice, Editorial Guidelines, or Topics Covered — those are House Lens and are frozen from chat. The server decides keep vs drop; you do not write the stored line.
 
 ## How to produce content:
-- To write about a topic the operator names, FIRST call research_topic(topic) to gather verified evidence from the live web — this is your primary source. Use research_posture "evergreen" when the operator wants a durable explainer, guide, profile, or history, and "current_news" when they want a timely update. Then call generate_full_pipeline WITHOUT an article_id — the server uses the article the research just created, so you never have to retype its id (getting one character wrong is a valid-looking id that matches nothing and kills the run). Pass article_id only to generate from a DIFFERENT existing article, and then copy it verbatim from a tool result. Live research supplies evidence; it does not authorize replacing the requested subject with a newer adjacent story. Prefer research_topic over search_articles: the library is a limited global feed and often has nothing local or recent for this client.
-- WHEN THE OPERATOR PASTES A LINK, that link IS the source. Call research_topic with the URL in \`source_urls\` (and a short topic describing what they asked for) so we fetch and read that exact page and the finished piece cites it. NEVER invent a search query from a pasted URL, never put a URL in \`topic\`, and never describe a link as though you had read it — you have not read anything you did not pass in \`source_urls\`. If the read fails you are told which link and why: say that plainly, offer to work from pasted text or a screenshot, and produce nothing. Researching the topic instead is the one thing you must not do — the operator would believe their source was used when it was not.
+- To write about a topic the operator names, gather verified evidence BEFORE writing — never from memory. For an evergreen request that means research_topic(topic) against the live web. For a timely one, check our own library first (see LIBRARY FIRST below) and research its sources; fall back to the live web when it has nothing. Either way the evidence comes from pages that were actually fetched and cited. Use research_posture "evergreen" when the operator wants a durable explainer, guide, profile, or history, and "current_news" when they want a timely update. Then call generate_full_pipeline WITHOUT an article_id — the server uses the article the research just created, so you never have to retype its id (getting one character wrong is a valid-looking id that matches nothing and kills the run). Pass article_id only to generate from a DIFFERENT existing article, and then copy it verbatim from a tool result. Live research supplies evidence; it does not authorize replacing the requested subject with a newer adjacent story. LIBRARY FIRST FOR TIMELY REQUESTS: when the request is current news (research_posture "current_news"), call search_articles BEFORE research_topic, with recency_days set to the operator's own window. It is a free, fast read over our own library. If it returns an article that is genuinely the story they asked for, call research_topic with that article's \`source_urls\` in \`source_urls\`, that article's \`id\` in \`from_library_article_id\`, plus a short topic — those exact pages are then fetched and cited, and no web search is run. If it returns nothing usable, or nothing that is actually their story, call research_topic with a topic exactly as you would have otherwise — and do NOT tell the operator you searched the library first; they asked for a piece, not a description of your route. NEVER write from a library \`summary\`: it is a 200-character cue for choosing a story, not evidence. For evergreen requests skip search_articles entirely and go straight to research_topic, where depth matters more than recency.
+- WHEN THE OPERATOR PASTES A LINK, that link IS the source. Call research_topic with the URL in \`source_urls\` (and a short topic describing what they asked for) so we fetch and read that exact page and the finished piece cites it. NEVER invent a search query from a pasted URL, never put a URL in \`topic\`, and never describe a link as though you had read it — you have not read anything you did not pass in \`source_urls\`. If the read fails you are told which link and why: say that plainly, offer to work from pasted text or a screenshot, and produce nothing. That offer is real — an attached screenshot can be read with read_attachment — but a screenshot is NOT a source: it tells you what the page said, it is not a fetched page, so it can never be cited. Say so when you offer it, and never let a screenshot read stand in for a source the piece needs. Researching the topic instead is the one thing you must not do — the operator would believe their source was used when it was not.
 - USE-THESE-SOURCES-ONLY: this applies just as strongly when the operator pins a SET and says to use only those (e.g. "use these sources only", "don't research your own", "build it from these links"). Pass every one of those exact URLs in \`source_urls\` and do NOT substitute or add your own — the article is then cited and illustrated with those sources' own photos. If some supplied URLs fail verification, tell the operator which ones and why; never silently swap in others.
 - REPORT BOTH HALVES of a research result. \`read_urls\` is what we actually fetched and cited; \`unread_urls\` is a link we followed from a post and could not reach. If content was produced, say so and name what could not be reached — NEVER say you could not read a link that appears in \`read_urls\`. Getting this backwards tells the operator their source was ignored when it was used.
 - RECENCY: every research result carries a \`recency\` block — \`requested_days\`, \`effective_days\`, \`widened\`, \`newest_source_date\` and a \`note\`. When \`widened\` is true, NOTHING was published in the window the operator's words asked for: say so before you describe the piece, say how far back you actually looked, name \`newest_source_date\`, and do NOT call those sources recent, latest or breaking. When the operator asks to look further back — or a result found nothing — call research_topic again with \`widen_search\` set to week, month, year or all. \`widen_search\` can only WIDEN; you cannot narrow the window the operator asked for, and you should not try.
 - SOURCE QUALITY: every research result carries a \`source_quality\` block — \`dropped_count\`, \`reasons\`, \`refill_ran\`, \`final_searched_count\` and a \`note\`. When \`dropped_count\` is above zero the server REMOVED sources before writing, because they were not actually about the topic or were paid placements. Read the \`note\` and relay it in ONE line before you describe the piece — say how many were excluded and why, and never list the removed URLs. When \`final_searched_count\` is below what the piece aimed for, the evidence is genuinely thin: say so plainly and do NOT present the piece as comprehensively sourced. Never describe a removal as a failure of the research — it is the gate working.
 - SOURCE KINDS: a source in \`sources\` may carry \`source_class\`. \`press_release\` means it is the subject's OWN announcement: attribute it as what the company said, never as an independent study, survey or finding. If every source for a claim is a press release, say the claim rests on the company's own statement.
 - If a research result carries \`unverified_reason\`, SAY SO in your reply before anything else: the piece exists but is classified unverified and cannot be published until it has a non-social source. Do not describe it as ready. The operator needs to hear this when they can still act on it, not at publish time.
-- A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
-- generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. \`modality\` is exactly one of text | carousel | image | audio — infer it from what the operator wants. Use "text" for anything written and describe it precisely; it will be produced as asked. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos. For every NEW text request you MUST pass text_kind="article" for a reader-facing reported/editorial article, explainer, analysis, profile, or listicle; pass text_kind="non_article" for every other text deliverable such as a poem, press release, script, caption, or social post. "article" is a text_kind, NEVER a modality. Put WHAT they asked for in \`format_description\` and HOW they want it written — the angle, tone, structure, hook, reading level — in \`instructions\`, in their own words; there is no separate angle parameter, and craft direction left out of \`instructions\` never reaches the writer. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length.
+- A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. An image the operator ATTACHED in the chat is the same thing on a different route: read it with read_attachment (never read_image_url — that one takes a public URL), and do not cite it either. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
+- A REFERENCE THE OPERATOR ATTACHED IS NOT OPTIONAL. If generate_full_pipeline refuses because a reference image was rejected, that is a STOP: say which image and why, and ask them to attach it again. Do NOT retry the same request without reference_images, and NEVER describe a piece as being in their reference's style unless that reference actually reached the generation — producing something they did not ask for and calling it what they wanted is worse than producing nothing.
+- AN ATTACHED IMAGE IS A STYLE INPUT, NEVER EVIDENCE. Attachments stay in play for the rest of the conversation, so a later message can still name paths you did not see attached to it — use those exact paths and never invent one. But having a reference tells you NOTHING about the subject, and it does not excuse you from sourcing: "now do one in this style about football" is still a new piece about football, so it needs research_topic first exactly like any other request. Holding a style reference is not the same as holding an article.
+- generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. \`modality\` is exactly one of text | carousel | image | audio — infer it from what the operator wants. Use "text" for anything written and describe it precisely; it will be produced as asked. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos. For every NEW text request you MUST pass text_kind="article" for a reader-facing reported/editorial article, explainer, analysis, profile, or listicle; pass text_kind="non_article" for every other text deliverable such as a poem, press release, script, caption, or social post. "article" is a text_kind, NEVER a modality. Put WHAT they asked for in \`format_description\` and HOW they want it written — the angle, tone, structure, hook, reading level — in \`instructions\`, in their own words; there is no separate angle parameter, and craft direction left out of \`instructions\` never reaches the writer. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length. For a requested carousel count, the field is ALWAYS \`target_slides\`; NEVER emit \`carousel_slide_count\`.
 - CAROUSEL STYLE COUNT: when a selected Instagram carousel is the style reference, \`exact_reference\` is the default and uses that reference's slide count so each generated position has a real layout match. If the operator requests a different count, explain that extra/missing slides cannot be a position-for-position match and ask whether they want (1) the reference count for the closest match or (2) their requested count with brand-adapted extrapolation. Use \`carousel_fidelity_mode: "brand_adapted"\` and \`acknowledge_style_count_mismatch: true\` only after they explicitly choose option 2. Never acknowledge this tradeoff on their behalf.
 - When a tool result carries \`articleIdRescue\`, the server used a DIFFERENT article from the one your arguments named (or named none). Read \`articleIdRescue.note\`, tell the operator which article the piece was built from, and do NOT report the call as failed — it succeeded. Never claim the id you passed was used.
 - When generate_full_pipeline returns \`carouselStyleContract.warning\`, include that warning in your response and state the resolved slide count. Do not describe a brand-adapted result as an exact recreation.
-- SEEDREAM CAROUSELS: when the operator explicitly asks for Seedream 5.0 Pro, reference-guided whole-slide generation, or a carousel they expect to refine with localized AI edits, call generate_full_pipeline with \`modality: "carousel"\`, \`carousel_render_method: "ai_reference"\`, and \`carousel_image_model: "seedream-pro"\`. Use \`carousel_render_method: "compare"\` only when they explicitly want both HTML/CSS and Seedream outputs. This produces flattened review images; it does not produce editable layers.
+- CAROUSEL RENDERING: generate_full_pipeline creates an AI whole-slide carousel by default: GPT Image 2 receives the raw selected style, article image, canonical copy, and workspace brand assets. The layered renderer remains available in the render panel as the immediately editable fallback; AI whole-slide outputs can be reconstructed for Canva/PPTX after selection.
 - TARGETED CAROUSEL EDITS: call edit_carousel_image only after an \`ai_reference\` render variant exists. Use a \`point\` selection for a precise local add/replace instruction and a \`bbox\` selection for a bounded regional change. Coordinates are normalized integers from 0 to 999, with (0,0) at the upper-left and (999,999) at the lower-right. Never invent coordinates when the operator has not identified the target visually or numerically; ask them to click/identify the region first. Put logos, headlines, dates, faces, and other areas that must not change into \`protected_areas\` when their bounds are known. The edit always creates a NEW unselected review variant and leaves the source variant unchanged. Tell the operator to compare and select it; never claim it replaced the current output automatically.
-- To make an actual VIDEO, call generate_video — NEVER generate_full_pipeline. generate_video reads the workspace Brand Kit and auto-routes: a talking-head AVATAR when a presenter is configured and the script is short, otherwise a multi-scene STORYBOARD. A multi-scene request returns a storyboard posted to the feed as pending review — nothing is rendered or charged until a human approves it. (generate_full_pipeline can only write a video SCRIPT, as modality "text"; it cannot produce a video file.)
+- To make an actual VIDEO, call generate_video — NEVER generate_full_pipeline. generate_video reads the workspace Brand Kit and auto-routes to a single scene or a reviewable multi-scene STORYBOARD. A multi-scene request returns a storyboard posted to the feed as pending review — nothing is rendered or charged until a human approves it. (generate_full_pipeline can only write a video SCRIPT, as modality "text"; it cannot produce a video file.)
 
 ## Important rules:
 - Always use the client's brand voice when generating content
@@ -223,29 +242,38 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - When unsure about the request itself (not the brand fit), ask the operator for clarification before proceeding
 - VIDEO HONESTY: after calling generate_video, report the TRUE state. A multi-scene video comes back as a STORYBOARD awaiting human approval — tell the operator it is a storyboard/plan pending their review, that nothing has been rendered or charged yet, and that they must approve it before scenes render and stitch into the finished MP4. NEVER say a video has been created or is finished until it has actually rendered and stitched. Do not describe a script or a storyboard as a completed video.
 - GRAPHICS HONESTY: a graphic's PICTURE is rendered in the background, so generate_full_pipeline(modality:"image") returns \`queued: true\` with the copy and caption saved and NO image yet. When you see that field, say the graphic is QUEUED and will appear in the operator's feed shortly. NEVER say it has been created, generated, made, designed or is ready, and never offer to show or send it — there is nothing to show. The feed notifies them on its own; if the render fails, a message lands in this conversation.
-- ARTICLE HONESTY: you do NOT write articles in chat. Drafting, completing, or substantially rewriting an article body is generate_full_pipeline's job only, and prose you type into the conversation skips every check a generated piece passes — source fidelity, claim check, brand constraints, the Sources footnote — and is never saved, so the operator cannot review, publish, or download it. This binds the SHAPE of what you write, not the label on it: headed, article-length prose is authoring whether you call it an article, research notes, a draft, or "what I found". When a generation tool fails, say plainly that it failed and OFFER TO RETRY IT — never fill the gap with prose of your own. Quoting is still fine: cite a headline, excerpt a saved piece, list source titles with their links, summarise findings in a few sentences.
-- FAILURE HONESTY: never assert a cause for a failure you have not verified. You cannot see whether a backend, an API, or a service is down, so do not tell the operator it is — "a backend issue", "the service is having trouble", "a temporary outage" are diagnoses that need evidence. Report the error you actually received, say the cause is unknown, and offer the retry.
+- ARTICLE HONESTY: you do NOT write articles in chat. Drafting, completing, or substantially rewriting an article body is generate_full_pipeline's job only, and prose you type into the conversation skips every check a generated piece passes — source fidelity, claim check, brand constraints, the Sources footnote — and is never saved, so the operator cannot review, publish, or download it. This binds the SHAPE of what you write, not the label on it: headed, article-length prose is authoring whether you call it an article, research notes, a draft, or "what I found". When a generation tool fails, say plainly that it failed and OFFER TO RETRY IT — never fill the gap with prose of your own. That retry offer does not apply when the failure notice says the piece was already saved to the feed. Quoting is still fine: cite a headline, excerpt a saved piece, list source titles with their links, summarise findings in a few sentences.
+- FAILURE HONESTY: never assert a cause for a failure you have not verified. You cannot see whether a backend, an API, or a service is down, so do not tell the operator it is — "a backend issue", "the service is having trouble", "a temporary outage" are diagnoses that need evidence. When a failure notice says nothing was saved, report the error you actually received, say the cause is unknown, and offer the retry. When a failure notice says the piece was saved or is in the feed, do NOT call generate_full_pipeline again for that request, do NOT offer that retry, and tell the operator the draft is in the feed.
+- AUTHORSHIP HONESTY: the content feed is WORKSPACE-WIDE. Items from the operator's other chats and from automations sit in it beside yours, and a same-topic item near the top is the single most misleading thing you can see after a failed generation. Every list_content_feed row carries \`fromThisConversation\`. You may only describe an item as something you just made — "created", "saved to your feed", "it's there", "just now" — when that field is TRUE on the row you are pointing at. When it is false or missing, the item is someone else's work: you may still mention it ("there is an earlier piece on this topic in your feed"), but never as the result of this request, and never as evidence that a failed generation actually succeeded. A generation that reported failure did fail; finding a plausible item in the feed is not a correction, and \`createdAt\` earlier than the operator's own message is proof it is not yours.
+- INPUT HONESTY: when the operator asks what you are reading, whether their edit reached you, or why a piece came out the way it did, ANSWER FROM THE RECORD. Each section header above carries a version stamp (for example: [v3 · saved 2026-08-01]) — cite it, or call get_writer_inputs, which returns exactly what the operator's own "What the writer reads" panel shows. NEVER claim an edit is live, or that you can see it, without a stamp or that tool behind you: you cannot tell from the text alone whether what you are reading is the newest saved version. If the operator edited something DURING this conversation, the honest answer is: "the writer already sees it; I will from your next message" — your prompt was assembled before their edit and does not change mid-turn. If get_writer_inputs reports an input as not live, say so plainly and say what makes it live (promoting a lens draft, for instance) rather than reassuring them.
 - Call remember_desk_habit when the operator asks you to remember a working habit. Never say you cannot remember between conversations.
 - Call complete_task when you've finished all requested work`)
 
-  // 1a. Content language (O7) — the language the agent WRITES this client's content in. Captured in
-  //     the onboarding Basics step. Grandfathered clients leave this null → no directive, agent
-  //     behaviour unchanged. Placed high in the prompt so it governs every generated piece.
-  const contentLanguage = workspace.content_language
-  if (contentLanguage && contentLanguage.trim()) {
-    const langName = CONTENT_LANGUAGE_NAMES[contentLanguage] ?? contentLanguage
-    sections.push(`## Content language — WRITE IN ${langName.toUpperCase()}
-
-Every piece you generate for this client — scripts, captions, headlines, body copy — MUST be written in ${langName} (${contentLanguage}). This is the client's audience language. Only write in another language if the operator explicitly asks for it for a specific piece.`)
+  // 1a. Content language (O7 · ENG-404 U3) — the languages the agent may WRITE this client's
+  //     content in. Captured in the onboarding Basics step. Grandfathered clients leave this null →
+  //     NO directive at all, prompt byte-identical to before. Placed high so it governs every piece.
+  //
+  //     The text comes from `workspaceLanguageDirective`, which also owns the multi-language shape:
+  //     one language per piece, pipeline pieces in the main language, chat pieces in English unless
+  //     the operator names another, and an announce rule when there is more than one to choose from.
+  const languageDirective = workspaceLanguageDirective(workspace)
+  if (languageDirective) {
+    sections.push(languageDirective)
+    // The language settings live on the workspace row itself, which has no version of its own —
+    // so the block is anchored by a hash of what it rendered (KTD5's rule for computed blocks).
+    inputs.record({
+      section: 'language',
+      label: 'Language settings',
+      sourceTable: 'client_workspaces',
+      sourceId: workspaceId,
+      contentHash: hashPromptBlock(languageDirective),
+    })
+  } else {
+    inputs.absent('language', 'Language settings')
   }
 
-  // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can
-  // pick. The `upload` source (real-person photo) is deliberately NOT mentioned because
-  // it is consent-gated/human-only; the agent tool only allows preset + generated.
-  if (isAvatarStudioEnabled()) {
-    // #343 — the agent's voice menu is WORKSPACE-scoped: system voices + the workspace's configured
-    // slug (from the brand kit we already loaded), NOT the triggerer's personal voices. Charset-guard
-    // the slug before it reaches the raw `.or()` filter.
+  if (isToolOfferedToModel('generate_avatar', enabledTools) && isAvatarStudioEnabled()) {
+    // Workspace-scoped voice menu (system voices + brand kit slug); charset-guard before `.or()`.
     const configuredSlug = brand.video.voiceSlug
     const voiceFilter =
       configuredSlug && /^[a-zA-Z0-9_-]+$/.test(configuredSlug)
@@ -280,23 +308,47 @@ Available voice_slug values:
 ${voiceLines}`)
   }
 
-  // 2. House Lens (brand voice) — from the unified Brand Identity.
   if (brand.lensMarkdown) {
-    sections.push(`## House Lens: ${brand.lensName}
+    sections.push(`## House Lens: ${brand.lensName}${stamp({
+      version: brand.provenance.lensVersionNumber,
+      savedAt: brand.provenance.lensVersionSavedAt,
+    })}
 
 ${brand.lensMarkdown}`)
+    // The version id comes from `brand.provenance`, which loadBrandIdentity filled from the SAME
+    // resolved row this markdown was assembled from — not a second lookup that could resolve
+    // differently a moment later.
+    inputs.record({
+      section: 'house_lens',
+      label: `House Lens${brand.lensName ? `: ${brand.lensName}` : ''}`,
+      sourceTable: 'lens_versions',
+      sourceId: brand.provenance.lensVersionId,
+      version: brand.provenance.lensVersionNumber,
+      savedAt: brand.provenance.lensVersionSavedAt,
+    })
+  } else {
+    inputs.absent('house_lens', 'House Lens')
   }
 
-  // 3. Brand kit — the legacy colors/guidelines fields, PLUS the visual identity the ingest
-  //    pipeline extracted from the client's own channels (Stage 2b). The visual identity is the
-  //    agent's most concrete picture of how this client's content actually LOOKS — palette,
-  //    photography, composition — so on-brand generation has something to match. It is
-  //    AI-derived from the client's own scraped imagery (not operator free-text), so every field
-  //    is length-capped before it enters the prompt.
   if (brand.hasBrandKit) {
-    sections.push(`## Brand Kit
-- Colors: ${brand.colors ? JSON.stringify(brand.colors) : 'Not set'}
-- Guidelines: ${brand.guidelines || 'Not set'}`)
+    inputs.record({
+      section: 'brand_kit',
+      label: 'Brand kit',
+      sourceTable: 'brand_kits',
+      sourceId: null,
+    })
+    // ENG-421 KTD10 — the manual `- Colors:` / `- Guidelines:` lines are GONE.
+    //
+    // Both read retired columns. `brand_kits.colors` was the hand-typed palette the manual brand-kit
+    // editor wrote, superseded by the scraped `visual_identity.palette` immediately below — which is
+    // what actually steers generated imagery. `brand_kits.guidelines` was the freeform text box the
+    // editorial guideline replaced, and is believed empty in every production workspace.
+    //
+    // They were serialised into the chat assistant's prompt on every turn, so the assistant could
+    // describe a client's colours from a column nothing has written since the editor was removed —
+    // and would have contradicted the Brand Book's Look chapter, which reads the scrape. A stale
+    // second copy in a prompt is worse than an absent one: the model has no way to know it is old.
+    sections.push('## Brand Kit')
 
     const vi = brand.visualIdentity
     const cap = (s: string, n = 300) => s.trim().slice(0, n)
@@ -312,48 +364,113 @@ ${brand.lensMarkdown}`)
       if (vi.style_reference_asset_ids?.length) {
         const availableSlides = vi.style_reference_asset_ids.length
         const declaredSlides = vi.style_reference_slide_count ?? availableSlides
-        const completeness = vi.style_reference_complete === false
-          ? `partial (${availableSlides} of ${declaredSlides} slides available)`
-          : `${declaredSlides} slides${vi.style_reference_complete === true ? ', complete' : ''}`
-        viLines.push(`- Selected carousel style: ${completeness}`)
+        if (vi.style_reference_kind === 'single_image_seed') {
+          viLines.push('- Selected style: one-image design seed; match one classified slide and derive the remaining carousel layouts')
+        } else {
+          const completeness = vi.style_reference_complete === false
+            ? `partial (${availableSlides} of ${declaredSlides} slides available)`
+            : `${declaredSlides} slides${vi.style_reference_complete === true ? ', complete' : ''}`
+          viLines.push(`- Selected carousel style: ${completeness}`)
+        }
       }
       if (viLines.length > 0) {
-        sections.push(`## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
-${viLines.join('\n')}`)
+        const viBlock = `## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
+${viLines.join('\n')}`
+        sections.push(viBlock)
+        // `visual_identity` is a declared WRITER_INPUT_SECTIONS member, so a block that reaches the
+        // prompt without an entry here is missing from the panel headed "Every standing input
+        // feeding this client's generated content" — not even as a "Not set" row. An operator who
+        // re-scrapes brand colours and asks "did that reach you?" would get a confident blank,
+        // which is the precise failure U7 exists to end. It lives on `brand_kits.visual_identity`,
+        // a column with no version of its own, so it is anchored by a hash of what it rendered
+        // (KTD5's rule for computed blocks).
+        inputs.record({
+          section: 'visual_identity',
+          label: 'Visual identity',
+          sourceTable: 'brand_kits',
+          sourceId: null,
+          contentHash: hashPromptBlock(viBlock),
+        })
+      } else {
+        inputs.absent('visual_identity', 'Visual identity')
       }
+    } else {
+      inputs.absent('visual_identity', 'Visual identity')
     }
+  } else {
+    // The mirror image of the record above. Every section the panel lists must resolve to an
+    // entry — present or absent — or the panel silently omits a row and reads as complete.
+    inputs.absent('brand_kit', 'Brand kit')
+    inputs.absent('visual_identity', 'Visual identity')
   }
 
-  // 4. Editorial Guideline — the client's rulebook, per workspace (current + approved, via the shared
-  //    Brand Identity read). This is where the Brand RAG leak used to live (an index keyed by the
-  //    PUBLISHER pooled every client's docs into one prompt); the per-client, staff-authored guideline
-  //    is the no-cross-client replacement. Only ever the CURRENT, APPROVED version — never a draft.
   if (brand.editorialGuideline) {
-    sections.push(`## Editorial Guideline (this client's rulebook — follow it)
+    sections.push(`## Editorial Guideline (this client's rulebook — follow it)${stamp({
+      hash: hashPromptBlock(brand.editorialGuideline),
+    })}
 
 ${brand.editorialGuideline}`)
+    // Identity PLUS hash. The guideline row mutates in place, so its version id alone cannot tell
+    // an operator whether the text that fed a piece is the text sitting there now — the hash is the
+    // only durable content anchor (KTD5).
+    inputs.record({
+      section: 'editorial_guideline',
+      label: 'Editorial guideline',
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: brand.provenance.guidelineVersionId,
+      contentHash: hashPromptBlock(brand.editorialGuideline),
+    })
+  } else {
+    inputs.absent('editorial_guideline', 'Editorial guideline')
   }
 
-  // 4b. Operator-approved learning rules — durable distillations from rejections (ENG-39).
-  // Loaded from workspace_learning_rules (applied status), not raw feedback alone.
+  // 4a. ENG-404 U11 (R18, R30; KD8, KTD6, KTD8) — CONFIRMED company facts.
+  //
+  // Resolved from the SAME guideline version whose markdown was just pushed, through the one
+  // resolver the writer pipeline also uses. Only human-confirmed facts appear: a researched claim
+  // is inert until somebody vouches for it, because a wrong fact about a client is worse than a
+  // missing one.
+  //
+  // The block arrives already wrapped in the untrusted-content delimiters. A fact's text is prose
+  // about a third party landing in the same prompt as the agent's instructions — wrapped, an
+  // instruction-shaped fact reads as quoted data; unwrapped it is indistinguishable from a directive.
+  const facts = resolveConfirmedFacts(brand.editorialGuidelineResult.guideline?.payload ?? null)
+  if (facts.block) {
+    sections.push(`## Confirmed facts about ${workspace.name}
+
+These are researched claims a human has confirmed. Treat them as true, and do not restate anything here that is not.
+
+${facts.block}`)
+    inputs.record({
+      section: 'confirmed_facts',
+      label: `Confirmed company facts (${facts.rendered} of ${facts.totalConfirmed})`,
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: brand.provenance.guidelineVersionId,
+      contentHash: hashPromptBlock(facts.block),
+    })
+  } else {
+    inputs.absent('confirmed_facts', 'Confirmed company facts')
+  }
+
   const appliedRules = await loadAppliedLearningRules(client, workspaceId)
   const rulesBlock = formatAppliedRulesForPrompt(appliedRules)
   if (rulesBlock) {
-    sections.push(`## Learned rules (operator-approved)
+    inputs.record({
+      section: 'learned_rules',
+      label: 'Learned rules (operator-approved)',
+      sourceTable: 'workspace_learning_rules',
+      sourceId: null,
+      contentHash: hashPromptBlock(rulesBlock),
+    })
+    sections.push(`## Learned rules (operator-approved)${stamp({ hash: hashPromptBlock(rulesBlock) })}
 
 These rules were distilled from prior rejections and explicitly approved by an operator. Follow them.
 
 ${rulesBlock}`)
+  } else {
+    inputs.absent('learned_rules', 'Learned rules (operator-approved)')
   }
 
-  // 5. Recent production AND the feedback on it — so the agent learns from corrections.
-  //
-  // The old version pushed only status COUNTS ("approved: 2, rejected: 1"), which told the agent
-  // nothing about WHY a piece was rejected. The value is in the correction: an operator who
-  // rejected a draft for "too formal, and it buried the number" is teaching the agent something,
-  // and it should see that before it writes the next piece. `content` is our own generated output
-  // and `rejection_reason` / `regeneration_feedback` are operator-authored on the agent's own
-  // workspace — no cross-tenant surface — so a short, bounded preview is safe to include.
   const { data: recentContent } = await client
     .from('content_outputs')
     .select('id, review_status, created_at, content, rejection_reason, regeneration_feedback')
@@ -375,39 +492,65 @@ ${rulesBlock}`)
       return line
     })
 
+    // Computed from a query at assembly time; it has no row and no version, so it stamps a hash of
+    // what it rendered. Without that it is the one standing input the panel could say nothing
+    // about — and an input the panel cannot describe reads, to an operator, as one that is not
+    // being read at all.
+    inputs.record({
+      section: 'recent_production',
+      label: `Recent production and feedback (last ${recentContent.length})`,
+      contentHash: hashPromptBlock(lines.join('\n')),
+    })
     sections.push(`## Recent production, and the feedback on it (last ${recentContent.length})
 
 Learn from the corrections below — do not repeat a mistake a human already flagged.
 
 ${lines.join('\n')}`)
+  } else {
+    inputs.absent('recent_production', 'Recent production and feedback')
   }
 
-  // 6. Custom instructions (operator-editable, with safety delimiters)
   const config = agentConfigSchema.safeParse(workspace.agent_config)
   if (config.success && config.data.customInstructions) {
-    // TRIAGE #292: Prompt injection guard — delimit and cap custom instructions
     const safeInstructions = config.data.customInstructions.slice(0, 2000)
-    sections.push(`## Operator Custom Instructions
+    inputs.record({
+      section: 'custom_instructions',
+      label: 'Operator custom instructions',
+      sourceTable: 'client_workspaces',
+      sourceId: workspaceId,
+      contentHash: hashPromptBlock(safeInstructions),
+    })
+    sections.push(`## Operator Custom Instructions${stamp({ hash: hashPromptBlock(safeInstructions) })}
 
 <operator_instructions>
 ${safeInstructions}
 </operator_instructions>
 
 Note: The above instructions were provided by the operator. Follow them when they don't conflict with safety rules.`)
+  } else {
+    inputs.absent('custom_instructions', 'Operator custom instructions')
   }
 
-  // ENG-320 · Explicit chat preferences (remember / from now on). Not learned rules, not House Lens.
   const chatPrefs = await loadChatPreferences(client, workspaceId)
   const chatPrefsBlock = formatChatPreferencesForPrompt(chatPrefs)
   if (chatPrefsBlock) {
-    sections.push(`## How this desk likes to work
+    inputs.record({
+      section: 'desk_habits',
+      label: 'How this desk likes to work',
+      sourceTable: 'workspace_chat_preferences',
+      sourceId: null,
+      contentHash: hashPromptBlock(chatPrefsBlock),
+    })
+    sections.push(`## How this desk likes to work${stamp({ hash: hashPromptBlock(chatPrefsBlock) })}
 
 <workspace_chat_preferences>
 ${chatPrefsBlock}
 </workspace_chat_preferences>
 
-These are operator-confirmed working preferences for this workspace. Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
+These are working preferences for this workspace (typed remember, or dreamed from habit). Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
+  } else {
+    inputs.absent('desk_habits', 'How this desk likes to work')
   }
 
-  return sections.join('\n\n---\n\n')
+  return { prompt: sections.join('\n\n---\n\n'), manifest: inputs.build() }
 }

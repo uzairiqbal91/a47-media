@@ -52,7 +52,6 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
       const parsed = schemas[operationKey]!.safeParse(value)
       expect(parsed.success, `${operationKey}: ${JSON.stringify(parsed.error?.issues)}`).toBe(true)
 
-      // Working payloads stay out of the durable checkpoint — strip, don't reject.
       expect(parsed.data).not.toHaveProperty('storyboardData')
       expect(parsed.data).not.toHaveProperty('contentData')
       expect(parsed.data).not.toHaveProperty('gatedForApproval')
@@ -72,7 +71,6 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
         ).toBe(true)
       }
 
-      // Projection must also succeed — this is the path markSucceeded takes.
       expect(() => registration.operationCheckpoints[operationKey]!.renderSafeCheckpoint(value))
         .not.toThrow()
       const rendered = registration.operationCheckpoints[operationKey]!.renderSafeCheckpoint(value)
@@ -99,7 +97,6 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
     const parsed = TOOL_OPERATION_CHECKPOINT_SCHEMAS.generate_full_pipeline.prepare!.parse(value)
     expect(parsed).toEqual(value)
 
-    // The path `markSucceeded` actually takes.
     const rendered = registration.operationCheckpoints.prepare!.renderSafeCheckpoint(value)
     expect(rendered).toMatchObject({ articleIdRescue: { articleId: value.articleIdRescue.articleId } })
   })
@@ -134,4 +131,19 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
       qa: value.qa,
     })
   })
+
+  it('accepts a render-carousel checkpoint with qa omitted', () => {
+    const parsed = TOOL_OPERATION_CHECKPOINT_SCHEMAS.generate_full_pipeline['render-carousel']!.safeParse({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      artifactId: 'content-1',
+    })
+    expect(parsed.success).toBe(true)
+    expect(parsed.data).toEqual({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      artifactId: 'content-1',
+    })
+  })
+
 })

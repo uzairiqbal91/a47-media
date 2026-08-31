@@ -139,3 +139,10 @@ Asserting the loop honours an `articleText: false` input proves the loop, not th
 mutation that matters is on the predicate itself — make `isArticleTextRequest` always return true —
 so at least one test must run the **real** predicate over a real `format_intent.description`, the
 same expression the pipeline passes.
+
+## Related
+
+- [A verdict column can store the decision without the evidence behind it](a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md) — the mirror
+  obligation, on a *positive* decision. This doc governs a decision made outside the routine that
+  writes the record; that one governs an *input* consumed outside it. Both end in the same rule:
+  whatever the decision reads, the record must carry.

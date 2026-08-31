@@ -1,0 +1,716 @@
+/**
+ * The ONE safe-area boundary for carousel text (ENG-416).
+ *
+ * Every render mode and every export path resolves its text geometry here, so a headline cannot
+ * mean one rectangle in the layered compositor, a second in the AI prompt, and a third in the
+ * PPTX/Canva document. The contract carries three things that used to be implicit:
+ *
+ *  1. a canvas SAFE AREA — deterministic 5% margins, replaced by a selected style reference's own
+ *     measured insets when one exists (floored at 2.5%, capped at 15%);
+ *  2. PROTECTED REGIONS — the workspace logo, header/date pills and inset figures. These are
+ *     ADVISORY: a selected reference decides where a logo lives, and reshaping a text box around a
+ *     detected mark would fight the reference. They travel to the AI prompt and the audit so an
+ *     overlap is visible, and they never move a text slot;
+ *  3. per-slot COPY BUDGETS derived from real font advances, so word/character limits are budgets
+ *     the copy seam can enforce before render rather than prompt-only suggestions.
+ *
+ * Deliberately PURE: no I/O, no model calls. Slot presence, word ranges and reference geometry
+ * still come from `carousel-style-profile`; this module only resolves them against the canvas.
+ * Verification of what a renderer actually painted lives in `carousel-safe-area-audit`.
+ */
+import {
+  measureLineWidth,
+  wrapTextToWidth,
+  type OverlayTextWeight,
+} from '@/lib/content/text-metrics'
+import {
+  CAROUSEL_RENDER_HEIGHT,
+  CAROUSEL_RENDER_WIDTH,
+} from '@/lib/content/carousel-render-contract'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  resolveCarouselReferenceEntry,
+  resolveCarouselSlideTextSlots,
+  type CarouselArchetypeRole,
+  type CarouselNormalizedBox,
+  type CarouselReferenceLayout,
+  type CarouselStyleProfile,
+} from '@/lib/content/carousel-style-profile'
+
+export const CAROUSEL_SAFE_AREA_CONTRACT_VERSION = 1 as const
+
+/**
+ * Deterministic default when no style reference supplies its own geometry. 5% is the tightest
+ * inset that still contains every default archetype slot, so turning enforcement on does not
+ * silently reflow the layouts that already shipped.
+ */
+export const DEFAULT_CAROUSEL_SAFE_MARGINS = {
+  top: 0.05,
+  right: 0.05,
+  bottom: 0.05,
+  left: 0.05,
+} as const
+
+/** The ONE fallback logo box. The layered compositor, the editable document and the post-render
+ *  reconstruction each used to spell their own — three placements for one brand mark. */
+export const DEFAULT_CAROUSEL_LOGO_BOX = { x: 0.82, y: 0.04, width: 0.14, height: 0.12 } as const
+
+/** A reference may inset its own composition, but never past this — a mis-scanned reference must
+ *  not be able to squeeze the canvas down to a stripe. */
+const MAX_REFERENCE_MARGIN = 0.15
+
+/** …nor push copy to the bleed edge. A measured reference that sits closer than this is honoured
+ *  only down to here, so a scan error cannot delete the margin entirely. */
+const MIN_REFERENCE_MARGIN = 0.025
+
+/** Anything reaching this far down is no longer a header element. */
+const HEADER_ZONE_BOTTOM = 0.3
+
+/** A media box covering this much of the canvas is the BACKGROUND field, not a figure — text is
+ *  meant to sit on it, so protecting it would break every full-bleed overlay layout. */
+const BACKGROUND_MEDIA_AREA = 0.7
+
+export type CarouselTextSlotName = 'headline' | 'eyebrow' | 'body' | 'footer' | 'cta'
+
+export type CarouselProtectedRegionKind =
+  | 'logo'
+  | 'date_pill'
+  | 'media'
+  | 'portrait'
+  | 'chart'
+  | 'document'
+
+export type CarouselSlotAdjustment = 'clamped_to_safe_area'
+
+export type CarouselCopyLanguage = 'latin' | 'cjk'
+
+export type CarouselSlotFitAction = 'fit' | 'rewrite' | 'drop_optional' | 'unfittable'
+
+export interface CarouselSlotTypography {
+  sizePx: number
+  weight: number
+  lineHeight: number
+  letterSpacingEm: number
+}
+
+export interface CarouselCopyBudget {
+  maxLines: number
+  maxWords: number
+  maxCharacters: number
+  minFontSizePx: number
+  measuredAtFontSizePx: number
+  language: CarouselCopyLanguage
+}
+
+export interface CarouselProtectedRegion {
+  id: string
+  kind: CarouselProtectedRegionKind
+  box: CarouselNormalizedBox
+  source: 'reference_layout' | 'workspace_logo_default'
+  confidence: number | null
+}
+
+export interface CarouselResolvedTextSlot {
+  name: CarouselTextSlotName
+  presence: 'required' | 'optional' | 'forbidden'
+  /** The region a renderer or exporter must use. Never wider than `requestedBox`. */
+  box: CarouselNormalizedBox
+  /** What the style profile asked for, before safe-area and protected-region resolution. */
+  requestedBox: CarouselNormalizedBox
+  align: 'left' | 'center' | 'right'
+  verticalAlign: 'top' | 'center' | 'bottom'
+  typography: CarouselSlotTypography
+  budget: CarouselCopyBudget
+  adjustments: CarouselSlotAdjustment[]
+  /** Set when this slot is a second name for another slot's geometry (close CTA reuses body). */
+  aliasOf?: CarouselTextSlotName
+}
+
+export interface CarouselSafeAreaContract {
+  version: typeof CAROUSEL_SAFE_AREA_CONTRACT_VERSION
+  canvas: { width: number; height: number }
+  source: 'reference_layout' | 'archetype'
+  margins: { top: number; right: number; bottom: number; left: number }
+  safeArea: CarouselNormalizedBox
+  /** Union of the top-anchored protected regions, or null when the header carries nothing. */
+  headerZone: CarouselNormalizedBox | null
+  protectedRegions: CarouselProtectedRegion[]
+  slots: Record<CarouselTextSlotName, CarouselResolvedTextSlot>
+}
+
+/** Minimum legible size per slot at the 1080x1350 reference canvas; scaled for other canvases. */
+const MINIMUM_READABLE_FONT_PX: Record<CarouselTextSlotName, number> = {
+  headline: 32,
+  body: 24,
+  eyebrow: 16,
+  footer: 16,
+  cta: 20,
+}
+
+/**
+ * The smallest multiple of a slot's declared size the layered compositor will typeset before it
+ * gives up and ellipsizes. Mirrors `layoutSlot`'s shrink loop in `carousel-satori-compositor.ts`
+ * — a copy budget measured above this floor claims a slot holds less than the renderer can paint.
+ */
+const RENDERER_SHRINK_FLOOR = 0.7
+
+/** Mirrors `overlayWeight` in the satori text layer without importing the React/satori module. */
+const metricWeight = (weight: number): OverlayTextWeight => (weight >= 600 ? 700 : 400)
+
+const round6 = (value: number): number => Number(value.toFixed(6))
+
+const normalizeBox = (box: CarouselNormalizedBox): CarouselNormalizedBox => ({
+  x: round6(box.x),
+  y: round6(box.y),
+  width: round6(box.width),
+  height: round6(box.height),
+})
+
+const right = (box: CarouselNormalizedBox): number => box.x + box.width
+const bottom = (box: CarouselNormalizedBox): number => box.y + box.height
+const area = (box: CarouselNormalizedBox): number => Math.max(0, box.width) * Math.max(0, box.height)
+
+export function carouselBoxesOverlap(
+  left: CarouselNormalizedBox,
+  other: CarouselNormalizedBox,
+  tolerance = 1e-6,
+): boolean {
+  return (
+    left.x + tolerance < right(other) &&
+    other.x + tolerance < right(left) &&
+    left.y + tolerance < bottom(other) &&
+    other.y + tolerance < bottom(left)
+  )
+}
+
+export function carouselBoxInside(
+  box: CarouselNormalizedBox,
+  bounds: CarouselNormalizedBox,
+  tolerance = 0.002,
+): boolean {
+  return (
+    box.x >= bounds.x - tolerance &&
+    box.y >= bounds.y - tolerance &&
+    right(box) <= right(bounds) + tolerance &&
+    bottom(box) <= bottom(bounds) + tolerance
+  )
+}
+
+function clampInto(
+  box: CarouselNormalizedBox,
+  bounds: CarouselNormalizedBox,
+): CarouselNormalizedBox {
+  const x = Math.min(Math.max(box.x, bounds.x), right(bounds))
+  const y = Math.min(Math.max(box.y, bounds.y), bottom(bounds))
+  return normalizeBox({
+    x,
+    y,
+    width: Math.max(0, Math.min(right(box), right(bounds)) - x),
+    height: Math.max(0, Math.min(bottom(box), bottom(bounds)) - y),
+  })
+}
+
+function unionBox(boxes: CarouselNormalizedBox[]): CarouselNormalizedBox | null {
+  if (boxes.length === 0) return null
+  const x = Math.min(...boxes.map((box) => box.x))
+  const y = Math.min(...boxes.map((box) => box.y))
+  return normalizeBox({
+    x,
+    y,
+    width: Math.max(...boxes.map(right)) - x,
+    height: Math.max(...boxes.map(bottom)) - y,
+  })
+}
+
+const CJK_PATTERN = /[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]/u
+
+export function resolveCarouselCopyLanguage(...samples: Array<string | undefined>): CarouselCopyLanguage {
+  const text = samples.filter(Boolean).join(' ')
+  if (!text.trim()) return 'latin'
+  const cjk = [...text].filter((character) => CJK_PATTERN.test(character)).length
+  const letters = [...text].filter((character) => /\p{L}/u.test(character)).length
+  return letters > 0 && cjk / letters >= 0.3 ? 'cjk' : 'latin'
+}
+
+/** Representative run used to measure an average glyph advance for the resolved script. */
+const LATIN_SAMPLE = 'the quick brown fox jumps over a lazy dog THE QUICK BROWN FOX'
+const CJK_SAMPLE = '文字組版見本測定'
+/** Mean characters consumed per Latin word including its trailing space. */
+const LATIN_CHARS_PER_WORD = 6
+/** Spaceless scripts pack roughly two characters per meaning unit. */
+const CJK_CHARS_PER_WORD = 2
+
+/** The same ratio the budget used, so a caller reconstructing characters from words agrees with it. */
+export function carouselCharactersPerWord(language: CarouselCopyLanguage): number {
+  return language === 'cjk' ? CJK_CHARS_PER_WORD : LATIN_CHARS_PER_WORD
+}
+
+function averageAdvancePx(
+  language: CarouselCopyLanguage,
+  typography: CarouselSlotTypography,
+  sizePx: number,
+): number {
+  const sample = language === 'cjk' ? CJK_SAMPLE : LATIN_SAMPLE
+  const width = measureLineWidth(
+    sample,
+    sizePx,
+    metricWeight(typography.weight),
+    typography.letterSpacingEm * sizePx,
+  )
+  return Math.max(1, width / [...sample].length)
+}
+
+export function deriveCarouselCopyBudget(params: {
+  box: CarouselNormalizedBox
+  canvas: { width: number; height: number }
+  typography: CarouselSlotTypography
+  language?: CarouselCopyLanguage
+  contractMaxLines?: number
+  minFontSizePx?: number
+  /**
+   * The smallest fraction of the declared size the SLOT'S renderer will shrink to before
+   * ellipsizing. Only the layered compositor's headline and body run `layoutSlot`'s shrink loop;
+   * the eyebrow, footer and CTA are painted at their declared size by the HTML preview and the
+   * PPTX/Canva export, so for them capacity really is measured at `typography.sizePx` and the
+   * default of 1 is correct. Widening those would re-open the ENG-416 defect: the 190-character
+   * source line fits a footer budget measured at 0.7x, and that overflow is the thing this
+   * contract exists to catch.
+   */
+  shrinkFloor?: number
+}): CarouselCopyBudget {
+  const language = params.language ?? 'latin'
+  const widthPx = params.box.width * params.canvas.width
+  const heightPx = params.box.height * params.canvas.height
+  // Capacity is what the SLOT'S RENDERER can achieve, not what the declared size happens to
+  // yield. Where the compositor shrink-fits (headline, body) it drops to `shrinkFloor` before it
+  // ever ellipsizes, so measuring at `typography.sizePx` under-reports a slot it would have
+  // fitted by shrinking.
+  //
+  // Measured on the DEFAULT profile before this was applied: the cover body slot (67.5px tall,
+  // declared 34px/1.35) budgeted ONE line where two fit at the shrink floor, taking the cover's
+  // body copy from a declared 3 lines to 1 — 7 words, 43 characters. The cover headline went
+  // 5 -> 3 the same way. That is a copy regression on every default-profile carousel, not a safe
+  // area gain: the box was always big enough, the measurement was taken at the wrong size.
+  //
+  // `shrinkFloor` defaults to 1 so a slot nobody shrinks keeps its honest, tighter budget.
+  // Readability still wins where it is stricter than the floor.
+  const fitSizePx = Math.max(
+    Math.min(params.minFontSizePx ?? params.typography.sizePx, params.typography.sizePx),
+    params.typography.sizePx * (params.shrinkFloor ?? 1),
+  )
+  const lineHeightPx = Math.max(1, fitSizePx * params.typography.lineHeight)
+  const geometricLines = Math.max(0, Math.floor(heightPx / lineHeightPx))
+  const maxLines = Math.max(
+    geometricLines > 0 ? 1 : 0,
+    Math.min(geometricLines, params.contractMaxLines ?? geometricLines),
+  )
+  const charsPerLine = Math.max(
+    0,
+    Math.floor(widthPx / averageAdvancePx(language, params.typography, fitSizePx)),
+  )
+  const maxCharacters = maxLines * charsPerLine
+  const charsPerWord = language === 'cjk' ? CJK_CHARS_PER_WORD : LATIN_CHARS_PER_WORD
+  return {
+    maxLines,
+    maxWords: Math.max(0, Math.floor(maxCharacters / charsPerWord)),
+    maxCharacters,
+    minFontSizePx: params.minFontSizePx ?? Math.min(params.typography.sizePx, 16),
+    measuredAtFontSizePx: params.typography.sizePx,
+    language,
+  }
+}
+
+function scaledMinimum(name: CarouselTextSlotName, canvas: { height: number }): number {
+  return Math.max(
+    10,
+    Math.round(MINIMUM_READABLE_FONT_PX[name] * (canvas.height / CAROUSEL_RENDER_HEIGHT)),
+  )
+}
+
+function slotTypography(
+  slotTypographyValue: { sizePx: number; weight: number; lineHeight: number; letterSpacingEm: number } | undefined,
+  fallback: CarouselSlotTypography,
+): CarouselSlotTypography {
+  if (!slotTypographyValue) return fallback
+  return {
+    sizePx: slotTypographyValue.sizePx,
+    weight: slotTypographyValue.weight,
+    lineHeight: slotTypographyValue.lineHeight,
+    letterSpacingEm: slotTypographyValue.letterSpacingEm ?? 0,
+  }
+}
+
+function protectedRegionsFor(params: {
+  layout: CarouselReferenceLayout | undefined
+  hasBrandMark: boolean
+}): CarouselProtectedRegion[] {
+  const regions: CarouselProtectedRegion[] = []
+  const { layout } = params
+
+  if (layout?.logoSlot) {
+    regions.push({
+      id: 'logo',
+      kind: 'logo',
+      box: normalizeBox(layout.logoSlot.box),
+      source: 'reference_layout',
+      confidence: layout.logoSlot.confidence,
+    })
+  } else if (params.hasBrandMark) {
+    regions.push({
+      id: 'logo',
+      kind: 'logo',
+      box: normalizeBox(DEFAULT_CAROUSEL_LOGO_BOX),
+      source: 'workspace_logo_default',
+      confidence: null,
+    })
+  }
+
+  if (layout?.dateBadge) {
+    regions.push({
+      id: 'date_pill',
+      kind: 'date_pill',
+      box: normalizeBox(layout.dateBadge.box),
+      source: 'reference_layout',
+      confidence: layout.dateBadge.confidence,
+    })
+  }
+
+  if (layout?.mediaBox && area(layout.mediaBox) < BACKGROUND_MEDIA_AREA) {
+    regions.push({
+      id: 'media',
+      kind: 'media',
+      box: normalizeBox(layout.mediaBox),
+      source: 'reference_layout',
+      confidence: layout.confidence,
+    })
+  }
+
+  for (const element of layout?.semanticElements ?? []) {
+    const kind: CarouselProtectedRegionKind | null =
+      element.kind === 'person_portrait' ? 'portrait'
+        : element.role === 'figure' ? 'chart'
+          : element.role === 'screenshot' ? 'media'
+            : element.role === 'document' ? 'document'
+              : element.role === 'pill' ? 'date_pill'
+                : null
+    if (!kind) continue
+    if (area(element.box) >= BACKGROUND_MEDIA_AREA) continue
+    regions.push({
+      id: element.componentId,
+      kind,
+      box: normalizeBox(element.box),
+      source: 'reference_layout',
+      confidence: element.confidence,
+    })
+  }
+
+  // One brand mark, one region: a reference logo slot and the workspace default never both apply.
+  const seen = new Set<string>()
+  return regions.filter((region) => {
+    const key = `${region.kind}:${region.box.x}:${region.box.y}:${region.box.width}:${region.box.height}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/**
+ * The safe area is the HARD boundary; protected regions are not.
+ *
+ * An earlier pass carved text boxes away from the detected logo. That was wrong: the selected
+ * reference is what decides where a mark sits, and a carve fought it — narrowing headlines on
+ * layouts the reference had already composed. Overlap is reported, never resolved by moving copy.
+ */
+function resolveSlotBox(params: {
+  requested: CarouselNormalizedBox
+  safeArea: CarouselNormalizedBox
+}): { box: CarouselNormalizedBox; adjustments: CarouselSlotAdjustment[] } {
+  const adjustments: CarouselSlotAdjustment[] = []
+  const requested = normalizeBox(params.requested)
+  const box = clampInto(requested, params.safeArea)
+  if (
+    box.x !== requested.x || box.y !== requested.y ||
+    box.width !== requested.width || box.height !== requested.height
+  ) {
+    adjustments.push('clamped_to_safe_area')
+  }
+
+  return { box, adjustments }
+}
+
+/**
+ * A stored profile can predate the archetype set (legacy carousels, hand-built fixtures) and
+ * resolve to no archetype at all. The safe area must still exist: an export that throws here
+ * would lose the whole editable document over geometry it could have defaulted.
+ */
+function resolveSlotsWithFallback(
+  profile: CarouselStyleProfile,
+  slide: Parameters<typeof resolveCarouselSlideTextSlots>[1],
+): ReturnType<typeof resolveCarouselSlideTextSlots> {
+  try {
+    const resolved = resolveCarouselSlideTextSlots(profile, slide)
+    if (resolved.archetype) return resolved
+  } catch {
+    // fall through to the deterministic default
+  }
+  return resolveCarouselSlideTextSlots(DEFAULT_CAROUSEL_STYLE_PROFILE, slide)
+}
+
+/**
+ * Resolve the safe area, protected regions and per-slot text boxes for ONE slide.
+ *
+ * Callers: the AI whole-slide prompt, the layered/satori compositor, the preview HTML, the
+ * editable document (PPTX + Canva) and the post-render reconstruction. They must all read this,
+ * never re-derive geometry of their own.
+ */
+export function resolveCarouselSafeAreaContract(params: {
+  profile: CarouselStyleProfile
+  slide: {
+    position: number
+    kind: string
+    resolvedImageUrl?: string
+    styleArchetypeId?: string
+    styleArchetypeRole?: CarouselArchetypeRole
+  }
+  canvas?: { width: number; height: number }
+  hasBrandMark?: boolean
+  /** Sample of the copy that will be placed; picks the script the budgets are measured in. */
+  copySample?: string
+}): CarouselSafeAreaContract {
+  const canvas = params.canvas ?? { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }
+  const slots = resolveSlotsWithFallback(params.profile, params.slide)
+  const layout = (() => {
+    try { return resolveCarouselReferenceEntry(params.profile, params.slide)?.layout } catch { return undefined }
+  })()
+  const source = slots.source
+  const language = resolveCarouselCopyLanguage(params.copySample)
+
+  const headlineRequested = normalizeBox(slots.headline.box)
+  const bodyRequested = normalizeBox(slots.body.box)
+
+  // A style reference may inset its composition further than the deterministic default. Include
+  // the resolved slots themselves so a reference that describes ONLY a headline cannot squeeze
+  // the archetype's body slot with a margin derived from a box the body never asked for.
+  const referenceBoxes = source === 'reference_layout'
+    ? [
+        headlineRequested,
+        bodyRequested,
+        ...(layout?.sourceFooter ? [normalizeBox(layout.sourceFooter.box)] : []),
+        ...(layout?.dateBadge ? [normalizeBox(layout.dateBadge.box)] : []),
+      ]
+    : []
+  const referenceUnion = unionBox(referenceBoxes)
+  // A measured reference REPLACES the deterministic default rather than being clipped by it: a
+  // detected source footer 3% off the bottom is a design decision, and cropping it to the generic
+  // 5% margin would crush the very geometry the reference was selected for. The floor and ceiling
+  // are the only things a scan cannot argue with.
+  const fromReference = (candidate: number): number =>
+    round6(Math.min(MAX_REFERENCE_MARGIN, Math.max(MIN_REFERENCE_MARGIN, candidate)))
+  const margins = referenceUnion
+    ? {
+        top: fromReference(referenceUnion.y),
+        right: fromReference(1 - right(referenceUnion)),
+        bottom: fromReference(1 - bottom(referenceUnion)),
+        left: fromReference(referenceUnion.x),
+      }
+    : { ...DEFAULT_CAROUSEL_SAFE_MARGINS }
+  const safeArea = normalizeBox({
+    x: margins.left,
+    y: margins.top,
+    width: 1 - margins.left - margins.right,
+    height: 1 - margins.top - margins.bottom,
+  })
+
+  const protectedRegions = protectedRegionsFor({
+    layout,
+    hasBrandMark: params.hasBrandMark ?? false,
+  })
+  const headerZone = unionBox(
+    protectedRegions.filter((region) => bottom(region.box) <= HEADER_ZONE_BOTTOM).map((region) => region.box),
+  )
+
+  const archetype = slots.archetype
+  const resolve = (
+    name: CarouselTextSlotName,
+    requested: CarouselNormalizedBox,
+    presence: CarouselResolvedTextSlot['presence'],
+    align: CarouselResolvedTextSlot['align'],
+    verticalAlign: CarouselResolvedTextSlot['verticalAlign'],
+    typography: CarouselSlotTypography,
+    contractMaxLines: number | undefined,
+    aliasOf?: CarouselTextSlotName,
+  ): CarouselResolvedTextSlot => {
+    const resolved = resolveSlotBox({ requested, safeArea })
+    return {
+      name,
+      presence,
+      box: resolved.box,
+      requestedBox: normalizeBox(requested),
+      align,
+      verticalAlign,
+      typography,
+      adjustments: resolved.adjustments,
+      budget: deriveCarouselCopyBudget({
+        box: resolved.box,
+        canvas,
+        typography,
+        language,
+        contractMaxLines,
+        minFontSizePx: scaledMinimum(name, canvas),
+        // Only these two run the compositor's shrink loop (`layoutSlot`); every other slot is
+        // painted at its declared size, so its capacity must be measured there.
+        shrinkFloor: name === 'headline' || name === 'body' ? RENDERER_SHRINK_FLOOR : 1,
+      }),
+      ...(aliasOf ? { aliasOf } : {}),
+    }
+  }
+
+  const headlineTypography = slotTypography(slots.headline.typography, {
+    sizePx: archetype.headingSizePx,
+    weight: archetype.headingWeight,
+    lineHeight: archetype.headingLineHeight,
+    letterSpacingEm: 0,
+  })
+  const bodyTypography = slotTypography(slots.body.typography, {
+    sizePx: 34,
+    weight: archetype.bodyWeight,
+    lineHeight: 1.35,
+    letterSpacingEm: 0,
+  })
+
+  const headline = resolve(
+    'headline', headlineRequested, slots.headline.presence, slots.headline.align,
+    slots.headline.verticalAlign, headlineTypography, slots.headline.maxLines,
+  )
+  const body = resolve(
+    'body', bodyRequested, slots.body.presence, slots.body.align,
+    slots.body.verticalAlign, bodyTypography, slots.body.maxLines,
+  )
+
+  // The eyebrow sits in the strip above the headline. When the headline already starts at the
+  // safe margin there is no strip, and the layout genuinely has no eyebrow slot.
+  const eyebrowHeight = round6(Math.min(0.04, Math.max(0, headline.box.y - safeArea.y)))
+  const eyebrow = resolve(
+    'eyebrow',
+    { x: headline.box.x, y: round6(headline.box.y - eyebrowHeight), width: headline.box.width, height: eyebrowHeight },
+    eyebrowHeight >= 0.02 ? 'optional' : 'forbidden',
+    headline.align, 'bottom',
+    { sizePx: 23, weight: 700, lineHeight: 1, letterSpacingEm: 0 },
+    1,
+  )
+
+  // The footer owns the bottom band of the safe area. It is NOT pushed below the body slot: a
+  // source line that will not fit inside the safe area used to be placed under it, off the safe
+  // region entirely. When a body slot reaches into this band the audit reports the collision for
+  // a human — it does not resolve it by moving copy off the canvas.
+  const referenceFooter = layout?.sourceFooter
+  const footerRequested = referenceFooter
+    ? normalizeBox(referenceFooter.box)
+    : normalizeBox({
+        x: safeArea.x,
+        y: round6(bottom(safeArea) - 0.035),
+        width: safeArea.width,
+        height: 0.035,
+      })
+  const footer = resolve(
+    'footer', footerRequested,
+    footerRequested.height >= 0.02 ? 'optional' : 'forbidden',
+    referenceFooter?.align ?? 'left', 'bottom',
+    slotTypography(referenceFooter?.typography, { sizePx: 18, weight: 400, lineHeight: 1.2, letterSpacingEm: 0 }),
+    2,
+  )
+
+  // A CTA is its own region only when the reference marked one; otherwise a closing slide's CTA
+  // IS its body copy, and must not be enforced as a second overlapping box.
+  const ctaElement = layout?.semanticElements?.find((element) => element.kind === 'cta_copy')
+  const cta = ctaElement
+    ? resolve(
+        'cta', normalizeBox(ctaElement.box), 'optional', body.align, 'center', bodyTypography, undefined,
+      )
+    : archetype.role === 'close_cta'
+      ? { ...resolve('cta', bodyRequested, slots.body.presence === 'forbidden' ? 'forbidden' : 'optional', body.align, body.verticalAlign, bodyTypography, slots.body.maxLines, 'body') }
+      : resolve('cta', bodyRequested, 'forbidden', body.align, body.verticalAlign, bodyTypography, slots.body.maxLines, 'body')
+
+  return {
+    version: CAROUSEL_SAFE_AREA_CONTRACT_VERSION,
+    canvas,
+    source,
+    margins,
+    safeArea,
+    headerZone,
+    protectedRegions,
+    slots: { headline, eyebrow, body, footer, cta },
+  }
+}
+
+/**
+ * Resolve an arbitrary box — a detection rectangle, a legacy default — onto the same geometry the
+ * renderer used. Exporters call this so an editable text box can never be a broad OCR rectangle
+ * covering the artwork.
+ */
+export function clampBoxToCarouselSafeArea(
+  box: CarouselNormalizedBox,
+  contract: CarouselSafeAreaContract,
+  slot?: CarouselTextSlotName,
+): CarouselNormalizedBox {
+  const resolved = resolveSlotBox({ requested: box, safeArea: contract.safeArea })
+  if (!slot) return resolved.box
+  // Never let a detection rectangle claim more of the canvas than the slot contract intended.
+  const intended = contract.slots[slot].box
+  const x = Math.max(resolved.box.x, intended.x)
+  const y = Math.max(resolved.box.y, intended.y)
+  const clipped = normalizeBox({
+    x,
+    y,
+    width: Math.max(0, Math.min(right(resolved.box), right(intended)) - x),
+    height: Math.max(0, Math.min(bottom(resolved.box), bottom(intended)) - y),
+  })
+  return clipped.width > 0 && clipped.height > 0 ? clipped : intended
+}
+
+/**
+ * Can this copy be typeset inside this slot without dropping below a readable size?
+ *
+ * The answer drives the copy seam: `rewrite` asks the fitter for shorter copy, `drop_optional`
+ * removes non-essential copy rather than shrinking essential text, and `unfittable` is a slot
+ * whose geometry cannot show a single legible line — a render-blocking condition, not a clip.
+ */
+export function planCarouselSlotFit(params: {
+  text: string
+  slot: CarouselResolvedTextSlot
+  canvas: { width: number; height: number }
+}): { action: CarouselSlotFitAction; lines: number; fontSizePx: number; truncated: boolean } {
+  const { slot } = params
+  const text = params.text.trim()
+  const widthPx = slot.box.width * params.canvas.width
+  const heightPx = slot.box.height * params.canvas.height
+  const minimum = slot.budget.minFontSizePx
+  const weight = metricWeight(slot.typography.weight)
+  const letterSpacing = slot.typography.letterSpacingEm * slot.typography.sizePx
+
+  if (!text) return { action: 'fit', lines: 0, fontSizePx: slot.typography.sizePx, truncated: false }
+
+  const minimumLineHeightPx = minimum * slot.typography.lineHeight
+  if (heightPx < minimumLineHeightPx * 0.9 || widthPx < measureLineWidth('MM', minimum, weight)) {
+    return { action: 'unfittable', lines: 0, fontSizePx: minimum, truncated: true }
+  }
+
+  for (let size = slot.typography.sizePx; size >= minimum; size = Math.max(minimum, Math.round(size * 0.92))) {
+    const available = Math.max(1, Math.floor(heightPx / (size * slot.typography.lineHeight)))
+    const allowed = Math.min(available, slot.budget.maxLines > 0 ? Math.max(slot.budget.maxLines, 1) : available)
+    const lines = wrapTextToWidth(text, widthPx, size, weight, letterSpacing)
+    const clipped = lines.some((line) => line.endsWith('…'))
+    if (!clipped && lines.length <= allowed) {
+      return { action: 'fit', lines: lines.length, fontSizePx: size, truncated: false }
+    }
+    if (size === minimum) break
+  }
+
+  const lines = wrapTextToWidth(text, widthPx, minimum, weight, letterSpacing)
+  return {
+    action: slot.presence === 'required' ? 'rewrite' : 'drop_optional',
+    lines: lines.length,
+    fontSizePx: minimum,
+    truncated: true,
+  }
+}

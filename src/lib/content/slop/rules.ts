@@ -104,6 +104,23 @@ function makeFlag(
   return flag
 }
 
+/**
+ * ENG-447 (KTD6) — an instance of a MECHANICAL pattern that has no safe mechanical repair *here*.
+ *
+ * `makeFlag` derives `ambiguous` from "mechanical pattern, no replacement", and under R25's cost
+ * rule an ambiguous flag is offered to the structural stage only when something ELSE in its
+ * sentence is already flagged. That rule exists to stop one model call per em dash in a world where
+ * a lone dash was allowed to stay. R7 removes that world: every dash goes, and a heading that
+ * cannot be down-cased safely goes too. An instance that must be repaired and has no mechanical
+ * repair is therefore structural — it routes on its own — and the per-piece rewrite cap plus the
+ * seam's time budget are what bound the cost now, which is where a cost bound belongs.
+ *
+ * A flag that DOES carry a replacement is untouched: a free repair is never sent to a model.
+ */
+function unrepairableHereIsStructural(flag: SlopFlag): SlopFlag {
+  return flag.disposition === 'mechanical' ? flag : { ...flag, disposition: 'structural' }
+}
+
 /** The compliance scanner's loop, including its zero-width guard. */
 function eachMatch(re: RegExp, text: string, fn: (m: RegExpExecArray) => void): void {
   const rx = re.global ? re : new RegExp(re.source, `${re.flags}g`)
@@ -253,7 +270,10 @@ const emDash: SlopRule = {
   patternId: 'em-dash',
   scan(text) {
     return classifyEmDashes(text).map((i) =>
-      makeFlag('em-dash', text, i.start, i.end, i.replacement, i.subclass),
+      // KTD6: appositive and numeric-range carry a replacement and stay mechanical; the other six
+      // sub-classes become structural candidates in their own right rather than waiting for a
+      // second flag to appear in the same sentence.
+      unrepairableHereIsStructural(makeFlag('em-dash', text, i.start, i.end, i.replacement, i.subclass)),
     )
   },
 }
@@ -370,6 +390,39 @@ const emojiInHeading: SlopRule = {
 }
 
 /**
+ * ENG-447 (R6, KTD7) — every emoji OUTSIDE a heading.
+ *
+ * The two emoji ids PARTITION the text: this rule skips heading lines and `emojiInHeading` owns
+ * them. Overlapping the two would count one emoji twice in `fired` and `shippedFired` — the tile's
+ * numerator — and hand the deterministic stage a second edit for a span it had already changed,
+ * which it would then skip as an overlap. Two ids reporting one tell is a measurement bug, not a
+ * belt-and-braces.
+ *
+ * Because the split can withdraw an exemption a workspace already holds, `lens-exemptions.ts`
+ * mirrors a declared `emoji-in-heading` onto this id: a masthead that told us "we use emoji" said
+ * it before this id existed and must not lose the body half of it to a refactor.
+ */
+const emojiAnywhere: SlopRule = {
+  patternId: 'emoji-anywhere',
+  scan(text) {
+    const flags: SlopFlag[] = []
+    for (const line of eachLine(text)) {
+      if (/^#{1,6}\s/.test(line.text)) continue
+      eachMatch(EMOJI, line.text, (m) => {
+        const start = line.start + m.index
+        let end = start + m[0].length
+        // The trailing space goes with the emoji, or "🚀 Big news" leaves " Big news". The leading
+        // one does not: at the start of a line there is none, and mid-sentence the word before it
+        // still needs its separator.
+        while (text[end] === ' ') end += 1
+        flags.push(makeFlag('emoji-anywhere', text, start, end, ''))
+      })
+    }
+    return flags
+  },
+}
+
+/**
  * Title Case In Headings.
  *
  * Down-casing a heading is the one "formatting" repair that can damage an entity: "Bank Negara
@@ -420,7 +473,13 @@ const titleCaseHeading: SlopRule = {
         })
         .join('')
       const complete = candidates > 0 && downcasable === candidates
-      flags.push(makeFlag('title-case-heading', text, start, end, complete ? rebuilt : undefined))
+      // KTD6: a heading the body cannot settle used to be recorded and left. R8 says it must
+      // become sentence case, so the unsettled case routes to sentence repair on its own instead.
+      flags.push(
+        unrepairableHereIsStructural(
+          makeFlag('title-case-heading', text, start, end, complete ? rebuilt : undefined),
+        ),
+      )
     }
     return flags
   },
@@ -748,6 +807,7 @@ export const RULES: readonly SlopRule[] = [
   genericConclusion,
   curlyQuotes,
   emojiInHeading,
+  emojiAnywhere,
   titleCaseHeading,
   midSentenceBold,
   rhetoricalTropeOpener,

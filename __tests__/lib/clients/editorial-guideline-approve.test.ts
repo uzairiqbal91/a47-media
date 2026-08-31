@@ -379,7 +379,7 @@ describe('approveCurrentVersion', () => {
    * render. That was survivable only while two other writers republished behind the gate (the saver
    * rendered on every save; the research merge un-approved the row so the next Approve took the
    * fresh path). With both closed, an approved-then-edited guideline could never reach the agent
-   * again — the "Edited since approval — re-approve to update the agent" badge stayed lit and its
+   * again — the "Recent changes are awaiting approval" badge stayed lit and its
    * button did nothing.
    */
   it('re-approves an EDITED approved row: re-renders and re-stamps version_at_approval', async () => {

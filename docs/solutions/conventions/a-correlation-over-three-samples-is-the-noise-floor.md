@@ -54,7 +54,7 @@ A 738-word piece dropped it; a 298-word one kept it. **Length explains nothing.*
 
 **Correct the artifact of the wrong theory, in place.** The hoist was kept: the structural argument stands on its own, since a client's absolute rule should not be the last bullet of an appendix. But its own header now records that it is mitigation with no demonstrated effect, and that length was disproved. **A fix that outlives its rationale must carry the correction, or the next reader inherits the discarded theory as fact** — from the very file that is the evidence of the error.
 
-**When prompting cannot move it, the lever is verification.** Four in seven, and no wording changed that. That is not a prompting problem; it is a verification problem, which is a different kind of answer than the correlation suggested. The check shipped **detect-only** and has since been promoted to a publish gate (§15 U2 — `src/lib/content/red-line-check.ts:4`, "WHAT CHANGED WHEN THIS STOPPED BEING DETECT-ONLY"); the four outcomes were kept distinct from the start so its own rate stays honest either way:
+**When prompting cannot move it, the lever is verification.** Four in seven, and no wording changed that. That is not a prompting problem; it is a verification problem, which is a different kind of answer than the correlation suggested. The check shipped **detect-only**, and §15 U2 was written to promote it to a publish gate (`src/lib/content/red-line-check.ts:4`, "WHAT CHANGED WHEN THIS STOPPED BEING DETECT-ONLY") — but that block never landed, and detect-only is still the running posture; see the status note below. the four outcomes were kept distinct from the start so its own rate stays honest either way:
 
 ```ts
 export type RedLineOutcome = 'not_applicable' | 'judge_failed' | 'compliant' | 'violated'
@@ -69,7 +69,14 @@ There is a second cost, sharper than the wasted work. **A wrong theory that is s
 
 Detect-only is the discipline that follows, not timidity. Nobody yet knows the true rate on a real prose rule ("don't pick sides on corruption scandals"), the judge's own error rate, or what a false flag looks like on one. Turning an uncalibrated instrument into a refusal would decline a client's paid article on evidence that has never been checked — and this repo has had to withdraw a finding for exactly that reason before.
 
-**It now enforces, and the reason is worth keeping.** What changed was the *disposition*, not the
+**It was built to enforce, the block never landed, and the reason is still worth keeping (status
+as of 2026-08-21).** PR #586 — the publish block — was **closed without merging**.
+`isRefusingGuidelineVerdict` (`src/lib/content/guideline-verdict.ts:124`) has no callers anywhere
+outside `docs/`: the check runs, stores a verdict, and refuses nothing. Several code comments
+still say otherwise (`src/lib/content/red-line-check.ts:23`, `src/lib/automation/pipeline.ts:845`,
+`src/types/content-output.ts:63-65`) — they describe the intended contract, not the running
+system. This doc's own rule catches its own drift: a fix that outlives its rationale must carry
+the correction, and so must one that outlives its rollout. The design argument below stands. What changed was the *disposition*, not the
 calibration: a `violated` verdict saves the piece and makes publishing wait for a named human, so the
 still-unmeasured false-flag rate costs an operator clearance rather than an article, and a two-switch
 env flag turns the judge, the repair and the block off together (`src/lib/content/red-line-check.ts:44-57`).
@@ -98,7 +105,7 @@ it was shown to work.
 `runs.metadata->'red_line_check'` record this doc originally pointed at is **retired**: the §15
 verdict moved to the server-managed `content_outputs.guideline_verdict` / `guideline_check` columns
 because `runs.metadata` is client-writable under `runs_update_own` and a gate now reads the verdict
-(`src/lib/automation/pipeline.ts:828`, `:2263`). `pipeline-guideline-seam.test.ts:203` asserts the old
+(`src/lib/automation/pipeline.ts:842-850`, `:2287-2308`). `pipeline-guideline-seam.test.ts:203` asserts the old
 key must not come back, so the query this doc used to carry returns zero rows by design.
 
 Spot-check a sample of `violated` verdicts by hand before acting on the rate — the instrument is new, and its own error rate is part of what is being measured.

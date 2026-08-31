@@ -1,6 +1,6 @@
 # A47 Media — Technical Architecture
 
-**Last Updated: July 22, 2026**
+**Last Updated: August 20, 2026**
 
 ## Overview
 
@@ -8,15 +8,20 @@ A47 Media is the **agentic newsroom for digital publishers**: six AI agents run 
 
 This doc is the **hub**: system-level map, data-model overview, integration inventory, and cross-cutting operational gotchas. Deep domain detail lives in the domain docs below — follow the links instead of duplicating them here.
 
+> **Product boundary:** Story Studio, Reels/Paper Explainer, and AI Avatars were retired on August 20, 2026 and are unsupported. This architecture document still maps their legacy routes, tables, jobs, storage, and integrations because the code remains pending safe removal. A component appearing in this system map does not make it a supported product surface. No feature work, onboarding, marketing, or new routing may target these areas; only incident containment, data preservation, security, and removal work is in scope.
+
 ### Documentation map
 
 | Doc | Covers |
 |-----|--------|
 | [WORKSPACE-MODEL.md](WORKSPACE-MODEL.md) | Client workspaces, `resolveWorkspaceActor` authorization, RLS, onboarding gate, migration/cutover |
 | [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md) | Agent loop, tools, memory, SSE streaming, confidence scorer |
+| [TOOL-CATALOG.md](TOOL-CATALOG.md) | One-file chat tool catalog — add / hide / retire |
 | [AI-VIDEOS.md](AI-VIDEOS.md) | AI video studio: providers (Seedance/Wan/HappyHorse/HeyGen/Gemini Omni Flash), credits, CAS claims, SSRF allowlist |
-| [STORY-STUDIO.md](STORY-STUDIO.md) | Idea→beats→scenes→references→shots→episode; wizard + node-canvas; model auto-routing; CDN re-sync trap |
-| [UGC-REELS.md](UGC-REELS.md) | `ugc_ad`/`faceless`/`paper_explainer` reels; status-gated ready; ElevenLabs v3 measured timing; local ffmpeg handover |
+| [Credit pricing reference](reference/credit-pricing.md) | Current credit packages, product rates, model-aware exceptions, and billing behavior |
+| [Video model pricing](reference/video-model-pricing.md) | Video provider costs, margins, and detailed video billing policy |
+| [STORY-STUDIO.md](STORY-STUDIO.md) | **Retired legacy reference:** Story Studio removal and incident-safety detail |
+| [UGC-REELS.md](UGC-REELS.md) | **Retired legacy reference:** Reels/Paper Explainer removal and incident-safety detail |
 | [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (all 6 platforms), workspace-scoped via `client_workspace_id`; `content_output_posts` source of truth |
 | [VIDEO-PIPELINE.md](VIDEO-PIPELINE.md) | VPS worker: FFmpeg pipeline, TTS, B-roll acquisition, Remotion overlays |
 | [CAROUSEL.md](CAROUSEL.md) | ⚠️ Largely retired (Jul 2026) — only the external n8n bridge routes survive |
@@ -31,7 +36,7 @@ This doc is the **hub**: system-level map, data-model overview, integration inve
 graph TB
     subgraph "Next.js 16 App (Vercel, App Router, React 19)"
         Marketing["(marketing) — a47media.com"]
-        Creator["/dashboard — public creator front<br/>(5 AI studio tools + Settings)"]
+        Creator["/dashboard — public creator front<br/>(3 supported AI studio tools + legacy code pending removal)"]
         MC["/mission-control — staff ops"]
         WS["/w/[workspaceId] — client workspace"]
         API["API routes + Server Actions"]
@@ -111,7 +116,7 @@ The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md
 | Surface | Audience | Contents |
 |---------|----------|----------|
 | `(marketing)` | Public | a47media.com: `/`, `/how-it-works`, `/solutions/*`, `/customers`, `/company`, `/contact`, `/investors`, legal |
-| `/dashboard` | Public creators | The five AI studio tools — **AI Videos, AI Images, AI Voice, Story Studio, Reels** — plus AI Avatars, articles, history, automations, templates, video-templates, handbook, notifications, settings, help |
+| `/dashboard` | Public creators | Supported AI studio tools: **AI Videos, AI Images, and AI Voice**, plus articles, history, automations, templates, video-templates, handbook, notifications, settings, and help. Legacy Story Studio, Reels, and AI Avatar routes may remain but are retired and unsupported. |
 | `/mission-control` | Staff only | Cross-client ops dashboard (stat cards, attention queue, agent activity, ops-alerts) |
 | `/w/[workspaceId]` | Staff + client owner | One client workspace: Chat + Feed, Content Library, Brand, Automations, Config tabs; `video/[id]` smart assembly |
 
@@ -130,10 +135,10 @@ The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md
 |----------|---------|--------|-----------|----------|
 | Agent content (search → angle → storyboard → content) | `/w/[workspaceId]` chat | Agent loop (SSE, `maxDuration=300`), tools in `src/lib/agent/` | `runs`, `artifacts`, `content_outputs`, `agent_tasks`, `agent_conversations`, `agent_messages` | AGENT-ARCHITECTURE.md |
 | Agent-native multi-scene video (phase 1) | workspace chat / video assembly | `src/lib/agent/video/` + stitch worker | `runs.storyboard`, `content_outputs`, `ai_video_generations` | AGENT-ARCHITECTURE.md |
-| AI Videos (T2V/I2V/R2V, avatars) | `/dashboard/ai-videos` | provider routes + webhook/poll CAS | `ai_video_generations` | AI-VIDEOS.md |
+| AI Videos (T2V/I2V/R2V) | `/dashboard/ai-videos` | provider routes + webhook/poll CAS | `ai_video_generations` | AI-VIDEOS.md |
 | AI Images | `/dashboard/ai-images` | Seedream 5.0 / 5.0 Pro / GPT Image 2 | `ai_image_generations` | this doc (canonical) |
-| Story Studio | `/dashboard/story-studio` | GPT Image 2 stills + HappyHorse R2V / Seedance I2V, auto-routed | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
-| UGC Reels + Paper-explainer | `/dashboard/reels` | HeyGen/VO + b-roll; local ffmpeg handover | `ugc_reels` | UGC-REELS.md |
+| **Retired legacy: Story Studio** | `/dashboard/story-studio` | Unsupported; code and data remain pending safe removal | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
+| **Retired legacy: Reels + Paper Explainer** | `/dashboard/reels` | Unsupported; code and data remain pending safe removal | `ugc_reels` | UGC-REELS.md |
 | Podcasts (ENG-243 retirement REVERTED) | `/dashboard/podcasts` + `/api/podcasts/*` — live (#524 was reverted by team direction) | article selection → episode audio; the generate route reads the lens through the shared lens assembly (R27 · #533) | `podcast_episodes`, `podcast_episode_articles` | this doc |
 | Classic video pipeline | `/dashboard/video` | VPS worker (Express + FFmpeg + Remotion) | `videos`, `video_types`, `video_overlay_templates`, `presenters`, `video_voices` | VIDEO-PIPELINE.md |
 | Feed (articles → clusters → idea cards) | `/dashboard/articles`, workspace feed | crons: `feed-ingest`, `feed-embed`, `feed-cluster`, `feed-build`, `classify-articles` | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
@@ -294,10 +299,10 @@ Live schema = `supabase/baseline/0001_public_schema.sql` + `supabase/migrations/
 |--------|--------|-----|
 | Workspace & agent | `client_workspaces`, `client_workspace_audit_log`, `agent_conversations`, `agent_messages`, `agent_tasks`, `agent_runtime`, `workspace_content_stats`, `workspace_cost_ledger` | WORKSPACE-MODEL.md |
 | Brand identity | `brand_kits`, `brand_kit_assets`, `brand_kit_ingest_runs`, `brand_research_runs`, `brand_documents`, `brand_memory`, `editorial_guidelines`, `editorial_guideline_versions` | WORKSPACE-MODEL.md |
-| Story Studio | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
-| Reels | `ugc_reels` | UGC-REELS.md |
+| Story Studio (**retired legacy**) | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
+| Reels (**retired legacy**) | `ugc_reels` | UGC-REELS.md |
 | Video (classic + AI) | `videos`, `video_types`, `video_overlay_templates`, `video_voices`, `video_ae_snapshots`, `video_checkpoint_decisions`, `video_engagement`, `video_post_pipeline_edits`, `video_session_feedback`, `ai_video_generations` | VIDEO-PIPELINE.md / AI-VIDEOS.md |
-| Avatars & voices | `presenters`, `presenter_backgrounds`, `presenter_composites`, `cloned_voices`, `tts_voices`, `voice_samples`, `ai_avatar_generations` | AI-VIDEOS.md |
+| Voices + retired avatar legacy | `presenters`, `presenter_backgrounds`, `presenter_composites`, `cloned_voices`, `tts_voices`, `voice_samples`, `ai_avatar_generations` | AI-VIDEOS.md |
 | Images | `ai_image_generations` | this doc |
 | Feed | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
 | Podcasts (ENG-243 retirement reverted) | `podcast_episodes`, `podcast_episode_articles` — read and written by the live `/api/podcasts/*` routes | this doc |
@@ -427,7 +432,7 @@ All LLM/vision/search via OpenRouter; video/image/TTS direct to provider.
 | Topic classifier | Claude Haiku 4.5 via OpenRouter |
 | TTS (stock) | Qwen3-TTS-Instruct-Flash (DashScope) |
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
-| TTS (ElevenLabs) | eleven_multilingual_v2 (Ali=Liam, Aisha=Chelsie); **v3 with-timestamps** for paper-explainer VO |
+| TTS (ElevenLabs) | eleven_multilingual_v2 (Ali=Liam, Aisha=Chelsie); retired legacy paper-explainer code also uses **v3 with-timestamps** |
 | I2V | HeyGen Engine IV ($0.10/s, 1080x1920) — OmniHuman 1.5 fallback via `PRESENTER_PROVIDER` |
 | T2V (Seedance 1.5) | BytePlus `seedance-1-5-pro-251215` — hidden from UI |
 | T2V (Seedance 2.0) | BytePlus `dreamina-seedance-2-0-260128` — multimodal refs, 720p only. `seedance-2-0-fast` implemented but `hidden: true` pending BytePlus account activation |
@@ -437,6 +442,7 @@ All LLM/vision/search via OpenRouter; video/image/TTS direct to provider.
 | T2I (Seedream) | BytePlus `seedream-5-0-260128` |
 | T2I (Seedream Pro) | BytePlus `dola-seedream-5-0-pro-260628` — AI Images studio only, ≤10 refs, no batch/stream params |
 | T2I (GPT Image 2) | OpenAI `openai/gpt-5.4-image-2` via OpenRouter — 280s timeout, 1 image/req |
+| T2I (Nano Banana Pro) | Google `gemini-3-pro-image` **direct**, `GEMINI_API_KEY` — 240s timeout, 1 image/req. An approved exception to the OpenRouter-only rule (2026-08-26); see `src/lib/ai/gemini-image.ts` |
 
 **Cross-cutting AI gotchas** (details in CLAUDE.md): `parseAIResponse()` has a fallback regex; OpenRouter wraps upstream 429/502 as HTTP 200 + `{"error"}` — check `data.error` before `choices`; carousel maxTokens ≥8192 (4096 → silent `jsonrepair` data loss); call everything through `callOpenRouter()` from `@/lib/ai` — no direct provider SDKs.
 
@@ -456,7 +462,7 @@ src/lib/ai/
 ├── research-topic.ts          # agent research_topic (Tavily + Grok)
 ├── text-prompts.ts            # blog, LinkedIn, newsletter, tweet-thread
 ├── story-studio/              # beats/script/references/storyboard builders + DRAMA_SUBGENRE_GUIDANCE
-├── reel/                      # reel + paper-explainer prompts
+├── reel/                      # retired legacy reel + paper-explainer prompts pending removal
 ├── seedance-prompt-kit.ts     # withConstraintTail() — inline 'Avoid:' negatives, @Image N refs
 ├── ai-video-providers.ts      # provider registry (Seedance/Wan/HappyHorse/HeyGen/Gemini)
 ├── heygen-avatar-provider.ts / dashscope-video-provider.ts / gemini-video-provider.ts
@@ -496,9 +502,10 @@ All cron routes are Vercel Cron–invoked and gated by `CRON_SECRET`.
 | `classify-articles` | Topic classification of the article corpus |
 | `automation` | Workspace automation runner (agent-driven; CAS + budget guard since #416) |
 | `ai-video-queue` / `ai-video-reupload` / `poll-byteplus` / `poll-dashscope` | Video generation queue drain, provider polling fallback, CDN→Supabase reupload |
-| `ai-avatar-reupload` | Avatar video reupload to permanent storage |
+| `ai-avatar-reupload` | **Retired legacy:** Avatar video reupload pending safe shutdown/removal |
 | `ai-videos-cleanup-uploads` | Orphan upload cleanup (`AI_VIDEOS_ORPHAN_TTL_DAYS`, `AI_VIDEOS_CLEANUP_MAX`) |
-| `agent-video-drain` / `story-shot-queue` / `reels-drain` | Drain agent video jobs, queued story shots, reel generation |
+| `agent-video-drain` | Drain supported agent-video jobs |
+| `story-shot-queue` / `reels-drain` | **Retired legacy:** queue drains retained until safe shutdown/removal |
 | `ingest-reconcile` | Reconcile ingestion state |
 | `poll-postforme-posts` | Social post status polling (Post for Me) |
 | `compliance-audit-anchor` | Anchors the compliance audit hash chain |
@@ -540,7 +547,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | TailwindCSS | 3.4 | Utility-first styling (+ shadcn/ui new-york, Radix, Lucide) |
 | Zustand | 4.5 | Client state management |
 | React Query | 5.17 | Server state, caching |
-| @xyflow/react | 12.11 | Story Studio node canvas |
+| @xyflow/react | 12.11 | Retired legacy Story Studio node canvas pending removal |
 | Konva + react-konva | 10.2 / 19.2 | Carousel/studio canvases (legacy surfaces) |
 | GSAP + Framer Motion | — | Marketing motion |
 | Vitest | 4.1 | Unit/integration tests (`npm test`, `test:run`, `test:integration`) |
@@ -554,7 +561,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | Storage | Supabase Storage + Volcengine TOS | Media files (`VIDEO_STORAGE_PROVIDER` switches video storage) |
 | AI (LLM/vision/search) | OpenRouter | Single gateway — Claude, Grok, Llama, Gemini, Perplexity |
 | AI (video) | BytePlus, DashScope, HeyGen, Gemini | Direct provider calls |
-| AI (image) | BytePlus Seedream, OpenAI via OpenRouter | Direct + gateway |
+| AI (image) | BytePlus Seedream + Google Gemini direct; OpenAI GPT Image 2 via OpenRouter | Direct + gateway — the two direct paths are the only approved exceptions to the OpenRouter-only rule |
 | AI (TTS) | DashScope Qwen3, ElevenLabs | Stock + cloned voices |
 | Agent research | Tavily | `research_topic` tool |
 | Payments | Stripe | Checkout + webhooks |
@@ -584,8 +591,9 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   ├── api/                       # ~40 route groups — see Component & File Path Index
 │   ├── auth/                      # login / signup / callback
 │   ├── dashboard/                 # public creator front (post-consolidation)
-│   │   ├── ai-videos/  ai-images/  ai-voice/  story-studio/  reels/   # the five AI studio tools
-│   │   ├── ai-avatars/  video/  video-templates/  templates/  handbook/
+│   │   ├── ai-videos/  ai-images/  ai-voice/   # supported AI studio tools
+│   │   ├── story-studio/  reels/  ai-avatars/  # retired legacy surfaces pending removal
+│   │   ├── video/  video-templates/  templates/  handbook/
 │   │   ├── articles/  history/  automations/  notifications/  settings/  help/
 │   │   ├── create/                # redirect → /dashboard/ai-videos (#370, consolidation R7)
 │   │   ├── clients/               # redirect stub → /mission-control (R11)
@@ -595,13 +603,13 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   │                              #   automations, config, video/[id] assembly
 │   ├── layout.tsx  globals.css  fonts.ts  sitemap.ts  robots.ts  not-found.tsx
 ├── components/                    # one directory per surface:
-│   │                              #   workspace, mission-control, story-studio, reels, ai-videos,
-│   │                              #   ai-images, ai-voice, ai-avatars, feed, compliance, clients, brand,
+│   │                              #   workspace, mission-control, ai-videos, ai-images, ai-voice,
+│   │                              #   retired legacy: story-studio, reels, ai-avatars; plus feed, compliance, clients, brand,
 │   │                              #   credits, marketing, video, video-assembly, video-templates, voices,
 │   │                              #   dashboard, library, articles, history, automations, notifications,
 │   │                              #   settings, help, handbook, content-display, auth, shared, ui
 ├── lib/
-│   ├── agent/                     # agent loop, tools, tool-policy, workspace-context, confidence-scorer,
+│   ├── agent/                     # agent loop, tools, tool-policy, workspace-context,
 │   │                              #   media-bridge, video/ (agent-native video)
 │   ├── ai/                        # providers + prompts (see Prompt Organization)
 │   ├── api/                       # advisory-lock + shared API helpers
@@ -609,8 +617,8 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   ├── workspace/                 # resolve-workspace-actor, staff-workspace-client, migration,
 │   │                              #   cutover-verification, init-credits, provision-personal-workspace
 │   ├── brand/                     # brand identity, personal-brand-kit, video-config, known-fonts
-│   ├── story-studio/              # build-graph, model-routing, shot-neighbors, handover, drain, export
-│   ├── reel/                      # submit-reel, process-paper-explainer, handovers, paper-status
+│   ├── story-studio/              # retired legacy pending safe removal
+│   ├── reel/                      # retired legacy pending safe removal
 │   ├── feed/                      # build, rank, localize, sources
 │   ├── compliance/                # gate, audit-chain, audit-store, publish-guard, disclaimers
 │   ├── credits/                   # constants + credit helpers
@@ -645,7 +653,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | OpenRouter | `openrouter.ai/api/v1` | All LLM/vision/search |
 | BytePlus ModelArk | Seedance/Seedream/OmniHuman | T2V, T2I, I2V |
 | DashScope | Wan 2.7, HappyHorse 1.0, Qwen3-TTS | T2V/I2V/R2V, TTS |
-| HeyGen | Avatar IV | I2V presenter video |
+| HeyGen | Avatar IV | **Retired legacy Avatar Studio** integration pending removal; verify classic-video ownership before removing shared credentials |
 | ElevenLabs | multilingual v2 / v3 with-timestamps | TTS + cloned voices |
 | Tavily | API | Agent research |
 | Post for Me | `postforme.dev` | YouTube/TikTok/Facebook/Instagram/LinkedIn/X posting |
@@ -655,18 +663,18 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | n8n | `n8n.srv1078519.hstgr.cloud/webhook/...` | Legacy carousel images |
 | YT proxy | `YT_PROXY_URL` | YouTube B-roll fetch (worker) |
 | Image scraper | `http://72.60.237.157:5002/scrape-images` | Hero-image scraping (search) |
-| Apify | API + webhook | `reels/from-url` source scraping |
+| Apify | API + webhook | **Retired legacy** `reels/from-url` source scraping pending removal |
 
 ### Storage Buckets
 
 | Bucket | Contents | Access |
 |--------|----------|--------|
 | `ai_videos` | AI-generated videos (permanent home after CDN reupload) | Public read |
-| `ai-generated-images` | AI images, story keyframes/references, motion boards | Public read |
-| `ai_avatars` / `ai_avatar_uploads` | Generated avatars / user consent uploads (center-cropped 9:16 before HeyGen submit) | Mixed |
+| `ai-generated-images` | Supported AI images plus retired legacy story keyframes/references and motion boards pending removal | Public read |
+| `ai_avatars` / `ai_avatar_uploads` | **Retired legacy:** generated avatars / user consent uploads pending safe removal | Mixed |
 | `brand-kit-assets` | Workspace brand assets | Workspace-scoped |
 | `agent-chat-attachments` | Transient agent-chat image uploads (`{workspaceId}/{uuid}.{ext}`; expired by the `chat-attachments-cleanup` cron, default 24h) | **Private, no storage policies** — service-role only behind route checks; previews via server-minted signed URLs. Created BY HAND in the dashboard (public-schema-only migration tree; same precedent as `brand-kit-assets`) |
-| `reel-music` | Reel backing tracks | Public read |
+| `reel-music` | **Retired legacy:** Reel backing tracks pending safe removal | Public read |
 | `videos` | Classic pipeline output | Public read |
 | `audio-files` | TTS/podcast audio | Public read |
 | `avatars` | User profile avatars (`{user_id}/avatar.{ext}`) | User-owned |
@@ -687,16 +695,16 @@ Significant vars actually referenced in code (grouped; test/eval-only vars omitt
 | AI gateway | `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `TAVILY_API_KEY` |
 | BytePlus | `BYTEPLUS_API_KEY`, `BYTEPLUS_MODELARK_API_KEY`, `ARK_API_KEY` / `ARK_API_KEYS` (multi-account load balancing, N keys = N×10 concurrent), `BYTEPLUS_AK`/`BYTEPLUS_SK` (OmniHuman signing), `BYTEPLUS_WEBHOOK_SECRET` (optional — poll fallback), `MAX_GLOBAL_CONCURRENT_JOBS` (default 10), `MAX_USER_CONCURRENT_JOBS` |
 | DashScope | `DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`, `DASHSCOPE_CONCURRENCY` (default 4) |
-| HeyGen / avatars | `HEYGEN_API_KEY`, `HEYGEN_PHOTO_ID`(+`_ALI`/`_AISHA`), `PRESENTER_PROVIDER`, `MAX_HEYGEN_CONCURRENT`, `MAX_USER_HOURLY_AVATARS`, `AVATAR_STUDIO_ENABLED`, `AVATAR_CREDITS_PER_SECOND`, `AVATAR_MIN_CREDIT_FLOOR`, `AVATAR_PORTRAIT_CREDITS` |
+| HeyGen / retired Avatar Studio | `HEYGEN_API_KEY`, `HEYGEN_PHOTO_ID`(+`_ALI`/`_AISHA`), `PRESENTER_PROVIDER`, `MAX_HEYGEN_CONCURRENT`, `MAX_USER_HOURLY_AVATARS`, `AVATAR_STUDIO_ENABLED`, `AVATAR_CREDITS_PER_SECOND`, `AVATAR_MIN_CREDIT_FLOOR`, `AVATAR_PORTRAIT_CREDITS`; verify classic-video ownership before removing shared credentials |
 | ElevenLabs | `ELEVENLABS_API_KEY` |
 | Video storage | `VIDEO_STORAGE_PROVIDER`, `TOS_ACCESS_KEY`/`TOS_SECRET_KEY`/`TOS_ENDPOINT`/`TOS_REGION`/`TOS_BUCKET` (Volcengine TOS) |
 | VPS workers | `VIDEO_WORKER_URL`/`VIDEO_WORKER_SECRET`, `VIDEO_STITCH_WORKER_URL`/`VIDEO_STITCH_WORKER_SECRET`, `ENABLE_BUNDLE_CACHE`, `SCENE_CONCURRENCY` (default 2), `WHISPER_BIN_PATH`/`WHISPER_MODEL_PATH`/`WHISPER_THREADS`/`WHISPER_TIMEOUT_MS`, `YT_PROXY_URL`/`YT_PROXY_SECRET`, `YOUTUBE_COOKIES_PATH`, `PEXELS_API_KEY`, `STORYBLOCKS_API_KEY`/`STORYBLOCKS_PROJECT_ID`/`STORYBLOCKS_USER_ID`, worker feature flags (`ENABLE_SMART_TIMESTAMPS`, `ENABLE_SMART_TRIM`, `ENABLE_TRANSITION_CLIPS`, `ENABLE_MULTI_ORIENTATION_BROLL`, `ENABLE_SPLIT_DIALOGUE`, `ENABLE_HIGHLIGHT_SNIPPETING`) |
 | n8n (legacy) | `N8N_GRAPHIC_WEBHOOK_URL`, `N8N_CALLBACK_SECRET`, `FIGMA_API_URL` (only the surviving `render-slide` bridge route) |
-| Reels | `APIFY_API_KEY`/`APIFY_TOKEN`/`APIFY_WEBHOOK_SECRET`, `PAPER_EXPLAINER_ALLOWED_VOICE_IDS` |
+| Retired legacy — Reels | `APIFY_API_KEY`/`APIFY_TOKEN`/`APIFY_WEBHOOK_SECRET`, `PAPER_EXPLAINER_ALLOWED_VOICE_IDS` |
 | Social | `POSTFORME_API_KEY`, `POSTFORME_WEBHOOK_SECRET`, `LINKEDIN_CLIENT_ID`/`LINKEDIN_CLIENT_SECRET`/`LINKEDIN_REDIRECT_URI` (confidential-client, no PKCE), `X_CLIENT_ID`/`X_CLIENT_SECRET`/`X_REDIRECT_URI` |
 | Stripe | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_{STARTER,BASIC,STANDARD,PRO,ENTERPRISE}` |
 | Compliance | `COMPLIANCE_AUDIT_HMAC_KEY`(+`_VERSION`, `COMPLIANCE_AUDIT_HMAC_KEYS` rotation), `COMPLIANCE_WORM_{BUCKET,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY}` |
-| Story Studio | `MAX_STORY_LLM_PER_HOUR`, `MAX_STORY_PROJECTS`, `MAX_SWAP_FRAME_PER_HOUR` |
+| Retired legacy — Story Studio | `MAX_STORY_LLM_PER_HOUR`, `MAX_STORY_PROJECTS`, `MAX_SWAP_FRAME_PER_HOUR` |
 | Ops | `CRON_SECRET`, `RESEND_API_KEY`, `GITHUB_TOKEN` (Vercel build; ~90-day expiry breaks all builds), `NEXT_PUBLIC_ADMIN_USER_IDS`, `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD`, `INTERNAL_TEMPLATE_PASSWORD` (server-only), `MASTER_LENS_EXPORT_TOKEN`, `INVESTOR_NOTIFY_FROM`/`INVESTOR_NOTIFY_TO`, `GOOGLE_SERVICE_ACCOUNT_EMAIL`/`GOOGLE_PRIVATE_KEY`/`GOOGLE_SHEET_ID` |
 | App | `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL`, `BASE_URL`, `PUBLIC_BASE_URL`, `MAX_USER_CONCURRENT_IMAGES` (default 4), `MAX_VIDEO_UPLOADS_PER_HOUR`, `AI_VIDEOS_ORPHAN_TTL_DAYS`, `AI_VIDEOS_CLEANUP_MAX` |
 
@@ -729,7 +737,7 @@ npx supabase start # local Supabase (optional)
 
 ### Frontend
 
-- **Code splitting**: route-based (Next.js automatic); Story Studio canvas uses `next/dynamic { ssr:false }` inside a `'use client'` component (Next 16 rule).
+- **Code splitting**: route-based (Next.js automatic); the retired legacy Story Studio canvas uses `next/dynamic { ssr:false }` inside a `'use client'` component until removal (Next 16 rule).
 - **Caching**: React Query stale-while-revalidate; workspace feed uses cursor pagination (validate ISO timestamp + UUID before interpolating into PostgREST filters — injection risk).
 - **Known gap (P3)**: no virtualization for large content lists — mobile scroll perf suffers on big feeds.
 
@@ -808,7 +816,7 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 ## AI Images Implementation (Apr 2026)
 
 ### Models
-- **Two models**: Seedream 5.0 (BytePlus) + GPT Image 2 (`openai/gpt-5.4-image-2` via OpenRouter). Dropdown selector in `ImageModelSelector.tsx`.
+- **Models**: Seedream 5.0 / 5.0 Pro (BytePlus, direct), GPT Image 2 (`openai/gpt-5.4-image-2` via OpenRouter), Nano Banana Pro (`gemini-3-pro-image`, Google direct). Dropdown selector in `ImageModelSelector.tsx`. GPT Image 2 and Nano Banana Pro are **1 image per request** — see `maxBatchFor()`.
 - **DB columns**: `model` (`seedream-5-0-260128` | `gpt-image-2`) and `quality` (`low`/`medium`/`high`, NULL for Seedream) on `ai_image_generations`.
 
 ### GPT Image 2
@@ -970,7 +978,7 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 - **`.in()` URL limit**: use `queryInChunks()` (batch 50 IDs) for large ID sets.
 - **`listUsers()` at scale**: breaks beyond ~800 users (pagination bug). Use SQL Editor (`SELECT FROM auth.users`) for bulk queries.
 - **RLS bypass**: `createServiceClient()` from `src/lib/supabase/server.ts`.
-- **Story Studio DDL**: all `story_*` DDL is manual-run — probe prod (`pg_proc`) before trusting applied-claims; a NEW server-managed column = a NEW migration `CREATE OR REPLACE`-ing the guard trigger. Same convention applies to `ugc_reels` DDL.
+- **Retired Story Studio/Reels DDL**: do not add product schema. Until removal, all `story_*` DDL is manual-run — probe prod (`pg_proc`) before trusting applied-claims. The same convention applies to legacy `ugc_reels` DDL. Changes are permitted only for incident containment, data preservation, security, or removal.
 
 ---
 
@@ -978,11 +986,12 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 
 - [WORKSPACE-MODEL.md](./WORKSPACE-MODEL.md) — workspaces, authorization, onboarding gate
 - [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) — agent loop, tools, streaming, ENG-186 routing
+- [TOOL-CATALOG.md](./TOOL-CATALOG.md) — one-file chat tool catalog (add / hide / retire)
 - [SOURCE-FIDELITY.md](./SOURCE-FIDELITY.md) — source verification + publish gates (ENG-90/170/171/176)
 - [CONSTRAINT-ENFORCEMENT.md](./CONSTRAINT-ENFORCEMENT.md) — the four lens rules (ENG-250/268/269/270)
 - [AI-VIDEOS.md](./AI-VIDEOS.md) — AI video providers, credits, CAS claims
-- [STORY-STUDIO.md](./STORY-STUDIO.md) — Story Studio pipeline
-- [UGC-REELS.md](./UGC-REELS.md) — reels + paper-explainer
+- [STORY-STUDIO.md](./STORY-STUDIO.md) — retired legacy removal/incident reference
+- [UGC-REELS.md](./UGC-REELS.md) — retired legacy removal/incident reference
 - [SOCIAL-POSTING.md](./SOCIAL-POSTING.md) — Post for Me (6 platforms), workspace-scoped
 - [VIDEO-PIPELINE.md](./VIDEO-PIPELINE.md) — VPS worker
 - [CAROUSEL.md](./CAROUSEL.md) — carousel (largely retired; n8n bridge survives)
@@ -1000,7 +1009,7 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 - `/src/workflows/agent-turn.ts` — the agent turn, as a Vercel Workflow DevKit workflow (`WorkflowAgent`). Replaced the deleted request-bound `agent-loop.ts` in the 2026-07-23 cutover; `/api/agent/[workspaceId]/chat` and the automation runner both only `dispatchAgentTask`. See [runbook](runbooks/agent-workflow-runtime.md).
 - `/src/lib/agent/durable/` — durable turn state: effect ledger (incl. the `indeterminate` state), dispatcher, approvals, cancellation, message store; reconciled by the `/api/cron/agent-reconcile` cron
 - `/src/lib/agent/effects/` — typed effect commands + executor and per-domain handlers; runs in-process by default, or against a private executor over Vercel OIDC when `AGENT_EFFECT_EXECUTOR_URL` is set
-- `/src/lib/agent/tool-registrations.ts` + `tool-registry-types.ts` + `tool-operation-checkpoints.ts` — the tool registry. `maxCredits`/`timeoutMs` are REQUIRED fields and the checkpoint map is an exhaustive `Record`, so a tool cannot silently omit either
+- `/src/lib/agent/tool-registrations.ts` + `tool-registry-types.ts` + `tool-operation-checkpoints.ts` — the tool **catalog**. Add/hide/retire on the `register({...})` entry (`catalogStatus`, `headless`, `label`, `availability`). `maxCredits`/`timeoutMs` are REQUIRED fields and the checkpoint map is an exhaustive `Record`, so a tool cannot silently omit either. Orientation: [TOOL-CATALOG.md](./TOOL-CATALOG.md), then [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) § Tool Surfaces
 - `/src/lib/agent/agent-tools.ts` + `tool-definitions.ts` + `tool-policy.ts` — tool executors (re-verify `resolveWorkspaceActor` per side-effecting call); `publish_content` is OFF by default (`agent_config.enabledTools`)
 - `/src/lib/agent/workspace-context.ts` — workspace system-prompt assembly
 - `/src/lib/agent/video/` — agent-native multi-scene video (phase 1)
@@ -1009,14 +1018,18 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 - `/src/components/workspace/` — ChatPanel, ContentFeed, WorkspaceSidebar/Tabs, PublishDialog, ConfidenceBadge
 - `/src/components/mission-control/` — ops dashboard components
 
-### Story Studio
+### Retired legacy: Story Studio
+
+Unsupported; paths remain documented only for incident containment, data preservation, security, and safe removal.
 - `/src/lib/story-studio/model-routing.ts` — `routeShot()`: ≥1 reference → HappyHorse R2V, else Seedance I2V; all branches MUST pass `ratio`
 - `/src/lib/story-studio/build-graph.ts` — canvas graph (structural-signature rebuilds only)
 - `/src/app/api/story-studio/{projects,episodes,scenes,shots,references,subgenre-recipe}` — REST surface
 - `/src/components/story-studio/` — wizard + `StoryStudioWorkspace` canvas toggle
 - Deep doc: [STORY-STUDIO.md](./STORY-STUDIO.md)
 
-### UGC Reels
+### Retired legacy: UGC Reels
+
+Unsupported; paths remain documented only for incident containment, data preservation, security, and safe removal.
 - `/src/lib/reel/submit-reel.ts` — `resolveReelStatus` (ready-gate by STATUS, never `broll_generation_ids !== null`)
 - `/src/lib/reel/process-paper-explainer.ts` — isolated two-phase paper-explainer pipeline
 - `/src/app/api/reels/` — `route.ts`, `[id]/`, `from-url/`, `paper-explainer/`, `plan/`, `upload-product/`
@@ -1069,14 +1082,13 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 - `/src/app/api/content-feed/` — feed + `[id]/review` + `[id]/publish`
 - `/src/app/api/mission-control/ops-alerts/` — ops alert surface
 - `/src/app/api/ai-videos/` — AI video generation (insert-first pattern)
-- `/src/app/api/ai-avatars/` — avatar generation (HeyGen)
+- `/src/app/api/ai-avatars/` — **retired legacy** avatar generation (HeyGen), pending safe removal
 - `/src/app/api/generate-image/` — shared image generation
 - `/src/app/api/social/{connect,callback,disconnect,post,webhook}` + `/api/linkedin/` + `/api/x/` — social auth + posting
 - `/src/app/api/credits/` + `/api/checkout/session/` + `/api/webhook/stripe/` — billing
 - `/src/app/api/webhook/{byteplus-video,apify,n8n-images,n8n-callback,stripe}` — provider callbacks
 - `/src/app/api/v1/clients/[workspaceId]/master-lens.md/route.ts` — public master-lens export (`MASTER_LENS_EXPORT_TOKEN`)
 - `/src/app/api/automations/[id]/run/route.ts` — manual "Run Now"
-- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter)
 - `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
 
 ### Automations
@@ -1149,21 +1161,15 @@ Why this sat undetected is itself documented:
 Studio for Malaysian BM / Manglish text-to-speech. Plan:
 [`docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md`](plans/2026-08-03-001-feat-ai-voice-studio-plan.md).
 
-### Billed per WORD, not per second
+### Billed per input character, not per second or word
 
-`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` — **1 credit / 150 words**
-(≈1 credit/min), floor 1. The rate is **PER-MODEL config** (`wordsPerCredit`), never a
-platform constant.
+`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` charges **1 credit per 1,500
+billable input characters**, rounded up with a floor of 1 credit. The rate is **per-model
+configuration**, never a platform constant.
 
-Count **SERVER-side** via **`billableWords`**:
-
-```
-billableWords = max(whitespace words, chars / MIN_CHARS_PER_BILLABLE_WORD)
-```
-
-Never `countWords` alone — a spaceless or CJK script is **one whitespace word**, and
-charging it 1 credit for a full-length synthesis let one caller drain the shared prepaid
-pool.
+Count billable input characters **server-side**. Character billing matches provider metering and
+prices scripts consistently across whitespace-delimited, spaceless, CJK, and mixed-language text;
+never derive the charge from a whitespace word count.
 
 ### `maxCharsFor` is DERIVED from the time budget, not ILMU's 10k limit
 

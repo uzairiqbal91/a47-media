@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
-import { loadSelectedStyleReferenceUrls } from '@/lib/content/carousel-style-profile'
+import {
+  loadSelectedStyleReferenceUrls,
+  type CarouselReferenceSlideClass,
+} from '@/lib/content/carousel-style-profile'
+import type { CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 
 export type CarouselReferenceRole = 'layout' | 'style' | 'content' | 'logo'
 
@@ -16,6 +20,60 @@ export interface CarouselReferenceManifest {
   version: 1
   slidePosition: number
   entries: CarouselReferenceManifestEntry[]
+}
+
+export interface RawCarouselStyleReference {
+  url: string
+  sourceAssetId?: string
+}
+
+/**
+ * Pure raw-reference routing shared by production and the ENG-375 audit harness.
+ * Equal counts preserve positions; mismatched counts sample the complete reference sequence.
+ */
+export function buildRawCarouselReferenceManifests(params: {
+  input: CarouselRenderInput
+  styleReferences: RawCarouselStyleReference[]
+  contentReferenceUrls?: Array<string | undefined>
+}): CarouselReferenceManifest[] {
+  const targetCount = params.input.slides.length
+  return params.input.slides.map((slide, index) => {
+    const entries: CarouselReferenceManifestEntry[] = []
+    if (params.styleReferences.length > 0) {
+      const styleIndex = params.styleReferences.length === 1 || targetCount <= 1
+        ? 0
+        : Math.round(index * (params.styleReferences.length - 1) / (targetCount - 1))
+      const style = params.styleReferences[styleIndex]
+      if (style?.url) {
+        entries.push({
+          role: 'style',
+          url: style.url,
+          sourceAssetId: style.sourceAssetId,
+          position: styleIndex + 1,
+        })
+      }
+    }
+
+    const contentUrl = safeReferenceUrl(params.contentReferenceUrls?.[index])
+      ?? safeReferenceUrl(slide.resolvedImageUrl)
+    if (contentUrl && !entries.some((entry) => entry.url === contentUrl)) {
+      entries.push({ role: 'content', url: contentUrl, sourceUrl: slide.asset.sourceUrl })
+    }
+
+    const logoUrl = safeReferenceUrl(params.input.theme.brandMarkUrl)
+    if (logoUrl && !entries.some((entry) => entry.url === logoUrl)) {
+      entries.push({ role: 'logo', url: logoUrl })
+    }
+
+    return { version: 1, slidePosition: slide.position, entries }
+  })
+}
+
+function slideClassForRole(role: string | undefined): CarouselReferenceSlideClass | undefined {
+  if (role === 'cover') return 'cover'
+  if (role === 'close_cta') return 'closing'
+  if (role) return 'content'
+  return undefined
 }
 
 /** Review gates for brand separation. These deliberately do not claim computer-vision detection:
@@ -52,8 +110,40 @@ export async function buildCarouselReferenceManifests(params: {
   styleReferenceAssetIds: string[]
   /** Stable image URLs materialized from the already-resolved real/AI slide assets. */
   contentReferenceUrls?: Array<string | undefined>
+  /**
+   * Signed URLs of images the operator attached in chat. When present they REPLACE the workspace's
+   * configured style references for this piece — they do not join them.
+   *
+   * Why replace: the style/layout anchors below are what each slide is actually conditioned on, and
+   * they were read from `visual_identity.style_reference_asset_ids` alone. An attachment could
+   * never appear among them — it is a transient storage path, not a `brand_kit_assets` row — so
+   * "use this style" reached the palette text and nothing that the renderer looked at. Verified
+   * 2026-08-30: the run carried the attachment, every slide anchored to the brand's own style
+   * assets, and 8 of 9 came out on-brand.
+   */
+  adHocStyleReferenceUrls?: string[]
+  mode?: CarouselAiReferenceMode
 }): Promise<CarouselReferenceManifest[]> {
-  const styleUrls = await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+  const adHocStyleUrls = (params.adHocStyleReferenceUrls ?? []).filter(Boolean)
+  const usingAdHocStyle = adHocStyleUrls.length > 0
+  const styleUrls = usingAdHocStyle
+    ? adHocStyleUrls
+    : await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+  // Provenance must not borrow the brand's ids for an operator's upload: a chat attachment has no
+  // `brand_kit_assets` row, and labelling it with one would misattribute every downstream record.
+  const styleAssetIdAt = (index: number): string | undefined =>
+    usingAdHocStyle ? undefined : params.styleReferenceAssetIds[index]
+
+  if (params.mode === 'raw') {
+    return buildRawCarouselReferenceManifests({
+      input: params.input,
+      styleReferences: styleUrls.map((url, index) => ({
+        url,
+        sourceAssetId: styleAssetIdAt(index),
+      })),
+      contentReferenceUrls: params.contentReferenceUrls,
+    })
+  }
 
   // Role-aware layout anchoring. Raw index mapping breaks the moment counts differ: with a 7-slide
   // reference and a 5-slide output, the closer anchored to a MIDDLE reference and the reference's
@@ -64,7 +154,12 @@ export async function buildCarouselReferenceManifests(params: {
   // per-slide fallback whenever role information is unavailable, which keeps profile-less renders
   // byte-identical to the old behaviour.
   const profile = params.input.styleProfile as {
-    referenceSequence?: Array<{ position?: number; archetypeId?: string }>
+    referenceKind?: string
+    referenceSequence?: Array<{
+      position?: number
+      archetypeId?: string
+      slideClass?: CarouselReferenceSlideClass
+    }>
     slideArchetypes?: Array<{ id?: string; role?: string }>
   } | undefined
   const roleForArchetypeId = (archetypeId: string | undefined): string | undefined =>
@@ -76,20 +171,48 @@ export async function buildCarouselReferenceManifests(params: {
       role: roleForArchetypeId(
         profile?.referenceSequence?.find((entry) => entry.position === referenceIndex + 1)?.archetypeId,
       ),
+      slideClass: profile?.referenceSequence?.find(
+        (entry) => entry.position === referenceIndex + 1,
+      )?.slideClass,
     }))
     .filter((reference) => Boolean(reference.url))
   const roleCursors = new Map<string, number>()
+  let singleSeedLayoutUsed = false
 
   return params.input.slides.map((slide, index) => {
     const entries: CarouselReferenceManifestEntry[] = []
     const slideRole = slide.styleArchetypeRole ?? roleForArchetypeId(slide.styleArchetypeId)
+    const slideClass = slideClassForRole(slideRole)
+      ?? (slide.kind === 'cover' ? 'cover' : slide.kind === 'close' ? 'closing' : 'content')
     const sameRole = slideRole ? references.filter((reference) => reference.role === slideRole) : []
+    const sameClass = references.filter((reference) =>
+      (reference.slideClass ?? slideClassForRole(reference.role)) === slideClass,
+    )
+    const matchingReferences = sameRole.length > 0 ? sameRole : sameClass
     let layoutIndex: number | undefined
-    if (sameRole.length > 0 && slideRole) {
-      const cursor = roleCursors.get(slideRole) ?? 0
-      layoutIndex = sameRole[cursor % sameRole.length].referenceIndex
-      roleCursors.set(slideRole, cursor + 1)
-    } else if (styleUrls[index]) {
+    if (usingAdHocStyle) {
+      // EVERY slide anchors on the operator's attachment, cycling if they attached several.
+      //
+      // Without this only slide 1 did. The role/class matching below keys on metadata the brand's
+      // own reference deck carries (`role`, `slideClass`) and an attachment has none, so every
+      // slide fell through to `styleUrls[index]` — which exists only at index 0 for a single
+      // attachment. Slide 1 got a `layout` anchor and slides 2..n got a weak `style` echo, so they
+      // were free to improvise: verified on staging run 76b2a0d1, where slide 1 reproduced the
+      // reference faithfully and slides 2 and 3 drifted into a generic editorial look.
+      //
+      // "Make them all look like this" is the whole request, so the anchor is unconditional here
+      // rather than earned through a role match the attachment can never satisfy.
+      layoutIndex = index % styleUrls.length
+    } else if (
+      matchingReferences.length > 0
+      && (profile?.referenceKind !== 'single_image_seed' || !singleSeedLayoutUsed)
+    ) {
+      const cursorKey = slideRole ?? slideClass
+      const cursor = roleCursors.get(cursorKey) ?? 0
+      layoutIndex = matchingReferences[cursor % matchingReferences.length].referenceIndex
+      roleCursors.set(cursorKey, cursor + 1)
+      if (profile?.referenceKind === 'single_image_seed') singleSeedLayoutUsed = true
+    } else if (profile?.referenceKind !== 'single_image_seed' && styleUrls[index]) {
       layoutIndex = index
     }
     const layoutUrl = layoutIndex !== undefined ? styleUrls[layoutIndex] : undefined
@@ -97,7 +220,7 @@ export async function buildCarouselReferenceManifests(params: {
       entries.push({
         role: 'layout',
         url: layoutUrl,
-        sourceAssetId: params.styleReferenceAssetIds[layoutIndex],
+        sourceAssetId: styleAssetIdAt(layoutIndex),
         position: layoutIndex + 1,
       })
     }
@@ -114,7 +237,7 @@ export async function buildCarouselReferenceManifests(params: {
       entries.push({
         role: 'style',
         url: echo.url,
-        sourceAssetId: params.styleReferenceAssetIds[echo.referenceIndex],
+        sourceAssetId: styleAssetIdAt(echo.referenceIndex),
         position: echo.referenceIndex + 1,
       })
     }

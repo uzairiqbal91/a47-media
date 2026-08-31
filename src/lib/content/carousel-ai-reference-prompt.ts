@@ -7,15 +7,24 @@ import type {
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
+  resolveCarouselReferenceEntry,
   resolveCarouselSlideTextSlots,
   type CarouselNormalizedBox,
   type CarouselReferenceLayout,
   type CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
+import {
+  resolveCarouselSafeAreaContract,
+  type CarouselSafeAreaContract,
+} from '@/lib/content/carousel-safe-areas'
 
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v5'
-export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 1
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v8'
+// v3, not v2: upstream shipped its own raw-v2 (the no-content-reference identity rule) while this
+// branch was open. The raw prompt now carries BOTH that rule and the ENG-416 safe-area block, so it
+// is a different prompt from either v2 and must not reuse the name.
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v3'
+export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 4
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
 
@@ -35,7 +44,10 @@ interface CarouselAiTextSlotGuidance {
   maxLines: number
   minWords: number
   maxWords: number
+  /** Measured capacity of the box at the stated type size, not a stylistic suggestion. */
+  maxCharacters: number
   typography?: CarouselTextSlotContract['typography']
+  colorSemantics?: CarouselTextSlotContract['colorSemantics']
 }
 
 interface CarouselAiFontGuidance {
@@ -64,6 +76,16 @@ export interface CarouselAiGuidanceContract {
     total: number
     role: string
   }
+  /** ENG-416. The one geometry rule the generator may never break. */
+  safeArea: {
+    enforcement: 'hard'
+    canvasPx: { width: number; height: number }
+    box: CarouselNormalizedBox
+    margins: CarouselSafeAreaContract['margins']
+    marginsPx: { top: number; right: number; bottom: number; left: number }
+    source: CarouselSafeAreaContract['source']
+    note: string
+  }
   copy: {
     enforcement: 'hard'
     fields: Record<string, string>
@@ -71,6 +93,8 @@ export interface CarouselAiGuidanceContract {
   layout: {
     source: 'reference_layout' | 'archetype_fallback'
     confidence: number | null
+    /** Advisory: the LAYOUT reference decides where these sit. Do not cover them with copy. */
+    protectedRegions: Array<{ kind: string; box: CarouselNormalizedBox }>
     media?: CarouselAiGuidanceValue<CarouselNormalizedBox>
     headline: CarouselAiGuidanceValue<CarouselAiTextSlotGuidance>
     body: CarouselAiGuidanceValue<CarouselAiTextSlotGuidance>
@@ -78,6 +102,15 @@ export interface CarouselAiGuidanceContract {
     overlays: Array<CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['overlayTreatments']>[number]>>
     dateBadge?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['dateBadge']>>
     sourceFooter?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['sourceFooter']>>
+    semanticElements?: CarouselAiGuidanceValue<Array<{
+      componentId: string
+      role: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['role']
+      box: CarouselNormalizedBox
+      kind: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['kind']
+      intent?: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['intent']
+      entityType?: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['entityType']
+      relations: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['relations']
+    }>>
     logo: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['logoSlot']>>
       | { source: 'layout_reference'; enforcement: 'visual_only' }
   }
@@ -156,17 +189,24 @@ function fontGuidance(params: {
   }
 }
 
-function textSlotGuidance(slot: CarouselTextSlotContract): CarouselAiTextSlotGuidance {
+function textSlotGuidance(
+  slot: CarouselTextSlotContract,
+  resolved: CarouselSafeAreaContract['slots'][keyof CarouselSafeAreaContract['slots']],
+): CarouselAiTextSlotGuidance {
   return {
     presence: slot.presence,
-    box: slot.box,
+    // The RESOLVED box: clamped inside the safe area, so the generator is never handed a
+    // rectangle it would have to break the safe area to fill.
+    box: resolved.box,
     align: slot.align,
     verticalAlign: slot.verticalAlign,
     targetLines: slot.targetLines,
-    maxLines: slot.maxLines,
-    minWords: slot.minWords,
-    maxWords: slot.maxWords,
+    maxLines: Math.min(slot.maxLines, Math.max(1, resolved.budget.maxLines)),
+    minWords: Math.min(slot.minWords, resolved.budget.maxWords),
+    maxWords: Math.min(slot.maxWords, resolved.budget.maxWords),
+    maxCharacters: resolved.budget.maxCharacters,
     ...(slot.typography ? { typography: slot.typography } : {}),
+    ...(slot.colorSemantics ? { colorSemantics: slot.colorSemantics } : {}),
   }
 }
 
@@ -193,16 +233,24 @@ export function buildCarouselAiGuidanceContract(params: {
   const { input, slide } = params
   const profile = input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE
   const resolvedSlots = resolveCarouselSlideTextSlots(profile, slide)
-  const referenceLayout = profile.referenceSequence.find(
-    (entry) => entry.position === slide.position,
-  )?.layout
+  const referenceLayout = resolveCarouselReferenceEntry(profile, slide)?.layout
+  const safeAreaContract = resolveCarouselSafeAreaContract({
+    profile,
+    slide,
+    canvas: { width: input.width, height: input.height },
+    hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    copySample: `${slide.headline} ${slide.body ?? ''}`,
+  })
   const layoutSource = referenceLayout ? 'reference_layout' : 'archetype_fallback'
   const layoutConfidence = boundedConfidence(referenceLayout?.confidence)
   const copyFields = Object.fromEntries([
     ['dateBadge', slide.dateLabel],
     ['eyebrow', slide.eyebrow],
     ['headline', slide.headline],
-    ['highlightedPhrase', referenceLayout?.headlineHighlightMode && referenceLayout.headlineHighlightMode !== 'none'
+    ['highlightedPhrase', (
+      resolvedSlots.headline.colorSemantics?.emphasisColor ||
+      (referenceLayout?.headlineHighlightMode && referenceLayout.headlineHighlightMode !== 'none')
+    )
       ? slide.highlightPhrase
       : undefined],
     ['body', slide.body],
@@ -223,6 +271,14 @@ export function buildCarouselAiGuidanceContract(params: {
       enforcement: resolved.enforcement,
     }
   }
+
+  /** A colour the model may see but must not treat as a spec — the attached reference decides. */
+  const referenceLedColor = (value: string): CarouselAiGuidanceValue<string> => ({
+    value,
+    source: 'attached_style_reference',
+    confidence: 0,
+    enforcement: 'visual_only',
+  })
 
   const layoutValue = <T>(params: {
     value: T
@@ -255,10 +311,28 @@ export function buildCarouselAiGuidanceContract(params: {
       total: input.slides.length,
       role: slide.styleArchetypeRole ?? slide.kind,
     },
+    safeArea: {
+      enforcement: 'hard',
+      canvasPx: { width: input.width, height: input.height },
+      box: safeAreaContract.safeArea,
+      margins: safeAreaContract.margins,
+      marginsPx: {
+        top: Math.round(safeAreaContract.margins.top * input.height),
+        right: Math.round(safeAreaContract.margins.right * input.width),
+        bottom: Math.round(safeAreaContract.margins.bottom * input.height),
+        left: Math.round(safeAreaContract.margins.left * input.width),
+      },
+      source: safeAreaContract.source,
+      note: 'No glyph of any text element may cross this rectangle, at any font size.',
+    },
     copy: { enforcement: 'hard', fields: copyFields },
     layout: {
       source: layoutSource,
       confidence: layoutConfidence,
+      protectedRegions: safeAreaContract.protectedRegions.map((region) => ({
+        kind: region.kind,
+        box: region.box,
+      })),
       ...(referenceLayout?.mediaBox
         ? {
             media: layoutValue({
@@ -269,14 +343,14 @@ export function buildCarouselAiGuidanceContract(params: {
           }
         : {}),
       headline: layoutValue({
-        value: textSlotGuidance(resolvedSlots.headline),
+        value: textSlotGuidance(resolvedSlots.headline, safeAreaContract.slots.headline),
         source: referenceLayout?.headlineSlot
           ? 'reference_layout.headline'
           : 'archetype_fallback.headline',
         layoutSource: referenceLayout?.headlineSlot ? 'reference_layout' : 'archetype_fallback',
       }),
       body: layoutValue({
-        value: textSlotGuidance(resolvedSlots.body),
+        value: textSlotGuidance(resolvedSlots.body, safeAreaContract.slots.body),
         source: referenceLayout?.bodySlot
           ? 'reference_layout.body'
           : 'archetype_fallback.body',
@@ -314,6 +388,23 @@ export function buildCarouselAiGuidanceContract(params: {
             }),
           }
         : {}),
+      ...(referenceLayout?.semanticElements?.length
+        ? {
+            semanticElements: guidanceValue({
+              value: referenceLayout.semanticElements.map((element) => ({
+                componentId: element.componentId,
+                role: element.role,
+                box: element.box,
+                kind: element.kind,
+                ...(element.intent ? { intent: element.intent } : {}),
+                ...(element.entityType ? { entityType: element.entityType } : {}),
+                relations: element.relations,
+              })),
+              source: 'reference_layout.content_semantics',
+              confidence: Math.min(...referenceLayout.semanticElements.map((element) => element.confidence)),
+            }),
+          }
+        : {}),
       logo: referenceLayout?.logoSlot
         ? guidanceValue({
             value: referenceLayout.logoSlot,
@@ -322,11 +413,23 @@ export function buildCarouselAiGuidanceContract(params: {
           })
         : { source: 'layout_reference', enforcement: 'visual_only' },
     },
-    colors: {
-      background: color(input.theme.background, 'background'),
-      foreground: color(input.theme.foreground, 'text'),
-      accent: color(input.theme.accent, 'accent'),
-    },
+    // With an operator attachment in play the theme is the neutral house default, not this
+    // client's look. Handing those hexes over at their usual strength is the channel that beat the
+    // reference on staging 2026-08-30 — a prescribed `#586435` outranks any instruction to follow
+    // an image. Same shape, so the contract is unchanged; what drops is the AUTHORITY: sourced to
+    // the attachment, zero confidence, `visual_only`, which is the level the layout reference
+    // already uses for "look at this, do not obey it as a spec".
+    colors: input.referenceLed
+      ? {
+          background: referenceLedColor(input.theme.background),
+          foreground: referenceLedColor(input.theme.foreground),
+          accent: referenceLedColor(input.theme.accent),
+        }
+      : {
+          background: color(input.theme.background, 'background'),
+          foreground: color(input.theme.foreground, 'text'),
+          accent: color(input.theme.accent, 'accent'),
+        },
     fonts: {
       heading: params.typographyResolution
         ? {
@@ -390,7 +493,15 @@ export function buildCarouselAiReferencePrompt(params: {
     ['Source footer', slide.sourceLine],
   ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
 
-  return `Create one finished editorial Instagram carousel slide at 1080 x 1350 pixels (4:5 portrait).
+  const safe = guidance.safeArea
+  const safeAreaBlock = `TEXT SAFE AREA — HARD CONSTRAINT:
+- The canvas is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels.
+- Every glyph of every text element — headline, highlighted phrase, eyebrow, body, attribution, date badge, source footer, CTA — must sit entirely inside the rectangle x ${safe.box.x} to ${Number((safe.box.x + safe.box.width).toFixed(4))}, y ${safe.box.y} to ${Number((safe.box.y + safe.box.height).toFixed(4))} in normalized coordinates.
+- In pixels that is a clear margin of at least ${safe.marginsPx.top}px top, ${safe.marginsPx.right}px right, ${safe.marginsPx.bottom}px bottom and ${safe.marginsPx.left}px left. Nothing readable may enter those margins.
+- No text may be cropped, bleed off an edge, or be cut by the canvas border. If the supplied copy will not fit, reduce the type size within the stated box rather than letting a single character leave the safe area.
+- Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.`
+
+  return `Create one finished editorial Instagram carousel slide at ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels (4:5 portrait).
 
 REFERENCE-LED AUTHORITY POLICY:
 1. Exact supplied copy and user-locked settings are hard constraints.
@@ -400,6 +511,11 @@ REFERENCE-LED AUTHORITY POLICY:
 5. Generic fallbacks apply only when the reference and stronger evidence are silent.
 
 Detected measurements never replace the attached layout reference. When a detected value visibly conflicts with the layout reference, follow the reference unless that value is marked hard. Values marked strong should be followed closely, soft values are approximate anchors, and visual_only values must be inferred from the reference rather than enforced numerically.
+
+CONTENT SEMANTICS describe the reference's information pattern, not reusable facts. Preserve useful
+relationships such as portrait + person name + title, or event + date + time + CTA, only when the
+VISIBLE COPY supplies equivalent facts. Never copy, infer, or recreate the reference's people,
+organizations, dates, claims, or calls to action.
 
 The references are role-labelled below. Reproduce the LAYOUT reference's composition, spacing, typography hierarchy, color treatment, overlays, gradients, dividers, logo SLOT placement, and copy density for this exact slide position. STYLE references may clarify recurring visual language. The CONTENT reference is the hard source of truth for the photograph and every depicted person.
 
@@ -418,6 +534,8 @@ BRAND ISOLATION — HARD CONSTRAINT:
 - If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
 - The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
 
+${safeAreaBlock}
+
 ${roleGuide}
 
 Slide position: ${slide.position} of ${input.slides.length}
@@ -434,13 +552,88 @@ Hard constraints:
 - One complete flat social graphic, not a mockup, screenshot, poster hanging in a room, or UI preview.
 - Preserve the reference's empty regions and image/text proportions instead of filling space with invented elements.
 - Do not add any words beyond the visible copy block.
-- Keep all required text inside safe margins and legible at mobile size.
+- The TEXT SAFE AREA above outranks every layout, style and detection cue. When the reference's own copy sits closer to an edge than the safe area allows, move the copy inward and keep the reference's alignment and hierarchy.
+- Keep every text element inside the box named for it in layout.headline.value.box / layout.body.value.box, and inside its stated maxLines and maxCharacters. Those are measured capacities of the real text box.
+- layout.protectedRegions marks the logo, date pill and photographic elements the reference reserves. Do not lay copy over them.
+- Keep all required text legible at mobile size.
 - If a reference conflicts with the exact supplied copy, preserve its geometry and replace its words with the supplied copy.
 - Never reproduce branding from LAYOUT, STYLE, or CONTENT references; only the explicit LOGO reference is approved brand artwork.
 - Treat the CONTENT photograph as preserved source material, not a prompt to create a similar photograph.
 - STRUCTURED GUIDANCE fonts.heading is the only font-family authority for the headline. Do not combine it with another reference or theme font.
 - Follow fonts.heading.style exactly. When it is normal, keep the headline upright and do not invent italic styling. Do not introduce cursive, script, brush, or handwritten styling unless fonts.heading.family explicitly names such a family.
 - Preserve the detected font size, weight, line height, letter spacing, target line count, and text box. Reduce size only as much as required to fit the exact copy safely.
-- Colour a headline phrase with the accent only when copy.fields.highlightedPhrase is present. Otherwise keep the headline in its specified base colour.
+- Colour a headline phrase only when copy.fields.highlightedPhrase is present. Use layout.headline.value.colorSemantics.emphasisColor when supplied, otherwise use colors.accent. Keep all remaining headline words in colorSemantics.baseColor (or the specified base text colour). Never recolour the whole headline merely because an emphasis colour exists.
+- Return only the image.`
+}
+
+export function buildCarouselAiRawReferencePrompt(params: {
+  input: CarouselRenderInput
+  slide: CarouselRenderSlide
+  manifest: CarouselReferenceManifest
+}): string {
+  const { input, slide, manifest } = params
+  const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
+  const roleGuide = manifest.entries.length > 0
+    ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
+    : 'No image references are available.'
+  const visibleCopy = [
+    ['Date badge', slide.dateLabel],
+    ['Eyebrow', slide.eyebrow],
+    ['Headline', slide.headline],
+    ['Highlighted phrase', slide.highlightPhrase],
+    ['Body', slide.body],
+    ['Attribution', slide.attribution],
+    ['Source footer', slide.sourceLine],
+  ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
+
+  const safeArea = resolveCarouselSafeAreaContract({
+    profile: input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
+    slide,
+    canvas: { width: input.width, height: input.height },
+    hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    copySample: `${slide.headline} ${slide.body ?? ''}`,
+  })
+  const marginsPx = {
+    top: Math.round(safeArea.margins.top * input.height),
+    right: Math.round(safeArea.margins.right * input.width),
+    bottom: Math.round(safeArea.margins.bottom * input.height),
+    left: Math.round(safeArea.margins.left * input.width),
+  }
+
+  return `Create one finished editorial Instagram carousel slide at ${input.width} x ${input.height} pixels (4:5 portrait).
+
+TEXT SAFE AREA — HARD CONSTRAINT:
+- Every glyph of every text element must keep a clear margin of at least ${marginsPx.top}px from the top, ${marginsPx.right}px from the right, ${marginsPx.bottom}px from the bottom and ${marginsPx.left}px from the left edge.
+- No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
+- Decorative shapes and the brand mark may extend past it. Text may not.
+
+Use the attached references according to their labels:
+${roleGuide}
+
+REFERENCE AUTHORITY — HARD RULES:
+- STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.
+- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.
+- LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
+- Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
+- If no LOGO reference exists, leave the logo area empty. Never invent one.
+${hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
+
+Slide position: ${slide.position} of ${input.slides.length}
+Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
+Brand: ${clean(input.theme.brandName)}
+
+VISIBLE COPY — EXACT:
+Render only the populated fields below. Spell them exactly. Do not add any other words, labels, dates, CTA text, source names, slide counters, or decorative copy.
+${visibleCopy || '(No visible copy supplied.)'}
+
+OUTPUT RULES:
+- Return one complete flat social graphic, not a mockup, screenshot, UI, contact sheet, or poster in a room.
+- Closely follow STYLE's overall visual rhythm and proportions, but adapt the layout naturally to this new copy rather than tracing approximate detection boxes.
+- The TEXT SAFE AREA outranks STYLE. Where STYLE sets copy closer to an edge, move it inward and keep STYLE's alignment.
+- Keep all required copy legible at mobile size.
+- Preserve intentional empty space. Do not fill gaps with invented elements.
+- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.
+- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.
+- If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
 - Return only the image.`
 }

@@ -1,14 +1,9 @@
 /**
  * Derived help facts — the single place volatile product facts become help content.
  *
- * The Help Assistant used to hand-copy prices, model names, and credit costs into a 138-line
- * prompt string. Nothing linked that string to the app, so every product change since ~March 2026
- * silently invalidated part of it: the prompt advertised Seedance 1.5 (hidden), a 6-step Create
- * wizard (a redirect), and Standard as the popular tier (it is Pro).
- *
- * Every renderer here reads a constant that ALREADY drives the UI. There is no parallel registry —
- * that would recreate the same bug at one remove. A price change in `PRICING_TIERS` or a new entry
- * in `AI_VIDEO_MODELS` flows into both help surfaces with no content edit.
+ * Every renderer here reads a constant that already drives the UI. A price change in
+ * `PRICING_TIERS` or a new entry in `AI_VIDEO_MODELS` flows into the static Help page without a
+ * second content registry.
  *
  * Rules for anything added here:
  *   1. Import the fact; never transcribe it. If you type a number, you have written the next bug.
@@ -161,6 +156,7 @@ export function renderImageCosts(): string {
 /** Selectable voice models and cost rules, derived from the same registry as Voice Studio. */
 export function renderVoiceModels(): string {
   return Object.values(AI_VOICE_MODELS)
+    .filter((model) => model.available)
     .map(
       (model) =>
         `- ${model.name} — Voices: ${model.voices.map((voice) => voice.label).join(', ')}`
@@ -170,9 +166,12 @@ export function renderVoiceModels(): string {
 
 export function renderVoiceCosts(): string {
   return Object.values(AI_VOICE_MODELS)
+    .filter((model) => model.available)
     .map((model) => {
-      const example = calculateVoiceCreditCost(model.id, model.wordsPerCredit)
-      return `- AI Voice (${model.name}): ${model.wordsPerCredit} words per credit (${model.wordsPerCredit} words cost ${example} ${example === 1 ? 'credit' : 'credits'})`
+      const rate = model.charsPerCredit
+      if (rate === null) throw new Error(`Selectable voice model has no credit rate: ${model.id}`)
+      const example = calculateVoiceCreditCost(model.id, rate)
+      return `- AI Voice (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
     })
     .join('\n')
 }

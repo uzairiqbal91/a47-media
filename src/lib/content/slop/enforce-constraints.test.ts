@@ -30,6 +30,7 @@ import {
   buildEnforcementPrompt,
   buildTargetedPrompt,
   CONSTRAINT_ENFORCEMENT_KEY,
+  CONSTRAINT_ENFORCEMENT_VERSION,
   enforceConstraints,
   CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES,
   isConstraintEnforcementEnabled,
@@ -38,6 +39,7 @@ import {
   TARGETED_PASS_NUMBER,
   withConstraintEnforcementRecord,
 } from './enforce-constraints'
+import { patternById } from './catalogue'
 import { LENS_CONSTRAINT_PATTERN_IDS, type LensViolation } from './lens-constraints-rules'
 import { furnitureRegressions } from './furniture-parity'
 import { filterFieldsAtSeam } from './seam'
@@ -1157,6 +1159,7 @@ describe('R44 — enforcement acts at the writer text seam only', () => {
     const result = await filterFieldsAtSeam([{ value: PIECE }], {
       seam: 'reels-voiceover',
       surface: 'spoken',
+      language: 'en',
       workspaceId: null,
       client: null as never,
       metadata: null,
@@ -1696,5 +1699,165 @@ describe('the pre-edit original is kept exactly when it would otherwise be lost 
     // silent — a truncated original yields a plausible-but-wrong fidelity score rather than an
     // obviously missing field.
     expect(result.record.originalText).toHaveLength(PIECE.length)
+  })
+})
+
+describe('ENG-447 U5 (KTD4) — the loop learns the catalogue tells', () => {
+  const LIVE_WS = TEST_WORKSPACE
+
+  const live = <T,>(run: () => T): T => {
+    process.env.SLOP_FILTER_LIVE_ENABLED = 'true'
+    process.env.SLOP_FILTER_LIVE_WORKSPACES = LIVE_WS
+    try {
+      return run()
+    } finally {
+      delete process.env.SLOP_FILTER_LIVE_ENABLED
+      delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+    }
+  }
+
+  afterEach(() => {
+    delete process.env.SLOP_FILTER_LIVE_ENABLED
+    delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+  })
+
+  describe('the licence is a function of the switch', () => {
+    it('switch OFF: exactly the four lens ids, at the text seam and nowhere else', () => {
+      expect(enforceableIdsAt('pipeline-text')).toEqual(LENS_CONSTRAINT_PATTERN_IDS)
+      for (const { seam } of SEAM_CEILINGS) {
+        if (seam !== 'pipeline-text') expect(enforceableIdsAt(seam), seam).toEqual([])
+      }
+    })
+
+    it('ENG-457: the licence is the four lens ids, and NO switch widens it', () => {
+      // ENG-447 let the anti-slop switch add sixteen catalogue tells here. The R16 voice
+      // measurement rejected that: on the 12 pairs the loop actually rewrote, the judge preferred
+      // the writer's own text on 14 of 21 decisive reads (q = 0.667, bar 0.30). The four measured
+      // rules stand on their own August evidence (q = 0.118, IMPROVING) and are unaffected.
+      //
+      // Pinned as an EXACT set, and with the environment turned on, so restoring the widening
+      // cannot pass quietly.
+      process.env.SLOP_FILTER_LIVE_ENABLED = 'true'
+      process.env.SLOP_FILTER_LIVE_WORKSPACES = '*'
+      expect(enforceableIdsAt('pipeline-text')).toEqual(LENS_CONSTRAINT_PATTERN_IDS)
+      for (const id of ['rule-of-three', 'colon-reveal', 'em-dash', 'title-case-heading'] as const) {
+        expect(enforceableIdsAt('pipeline-text'), id).not.toContain(id)
+      }
+      for (const { seam } of SEAM_CEILINGS) {
+        if (seam !== 'pipeline-text') expect(enforceableIdsAt(seam), seam).toEqual([])
+      }
+    })
+  })
+
+  describe('annotation', () => {
+    // FOUR paragraphs: the closing carve-out is the last two, and a tell inside it is recorded but
+    // never annotated (the byte-identity gate would reject every repair of it anyway).
+    const TELLS = [
+      'The regulator moved first. It was fast, clean, and final. Analysts say the market noticed.',
+      '',
+      'Talks collapsed — the company withdrew.',
+      '',
+      'Traders had expected a cut before the end of the quarter.',
+      '',
+      'The next meeting falls in November.',
+    ].join('\n')
+
+    it('switch OFF: a planted rule-of-three is NOT annotated', async () => {
+      const m = model([asBody(TELLS)])
+      const result = await enforce({ text: TELLS, constraints: HOUSE_DEFAULT_CONSTRAINTS }, m.fn)
+      // Nothing enforceable at house defaults on this short piece, so no call at all — and if a
+      // call were made, the prompt must not mention the catalogue tell.
+      for (const call of m.calls) expect(call.user).not.toContain('rule-of-three')
+      expect(result.record.firedBefore.some((f) => f.patternId === 'rule-of-three')).toBe(false)
+    })
+
+    it('ENG-457: switch ON changes nothing — catalogue tells are never annotated', async () => {
+      // ENG-447 annotated them here. The R16 voice measurement rejected that (q = 0.667 on the
+      // pairs the loop rewrote), so the licence is gone and the switch no longer reaches this file.
+      await live(async () => {
+        const m = model([asBody(TELLS)])
+        const result = await enforce({ text: TELLS, constraints: HOUSE_DEFAULT_CONSTRAINTS }, m.fn)
+        for (const call of m.calls) {
+          const block = call.user.slice(call.user.indexOf('## VIOLATIONS FOUND IN THIS PIECE'))
+          expect(block).not.toContain(patternById('rule-of-three').title)
+          expect(block).not.toContain(patternById('em-dash').title)
+        }
+        expect(result.record.firedBefore.some((f) => f.patternId === 'rule-of-three')).toBe(false)
+      })
+    })
+
+    it('a lens violation still renders its measured/limit arithmetic, unchanged', async () => {
+      const m = model([asBody(FIXED)])
+      await enforce({}, m.fn)
+      const prompt = m.calls[0]!.user
+      expect(prompt).toMatch(/\d+ words \(limit 20\)/)
+    })
+
+    it('a DECLARED catalogue pattern is excluded from the scan for that workspace', async () => {
+      await live(async () => {
+        const m = model([asBody(TELLS)])
+        await enforce(
+          {
+            text: TELLS,
+            constraints: HOUSE_DEFAULT_CONSTRAINTS,
+            declaration: { declared_patterns: ['rule-of-three'] },
+          },
+          m.fn,
+        )
+        // Asserted against the ANNOTATION BLOCK, not the whole prompt: the prompt embeds the piece
+        // verbatim inside its `<piece_…>` tags, so the span's text is present either way and a
+        // whole-prompt assertion would pass with the exemption completely broken.
+        for (const call of m.calls) {
+          const block = call.user.slice(call.user.indexOf('## VIOLATIONS FOUND IN THIS PIECE'))
+          expect(block).not.toContain('fast, clean, and final')
+        }
+      })
+    })
+  })
+
+  describe('ENG-457: the loop no longer repairs catalogue tells at all', () => {
+    // ENG-447's AE2/AE8/closing-block cases lived here and exercised the loop repairing an em dash.
+    // They are replaced rather than deleted so the reversal is visible where the behaviour was
+    // asserted. What they established is preserved in
+    // `docs/analysis/2026-08-30-slop-live-voice-fidelity.md`, including the finding that a catalogue
+    // tell inside the closing block would have burned both passes on a span the byte-identity gate
+    // could never accept.
+    const DASH_PIECE = [
+      'Bank Negara held the policy rate at 3.00% on Tuesday, its sixth pause in a row.',
+      '',
+      'Talks collapsed — the company withdrew.',
+      '',
+      'The fund had committed RM2.5 billion before the reversal.',
+      '',
+      'Traders had expected a cut by the end of the quarter.',
+      '',
+      'The next meeting falls in November.',
+    ].join('\n')
+
+    it('a piece whose only violation is an em dash is CLEAN to the loop, and costs no model call', async () => {
+      await live(async () => {
+        const m = model([asBody(DASH_PIECE)])
+        const result = await enforce({ text: DASH_PIECE, constraints: HOUSE_DEFAULT_CONSTRAINTS }, m.fn)
+        expect(result.text).toBe(DASH_PIECE)
+        expect(result.record.outcome).toBe('clean')
+        expect(m.fn).not.toHaveBeenCalled()
+      })
+    })
+
+    it('the four measuring rules still repair — the reversal did not disarm the loop', async () => {
+      // The non-vacuity guard on everything above: if this failed, "no catalogue repair" would be
+      // indistinguishable from "no repair at all".
+      const m = model([asBody(FIXED)])
+      const result = await enforce({}, m.fn)
+      expect(result.changed).toBe(true)
+      expect(m.fn).toHaveBeenCalled()
+    })
+  })
+
+  it('the version register moved, so the parity tripwire fires', () => {
+    // Bumping this literal is not the fix — re-measuring the claim check is, and then bumping it.
+    // ENG-447 changes both the record shape (catalogue violations in `firedBefore`) and what the
+    // loop will edit, which is exactly what this register exists to announce.
+    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(6)
   })
 })

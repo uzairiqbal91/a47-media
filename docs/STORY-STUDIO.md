@@ -1,5 +1,8 @@
 # Story Studio — Implementation Reference
 
+> [!CAUTION]
+> **RETIRED AND UNSUPPORTED — August 20, 2026.** Story Studio is no longer part of the A47 product. Its routes, queues, database tables, storage, and UI remain temporarily as legacy code pending safe removal. Do not onboard users, market it, extend it, or perform feature maintenance. This document is retained only for incident containment, data preservation, security work, and removal planning; the safety invariants below remain mandatory until the legacy system is deleted.
+
 *Idea → beats → scenes → references → shots → episode. Extracted verbatim from CLAUDE.md on July 22, 2026 (lossless relocation during the CLAUDE.md consolidation). The safety-critical subset remains in CLAUDE.md with a pointer here.*
 
 > M1 wizard + node-canvas mode, on main. Full writeup: `docs/solutions/integration-issues/story-studio-node-canvas-settings-inspector.md`. Plan: `docs/plans/2026-06-13-feat-story-studio-node-canvas-plan.md`.

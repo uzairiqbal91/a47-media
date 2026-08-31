@@ -29,17 +29,13 @@ describe('dashboard layout — mobile chrome wiring', () => {
     expect(tabBarAt).toBeGreaterThan(flexRowEnd)
   })
 
-  it('overrides the toaster z-index with the style prop, not a class', () => {
-    expect(source).toMatch(/<Toaster[\s\S]*?style=\{\{\s*zIndex:\s*60\s*\}\}/)
+  it('mounts the shared toaster rather than a hand-configured one', () => {
+    // The seven props moved into `AppToaster` (ENG-436) because three shells were carrying
+    // hand-copies of them. The props themselves are asserted once, on that component, below.
+    expect(source).toMatch(/<AppToaster\s*\/>/)
+    expect(source).not.toMatch(/<Toaster/)
   })
 
-  it('offsets the toaster from a CSS variable so a 768px tablet is covered too', () => {
-    // `sonner` switches from `offset` to `mobileOffset` at 600px, but the phone
-    // treatment runs to 1023px. Both props therefore point at one variable that the
-    // stylesheet re-declares at the real breakpoint.
-    expect(source).toMatch(/offset=\{\{\s*bottom:\s*'var\(--toaster-offset-bottom\)'\s*\}\}/)
-    expect(source).toMatch(/mobileOffset=\{\{\s*bottom:\s*'var\(--toaster-offset-bottom\)'\s*\}\}/)
-  })
 
   it('reserves the tab bar height in the scroll region', () => {
     expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)

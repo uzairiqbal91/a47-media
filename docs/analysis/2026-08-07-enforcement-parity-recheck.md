@@ -23,6 +23,17 @@ loop-under-test: src/lib/content/slop/enforceConstraints (the shipped function, 
 > 2. **`CONSTRAINT_ENFORCEMENT_ENABLED` is no longer default-off in production.** Enforcement was
 >    enabled for all workspaces on 2026-08-08 and is confirmed editing real client articles.
 >
+> **3. EVERY VIOLATION COUNT BELOW WAS PRODUCED BY THE PRE-ENG-377 SPLITTER — 2026-08-22.** The
+>    harness imports `measureLensViolations` and `splitSentences` directly, and until ENG-377 shipped
+>    (2026-08-22) `splitSentences` did not end a sentence when a superscript citation marker sat
+>    between the terminator and the following whitespace. Any body in this corpus carrying that house
+>    style had several compliant sentences counted as one long violation, so the counts here are the
+>    old instrument's — not wrong *as a record of that run*, and deliberately left as written, but
+>    **not comparable to a count taken after 2026-08-22**. Measured effect of the boundary change
+>    across production: [`2026-08-22-eng377-splitter-before-after.md`](2026-08-22-eng377-splitter-before-after.md).
+>    A re-run of this harness would also produce numbers on a different instrument, on top of the
+>    different loop already noted above.
+>
 > The harness itself (`scripts/enforcement-parity-recheck.ts`) was modified by the same PR — GATE C′
 > now charges an `improved` row its shipped residue rather than its pre-repair count, GATE B samples
 > both shipping outcomes, and the loop fingerprint covers the ship rule, so results files written

@@ -123,7 +123,7 @@ async function main() {
         sample_text: PREVIEW_TEXT,
         instructions_prompt: '',
         storage_path: previewPath,
-      }, { onConflict: 'voice_id' })
+      }, { onConflict: 'provider,model,voice_id' })
 
     if (dbError) {
       console.error(`  DB error for ${voice.label}: ${dbError.message}`)

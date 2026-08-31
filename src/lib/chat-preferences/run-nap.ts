@@ -1,15 +1,46 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { looksLikeExplicitRemember } from './detect'
-import { distillExplicitPreference } from './distill'
-import { upsertExplicitPreference } from './store'
+import {
+  distillDreamPreference,
+  distillExplicitPreference,
+  distillPassivePreference,
+} from './distill'
+import {
+  DREAM_CONVERSATION_HARD_CAP,
+  insertDreamedPreference,
+  loadChatPreferences,
+  loadRecentUserMessages,
+  loadWorkspaceConversationsForNap,
+  upsertExplicitPreference,
+  WORKSPACE_PASSIVE_SCAN_CAP,
+} from './store'
 import { createServiceClient } from '@/lib/supabase/service'
-import type { PreferenceNapInput, RecordExplicitResult } from './types'
+import type {
+  PreferenceNapInput,
+  RecordExplicitResult,
+  WorkspacePassiveScanKeep,
+  WorkspacePassiveScanResult,
+  WorkspacePassiveScanThread,
+} from './types'
 
 export type PreferenceNapResult =
-  | { status: 'skipped'; reason: string }
-  | { status: 'recorded' }
-  | { status: 'duplicate' }
+  | { status: 'skipped'; reason: string; window?: string[] }
+  | {
+      status: 'recorded' | 'duplicate'
+      rule_text: string
+      signature: string
+      source: 'explicit' | 'dreamed'
+    }
+  | {
+      status: 'preview'
+      keep: boolean
+      rule_text: string
+      signature: string
+      drop_reason: string
+      source: 'explicit' | 'dreamed'
+      window: string[]
+    }
 
 export async function recordExplicitPreference(input: {
   client: SupabaseClient
@@ -37,21 +68,193 @@ export async function recordExplicitPreference(input: {
   }
 }
 
-export async function runPreferenceNap(input: PreferenceNapInput): Promise<PreferenceNapResult> {
-  if (!looksLikeExplicitRemember(input.userMessage)) {
-    return { status: 'skipped', reason: 'no_trigger' }
+async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapResult> {
+  if (!input.conversationId) {
+    return { status: 'skipped', reason: 'no_conversation' }
   }
 
   const client = await createServiceClient()
-  const outcome = await recordExplicitPreference({
-    client,
+  const [window, existing] = await Promise.all([
+    loadRecentUserMessages(client, input.conversationId),
+    loadChatPreferences(client, input.workspaceId),
+  ])
+  if (window.length === 0) {
+    return { status: 'skipped', reason: 'empty_window' }
+  }
+
+  const distilled = await distillPassivePreference(
+    window,
+    existing.map((pref) => pref.signature),
+  )
+  if (input.dryRun) {
+    return {
+      status: 'preview',
+      keep: distilled.keep,
+      rule_text: distilled.rule_text,
+      signature: distilled.signature,
+      drop_reason: distilled.drop_reason,
+      source: 'dreamed',
+      window,
+    }
+  }
+  if (!distilled.keep) {
+    return { status: 'skipped', reason: distilled.drop_reason || 'dropped', window }
+  }
+
+  const outcome = await insertDreamedPreference(client, {
     workspaceId: input.workspaceId,
     actorUserId: input.actorUserId,
     conversationId: input.conversationId,
-    candidate: input.userMessage,
+    ruleText: distilled.rule_text,
+    signature: distilled.signature,
   })
-  if (outcome.status === 'dropped') {
-    return { status: 'skipped', reason: outcome.drop_reason }
+  return {
+    status: outcome,
+    rule_text: distilled.rule_text,
+    signature: distilled.signature,
+    source: 'dreamed',
   }
-  return { status: outcome.status }
+}
+
+/**
+ * Staff Config check: glance every open thread (newest first). Chat-turn nap
+ * still uses runPreferenceNap on the current conversation only.
+ */
+export async function scanWorkspacePassiveNap(input: {
+  workspaceId: string
+  actorUserId: string
+  dryRun?: boolean
+  /** Durable dream steps pass one thread so a long desk does not share one step timeout. */
+  conversations?: Array<{ id: string; title: string | null }>
+  conversationLimit?: number
+  /** Dream cron uses the stricter A47-work quality bar. */
+  quality?: 'passive' | 'dream'
+}): Promise<WorkspacePassiveScanResult> {
+  const client = await createServiceClient()
+  const limit = input.conversationLimit ?? WORKSPACE_PASSIVE_SCAN_CAP
+  let capped = false
+  let conversations: Array<{ id: string; title: string | null }>
+  if (input.conversations) {
+    conversations = input.conversations.slice(0, limit)
+  } else {
+    const listed = await loadWorkspaceConversationsForNap(
+      client,
+      input.workspaceId,
+      limit + 1,
+    )
+    capped = listed.length > limit
+    conversations = listed.slice(0, limit)
+  }
+  const existing = await loadChatPreferences(
+    client,
+    input.workspaceId,
+    input.quality === 'dream' ? DREAM_CONVERSATION_HARD_CAP : undefined,
+  )
+  const signatures = existing.map((pref) => pref.signature)
+  const keeps: WorkspacePassiveScanKeep[] = []
+  const threads: WorkspacePassiveScanThread[] = []
+  let empty = 0
+
+  for (const conversation of conversations) {
+    const window = await loadRecentUserMessages(client, conversation.id)
+    if (window.length === 0) {
+      empty += 1
+      threads.push({
+        conversationId: conversation.id,
+        title: conversation.title,
+        keep: false,
+        rule_text: '',
+        signature: '',
+        drop_reason: 'empty_window',
+      })
+      continue
+    }
+
+    const distilled =
+      input.quality === 'dream'
+        ? await distillDreamPreference(window, signatures)
+        : await distillPassivePreference(window, signatures)
+    threads.push({
+      conversationId: conversation.id,
+      title: conversation.title,
+      keep: distilled.keep,
+      rule_text: distilled.rule_text,
+      signature: distilled.signature,
+      drop_reason: distilled.drop_reason,
+    })
+    if (!distilled.keep) continue
+
+    signatures.push(distilled.signature)
+    keeps.push({
+      conversationId: conversation.id,
+      title: conversation.title,
+      rule_text: distilled.rule_text,
+      signature: distilled.signature,
+    })
+    if (input.dryRun) continue
+
+    await insertDreamedPreference(client, {
+      workspaceId: input.workspaceId,
+      actorUserId: input.actorUserId,
+      conversationId: conversation.id,
+      ruleText: distilled.rule_text,
+      signature: distilled.signature,
+    })
+  }
+
+  return {
+    status: 'scanned',
+    checked: conversations.length,
+    empty,
+    capped,
+    keeps,
+    threads,
+  }
+}
+
+export async function runPreferenceNap(input: PreferenceNapInput): Promise<PreferenceNapResult> {
+  const kind =
+    input.kind ?? (looksLikeExplicitRemember(input.userMessage) ? 'explicit' : undefined)
+
+  switch (kind) {
+    case 'passive':
+      return runPassiveNap(input)
+    case 'explicit': {
+      const client = await createServiceClient()
+      if (input.dryRun) {
+        const distilled = await distillExplicitPreference(input.userMessage)
+        return {
+          status: 'preview',
+          keep: distilled.keep,
+          rule_text: distilled.rule_text,
+          signature: distilled.signature,
+          drop_reason: distilled.drop_reason,
+          source: 'explicit',
+          window: [input.userMessage],
+        }
+      }
+      const outcome = await recordExplicitPreference({
+        client,
+        workspaceId: input.workspaceId,
+        actorUserId: input.actorUserId,
+        conversationId: input.conversationId,
+        candidate: input.userMessage,
+      })
+      if (outcome.status === 'dropped') {
+        return { status: 'skipped', reason: outcome.drop_reason }
+      }
+      return {
+        status: outcome.status,
+        rule_text: outcome.rule_text,
+        signature: outcome.signature,
+        source: 'explicit',
+      }
+    }
+    case undefined:
+      return { status: 'skipped', reason: 'no_trigger' }
+    default: {
+      const _exhaustive: never = kind
+      return { status: 'skipped', reason: String(_exhaustive) }
+    }
+  }
 }

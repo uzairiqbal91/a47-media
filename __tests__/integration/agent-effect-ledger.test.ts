@@ -113,6 +113,28 @@ async function claimOperationCommand(
   })
 }
 
+/**
+ * Await a query that is deliberately BLOCKED on another connection's row lock.
+ *
+ * The handler has to be attached the moment the promise exists, not at the assertion. These two
+ * tests create the query, then run three more awaits — `waitUntilBlocked`, the locker's UPDATE,
+ * the locker's COMMIT — before asserting on it. The query rejects the instant that COMMIT releases
+ * the lock, which lands INSIDE that window: Node sees a rejected promise nobody is listening to
+ * and reports an unhandled rejection, which fails the whole vitest run while every test still
+ * passes. That is the `integration` job's chronic red — it failed on 7 of the last 8 runs on
+ * `main`, always here, always with 426/426 green.
+ *
+ * Locally the window is too narrow to hit; inserting a 100ms sleep after the COMMIT reproduces it
+ * exactly, which is how this was diagnosed. On CI's containerised Postgres it is wide enough on its
+ * own, intermittently.
+ *
+ * Resolving with the error instead of rejecting keeps the assertion honest: a query that
+ * unexpectedly SUCCEEDS resolves `undefined`, which no `toMatchObject` on an error code accepts.
+ */
+function settled(pending: Promise<unknown>): Promise<unknown> {
+  return pending.then(() => undefined, (error: unknown) => error)
+}
+
 async function waitUntilBlocked(processId: number): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const blocked = await asAdmin(async (db) => {
@@ -469,7 +491,7 @@ describe('production effect ledger RPCs', () => {
       await locker.query('SET LOCAL ROLE service_role')
       await locker.query(`SELECT id FROM agent_tasks WHERE id = $1 FOR UPDATE`, [taskId])
       await caller.query('SET ROLE service_role')
-      const pending = caller.query(
+      const pending = settled(caller.query(
         `SELECT public.claim_agent_effect_operation_command(
            $1, 'pipeline-call', 'generate_full_pipeline', 1, $2, $3, $4,
            'prepare', $5::text[], '{}'::text[], 120, NULL, 1
@@ -481,7 +503,7 @@ describe('production effect ledger RPCs', () => {
           `agent-effect-executor:${taskId}:pipeline-call`,
           PIPELINE_OPERATION_PLAN,
         ],
-      )
+      ))
       const callerPid = (caller as PoolClient & { processID: number }).processID
       await waitUntilBlocked(callerPid)
       await locker.query(
@@ -491,7 +513,7 @@ describe('production effect ledger RPCs', () => {
         [taskId],
       )
       await locker.query('COMMIT')
-      await expect(pending).rejects.toMatchObject({ code: '23514' })
+      await expect(pending).resolves.toMatchObject({ code: '23514' })
     } finally {
       await locker.query('ROLLBACK').catch(() => {})
       await caller.query('RESET ROLE').catch(() => {})
@@ -510,14 +532,14 @@ describe('production effect ledger RPCs', () => {
       await locker.query('SET LOCAL ROLE service_role')
       await locker.query(`SELECT id FROM agent_tasks WHERE id = $1 FOR UPDATE`, [taskId])
       await caller.query('SET ROLE service_role')
-      const pending = caller.query(
+      const pending = settled(caller.query(
         `SELECT public.begin_agent_effect_operation_submission($1, 'prepare', $2, $3)`,
         [
           claimedCommand.effect.id,
           claimedCommand.effect.claim_token,
           claimedCommand.operation.claim_token,
         ],
-      )
+      ))
       const callerPid = (caller as PoolClient & { processID: number }).processID
       await waitUntilBlocked(callerPid)
       await locker.query(
@@ -527,7 +549,7 @@ describe('production effect ledger RPCs', () => {
         [taskId],
       )
       await locker.query('COMMIT')
-      await expect(pending).rejects.toMatchObject({ code: '23514' })
+      await expect(pending).resolves.toMatchObject({ code: '23514' })
       const { rows } = await asAdmin((db) => db.query<{ submission_started_at: Date | null }>(
         `SELECT submission_started_at
            FROM agent_runtime.effect_operations

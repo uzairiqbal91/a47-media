@@ -47,11 +47,17 @@ type RecordedQuery = {
   /** Set when the route actually awaits the query — a built-but-never-awaited builder
    *  (e.g. the automation short-circuit's abandoned primary query) never hits the DB. */
   awaited: boolean
+  /** The column list the route asked PostgREST for. ENG-365 pins that a dropped field is not
+   *  merely unmapped but no longer selected. */
+  select: string | null
 }
 
 function makeQuery(data: unknown[], recorded: RecordedQuery, error: { message: string } | null = null) {
   const q: Record<string, unknown> = {}
-  q.select = () => q
+  q.select = (columns?: string) => {
+    if (typeof columns === 'string') recorded.select = columns
+    return q
+  }
   q.eq = (k: string, v: unknown) => {
     recorded.eq.push([k, v])
     return q
@@ -103,7 +109,7 @@ function makeActorClient(fixtures: {
           : table === 'publishers'
             ? (fixtures.publishersError ?? null)
             : null
-      const recorded: RecordedQuery = { table, eq: [], in: [], lt: [], limit: [], awaited: false }
+      const recorded: RecordedQuery = { table, eq: [], in: [], lt: [], limit: [], awaited: false, select: null }
       queries.push(recorded)
       return makeQuery(data, recorded, error)
     },
@@ -133,7 +139,6 @@ function coItem(over: Record<string, unknown> = {}) {
     created_at: '2026-07-22T00:00:00Z',
     status: 'final',
     review_status: 'pending_review',
-    confidence_score: null,
     reviewed_by: null,
     reviewed_at: null,
     rejection_reason: null,
@@ -493,5 +498,103 @@ describe('GET /api/content-feed — §15 clearance visibility (R20)', () => {
     await GET(req({ status: 'approved' }))
     const primary = queries.find((q) => q.table === 'content_outputs')!
     expect(primary.eq).toContainEqual(['review_status', 'approved'])
+  })
+
+  /**
+   * ENG-370 R6 / KTD4 — "not checked yet" is a THIRD state, and it fires on an eligibility
+   * predicate rather than on a bare empty column.
+   *
+   * The trap this pins is the ENG-368 one: a NULL verdict on a row created before the check existed
+   * is a fact about the calendar, not about the piece. Rendering the chip on a bare NULL would tag
+   * ~94% of the live table, and a chip that fires on almost everything tells nobody anything.
+   */
+  describe('the "not checked yet" chip (R6)', () => {
+    const ELIGIBLE = { created_at: '2026-08-19T00:00:00Z' }
+
+    it('marks an article-text piece created after the check shipped with no verdict', async () => {
+      const { client } = makeActorClient({
+        contentOutputs: [coItem({ ...ELIGIBLE, guideline_verdict: null })],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(true)
+    })
+
+    it('marks a judge_failed piece too — the judge ran and could not decide', async () => {
+      const { client } = makeActorClient({
+        contentOutputs: [coItem({ ...ELIGIBLE, guideline_verdict: 'judge_failed' })],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(true)
+    })
+
+    it.each(['compliant', 'violated', 'stale_after_violation', 'not_applicable'])(
+      'does NOT mark a %s piece — that is a real answer',
+      async (verdict) => {
+        const { client } = makeActorClient({
+          contentOutputs: [coItem({ ...ELIGIBLE, guideline_verdict: verdict })],
+        })
+        authorize(client)
+        expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+      },
+    )
+
+    it('does NOT mark a carousel — the check never enters a format it cannot read', async () => {
+      const { client } = makeActorClient({
+        contentOutputs: [
+          coItem({
+            ...ELIGIBLE,
+            guideline_verdict: null,
+            runs: {
+              ...coItem().runs,
+              format_specs: { id: 'fs-2', spec_name: 'Carousel 7', format: 'carousel' },
+            },
+          }),
+        ],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+    })
+
+    it('does NOT mark a piece created BEFORE the check shipped', async () => {
+      // The default fixture's 2026-07-22 predates the boundary — the legacy case, which is most of
+      // the table and none of the chip's business.
+      const { client } = makeActorClient({ contentOutputs: [coItem({ guideline_verdict: null })] })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+    })
+
+    it('does NOT mark a row whose created_at cannot be read', async () => {
+      // Every uncertain input answers "no chip": a missing chip on an unchecked piece is a gap in
+      // the data; a chip on a piece that passed reads as a defect in the product.
+      const { client } = makeActorClient({
+        contentOutputs: [coItem({ created_at: 'not-a-timestamp', guideline_verdict: null })],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+    })
+  })
+})
+
+describe('GET /api/content-feed — ENG-365: the confidence score is gone', () => {
+  it('drops confidenceScore from the payload even when the row still stores a 45', async () => {
+    // The column and its 238 stored `45`s stay in the database — nothing reads them. What must not
+    // survive is a key on the response, because that is what a card or a caller could render.
+    const { client, queries } = makeActorClient({
+      contentOutputs: [coItem({ confidence_score: 45, article_requirements_status: 'flagged' })],
+    })
+    authorize(client)
+
+    const data = await (await GET(req())).json()
+
+    expect(data.items[0]).not.toHaveProperty('confidenceScore')
+    // …and the column is no longer even read.
+    const primary = queries.find((q) => q.table === 'content_outputs')!
+    expect(primary.select).not.toMatch(/confidence_score/)
+
+    // The neighbouring keys in the same mapped object are untouched — a removal, not a rewrite.
+    expect(data.items[0].requirementsStatus).toBe('flagged')
+    expect(data.items[0].reviewedBy).toBeNull()
+    expect(data.items[0].reviewedAt).toBeNull()
+    expect(data.items[0].rejectionReason).toBeNull()
   })
 })

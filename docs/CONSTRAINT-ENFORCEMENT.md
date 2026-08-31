@@ -1,5 +1,21 @@
 # Constraint Enforcement (the four lens rules)
 
+> **A lens EDIT no longer withdraws a client's constraints (ENG-404 / KD19, prod 2026-08-25).**
+>
+> `save_master_lens_version` used to carry exactly one writer column onto the new version
+> (`writer_target_article_words`) and leave the other fourteen NULL — including
+> `writer_constraints_confirmed_at`. `resolveWriterConstraints` reads a NULL attestation as "this
+> client confirmed nothing" and serves `HOUSE_DEFAULT_CONSTRAINTS`, where both `forbid*` are FALSE.
+> So every ordinary master-lens edit silently disarmed enforcement for that client, and nothing said
+> so. It fired once, on an archived workspace, before any content was generated under it; six active
+> workspaces holding a confirmed agreement were one edit away.
+>
+> All fifteen now ride across from the replaced row. Carry-forward, not re-confirmation: editing lens
+> TEXT does not withdraw an agreement to a word band, and requiring re-confirmation after every edit
+> would make the safe act — fixing a typo — also the act that disarms enforcement. Carry-forward also
+> never INVENTS an agreement: a client who confirmed nothing still gets house defaults.
+
+
 *Extracted from CLAUDE.md, August 2026. Covers ENG-250, ENG-268, ENG-269, ENG-270.*
 
 **LIVE on every workspace since 2026-08-08.** The four lens rules edit real client
@@ -29,6 +45,30 @@ narrowing it**; that ADDS the broken span-rewriter path (KD15).
 `SEAM_EDITABLE_PATTERN_IDS` (pipeline-text only, R44) **AND** `isArticleTextFormat` — a
 video script's bracketed cues are not prose. The workspace R27/R11 declaration binds the
 loop like the filter.
+
+**ENG-447 made the licence a function of a second switch.** `enforceableIdsAt(seam, { live })`
+returns the four lens ids as before; when the anti-slop filter's live switch names the
+workspace it returns those four **plus sixteen catalogue ids** — every `repair: 'structural'`
+pattern, and `em-dash` / `title-case-heading`, whose individual instances can turn out
+unrepairable (`disposition: 'structural'`). Those sixteen are a reviewed literal
+(`LIVE_LOOP_CATALOGUE_PATTERN_IDS`), not a filter over the catalogue: every id in it is an id
+whose repair a model performs on a real client's prose.
+
+Two boundaries the switch does **not** move, and both are deliberate:
+
+- **It never widens the SEAM.** R44's boundary is evidence about the loop's measured behaviour
+  on article prose. No environment variable is evidence about a carousel.
+- **It never admits a MECHANICAL instance.** The deterministic swaps run first (ENG-447 U6), so
+  a mechanical tell has already been repaired; annotating it would point the model at a span
+  that no longer exists, or buy with a model call what a lexicon answers for free.
+
+A catalogue tell inside the **closing block** is recorded and never annotated. The
+closing-block byte-identity gate rejects any candidate that changes the last two paragraphs,
+so annotating one would spend both passes on a span the loop was never permitted to change —
+measured during implementation, outcome `original-kept` with two wasted model calls. The lens
+question/exclamation rules never reach that state because `measureLensViolations` declines to
+fire them in the window; the catalogue rules have no carve-out of their own, so the scan
+applies it.
 
 ### Parity gates
 
@@ -203,4 +243,24 @@ convergence as **unmeasured** until records accumulate.
 - `lens-body-question` first fired on real output 2026-08-08.
 - **`lens-body-exclamation` has still never fired** — the writer complies upstream, so it may
   be unexercisable by normal generation.
-- Closing-block length flags are **recorded, never repaired**.
+- Closing-block length flags are **recorded, never repaired**. Since ENG-447, so are
+  closing-block catalogue tells.
+
+## ENG-447 — what changes when the live switch is on
+
+`CONSTRAINT_ENFORCEMENT_VERSION` moved 5 → 6 and the claim-check parity tripwire fired, as
+designed. The exposure is the largest this loop has taken: sixteen more rules repaired means
+more pieces reach the claim check having been rewritten, and each rewritten piece has moved
+further from the writer's text than any previous version could move it.
+
+**The 86% repair figure and the ENG-272 voice result were both measured with FOUR annotated
+rules.** This loop's behaviour with twenty is unmeasured until R16's post-flip voice test runs.
+Two properties observed while building it are worth carrying into that reading:
+
+- **The catalogue rules interact.** Repairing an em dash by splitting the clause creates
+  `dramatic-fragmentation` in its place; the count does not fall, the strictly-reduces rule
+  declines, and the piece ships with the dash. The gates behaved exactly as designed — but it
+  is a plausible reason for the Mission Control tile's number to stall short of zero.
+- **The annotation is the catalogue's own `repairNote`, quoted.** This module inventing its own
+  phrasing for "what to do about a colon reveal" would be a second definition of the rule,
+  sitting one module away from the first and free to drift from it.

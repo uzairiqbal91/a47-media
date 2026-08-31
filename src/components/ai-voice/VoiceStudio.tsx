@@ -1,239 +1,786 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { AudioLines, Loader2, Play, Square } from 'lucide-react'
+import { AudioLines, ChevronDown, Loader2, Play, Plus, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { CreationSheet } from '@/components/dashboard/CreationSheet'
+import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
+import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
 import { VoiceHistoryList } from './VoiceHistoryList'
+import { VoiceLibrary, type VoiceLibraryRefreshResult } from './VoiceLibrary'
 import {
   AI_VOICE_MODELS,
   ILMU_TTS_MODEL,
-  billableWords,
+  STUDIO_CLONE_LIMITS,
+  billableCharacters,
+  countWords,
   calculateVoiceCreditCost,
+  getVoiceModel,
   maxCharsFor,
   type AiVoiceGeneration,
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
+import { VOICE_CLONE_COST, type StudioClonedVoice, type StudioVoiceSelection } from '@/lib/ai/voice-clones'
+
+const PREVIEW_EVENT = 'a47:voice-preview'
+
+const STOCK_VOICE_GROUPS = [
+  { id: 'malaysian-local', label: 'Malaysian local' },
+  { id: 'news-documentary', label: 'News & documentary' },
+  { id: 'warm-conversational', label: 'Warm & conversational' },
+  { id: 'international-character', label: 'International characters' },
+] as const
+
+function stockVoiceModelId(voice: VoiceWithSample | undefined) {
+  return (voice && Object.values(AI_VOICE_MODELS).find((model) =>
+    model.provider === voice.provider && model.voices.some((item) => item.id === voice.id),
+  )?.id) ?? ILMU_TTS_MODEL
+}
 
 interface VoiceStudioProps {
-  voices: VoiceWithSample[]
+  stockVoices: VoiceWithSample[]
+  initialClones: StudioClonedVoice[]
   initialGenerations: AiVoiceGeneration[]
 }
 
-export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
+function safeVoice(value: unknown): value is StudioClonedVoice {
+  if (!value || typeof value !== 'object') return false
+  const voice = value as Partial<StudioClonedVoice>
+  return typeof voice.id === 'string'
+    && typeof voice.name === 'string'
+    && ['registering', 'ready', 'failed', 'deleting'].includes(voice.status ?? '')
+    && (voice.sampleDurationSeconds === null || typeof voice.sampleDurationSeconds === 'number')
+    && (voice.sampleUrl === null || typeof voice.sampleUrl === 'string')
+    && typeof voice.creditsCharged === 'number'
+    && typeof voice.creditsRefunded === 'boolean'
+    && (voice.errorCode === null || ['validation', 'provider', 'timeout', 'insufficient_credits', 'credit_indeterminate'].includes(voice.errorCode ?? ''))
+    && (voice.errorMessage === null || typeof voice.errorMessage === 'string')
+    && typeof voice.createdAt === 'string'
+    && (voice.requiresStatusRefresh === undefined || typeof voice.requiresStatusRefresh === 'boolean')
+}
+
+function revokeIfObjectUrl(url: string | null) {
+  if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+}
+
+function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
+  return voice.status === 'registering'
+    || voice.status === 'deleting'
+    || (voice.status === 'failed'
+      && (voice.errorCode === 'timeout' || voice.errorCode === 'credit_indeterminate'))
+}
+
+type PendingClone = { id: string; name: string; seenOnServer: boolean }
+
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: VoiceStudioProps) {
+  const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
+  const isPhone = useIsPhoneViewport()
+  const firstStock = useMemo<StudioVoiceSelection>(() => ({
+    type: 'stock', model: stockVoiceModelId(stockVoices[0]), voiceId: stockVoices[0]?.id ?? 'voice_1',
+  }), [stockVoices])
   const [generations, setGenerations] = useState<AiVoiceGeneration[]>(initialGenerations)
+  const [clones, setClones] = useState<StudioClonedVoice[]>(initialClones)
+  const [selection, setSelection] = useState<StudioVoiceSelection>(firstStock)
   const [text, setText] = useState('')
-  const [model] = useState(ILMU_TTS_MODEL) // single model at launch; the picker shell is ready for more
-  const [voiceId, setVoiceId] = useState(voices[0]?.id ?? 'voice_1')
   const [submitting, setSubmitting] = useState(false)
   const [playingSample, setPlayingSample] = useState<string | null>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [voicePickerOpen, setVoicePickerOpen] = useState(false)
+  const [voicePickerTab, setVoicePickerTab] = useState<'mine' | 'stock'>('stock')
+  const [creationOpen, setCreationOpen] = useState(false)
+  const [sheetInitialName, setSheetInitialName] = useState('')
+  const [pendingClones, setPendingClones] = useState<Map<string, PendingClone>>(() => new Map(
+    initialClones
+      .filter(isAmbiguousCloneLifecycle)
+      .map((voice) => [voice.id, { id: voice.id, name: voice.name, seenOnServer: true }]),
+  ))
+  const [autoSelectCloneId, setAutoSelectCloneId] = useState<string | null>(null)
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null)
+  const sampleUrlRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+  const refreshEpochRef = useRef(0)
+  const refreshAbortRef = useRef<AbortController | null>(null)
+  const refreshCycleRef = useRef<{
+    promise: Promise<VoiceLibraryRefreshResult>
+    resolve: (result: VoiceLibraryRefreshResult) => void
+    running: boolean
+    queued: boolean
+    requestsStarted: number
+  } | null>(null)
+  const refreshRequestIdRef = useRef(0)
+  const deletionTombstonesRef = useRef(new Map<string, {
+    voice: StudioClonedVoice
+    afterRequestId: number
+  }>())
+  const selectionRevisionRef = useRef(0)
+  const autoSelectRef = useRef<{ cloneId: string; revision: number } | null>(null)
+  const generationAttemptRef = useRef<{ id: string; payloadKey: string } | null>(null)
 
-  const maxChars = maxCharsFor(model)
-  // The SAME measure the server bills on. Using `countWords` here while the route
-  // charges `billableWords` would show "1 credit" and take 7 for a spaceless script.
-  const wordCount = useMemo(() => billableWords(model, text), [model, text])
-  const creditCost = wordCount > 0 ? calculateVoiceCreditCost(model, wordCount) : 0
-  // Measured on the TRIMMED length, matching what the route caps — otherwise
-  // trailing newlines block a script the server would have accepted.
+  const syncPendingClones = useCallback((voices: StudioClonedVoice[]) => {
+    setPendingClones((current) => {
+      const next = new Map<string, PendingClone>()
+      for (const pending of current.values()) {
+        if (!pending.seenOnServer && !voices.some((voice) => voice.id === pending.id)) {
+          next.set(pending.id, pending)
+        }
+      }
+      for (const voice of voices) {
+        if (isAmbiguousCloneLifecycle(voice)) {
+          next.set(voice.id, { id: voice.id, name: voice.name, seenOnServer: true })
+        }
+      }
+      return next
+    })
+  }, [])
+
+  const selectedModel = getVoiceModel(selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model)
+  const maxChars = selection.type === 'clone'
+    ? STUDIO_CLONE_LIMITS.maxInputChars
+    : selectedModel ? maxCharsFor(selectedModel.id) : 0
+  const pendingCloneList = useMemo(
+    () => [...pendingClones.values()].map(({ id, name }) => ({ id, name })),
+    [pendingClones],
+  )
+  const wordCount = useMemo(() => countWords(text), [text])
+  const characterCount = useMemo(() => billableCharacters(text), [text])
+  const charsPerCredit = selectedModel?.charsPerCredit ?? null
+  const hasPricedSelectedModel = selectedModel?.available === true
+    && typeof charsPerCredit === 'number'
+    && charsPerCredit > 0
+  const creditCost = hasPricedSelectedModel
+    ? characterCount > 0 ? calculateVoiceCreditCost(selectedModel.id, characterCount) : 0
+    : null
   const trimmedLength = text.trim().length
   const overCap = trimmedLength > maxChars
-  const canSubmit = !submitting && wordCount > 0 && !overCap
+  const canSubmit = !submitting && selectedModel !== null && characterCount > 0 && !overCap
 
-  // Nothing else stops a preview: the element lives in a ref, not the DOM, so
-  // navigating away mid-clip left it playing over whatever page came next.
   useEffect(() => {
+    setClones(() => {
+      const next = initialClones.map((voice) => {
+        const tombstone = deletionTombstonesRef.current.get(voice.id)
+        return tombstone ? { ...tombstone.voice, status: 'deleting' as const, sampleUrl: null } : voice
+      })
+      for (const [id, tombstone] of deletionTombstonesRef.current) {
+        if (!next.some((voice) => voice.id === id)) {
+          next.push({ ...tombstone.voice, status: 'deleting', sampleUrl: null })
+        }
+      }
+      return next
+    })
+    syncPendingClones(initialClones)
+  }, [initialClones, syncPendingClones])
+
+  const stopStockPreview = useCallback(() => {
+    const audio = sampleAudioRef.current
+    sampleAudioRef.current = null
+    if (audio) {
+      audio.onended = null
+      audio.onerror = null
+      audio.pause()
+    }
+    revokeIfObjectUrl(sampleUrlRef.current)
+    sampleUrlRef.current = null
+    if (mountedRef.current) setPlayingSample(null)
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
     return () => {
-      sampleAudioRef.current?.pause()
-      sampleAudioRef.current = null
+      mountedRef.current = false
+      stopStockPreview()
+      refreshEpochRef.current += 1
+      refreshAbortRef.current?.abort()
+      refreshAbortRef.current = null
+      const cycle = refreshCycleRef.current
+      refreshCycleRef.current = null
+      cycle?.resolve({ ok: false, voices: [] })
+      deletionTombstonesRef.current.clear()
+    }
+  }, [stopStockPreview])
+
+  useEffect(() => {
+    const handleAnotherPreview = (event: Event) => {
+      const token = (event as CustomEvent<string>).detail
+      if (playingSample && token !== `stock:${playingSample}`) stopStockPreview()
+    }
+    window.addEventListener(PREVIEW_EVENT, handleAnotherPreview)
+    return () => window.removeEventListener(PREVIEW_EVENT, handleAnotherPreview)
+  }, [playingSample, stopStockPreview])
+
+  const reconcileAutoSelection = useCallback((nextVoices: StudioClonedVoice[]) => {
+    const pending = autoSelectRef.current
+    if (!pending) return
+    const voice = nextVoices.find((item) => item.id === pending.cloneId)
+    if (voice?.status === 'ready') {
+      if (selectionRevisionRef.current === pending.revision) {
+        setSelection({ type: 'clone', cloneId: voice.id })
+      }
+      setAutoSelectCloneId(null)
+      autoSelectRef.current = null
+    } else if (voice?.status === 'failed' && !isAmbiguousCloneLifecycle(voice)) {
+      setAutoSelectCloneId(null)
+      autoSelectRef.current = null
     }
   }, [])
+
+  const runVoiceRefresh = useCallback(async (): Promise<VoiceLibraryRefreshResult> => {
+    const epoch = ++refreshEpochRef.current
+    const requestId = ++refreshRequestIdRef.current
+    const controller = new AbortController()
+    refreshAbortRef.current = controller
+    try {
+      const response = await fetch('/api/voices', { signal: controller.signal })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok || !Array.isArray(body.voices)) throw new Error('refresh failed')
+      const nextVoices: StudioClonedVoice[] = body.voices.filter(safeVoice)
+      if (!mountedRef.current || epoch !== refreshEpochRef.current) return { ok: false, voices: [] }
+
+      for (const [id, tombstone] of deletionTombstonesRef.current) {
+        const serverIndex = nextVoices.findIndex((voice) => voice.id === id)
+        const serverVoice = serverIndex >= 0 ? nextVoices[serverIndex] : undefined
+        const isPostDeleteResponse = requestId > tombstone.afterRequestId
+        if (isPostDeleteResponse && (!serverVoice || serverVoice.status !== 'ready')) {
+          deletionTombstonesRef.current.delete(id)
+          continue
+        }
+        const deletingVoice = { ...tombstone.voice, status: 'deleting' as const, sampleUrl: null }
+        if (serverIndex >= 0) nextVoices[serverIndex] = deletingVoice
+        else nextVoices.unshift(deletingVoice)
+      }
+
+      setClones(nextVoices)
+      syncPendingClones(nextVoices)
+      reconcileAutoSelection(nextVoices)
+      return { ok: true, voices: nextVoices }
+    } catch {
+      if (!controller.signal.aborted && mountedRef.current && epoch === refreshEpochRef.current) {
+        toast.error('Could not refresh your voices. We will keep trying safely.')
+      }
+      return { ok: false, voices: [] }
+    } finally {
+      if (refreshAbortRef.current === controller) refreshAbortRef.current = null
+    }
+  }, [reconcileAutoSelection, syncPendingClones])
+
+  const refreshVoices = useCallback((): Promise<VoiceLibraryRefreshResult> => {
+    const activeCycle = refreshCycleRef.current
+    if (activeCycle) {
+      // Same-tick callers share the scheduled request. Callers arriving during the
+      // request collapse into one trailing refresh for the newest durable state.
+      if (activeCycle.running && activeCycle.requestsStarted < 2) activeCycle.queued = true
+      return activeCycle.promise
+    }
+
+    let resolveCycle: (result: VoiceLibraryRefreshResult) => void = () => undefined
+    const promise = new Promise<VoiceLibraryRefreshResult>((resolve) => { resolveCycle = resolve })
+    const cycle = { promise, resolve: resolveCycle, running: false, queued: false, requestsStarted: 0 }
+    refreshCycleRef.current = cycle
+
+    queueMicrotask(() => {
+      if (refreshCycleRef.current !== cycle || !mountedRef.current) {
+        cycle.resolve({ ok: false, voices: [] })
+        return
+      }
+      cycle.running = true
+      void (async () => {
+        let result: VoiceLibraryRefreshResult = { ok: false, voices: [] }
+        do {
+          cycle.queued = false
+          cycle.requestsStarted += 1
+          result = await runVoiceRefresh()
+        } while (mountedRef.current && refreshCycleRef.current === cycle && cycle.queued && cycle.requestsStarted < 2)
+        return result
+      })().then((result) => {
+        if (refreshCycleRef.current === cycle) refreshCycleRef.current = null
+        cycle.resolve(result)
+      })
+    })
+
+    return promise
+  }, [runVoiceRefresh])
+
+  useEffect(() => {
+    if (selection.type !== 'clone') return
+    const selected = clones.find((voice) => voice.id === selection.cloneId)
+    if (!selected || selected.status !== 'ready') setSelection(firstStock)
+  }, [clones, firstStock, selection])
+
+  const selectStock = (voice: VoiceWithSample) => {
+    selectionRevisionRef.current += 1
+    autoSelectRef.current = null
+    setAutoSelectCloneId(null)
+    setSelection({ type: 'stock', model: stockVoiceModelId(voice), voiceId: voice.id })
+  }
+
+  const selectClone = (cloneId: string) => {
+    selectionRevisionRef.current += 1
+    autoSelectRef.current = null
+    setAutoSelectCloneId(null)
+    setSelection({ type: 'clone', cloneId })
+  }
 
   const toggleSample = (voice: VoiceWithSample) => {
     if (!voice.sampleUrl) return
     if (playingSample === voice.id) {
-      sampleAudioRef.current?.pause()
-      setPlayingSample(null)
+      stopStockPreview()
       return
     }
-    sampleAudioRef.current?.pause()
-    const audio = new Audio(voice.sampleUrl)
-    // Every callback checks it is still the CURRENT element before clearing the
-    // indicator. Switching pills quickly otherwise let the superseded clip's late
-    // `onerror`/rejected `play()` turn off the pill for the one now playing.
+    window.dispatchEvent(new CustomEvent(PREVIEW_EVENT, { detail: `stock:${voice.id}` }))
+    stopStockPreview()
+    const sourceUrl = voice.sampleUrl
+    const audio = new Audio(sourceUrl)
     const clearIfCurrent = () => {
-      if (sampleAudioRef.current === audio) setPlayingSample(null)
+      if (sampleAudioRef.current === audio) stopStockPreview()
     }
     audio.onended = clearIfCurrent
     audio.onerror = clearIfCurrent
     sampleAudioRef.current = audio
+    sampleUrlRef.current = sourceUrl
     setPlayingSample(voice.id)
     void audio.play().catch(clearIfCurrent)
   }
 
   const handleGenerate = async () => {
     if (!canSubmit) return
+    const payloadKey = JSON.stringify({ text: text.trim(), voice: selection })
+    let attempt = generationAttemptRef.current
+    if (!attempt || attempt.payloadKey !== payloadKey) {
+      attempt = { id: crypto.randomUUID(), payloadKey }
+      generationAttemptRef.current = attempt
+    }
     setSubmitting(true)
     try {
-      const res = await fetch('/api/ai-voice', {
+      const response = await fetch('/api/ai-voice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, model, voiceId }),
+        body: JSON.stringify({ generationId: attempt.id, text, voice: selection }),
       })
-      const body = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        toast.error(body.error ?? 'Generation failed')
+      const body = await response.json().catch(() => ({}))
+      if (response.status === 202 || body.outcome === 'pending') {
+        toast.error(body.error ?? 'The generation outcome is unconfirmed and is still being processed. Retry safely with the same request.')
         return
       }
-      setGenerations((prev) => [{ ...body.generation, audioUrl: body.audioUrl }, ...prev])
-      setText('') // clear for the next job — the script lives on in the library entry
+      if (!response.ok) {
+        toast.error(body.error ?? 'Generation failed')
+        if (response.status < 500 || response.status === 502 || body.outcome === 'failed') {
+          generationAttemptRef.current = null
+        }
+        return
+      }
+      if (!body.generation || body.generation.id !== attempt.id) {
+        toast.error('The generation outcome is unconfirmed. Refresh before starting another attempt.')
+        return
+      }
+      generationAttemptRef.current = null
+      setGenerations((current) => [{ ...body.generation, audioUrl: body.audioUrl }, ...current])
+      setText('')
+      setCreationOpen(false)
       toast.success('Voiceover ready')
     } catch {
-      toast.error('Network error — nothing was generated')
+      toast.error('Network error — the outcome is unconfirmed. Retry safely with the same request.')
     } finally {
       setSubmitting(false)
     }
   }
 
-  const handleDelete = async (id: string) => {
-    // Snapshot only the ROW being removed, never the whole array.
-    //
-    // The rollback used to restore a `generations` value captured in this
-    // closure, which silently discarded anything added since — a generate that
-    // completed during the request, or another row a concurrent delete had
-    // already removed. Reinserting the single row via a functional update leaves
-    // every other concurrent change intact.
-    const removed = generations.find((g) => g.id === id)
-    setGenerations((g) => g.filter((x) => x.id !== id))
-
+  const handleDeleteGeneration = async (id: string) => {
+    const removed = generations.find((generation) => generation.id === id)
+    setGenerations((current) => current.filter((generation) => generation.id !== id))
     let ok = false
     try {
-      const res = await fetch(`/api/ai-voice/${id}`, { method: 'DELETE' })
-      // A 404 means it is already gone — restoring it would resurrect a row that no
-      // longer exists and that every retry would 404 on again.
-      ok = res.ok || res.status === 404
+      const response = await fetch(`/api/ai-voice/${id}`, { method: 'DELETE' })
+      ok = response.ok || response.status === 404
       if (!ok) {
-        const body = await res.json().catch(() => ({}))
+        const body = await response.json().catch(() => ({}))
         toast.error(body.error ?? 'Could not delete that generation')
       }
     } catch {
       toast.error('Network error — the voiceover was not deleted')
     }
-
     if (!ok && removed) {
-      setGenerations((g) =>
-        g.some((x) => x.id === id)
-          ? g
-          : [...g, removed].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-      )
+      setGenerations((current) => current.some((generation) => generation.id === id)
+        ? current
+        : [...current, removed].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)))
     }
   }
 
-  const modelConfig = AI_VOICE_MODELS[model]
+  const openCreate = (name = '') => {
+    setSheetInitialName(name)
+    setSheetOpen(true)
+  }
 
-  // KTD4 — no creation sheet and no lifecycle change here. This studio is already a
-  // centred single column with the form above the history and a synchronous generate,
-  // so U10 is sizing only: `<main>`'s own `px-4` is the phone gutter, and the 24px of
-  // inner padding would otherwise leave 240px of content on a 320px screen.
-  return (
-    <div className="mx-auto max-w-3xl space-y-6 p-0 lg:space-y-8 lg:p-6">
+  const handleCreateStarted = (attempt: VoiceCloneCreateAttempt) => {
+    setPendingClones((current) => new Map(current).set(attempt.cloneId, {
+      id: attempt.cloneId,
+      name: attempt.name,
+      seenOnServer: false,
+    }))
+    autoSelectRef.current = { cloneId: attempt.cloneId, revision: selectionRevisionRef.current }
+    setAutoSelectCloneId(attempt.cloneId)
+    setVoicePickerTab('mine')
+    setVoicePickerOpen(true)
+    if (isPhone) setCreationOpen(true)
+  }
+
+  const handleCreated = (voice: StudioClonedVoice) => {
+    if (voice.status === 'ready') {
+      setPendingClones((current) => {
+        const next = new Map(current)
+        next.delete(voice.id)
+        return next
+      })
+    } else if (isAmbiguousCloneLifecycle(voice)) {
+      setPendingClones((current) => new Map(current).set(voice.id, {
+        id: voice.id,
+        name: voice.name,
+        seenOnServer: true,
+      }))
+    }
+    reconcileAutoSelection([voice])
+    setClones((current) => {
+      return current.some((item) => item.id === voice.id)
+        ? current.map((item) => item.id === voice.id ? voice : item)
+        : [voice, ...current]
+    })
+  }
+
+  const handleCreateFinished = (result: VoiceCloneCreateResult) => {
+    if (result.outcome !== 'ambiguous') {
+      setPendingClones((current) => {
+        const next = new Map(current)
+        next.delete(result.cloneId)
+        return next
+      })
+    }
+    if (result.outcome === 'definitive-failure' && autoSelectRef.current?.cloneId === result.cloneId) {
+      autoSelectRef.current = null
+      setAutoSelectCloneId(null)
+    }
+    void refreshCredits()
+    void refreshVoices()
+  }
+
+  const handlePendingResolved = useCallback((voice: StudioClonedVoice) => {
+    if (isAmbiguousCloneLifecycle(voice)) return
+    setPendingClones((current) => {
+      const next = new Map(current)
+      next.delete(voice.id)
+      return next
+    })
+    reconcileAutoSelection([voice])
+  }, [reconcileAutoSelection])
+
+  const handleSheetOpenChange = (open: boolean) => {
+    setSheetOpen(open)
+    if (!open) void refreshVoices()
+  }
+
+  const handleCloneDeleted = (id: string) => {
+    setClones((current) => current.filter((voice) => voice.id !== id))
+    if (selection.type === 'clone' && selection.cloneId === id) setSelection(firstStock)
+  }
+
+  const handleCloneDeleteStarted = (id: string) => {
+    const voice = clones.find((item) => item.id === id)
+    if (voice) {
+      deletionTombstonesRef.current.set(id, {
+        voice: { ...voice, status: 'deleting', sampleUrl: null },
+        afterRequestId: refreshRequestIdRef.current,
+      })
+      setClones((current) => current.map((item) => item.id === id
+        ? { ...item, status: 'deleting', sampleUrl: null }
+        : item))
+    }
+    if (selection.type === 'clone' && selection.cloneId === id) setSelection(firstStock)
+  }
+
+  const selectedStockVoice = selection.type === 'stock'
+    ? stockVoices.find((voice) => voice.id === selection.voiceId && stockVoiceModelId(voice) === selection.model)
+    : null
+  const selectedVoiceLabel = selection.type === 'clone'
+    ? clones.find((voice) => voice.id === selection.cloneId)?.name ?? 'Cloned voice'
+    : selectedStockVoice?.label ?? 'Stock voice'
+  const selectedVoiceKind = selection.type === 'clone'
+    ? 'Cloned voice'
+    : selectedStockVoice
+      ? `${selectedStockVoice.providerLabel} · ${selectedStockVoice.characteristics}`
+      : selectedModel?.name ?? 'Stock voice'
+
+  const openCloneFromPicker = (name = '') => {
+    setVoicePickerOpen(false)
+    if (isPhone) setCreationOpen(false)
+    openCreate(name)
+  }
+
+  const voiceLibrary = (
+    <VoiceLibrary
+      voices={clones}
+      pendingClones={pendingCloneList}
+      availableCredits={availableCredits}
+      activeCloneId={selection.type === 'clone' ? selection.cloneId : null}
+      autoSelectCloneId={autoSelectCloneId}
+      onSelect={(cloneId) => {
+        selectClone(cloneId)
+        setVoicePickerOpen(false)
+      }}
+      onCreate={openCloneFromPicker}
+      onChanged={refreshVoices}
+      onPendingResolved={handlePendingResolved}
+      onDeleteStarted={handleCloneDeleteStarted}
+      onDeleted={handleCloneDeleted}
+    />
+  )
+
+  const stockVoiceOptions = (
+    <div data-testid="stock-voice-groups" className="grid min-w-0 grid-cols-1 gap-4">
+      {STOCK_VOICE_GROUPS.map((group) => {
+        const voices = stockVoices.filter((voice) => voice.group === group.id)
+        if (voices.length === 0) return null
+        const headingId = `stock-voice-group-${group.id}`
+        return (
+          <section key={group.id} aria-labelledby={headingId} className="space-y-2">
+            <h4 id={headingId} className="font-display text-base font-medium text-foreground">{group.label}</h4>
+            <div className="grid grid-cols-1 gap-2">
+              {voices.map((voice) => {
+                const voiceModelId = stockVoiceModelId(voice)
+                const cardId = `stock-voice-${voice.slug}`
+                const selected = selection.type === 'stock'
+                  && selection.model === voiceModelId
+                  && selection.voiceId === voice.id
+                return (
+                  <div
+                    key={`${voiceModelId}:${voice.id}`}
+                    className={`flex items-stretch gap-2 rounded-sm border p-3 transition-colors ${
+                      selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-foreground/40'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      aria-label={`Select ${voice.label}`}
+                      aria-describedby={`${cardId}-metadata ${cardId}-description ${cardId}-best-for`}
+                      onClick={() => {
+                        selectStock(voice)
+                        setVoicePickerOpen(false)
+                      }}
+                      aria-pressed={selected}
+                      className="min-h-[44px] min-w-0 flex-1 text-left"
+                    >
+                      <span className="block text-sm font-medium text-foreground">
+                        {voice.label}{selected && <span className="ml-2 text-xs font-normal text-muted-foreground">Selected</span>}
+                      </span>
+                      <span id={`${cardId}-metadata`} className="mt-1 block text-xs text-muted-foreground">
+                        {voice.providerLabel} · {voice.gender} · {voice.group === 'malaysian-local' ? 'Malaysian · ' : ''}{voice.languageOrCharacter}
+                      </span>
+                      <span id={`${cardId}-description`} className="mt-1 block text-xs leading-relaxed text-muted-foreground">{voice.characteristics}</span>
+                      <span id={`${cardId}-best-for`} className="mt-2 block text-xs font-medium text-foreground">Best for: {voice.bestFor.join(' · ')}</span>
+                    </button>
+                    {voice.sampleUrl && (
+                      <button
+                        type="button"
+                        aria-label={`${playingSample === voice.id ? 'Pause' : 'Play'} ${voice.label} sample`}
+                        onClick={() => toggleSample(voice)}
+                        className="flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-sm border border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground"
+                      >
+                        {playingSample === voice.id
+                          ? <Square className="h-3 w-3" aria-hidden="true" />
+                          : <Play className="h-3 w-3" aria-hidden="true" />}
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )
+      })}
+    </div>
+  )
+
+  const voicePicker = (
+    <section
+      id="voice-picker"
+      aria-label="Choose a voice"
+      hidden={!voicePickerOpen}
+      className="space-y-4 rounded-sm border border-border bg-background p-3"
+    >
+      <div>
+        <h3 className="font-display text-base font-medium text-foreground">Choose a voice</h3>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          Preview a stock voice or use one cloned from your own sample.
+        </p>
+      </div>
+      <Button
+        type="button"
+        onClick={() => openCloneFromPicker()}
+        disabled={availableCredits !== null && availableCredits < VOICE_CLONE_COST}
+        className="min-h-[44px] w-full"
+      >
+        <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New voice clone — {VOICE_CLONE_COST} credits
+      </Button>
+
+      <Tabs
+        value={voicePickerTab}
+        onValueChange={(value) => {
+          if (value === 'mine' || value === 'stock') setVoicePickerTab(value)
+        }}
+      >
+        <TabsList className="grid w-full grid-cols-2">
+          <TabsTrigger value="mine">My voices</TabsTrigger>
+          <TabsTrigger value="stock">Stock voices</TabsTrigger>
+        </TabsList>
+        <TabsContent value="mine" forceMount className="pt-2 data-[state=inactive]:hidden">{voiceLibrary}</TabsContent>
+        <TabsContent value="stock" className="pt-2">{stockVoiceOptions}</TabsContent>
+      </Tabs>
+    </section>
+  )
+
+  const cloneSheet = (
+    <VoiceCloneSheet
+      open={sheetOpen}
+      initialName={sheetInitialName}
+      availableCredits={availableCredits}
+      onOpenChange={handleSheetOpenChange}
+      onCreateStarted={handleCreateStarted}
+      onCreated={handleCreated}
+      onCreateFinished={handleCreateFinished}
+    />
+  )
+
+  const composerFields = (
+    <>
       <header>
-        <h1 className="font-serif text-2xl text-foreground flex items-center gap-2">
-          <AudioLines className="h-6 w-6" aria-hidden="true" />
-          AI Voice
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Turn text into voice. 1 credit ≈ 1 minute of speech ({modelConfig.wordsPerCredit} words).
+        <h2 className="font-display text-xl font-medium text-foreground">New voiceover</h2>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          {hasPricedSelectedModel
+            ? `Turn text into voice. 1 credit per ${charsPerCredit!.toLocaleString()} characters.`
+            : 'Turn text into voice. Pricing is unavailable for this model.'}
         </p>
       </header>
 
-      {/* Model picker — one entry at launch, shell ready for more */}
       <section>
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Model</div>
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-primary bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary">
-          {modelConfig.name}
-        </div>
+        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Voice</div>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setVoicePickerOpen((current) => !current)}
+          aria-label={`Choose voice. ${selectedVoiceLabel} selected`}
+          aria-expanded={voicePickerOpen}
+          aria-controls="voice-picker"
+          className="h-auto min-h-[56px] w-full justify-between px-3 py-2 text-left"
+        >
+          <span className="flex min-w-0 items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground">
+              <AudioLines className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-medium text-foreground">{selectedVoiceLabel}</span>
+              <span className="block truncate text-xs font-normal text-muted-foreground">{selectedVoiceKind}</span>
+            </span>
+          </span>
+          <ChevronDown
+            className={`ml-3 h-4 w-4 shrink-0 text-muted-foreground transition-transform ${voicePickerOpen ? 'rotate-180' : ''}`}
+            aria-hidden="true"
+          />
+        </Button>
+        {voicePicker}
       </section>
 
-      {/* Voice picker with sample playback */}
       <section>
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Voice</div>
-        <div className="flex flex-wrap gap-2">
-          {voices.map((v) => (
-            // R4 — the pill and both of its controls reach 44px on touch and keep
-            // their cursor-sized boxes from `lg` up.
-            <div
-              key={v.id}
-              className={`inline-flex min-h-[44px] items-center gap-1 rounded-full border pl-3 pr-1.5 py-1 text-xs transition lg:min-h-0 ${
-                voiceId === v.id
-                  ? 'border-primary bg-primary/10 text-primary font-medium'
-                  : 'border-editorial-rule text-muted-foreground hover:border-foreground/40'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setVoiceId(v.id)}
-                aria-pressed={voiceId === v.id}
-                className="min-h-[44px] py-0.5 lg:min-h-0"
-              >
-                {v.label}
-              </button>
-              {v.sampleUrl && (
-                <button
-                  type="button"
-                  aria-label={`Play ${v.label} sample`}
-                  onClick={() => toggleSample(v)}
-                  className="flex h-11 w-11 items-center justify-center rounded-full p-1 hover:bg-primary/10 lg:h-auto lg:w-auto"
-                >
-                  {playingSample === v.id
-                    ? <Square className="h-3 w-3" aria-hidden="true" />
-                    : <Play className="h-3 w-3" aria-hidden="true" />}
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Script */}
-      <section>
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Script</div>
+        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Script</div>
         <Textarea
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(event) => setText(event.target.value)}
           placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
           minRows={8}
           maxRows={24}
           expandLabel="Edit script"
         />
-        {/* Wraps below `sm`: the word/character line and the credit cost do not fit on
-            one row at 320px, and `justify-between` would otherwise squeeze both. */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>
-            {wordCount.toLocaleString()} words · {trimmedLength.toLocaleString()}/{maxChars.toLocaleString()} characters
-            {overCap && ' — over the model limit'}
+            {wordCount.toLocaleString()} words · {characterCount.toLocaleString()}/{maxChars.toLocaleString()} billable characters{overCap && ' — over the model limit'}
           </span>
           <span data-testid="credit-cost" className="font-medium text-foreground">
-            {creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '—'}
+            {creditCost === null
+              ? 'Pricing unavailable'
+              : creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '—'}
           </span>
         </div>
       </section>
+    </>
+  )
 
-      {/* KTD4 — generation is synchronous here, so this in-place spinner IS the feedback
-          mechanism. `aria-busy` states it for anything not reading the label. */}
-      <Button onClick={handleGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
-        {submitting ? (
-          <>
-            <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-            Generating… long scripts can take a few minutes
-          </>
-        ) : (
-          `Generate voiceover${creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`
-        )}
-      </Button>
+  const generateButton = (
+    <Button onClick={handleGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
+      {submitting
+        ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
+        : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`}
+    </Button>
+  )
 
-      <VoiceHistoryList generations={generations} voices={voices} onDelete={handleDelete} />
-    </div>
+  // The phone results view does not mount the composer until its creation sheet opens.
+  // Keep one hidden library alive between openings so pending clone polling continues.
+  const backgroundVoiceLibrary = isPhone && !creationOpen && (
+    <div hidden aria-hidden="true">{voiceLibrary}</div>
+  )
+
+  if (isPhone) {
+    return (
+      <>
+        <div className="flex mobile-shell-min-height flex-col bg-background text-foreground">
+          <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
+            <h2 className="font-display text-lg font-semibold text-foreground">My voiceovers</h2>
+            {generations.length > 0 && (
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{generations.length}</span>
+            )}
+          </div>
+          <div className="flex-1 py-4">
+            <VoiceHistoryList generations={generations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+          </div>
+          <CreationSheet
+            open={creationOpen}
+            onOpenChange={(open) => {
+              setCreationOpen(open)
+              if (!open) setVoicePickerOpen(false)
+            }}
+            title="New voiceover"
+            description="Choose a voice and write the script you want to hear."
+            triggerLabel="Create voiceover"
+          >
+            {() => <div className="space-y-6">{composerFields}{generateButton}</div>}
+          </CreationSheet>
+        </div>
+        {backgroundVoiceLibrary}
+        {cloneSheet}
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div className="hidden h-[calc(100vh-105px)] bg-background text-foreground lg:flex">
+        <aside aria-label="New voiceover" className="flex w-[380px] flex-shrink-0 flex-col border-r border-border bg-card">
+          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
+          <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton}</div>
+        </aside>
+
+        <section aria-labelledby="my-voiceovers-heading" className="relative flex min-w-0 flex-1 flex-col">
+          <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background/95 px-6 py-4 backdrop-blur-sm">
+            <h2 id="my-voiceovers-heading" className="font-display text-lg font-semibold text-foreground">My voiceovers</h2>
+            {generations.length > 0 && (
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{generations.length}</span>
+            )}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            <VoiceHistoryList generations={generations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+          </div>
+        </section>
+      </div>
+      {backgroundVoiceLibrary}
+      {cloneSheet}
+    </>
   )
 }

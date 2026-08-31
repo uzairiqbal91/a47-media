@@ -1,6 +1,8 @@
 # Camera Grammar — Movement & Angle → Emotion → Use
 
-Grounded reference (StudioBinder, MasterClass, No Film School, Luminous Studios, ASC, + an empirical embodiment study) distilled for the Story Studio planner and the camera vocab. Full sourcing in the research task 2026-07-07.
+> **Legacy research reference:** This material was created for Story Studio, which was retired and became unsupported on August 20, 2026. Retain it only for interpreting/removing legacy Story Studio code or where a supported video system independently adopts the general camera vocabulary; do not use it to justify new Story Studio work.
+
+Grounded reference (StudioBinder, MasterClass, No Film School, Luminous Studios, ASC, + an empirical embodiment study) originally distilled for the retired Story Studio planner and the shared camera vocabulary. Full sourcing in the research task 2026-07-07.
 
 ## Core principles (carry into the planner)
 1. **Camera amplifies the beat's existing mood — it does not create it.** Empirically, movement shifts *immersion/involvement* more reliably than raw arousal; content + pacing + sound carry the emotion. Reinforce, never fight, the beat.

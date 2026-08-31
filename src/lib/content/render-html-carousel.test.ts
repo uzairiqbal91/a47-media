@@ -3,8 +3,11 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   buildAiImagePrompt,
+  buildAiReferencePayload,
+  selectContentReferenceUrls,
   formatCarouselReferenceDate,
   selectCarouselSlideArchetype,
+  unresolvedCarouselPhotoReason,
 } from './render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
 
@@ -24,6 +27,51 @@ describe('buildAiImagePrompt', () => {
     expect(prompt).toContain('Slide meaning: The judgment establishes compensation')
     expect(prompt).toContain('lower HTML/CSS text panel')
     expect(prompt).toContain('Do not draw words')
+  })
+
+  it('refuses to approximate a named person when no verified photo survived the gate', () => {
+    const prompt = buildAiImagePrompt({
+      position: 1,
+      total: 5,
+      articleTitle: 'Anthony Loke opens Penang Sentral',
+      headline: 'Anthony Loke opens the terminal',
+      body: 'The minister cut the ribbon.',
+      brandContext: 'Use a restrained teal and black editorial look.',
+      protectedPersonNames: ['Anthony Loke'],
+    })
+
+    expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
+    expect(prompt).toContain('no discernible faces')
+    expect(prompt).not.toContain('Anthony Loke')
+    expect(prompt).toContain('Article: the subject opens Penang Sentral')
+    expect(prompt).toContain('Slide headline: the subject opens the terminal')
+  })
+
+  it('redacts leftover surname tokens so the generator cannot see Loke after Anthony Loke is stripped', () => {
+    const prompt = buildAiImagePrompt({
+      position: 1,
+      total: 5,
+      articleTitle: 'Loke opens Penang Sentral',
+      headline: 'Loke cuts the ribbon',
+      body: 'Loke said the hub was ready.',
+      brandContext: 'Editorial look.',
+      protectedPersonNames: ['Anthony Loke'],
+    })
+    expect(prompt).not.toContain('Loke')
+    expect(prompt).not.toContain('Anthony')
+    expect(prompt).toContain('the subject said the hub was ready.')
+  })
+
+  it('still bars identifiable individuals on a story that names nobody', () => {
+    const prompt = buildAiImagePrompt({
+      position: 2,
+      total: 5,
+      articleTitle: 'Commuter rail funding keeps slipping',
+      headline: 'Costs keep outrunning budgets',
+      body: '',
+      brandContext: 'Editorial look.',
+    })
+    expect(prompt).toContain('Do not depict any identifiable real individual.')
   })
 })
 
@@ -147,5 +195,343 @@ describe('slide url contracts — position-aligned out, compacted to the DB', ()
 
   it('the array is allocated per slide, so an index means a position', () => {
     expect(SOURCE).toContain("new Array<string>(context.input.slides.length).fill('')")
+  })
+
+  it('keeps the layered renderer on GPT Image 2 with Seedream as its background-only fallback', () => {
+    expect(SOURCE).toContain("contentAssetModel: 'gpt-image-2'")
+    expect(SOURCE).toContain("contentAssetFallbackModels: ['seedream']")
+    expect(SOURCE).toContain('fallbackModels: options.contentAssetFallbackModels')
+  })
+})
+
+describe('buildAiReferencePayload', () => {
+  it('keeps factual content references distinct from brand style references', () => {
+    const payload = buildAiReferencePayload({
+      contentReferenceUrls: ['https://cdn.example/photo.jpg'],
+      brandReferenceUrls: ['https://brand.example/a.png', 'https://brand.example/b.png'],
+    })
+
+    expect(payload.referenceImageUrls).toEqual([
+      'https://cdn.example/photo.jpg',
+      'https://brand.example/a.png',
+      'https://brand.example/b.png',
+    ])
+    expect(payload.referenceLabels).toEqual(['content', 'style', 'style'])
+  })
+
+  it('puts content first so a provider limit never drops the factual reference', () => {
+    const payload = buildAiReferencePayload({
+      contentReferenceUrls: ['https://cdn.example/photo.jpg'],
+      brandReferenceUrls: Array.from({ length: 6 }, (_, i) => `https://brand.example/${i}.png`),
+    })
+    expect(payload.referenceImageUrls[0]).toBe('https://cdn.example/photo.jpg')
+    expect(payload.referenceLabels[0]).toBe('content')
+  })
+
+  it('never labels the same image both content and style', () => {
+    const payload = buildAiReferencePayload({
+      contentReferenceUrls: ['https://cdn.example/photo.jpg'],
+      brandReferenceUrls: ['https://cdn.example/photo.jpg', 'https://brand.example/a.png'],
+    })
+    expect(payload.referenceImageUrls).toEqual([
+      'https://cdn.example/photo.jpg',
+      'https://brand.example/a.png',
+    ])
+    expect(payload.referenceLabels).toEqual(['content', 'style'])
+  })
+
+  it('sends no references when the workspace has none', () => {
+    expect(buildAiReferencePayload({ brandReferenceUrls: [] })).toEqual({
+      referenceImageUrls: [],
+      referenceLabels: [],
+    })
+  })
+})
+
+describe('selectContentReferenceUrls', () => {
+  const candidates = [
+    { id: 'building', imageUrl: 'https://cdn.example/building.jpg', sourceUrl: 'https://news.example/1' },
+    { id: 'portrait', imageUrl: 'https://cdn.example/portrait.jpg', sourceUrl: 'https://news.example/2' },
+  ]
+  const analyses = [
+    {
+      candidateId: 'building',
+      visualSummary: 'terminal exterior',
+      subjects: ['building'],
+      entities: ['Penang Sentral'],
+      depictsIdentifiablePeople: false,
+      textDensity: 0,
+      editorialPhoto: true,
+      cropSuitability: 0.9,
+    },
+    {
+      candidateId: 'portrait',
+      visualSummary: 'minister at a lectern',
+      subjects: ['man'],
+      entities: ['Anthony Loke'],
+      depictsIdentifiablePeople: true,
+      textDensity: 0,
+      editorialPhoto: true,
+      cropSuitability: 0.9,
+    },
+  ]
+  const score = (candidateId: string, totalScore: number) => ({
+    slidePosition: 1,
+    candidateId,
+    semanticRelevance: totalScore,
+    entityMatch: 0.8,
+    sameEvent: true,
+    totalScore,
+    rationale: 'fixture',
+    reasonCodes: [],
+  })
+  const gate = (candidateId: string, passed: boolean) => ({
+    slidePosition: 1,
+    candidateId,
+    kind: 'generic' as const,
+    passed,
+    reasonCodes: [],
+  })
+
+  it('never offers a photograph of a real person as a generation reference', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses,
+        // The portrait scores higher and passed its gate, and is still not eligible.
+        scores: [score('portrait', 0.95), score('building', 0.7)],
+        gateResults: [gate('portrait', true), gate('building', true)],
+      },
+      candidates,
+    })
+    expect(selected.get(1)).toEqual(['https://cdn.example/building.jpg'])
+  })
+
+  it('does not offer a candidate its subject gate refused', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses,
+        scores: [score('building', 0.9)],
+        gateResults: [gate('building', false)],
+      },
+      candidates,
+    })
+    expect(selected.get(1)).toBeUndefined()
+  })
+
+  it('offers nothing when the only person-free candidate is not https', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses,
+        scores: [score('building', 0.9)],
+        gateResults: [gate('building', true)],
+      },
+      candidates: [{ ...candidates[0], imageUrl: 'http://cdn.example/building.jpg' }],
+    })
+    expect(selected.get(1)).toBeUndefined()
+  })
+
+  it('does not treat a misflagged portrait as person-free just because the boolean is false', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses: [{
+          candidateId: 'misflagged-portrait',
+          visualSummary: 'minister at a lectern',
+          subjects: ['man'],
+          entities: ['Anthony Loke'],
+          depictsIdentifiablePeople: false,
+          textDensity: 0,
+          editorialPhoto: true,
+          cropSuitability: 0.9,
+        }],
+        scores: [score('misflagged-portrait', 0.9)],
+        gateResults: [{
+          slidePosition: 1,
+          candidateId: 'misflagged-portrait',
+          kind: 'generic',
+          passed: true,
+          reasonCodes: ['depicts_story_participant'],
+        }],
+      },
+      candidates: [{
+        id: 'misflagged-portrait',
+        imageUrl: 'https://cdn.example/loke.jpg',
+        sourceUrl: 'https://news.example/loke',
+      }],
+    })
+    expect(selected.get(1)).toBeUndefined()
+  })
+})
+
+describe('unresolvedCarouselPhotoReason', () => {
+  it('names an identity refusal even when there are fewer photos than slides', () => {
+    expect(unresolvedCarouselPhotoReason({
+      matcherStatus: 'matched',
+      candidateCount: 2,
+      assigned: false,
+      gateResults: [{
+        passed: false,
+        reasonCodes: ['depicts_different_person_than_named'],
+      }],
+      requirementKind: 'named_person',
+    })).toBe('exact_person_photo_unavailable')
+  })
+
+  it('does not call a scored miss a research-limit exhaustion', () => {
+    expect(unresolvedCarouselPhotoReason({
+      matcherStatus: 'matched',
+      candidateCount: 2,
+      assigned: false,
+      gateResults: [{
+        passed: true,
+        reasonCodes: ['named_entity_confirmed'],
+      }],
+      requirementKind: 'named_person',
+    })).toBe('no_semantic_image_match')
+  })
+})
+
+describe("the carousel honours the operator's attachment (the wiring, not the helper)", () => {
+  /**
+   * A SOURCE assertion, deliberately, and worth explaining.
+   *
+   * The reference-led rule lives in `client-image-branding`, and its own suite passed throughout —
+   * because the bug was never in the rule. `buildHtmlCarouselContext` called `loadBrandIdentity`
+   * WITHOUT `adHocReferences`, so on the carousel path the option was permanently undefined, every
+   * branch took the no-attachment route, and the piece came out in the client's usual palette no
+   * matter what was attached. Verified on the preview 2026-08-30: the run carried
+   * `ad_hoc_references`, the render logged its brand selection, and the ad-hoc lead line never
+   * fired. Green tests, working helper, feature inert.
+   *
+   * `buildHtmlCarouselContext` is not unit-reachable (it opens with two Supabase reads and returns
+   * a fully resolved render context), so the honest cheap guard is to assert the CALL SHAPE. If
+   * this ever needs to become a behavioural test, that is an improvement — but an untestable seam
+   * is not a reason to leave the seam unasserted.
+   */
+  const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
+
+  it('passes ad-hoc references into loadBrandIdentity', () => {
+    const call = source.slice(
+      source.indexOf('const brand = await loadBrandIdentity('),
+      source.indexOf('const baseTheme = resolveCarouselTheme(brand)'),
+    )
+    expect(call).toContain('withImageBranding: true')
+    expect(call).toContain('adHocReferences')
+  })
+
+  it('selects runs.metadata, without which the references can never be read', () => {
+    // The original query selected only `client_workspace_id` and the joined news row, so even a
+    // correct call site would have had nothing to pass.
+    const query = source.slice(source.indexOf(".from('runs')"), source.indexOf('.eq(\'id\', runId)'))
+    expect(query).toContain('metadata')
+  })
+
+  it('re-validates that client-writable metadata against the acting workspace', () => {
+    // `runs.metadata` is writable under `runs_update_own` RLS, so a forged entry naming another
+    // workspace must not reach the signer. Same boundary every other reader applies.
+    expect(source).toContain('sanitizeAdHocReferencePaths')
+  })
+})
+
+describe('the attachment reaches the per-slide anchors, not just the palette text', () => {
+  /**
+   * Third time in this branch that the RULE was right and the SEAM was wrong, so both ends are
+   * asserted here rather than trusted:
+   *   1. `client-image-branding` learned the reference-led rule    → its own suite
+   *   2. the carousel asked for it                                 → the previous suite
+   *   3. it reaches `buildCarouselReferenceManifests`, which is what each slide is conditioned on
+   * Step 3 is this one. Without it, steps 1 and 2 pass while every slide still anchors on the
+   * brand's configured style assets — exactly what shipped and what the operator saw.
+   */
+  const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
+  const rendererSource = readFileSync(resolve(__dirname, 'render-ai-reference-carousel.ts'), 'utf8')
+
+  it('the carousel context carries the attachment urls', () => {
+    expect(source).toContain('adHocStyleReferenceUrls: string[]')
+    // Both construction sites, or one render mode silently keeps the brand style.
+    const constructed = source.split('adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand)').length - 1
+    expect(constructed).toBe(2)
+  })
+
+  it('the AI-reference renderer forwards them into the manifest builder', () => {
+    expect(rendererSource).toContain('adHocStyleReferenceUrls: context.adHocStyleReferenceUrls')
+  })
+
+  it('the helper reads a field BrandIdentity actually has', () => {
+    /**
+     * This assertion replaces one that checked the helper mentioned `adHocCount` and sliced by it.
+     * It passed while the feature was completely dead: `BrandIdentity` has no `adHocCount`, the
+     * parameter was typed `{ adHocCount?: number }`, so the read compiled, returned `undefined`,
+     * and the helper returned `[]` on every render. The attachment reached the branding layer and
+     * went no further — verified on staging run e6b1ebad, whose manifest carried a BRAND
+     * `source_asset_id` as its style anchor.
+     *
+     * Asserting the text of a helper says nothing about whether its input exists. So this now
+     * checks the field name against the interface that has to supply it, and the count is REQUIRED
+     * on `BrandIdentity` so the compiler catches the next one.
+     */
+    const helper = source.slice(
+      source.indexOf('function adHocStyleReferenceUrls('),
+      source.indexOf('function referenceLedStyleProfile('),
+    )
+    expect(helper).toContain('adHocReferenceCount')
+    expect(helper).not.toContain('adHocCount')
+
+    const identity = readFileSync(
+      resolve(__dirname, '..', 'brand', 'brand-identity.ts'),
+      'utf8',
+    )
+    // Required, not optional — an optional field is what let the dead read compile.
+    expect(identity).toContain('adHocReferenceCount: number')
+    expect(identity).not.toContain('adHocReferenceCount?:')
+    expect(identity).toContain('adHocReferenceCount: imageBranding.adHocCount')
+  })
+})
+
+describe("an attachment silences the brand's saved LOOK but keeps its skeleton", () => {
+  /**
+   * The fourth and deepest channel, found by comparing the rendered slides to the reference on
+   * staging 2026-08-30. Replacing the reference IMAGES was not enough: the brand's look also
+   * travels as STRUCTURED DATA in `visual_identity.carousel_style_profile` — exact hexes plus a
+   * per-slide-class layout spec — and the theme merge spreads `styleProfile.colors` OVER the theme.
+   * That profile's `background: '#586435'` painted the olive green the operator saw while their
+   * bright reference sat in the slots being ignored. A prompt cannot outvote a literal hex.
+   *
+   * The split is deliberate: the LOOK yields, the SKELETON stays. `copyCapacity` is a fit
+   * constraint a single poster cannot supply, and dropping it starves or overflows every slide.
+   */
+  const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
+
+  it('swaps the brand profile for the neutral one when a reference is attached', () => {
+    expect(source).toContain('referenceLedStyleProfile(brandStyleProfile)')
+    const helper = source.slice(
+      source.indexOf('function referenceLedStyleProfile('),
+      source.indexOf('export function buildAiReferencePayload('),
+    )
+    expect(helper).toContain('DEFAULT_CAROUSEL_STYLE_PROFILE')
+  })
+
+  it('carries the copy capacity across — the skeleton is not thrown away with the look', () => {
+    const helper = source.slice(
+      source.indexOf('function referenceLedStyleProfile('),
+      source.indexOf('export function buildAiReferencePayload('),
+    )
+    expect(helper).toContain('copyCapacity')
+  })
+
+  it('does NOT carry the brand deck mapping across', () => {
+    // referenceSequence / slideArchetypes anchor slides onto the brand's own reference deck.
+    // Keeping them while rendering from a different reference is how one carousel wore two
+    // different brand templates.
+    const helper = source.slice(
+      source.indexOf('function referenceLedStyleProfile('),
+      source.indexOf('export function buildAiReferencePayload('),
+    )
+    expect(helper).not.toContain('referenceSequence')
+    expect(helper).not.toContain('slideArchetypes')
+  })
+
+  it('tells the prompt this render is reference-led, at both construction sites', () => {
+    const set = source.split('referenceLed: adHocReferences.length > 0').length - 1
+    expect(set).toBe(2)
   })
 })

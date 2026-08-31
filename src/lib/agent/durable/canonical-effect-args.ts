@@ -98,6 +98,41 @@ export function deriveProviderIdempotencyKey(input: {
   return `a47-effect-${digest}`
 }
 
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The same idempotency key, in a form `deduct_credits` can actually accept.
+ *
+ * `deriveProviderIdempotencyKey` returns `a47-effect-<64 hex>` — deliberately not a UUID, because
+ * the effect ledger keys on text. But `public.deduct_credits(p_dedupe_id uuid)` takes a UUID, and
+ * PostgREST refuses the cast: `invalid input syntax for type uuid`. Every metered inspection tool
+ * (`read_image_url`, `read_attachment`, `watch_video`) therefore FAILED TO CHARGE whenever it ran
+ * through the durable effect handler — the tool refused, no vendor call was made, and because the
+ * RPC error was never logged the whole thing was invisible. Production's last successful
+ * `read_image_url` charge was 2026-07-26, days after the ledger landed on 2026-07-22.
+ *
+ * Hashing rather than truncating the existing digest keeps this independent of that key's format,
+ * and DETERMINISTIC is the whole point: a replayed effect must produce the same dedupe id, or the
+ * guard in `deduct_credits` stops guarding and a retry double-charges.
+ *
+ * A key that is ALREADY a UUID passes through untouched — the non-durable dispatch path mints one
+ * with `randomUUID()`, and rewriting it would change behaviour that was never broken.
+ */
+export function dedupeUuidFromIdempotencyKey(key: string): string {
+  if (UUID_SHAPE.test(key)) return key.toLowerCase()
+  const hex = createHash('sha256').update(`a47-dedupe:v1:${key}`).digest('hex')
+  // Stamp version 8 (RFC 9562 custom) and the 10xx variant, so this is a well-formed UUID rather
+  // than 32 arbitrary hex characters that merely happen to parse.
+  const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `8${hex.slice(13, 16)}`,
+    `${variant}${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join('-')
+}
+
 function normalizedKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '')
 }

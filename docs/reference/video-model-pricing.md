@@ -1,7 +1,17 @@
 # Video Model Pricing Reference
 
-**Last updated:** 2026-07-31 (Kling + Seedance 2.0 added, ENG-205)
+**Last updated:** 2026-08-21 (Seedance 2.5 billing policy reconciled with production code)
 **Sources:** BytePlus ModelArk pricing page (token-based), Alibaba Cloud DashScope pricing page, Kling rate card (`kling.ai/document-api/pricing/base/video`, cross-checked live 2026-07-31)
+
+> **Product credit source of truth:** This document describes the current commercial policy. The
+> executable billing rules are `calculateVideoCreditCost()` in
+> `src/lib/ai/ai-video-models.ts` and the Seedance 2.5 policy in
+> `src/lib/ai/seedance-2-5-pricing.ts`. Older brainstorms and implementation plans record
+> decisions at the time they were written; they are not current price tables.
+
+For non-video products and package pricing, see the [central credit pricing reference](credit-pricing.md).
+
+> **Product boundary (August 20, 2026):** AI Videos remains supported. Story Studio, Reels/Paper Explainer, and AI Avatars are retired and unsupported; mentions of their routing, b-roll, margins, or competing avatar models below describe historical/legacy cost exposure pending removal, not current product offerings.
 
 ## API Costs (What We Pay)
 
@@ -52,9 +62,13 @@ Applies to: `wan2.7-t2v`, `wan2.7-i2v`, `wan2.7-r2v`, `wan2.7-videoedit`
 | Pro | 1,800 | $310 | $0.172 |
 | Enterprise | 3,600 | $600 | $0.167 |
 
-### Credit Rates (All Models)
+### Standard Credit Rates
 
 **1 credit = 1 second of 720p video. 1080p uses 2 credits per second.**
+
+This is the standard user-facing rate for ordinary video generations, including Wan 2.7,
+HappyHorse, Kling, Gemini Omni Flash, and Seedance generations without input-sensitive billing.
+The exceptions below still use integer credits and are shown in the generate screen before submit.
 
 | Resolution | Credits/s |
 |-----------|-----------|
@@ -68,6 +82,50 @@ const CREDITS_PER_SECOND = {
 }
 // credits = duration_seconds × CREDITS_PER_SECOND[resolution]
 ```
+
+### Seedance 2.0 with reference video
+
+Seedance 2.0 reference-video jobs use a conservative reservation based on combined input and
+output duration and the selected variant/resolution. The server settles the final charge from
+provider-reported completion tokens after successful completion. Invalid or missing client duration
+metadata cannot reduce the reservation.
+
+The ordinary no-reference 720p rate remains 1 credit/output-second. Reference-video reservation
+coefficients are:
+
+| Variant/config | Reservation coefficient |
+|---|---:|
+| Standard 720p | 0.795 credits per combined second |
+| Standard 1080p | 1.954 credits per combined second |
+| Fast 720p | 0.610 credits per combined second |
+| Mini 720p | 0.388 credits per combined second |
+
+These are reservation coefficients, not guaranteed final charges; successful completion-token
+reconciliation is authoritative.
+
+### Seedance 2.5
+
+Seedance 2.5 uses a separate model-aware policy. The provider rates are $10.70/M tokens without
+reference video and $6.40/M tokens with reference video. The application reserves against a
+conservative 22,000 tokens per effective second, then settles from the provider's
+`usage.total_tokens` field. The conversion target is a maximum provider cost of $0.12525 per
+credit, so the final charge is rounded up:
+
+```text
+final credits = ceil(provider tokens × provider $/M tokens ÷ 1,000,000 ÷ $0.12525)
+```
+
+Reference video contributes its duration to effective seconds. Current reservation examples are:
+
+| Job | Reserved credits |
+|---|---:|
+| 4s without reference video | 8 |
+| 4s with 10s reference video | 16 |
+| 10s without reference video | 19 |
+
+The reservation is an upfront hold; a successful job may settle downward. A failed or indeterminate
+job follows the stored-charge/refund or reconciliation path and must not be described as a simple
+1/2-credit-per-second job.
 
 ### Margin Analysis (at Enterprise tier — $0.167/credit)
 
@@ -165,7 +223,7 @@ applies — at 30fps the 720p rate would rise to ~$0.19/s):
   model that breaks the "1080p must cost ≤2× 720p" rule the 2-credit rate assumes; offering
   1080p would lose money at Pro and Enterprise ($0.37 cost vs $0.334 Enterprise revenue = −11%).
 - Margin at 720p: **40% Starter, 10% Enterprise** — the thinnest in the roster, and the
-  auto-route default for face-less Story Studio shots and reel b-roll. This is the margin
+  historical auto-route default for retired face-less Story Studio shots and retired reel b-roll. This is the legacy margin
   problem ENG-205 exists to fix.
 - Real/AI faces gated behind BytePlus Advanced Creation Rights ($14k/yr minimum + company
   KYC "High" + per-face QR verification) — `docs/reference/seedance-2-0-byteplus-tier-brief.md`.
@@ -220,7 +278,7 @@ Per-second cost at list ($0.14/unit) and margins at the resolution-only credit r
   (3.0+audio at 720p). A package consumed at 60% costs $0.21 per used unit and pushes that
   worst config negative. Buy sizes we expect to consume ≥70% of inside the validity window.
 - **Excluded**: 4K ($0.42/s — ~16% at Starter, negative at Enterprise; needs its own credit
-  rate); Kling Avatar ($0.056/s — duplicates HeyGen Avatar Studio); Kling 2.6/2.5-Turbo at
+  rate); Kling Avatar ($0.056/s — historically duplicated the now-retired HeyGen Avatar Studio); Kling 2.6/2.5-Turbo at
   $0.042/s (ENG-207 — half the price of 3.0, deserves its own evaluation).
 - No likeness licensing tier exists (unlike BytePlus) — enforcement is runtime moderation
   (error 1301). 0 refusals in 6 live face-bearing probes; block rate beyond n=6 unmeasured.

@@ -12,7 +12,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
+import { runGuidelineCheckPass, verdictImpliedByRecord } from '@/lib/content/guideline-check-pass'
 import { extractStrictGuidelineRules } from '@/lib/content/writer-prompt-signals'
 import type { RedLineCheckRecord } from '@/lib/content/red-line-check'
 import type { GuidelineRepairResult } from '@/lib/content/guideline-repair'
@@ -200,15 +200,47 @@ describe('runGuidelineCheckPass — article length, which no judge rules on', ()
   const SHORT = Array.from({ length: 700 }, (_, i) => `word${i}`).join(' ')
   const BAND = { min: 600, max: 800 }
 
-  it('an over-length body is violated even when the judge says compliant', async () => {
-    // A countable rule the client stated is still a rule. Honouring the prose ones while publishing
-    // an article at twice the client's stated cap is the inconsistency this work exists to end.
+  it('an over-length body WARNS, it does not block (2026-08-22 decision)', async () => {
+    // A word band flags the piece for a human; it does not refuse it. The measure is still counted,
+    // still stored and still shown — what it lost is the refusal. Before this decision the arm read
+    // `violated` on a length breach ALONE, which is how MENA Fintech's 75% "block rate" came to be
+    // three pieces the judge had passed `compliant`.
     const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
     const repair = vi.fn(async () => repairResult({ body: null, outcome: 'failed' }))
     const result = await run({ judge, repair, body: LONG, articleBand: BAND })
-    expect(result.verdict).toBe('violated')
+    expect(result.verdict).toBe('compliant')
     expect(result.lengthViolations).toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
     expect(result.body).toBe(LONG)
+  })
+
+  it('the repair still RUNS on a length breach — warn is not "stop trying to hit the band"', async () => {
+    // The client stated a length; attempting to hit it is the service. Only the REFUSAL was
+    // dropped. A length breach that survives the repair warns; it never discards the piece.
+    const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
+    const repair = vi.fn(async () => repairResult({ body: SHORT }))
+    const result = await run({ judge, repair, body: LONG, articleBand: BAND })
+    expect(repair).toHaveBeenCalledTimes(1)
+    expect(result.body).toBe(SHORT)
+  })
+
+  it('a PROSE violation still blocks on an over-length piece — only length stopped refusing', async () => {
+    const judge = vi.fn().mockResolvedValue(VIOLATED)
+    const repair = vi.fn(async () => repairResult({ body: null, outcome: 'failed' }))
+    const result = await run({ judge, repair, body: LONG, articleBand: BAND })
+    expect(result.verdict).toBe('violated')
+    // …and the length measure rides along on the same record, without being the reason.
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
+    expect(result.record.final.violations[0].redLine).toContain('game-changer')
+  })
+
+  it('an UNDER-length body warns too, and is not confused with an over-length one', async () => {
+    const tooShort = Array.from({ length: 400 }, (_, i) => `w${i}`).join(' ')
+    const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
+    const repair = vi.fn(async () => repairResult({ body: null, outcome: 'failed' }))
+    const result = await run({ judge, repair, body: tooShort, articleBand: BAND })
+    expect(result.verdict).toBe('compliant')
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_under', actual: 400, min: 600 }])
   })
 
   it('an over-length body whose repair lands inside the band re-judges clean', async () => {
@@ -220,20 +252,26 @@ describe('runGuidelineCheckPass — article length, which no judge rules on', ()
     expect(result.lengthViolations).toEqual([])
   })
 
-  it('an over-length body whose repair is still too long stays violated AND is saved', async () => {
+  it('an over-length body whose repair is still too long is SAVED, and the shorter body ships', async () => {
     const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
     const stillLong = Array.from({ length: 850 }, (_, i) => `w${i}`).join(' ')
     const repair = vi.fn(async () => repairResult({ body: stillLong }))
     const result = await run({ judge, repair, body: LONG, articleBand: BAND })
-    expect(result.verdict).toBe('violated')
+    expect(result.verdict).toBe('compliant')
     expect(result.body).toBe(stillLong)
+    // The repair got it from 900 to 850 and still missed the 800 cap. The remaining miss is what
+    // the operator is warned about, measured on the body that actually ships.
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 850, max: 800 }])
   })
 
-  it('a not_applicable prose verdict with an over-length body is VIOLATED, not not_applicable', async () => {
+  it('a not_applicable prose verdict stays not_applicable on an over-length body', async () => {
+    // A client with no strict prose rules does not acquire a blocking one by running long. The band
+    // miss is recorded and warned about; the verdict still says the judge had nothing to rule on.
     const judge = vi.fn(async () => verdict({ outcome: 'not_applicable' }))
     const repair = vi.fn(async () => repairResult({ body: null, outcome: 'failed' }))
     const result = await run({ judge, repair, body: LONG, articleBand: BAND })
-    expect(result.verdict).toBe('violated')
+    expect(result.verdict).toBe('not_applicable')
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
   })
 
   it('no confirmed band means nothing is counted', async () => {
@@ -249,6 +287,45 @@ describe('runGuidelineCheckPass — article length, which no judge rules on', ()
     await run({ judge, repair, body: LONG, articleBand: BAND })
     expect((repair.mock.calls[0] as unknown as [{ lengthViolations: unknown }])[0].lengthViolations)
       .toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
+  })
+})
+
+describe('runGuidelineCheckPass — the stored record reproduces its own verdict (ENG-385)', () => {
+  const LONG = Array.from({ length: 900 }, (_, i) => `word${i}`).join(' ')
+  const BAND = { min: 600, max: 800 }
+
+  // Nine production rows read `violated` in the column over a record whose only stored outcome said
+  // `compliant` with zero violations: the column was decided on a length measure the record never
+  // kept. A record that cannot reproduce the verdict beside it turns every downstream count into a
+  // guess — this block is the invariant that the decision's EVERY input is on the row.
+
+  it('a length-warned piece stores the length violations IN the record, not just the result', async () => {
+    const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
+    const repair = vi.fn(async () => repairResult({ body: null, outcome: 'failed' }))
+    const result = await run({ judge, repair, body: LONG, articleBand: BAND })
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
+  })
+
+  it('after an accepted repair, the record carries the FINAL body’s length violations', async () => {
+    const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
+    const stillLong = Array.from({ length: 850 }, (_, i) => `w${i}`).join(' ')
+    const repair = vi.fn(async () => repairResult({ body: stillLong }))
+    const result = await run({ judge, repair, body: LONG, articleBand: BAND })
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 850, max: 800 }])
+  })
+
+  it('the record can always reproduce its own column — including when only length is amiss', async () => {
+    // The ENG-385 invariant, re-pointed at the warn policy: a length breach must now imply the
+    // judge's own outcome. If this ever disagrees again, some third input is deciding the column.
+    const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
+    const repair = vi.fn(async () => repairResult({ body: null, outcome: 'failed' }))
+    const result = await run({ judge, repair, body: LONG, articleBand: BAND })
+    expect(verdictImpliedByRecord(result.record)).toBe(result.verdict)
+  })
+
+  it('a piece with no length trouble stores an EMPTY list — absence of the field is the old bug', async () => {
+    const result = await run({})
+    expect(result.record.lengthViolations).toEqual([])
   })
 })
 

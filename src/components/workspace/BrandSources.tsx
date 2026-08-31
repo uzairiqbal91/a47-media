@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
-import { Loader2, Images, Instagram, Youtube, Upload, Trash2, Eye, EyeOff, ImageIcon } from 'lucide-react'
+import { Loader2, Images, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon } from 'lucide-react'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import { BrandFonts } from './BrandFonts'
 import { BrandColors } from './BrandColors'
@@ -16,7 +16,8 @@ import { BrandColors } from './BrandColors'
  *
  * The scraper backend (Apify → mirror → private bucket) is already built, hardened, and deployed;
  * what it never had was a way for a human to start it or see what it pulled in. This is that: paste
- * a client's Instagram or YouTube, start the scrape, and watch their real imagery mirror in.
+ * a client's Instagram or website, start the ingest, and review the imagery and declared website
+ * colours it found.
  *
  * It orchestrates two existing routes rather than adding new server logic: it ensures the client
  * has a brand kit (creating a minimal one if not — assets need a parent), then POSTs to the
@@ -85,11 +86,33 @@ interface VisualIdentity {
   style_reference_asset_ids?: string[]
   style_reference_slide_count?: number
   style_reference_complete?: boolean
+  style_reference_kind?: 'single_image_seed' | 'multi_seed_set' | 'complete_carousel' | 'partial_carousel'
+  style_reference_assignments?: Array<{
+    asset_id: string
+    slide_class: 'cover' | 'content' | 'closing'
+  }>
+  carousel_style_profile?: {
+    layoutAnalysisVersion?: number
+    referenceAnalysis?: { slides?: Array<{ components?: unknown[] }> }
+  }
+  website_signal?: {
+    url: string
+    title: string | null
+    description: string | null
+    colors: string[]
+    fonts: string[]
+    tokens: Record<string, string>
+    extracted_at: string
+  }
 }
 
+// ENG-404 R16/KD9 — the client's WEBSITE moved into the Basics step, where it is stored on
+// `client_workspaces.website_url` and typed once. It is deliberately NOT offered here any more:
+// two boxes for the same URL is how a client ends up with a colours ingest reading one site and
+// the fact research reading another. Website RUNS still render in the list below — that list is
+// source-type agnostic and Basics starts the run through the same ingest endpoint.
 const SOURCES = [
   { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
-  { id: 'youtube' as const, label: 'YouTube', Icon: Youtube, placeholder: 'youtube.com/@handle (recommended)' },
 ]
 
 const STALE_RUN_AFTER_MS = 6 * 60 * 1000
@@ -98,12 +121,24 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
   switch (r.status) {
     case 'running':
     case 'ingesting':
+      if (r.source_type === 'website') {
+        return { text: `Reading website colours from "${r.source_ref}"…`, tone: 'busy' }
+      }
       if (now - Date.parse(r.updated_at ?? r.created_at) >= STALE_RUN_AFTER_MS) {
         return { text: `Checking final ${r.source_type} scrape status for "${r.source_ref}"…`, tone: 'busy' }
       }
       return { text: `Scraping ${r.source_type} "${r.source_ref}"…`, tone: 'busy' }
     case 'completed':
       {
+        if (r.source_type === 'website') {
+          const count = r.item_count ?? 0
+          return {
+            text: count > 0
+              ? `website "${r.source_ref}" — ${count} colour${count === 1 ? '' : 's'} found`
+              : `website "${r.source_ref}" — no static colour signal found`,
+            tone: count > 0 ? 'ok' : 'bad',
+          }
+        }
         const savedImages = (r.image_mirrored_count ?? 0) + (r.image_reused_count ?? 0)
         return {
           text:
@@ -124,7 +159,9 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
     case 'failed':
       return {
         text: `${r.source_type} "${r.source_ref}" — ${
-          r.failure_reason === 'private_or_unavailable'
+          r.source_type === 'website'
+            ? 'could not read its public HTML and stylesheets'
+            : r.failure_reason === 'private_or_unavailable'
             ? r.source_type === 'youtube'
               // A /channel/UC… URL frequently returns nothing from the scraper even for a public
               // channel; the youtube.com/@handle form is reliable (verified). Guide them there.
@@ -140,7 +177,7 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
 }
 
 export function BrandSources({ workspaceId }: { workspaceId: string }) {
-  const [sourceType, setSourceType] = useState<'instagram' | 'youtube'>('instagram')
+  const [sourceType, setSourceType] = useState<'instagram' | 'website'>('instagram')
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -150,6 +187,11 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
   const [selectingStyleKey, setSelectingStyleKey] = useState<string | null>(null)
+  const [hoveredStyleKey, setHoveredStyleKey] = useState<string | null>(null)
+  const [styleAnalysisState, setStyleAnalysisState] = useState<{
+    status: 'analysing' | 'ready' | 'failed'
+    message: string
+  } | null>(null)
   // U6: per-tile management. `confirmingDeleteId` arms the inline delete confirm (auto-disarmed
   // after a few seconds); `busyIds` holds tiles with an in-flight toggle/delete.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
@@ -273,8 +315,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             id: data.ingestRunId as string,
             source_type: sourceType,
             source_ref: ref,
-            status: 'running',
-            item_count: null,
+            status: typeof data.status === 'string' ? data.status : 'running',
+            item_count: typeof data.itemCount === 'number' ? data.itemCount : null,
             failure_reason: null,
             created_at: startedAt,
             updated_at: startedAt,
@@ -282,7 +324,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           ...previous.filter((run) => run.id !== data.ingestRunId),
         ])
       }
-      await reconcileRuns()
+      if (sourceType === 'instagram') await reconcileRuns()
       await refresh()
     } catch {
       toast.error('Could not start the scrape')
@@ -431,12 +473,16 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     ids,
     slideCount,
     complete,
+    kind,
+    assignments,
     successMessage,
   }: {
     key: string
     ids: string[]
     slideCount: number
     complete: boolean
+    kind: NonNullable<VisualIdentity['style_reference_kind']>
+    assignments?: NonNullable<VisualIdentity['style_reference_assignments']>
     successMessage: (storedSlideCount: number, storedComplete: boolean) => string
   }) {
     if (ids.length === 0) {
@@ -444,6 +490,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       return
     }
     setSelectingStyleKey(key)
+    setStyleAnalysisState({ status: 'analysing', message: 'Analysing words, layout, fonts, and image positions…' })
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
         method: 'PATCH',
@@ -452,10 +499,13 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           style_reference_asset_ids: ids,
           style_reference_slide_count: slideCount,
           style_reference_complete: complete,
+          style_reference_kind: kind,
+          ...(assignments ? { style_reference_assignments: assignments } : {}),
         }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
+        setStyleAnalysisState({ status: 'failed', message: 'Could not save this style.' })
         toast.error(data.error || 'Could not save this style')
         return
       }
@@ -464,9 +514,48 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         style_reference_asset_ids: data.style_reference_asset_ids,
         style_reference_slide_count: data.style_reference_slide_count,
         style_reference_complete: data.style_reference_complete,
+        style_reference_kind: data.style_reference_kind,
+        style_reference_assignments: data.style_reference_assignments,
       }))
-      toast.success(successMessage(data.style_reference_slide_count, data.style_reference_complete))
+      setStyleAnalysisState({
+        status: 'analysing',
+        message: 'Style ready for AI generation. Analysing an optional editable layout…',
+      })
+      try {
+        const analysisRes = await fetch(`/api/w/${workspaceId}/brand-kit/style-analysis`, {
+          method: 'POST',
+        })
+        const analysisData = await analysisRes.json().catch(() => ({}))
+        if (!analysisRes.ok || analysisData.status !== 'ready') {
+          setStyleAnalysisState({
+            status: 'ready',
+            message: 'Style ready for AI generation. Editable layout analysis failed; raw generation is unaffected.',
+          })
+          toast.warning('Style saved. Editable layout analysis failed, but raw generation is ready.')
+          return
+        }
+        setIdentity((current) => ({
+          ...(current ?? {}),
+          carousel_style_profile: analysisData.profile,
+        }))
+        const componentCount = analysisData.profile?.referenceAnalysis?.slides?.reduce(
+          (total: number, slide: { components?: unknown[] }) => total + (slide.components?.length ?? 0),
+          0,
+        ) ?? 0
+        setStyleAnalysisState({
+          status: 'ready',
+          message: `Style ready — ${componentCount} visual component${componentCount === 1 ? '' : 's'} detected.`,
+        })
+        toast.success(successMessage(data.style_reference_slide_count, data.style_reference_complete))
+      } catch {
+        setStyleAnalysisState({
+          status: 'ready',
+          message: 'Style ready for AI generation. Editable layout analysis could not start.',
+        })
+        toast.warning('Style saved. Editable layout analysis could not start, but raw generation is ready.')
+      }
     } catch {
+      setStyleAnalysisState({ status: 'failed', message: 'Could not save this style.' })
       toast.error('Could not save this style')
     } finally {
       setSelectingStyleKey(null)
@@ -481,6 +570,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       ids,
       slideCount: carousel.slideCount,
       complete,
+      kind: complete ? 'complete_carousel' : 'partial_carousel',
       successMessage: (storedSlideCount, storedComplete) =>
         storedComplete === false
           ? `Partial style selected — ${ids.length} of ${storedSlideCount} slides are available, so future ${storedSlideCount}-slide carousels will be brand-adapted`
@@ -494,9 +584,45 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       ids: [asset.id],
       slideCount: 1,
       complete: true,
+      kind: 'single_image_seed',
       successMessage: () =>
-        'Single-image style selected — future one-slide graphics will use this layout reference',
+        'Single-image style selected — carousels will match one slide and derive the rest',
     })
+  }
+
+  async function saveAssignedStyleRoles(
+    assignments: NonNullable<VisualIdentity['style_reference_assignments']>,
+    key: string,
+  ) {
+    const order = { cover: 0, content: 1, closing: 2 } as const
+    const ordered = [...assignments].sort(
+      (left, right) => order[left.slide_class] - order[right.slide_class],
+    )
+    await saveStyleReference({
+      key,
+      ids: ordered.map((assignment) => assignment.asset_id),
+      slideCount: 3,
+      complete: ordered.length === 3,
+      kind: 'multi_seed_set',
+      assignments: ordered,
+      successMessage: () =>
+        ordered.length === 3
+          ? 'Cover, content, and ending styles are ready'
+          : `${ordered.length} style role${ordered.length === 1 ? '' : 's'} selected — missing roles will use brand-safe fallbacks`,
+    })
+  }
+
+  async function assignStyleRole(
+    asset: Asset,
+    slideClass: 'cover' | 'content' | 'closing',
+  ) {
+    const current = identity?.style_reference_assignments ?? []
+    const next = current.filter(
+      (assignment) =>
+        assignment.asset_id !== asset.id && assignment.slide_class !== slideClass,
+    )
+    next.push({ asset_id: asset.id, slide_class: slideClass })
+    await saveAssignedStyleRoles(next, `role:${slideClass}:${asset.id}`)
   }
 
   // U6/R16: delete behind an inline confirm. Past posts are untouched — they hold their own
@@ -544,6 +670,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     const selected = identity?.style_reference_asset_ids ?? []
     return selected.length === ids.length && selected.every((id, index) => id === ids[index])
   }
+
+  const assignedStyleRoles = identity?.style_reference_assignments ?? []
+  const assignedRoleForAsset = (assetId: string) =>
+    assignedStyleRoles.find((assignment) => assignment.asset_id === assetId)?.slide_class
 
   function renderAssetTile(asset: Asset) {
     const href = asset.source?.postUrl ?? asset.sourceUrl ?? asset.url
@@ -648,8 +778,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         <h3 className="font-display text-base font-semibold text-foreground">Brand Sources</h3>
       </div>
       <p className="font-sans text-sm text-muted-foreground">
-        Pull in a client&apos;s real imagery from their own channels. We mirror their posts into
-        private storage so the agent can learn their look.
+        Pull in a client&apos;s real imagery from Instagram or read the colours and typefaces declared
+        by their website. Instagram posts are mirrored into private storage.
       </p>
 
       <BrandFonts workspaceId={workspaceId} />
@@ -789,6 +919,33 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         </div>
       )}
 
+      {identity?.website_signal && (
+        <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+          <div>
+            <p className="font-display text-sm font-semibold text-foreground">Website signal</p>
+            <p className="font-sans text-xs text-muted-foreground">
+              Read directly from the site&apos;s HTML and stylesheets. Kept separate from image-derived colours.
+            </p>
+          </div>
+          {identity.website_signal.colors.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {identity.website_signal.colors.map((color) => (
+                <span key={color} className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                  <span
+                    className="h-5 w-5 rounded border border-border"
+                    style={{ backgroundColor: color }}
+                    aria-label={`Website colour ${color}`}
+                  />
+                  {color}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="font-sans text-sm text-muted-foreground">No static website colours were found.</p>
+          )}
+        </div>
+      )}
+
       {/* What we learned about their look — the extracted visual identity (Stage 2b) */}
       {identity &&
       (identity.palette?.length || identity.mood || identity.photography_style || identity.composition) ? (
@@ -847,6 +1004,19 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             {assets.length} image{assets.length === 1 ? '' : 's'} in this client&apos;s brand kit
             {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
           </p>
+          {styleAnalysisState && (
+            <div
+              role="status"
+              className={`flex items-center gap-2 rounded-md border px-3 py-2 font-sans text-xs ${
+                styleAnalysisState.status === 'failed'
+                  ? 'border-destructive/30 text-destructive'
+                  : 'border-border text-muted-foreground'
+              }`}
+            >
+              {styleAnalysisState.status === 'analysing' && <Loader2 className="h-3 w-3 animate-spin" />}
+              {styleAnalysisState.message}
+            </div>
+          )}
           {carousels.map((carousel) => (
             <div key={`${carousel.ingestRunId}:${carousel.postKey}`} className="space-y-2 rounded-md border border-border p-3">
               <div className="flex items-center justify-between gap-3">
@@ -860,13 +1030,21 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                     size="sm"
                     disabled={selectingStyleKey !== null}
                     onClick={() => selectCarouselStyle(carousel)}
+                    onMouseEnter={() => setHoveredStyleKey(`${carousel.ingestRunId}:${carousel.postKey}`)}
+                    onMouseLeave={() => setHoveredStyleKey(null)}
+                    onFocus={() => setHoveredStyleKey(`${carousel.ingestRunId}:${carousel.postKey}`)}
+                    onBlur={() => setHoveredStyleKey(null)}
                     className="h-7 px-2 text-xs"
                   >
                     {selectingStyleKey === `${carousel.ingestRunId}:${carousel.postKey}` && (
                       <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                     )}
-                    {isSelectedStyle(carouselStyleReferenceIds(carousel.slides))
-                      ? 'Selected style'
+                    {selectingStyleKey === `${carousel.ingestRunId}:${carousel.postKey}`
+                      ? 'Analysing…'
+                      : isSelectedStyle(carouselStyleReferenceIds(carousel.slides))
+                      ? hoveredStyleKey === `${carousel.ingestRunId}:${carousel.postKey}`
+                        ? 'Rescan'
+                        : 'Selected style'
                       : 'Use this style'}
                   </Button>
                   {carousel.postUrl && (
@@ -888,32 +1066,78 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           ))}
           {ungroupedAssets.length > 0 && (
             <div className="space-y-2 rounded-md border border-border p-3">
-              <div>
-                <p className="font-sans text-xs font-medium text-foreground">
-                  Single-image styles and references
-                </p>
-                <p className="font-sans text-[11px] text-muted-foreground">
-                  Choose one image as a single-slide layout, or use the eye control to include it only as AI image inspiration.
-                </p>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-sans text-xs font-medium text-foreground">
+                    Single-image styles and references
+                  </p>
+                  <p className="font-sans text-[11px] text-muted-foreground">
+                    Assign up to one Cover, Content, and Ending reference. Missing roles use brand-safe fallback layouts.
+                  </p>
+                </div>
+                {assignedStyleRoles.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={selectingStyleKey !== null}
+                    onClick={() => saveAssignedStyleRoles(assignedStyleRoles, 'role:rescan')}
+                    className="h-7 shrink-0 px-2 text-xs"
+                  >
+                    {selectingStyleKey === 'role:rescan' && (
+                      <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                    )}
+                    Rescan styles
+                  </Button>
+                )}
               </div>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
                 {ungroupedAssets.map((asset) => (
                   <div key={asset.id} className="space-y-1.5">
                     {renderAssetTile(asset)}
                     {asset.kind === 'image' ? (
-                      <Button
-                        type="button"
-                        variant={isSelectedStyle([asset.id]) ? 'secondary' : 'outline'}
-                        size="sm"
-                        disabled={selectingStyleKey !== null}
-                        onClick={() => selectSingleImageStyle(asset)}
-                        className="h-7 w-full px-1.5 text-[11px]"
-                      >
-                        {selectingStyleKey === `single:${asset.id}` && (
-                          <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                        )}
-                        {isSelectedStyle([asset.id]) ? 'Selected style' : 'Use as style'}
-                      </Button>
+                      <div className="space-y-1">
+                        <select
+                          aria-label={`Style role for ${asset.id}`}
+                          value={assignedRoleForAsset(asset.id) ?? ''}
+                          disabled={selectingStyleKey !== null}
+                          onChange={(event) => {
+                            const value = event.target.value
+                            if (value === 'cover' || value === 'content' || value === 'closing') {
+                              void assignStyleRole(asset, value)
+                            }
+                          }}
+                          className="h-7 w-full rounded-md border border-input bg-background px-1.5 font-sans text-[11px] text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <option value="">Assign role…</option>
+                          <option value="cover">Cover</option>
+                          <option value="content">Content</option>
+                          <option value="closing">Ending</option>
+                        </select>
+                        <Button
+                          type="button"
+                          variant={isSelectedStyle([asset.id]) ? 'secondary' : 'ghost'}
+                          size="sm"
+                          disabled={selectingStyleKey !== null}
+                          onClick={() => selectSingleImageStyle(asset)}
+                          onMouseEnter={() => setHoveredStyleKey(`single:${asset.id}`)}
+                          onMouseLeave={() => setHoveredStyleKey(null)}
+                          onFocus={() => setHoveredStyleKey(`single:${asset.id}`)}
+                          onBlur={() => setHoveredStyleKey(null)}
+                          className="h-6 w-full px-1 text-[10px]"
+                        >
+                          {selectingStyleKey === `single:${asset.id}` && (
+                            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                          )}
+                          {selectingStyleKey === `single:${asset.id}`
+                            ? 'Analysing…'
+                            : isSelectedStyle([asset.id])
+                              ? hoveredStyleKey === `single:${asset.id}`
+                                ? 'Rescan'
+                                : 'Selected style'
+                              : 'Use as style'}
+                        </Button>
+                      </div>
                     ) : (
                       <p className="text-center font-sans text-[10px] text-muted-foreground">
                         Reference only

@@ -1,3 +1,4 @@
+import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
@@ -59,14 +60,23 @@ import {
   resolveArticleIdWithRescue,
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
-// ENG-267 — `determineReviewStatus` is deliberately NOT imported here. See the finalize handler.
-import { scoreContent } from '@/lib/agent/confidence-scorer'
+import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import {
+  contentOutputIdFromValue,
+  formatSavedPipelineFailureNotice,
+  formatUnsavedPipelineFailureNotice,
+} from '@/lib/agent/pipeline-failure-notice'
+// ENG-267 / ENG-365 — `determineReviewStatus` and `scoreContent` are deliberately NOT imported
+// here. Both are deleted; neither may come back. This is the exact line a status-deciding helper
+// gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
+// once. See the finalize handler.
 import {
   graphicQueuedHonestyFields,
   isGraphicImageStillOutstanding,
 } from '@/lib/agent/graphic-queued-honesty'
 import {
   carouselQaHasHardBlocker,
+  carouselQaSummarySchema,
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
   summarizeCarouselQa,
@@ -79,13 +89,12 @@ import {
   extractSlideCountFromDescription,
   INTENT_BOUNDS,
   isCarouselFidelityMode,
-  isCarouselRenderMethod,
+  DEFAULT_CAROUSEL_RENDER_METHOD,
   isContentModality,
   isTextKind,
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { isCarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
 import type {
   SeedreamBoundingBoxSelection,
@@ -198,6 +207,8 @@ export interface ContentEffectCapabilities {
     input: {
       topic: string
       sourceUrls: string[]
+      /** ENG-336 — library article the pinned URLs came from. Provenance only; verified downstream. */
+      fromLibraryArticleId?: string
       explicitPosture?: ResearchPosture
       /** ENG-335 R4 — the model's widen token, if it sent one. Widens the window; never narrows it. */
       widenSearch?: WidenToken
@@ -298,29 +309,15 @@ function stringArg(args: Record<string, unknown>, key: string): string {
 }
 
 /**
- * Settle a `runs` row the pipeline just threw out of, and say why in the chat it came from.
+ * Settle a stranded `runs` row and persist a failure notice the next turn can read.
  *
- * The direct tool path has done the first half since March (`agent-tools.ts`, "Mark run as failed
- * to prevent orphaned 'generating' rows"). The durable path — the only path chat has used since the
- * 2026-07-23 cutover — decomposes that same pipeline into checkpointed operations and inherited
- * none of it, so a refused generation left `runs.status` at `generating` until
- * `/api/cron/reap-stranded-tasks` swept it 15+ minutes later. The operator watched a spinner for
- * work that had already died — twice over, because the agent retried into the same refusal and the
- * second corpse looked identical to the first.
+ * Durable chat decomposes the pipeline into checkpointed operations; without this, refused runs
+ * stay at `generating` until the reaper runs. `historyToModelMessages` keeps only
+ * `role in (user, agent) AND message_type = 'text'`, so the reason must land in `agent_messages`.
  *
- * The chat note is the half that was never anywhere. `historyToModelMessages` keeps only
- * `role in (user, agent) AND message_type = 'text'`, and tool results are not persisted at all, so
- * the reason reaches the model inside the failing turn and is GONE by the next one. Asked "what's
- * the technical issue?" one turn later, the agent had no record to read and invented a fluent,
- * plausible, entirely fictional one — "Angle selection failed: All angles were rejected during
- * quality review", a string that exists nowhere in this repo, naming a stage that had demonstrably
- * succeeded (the run had a selected angle, a storyboard, and 2,115 tokens of finished article).
- * A confident wrong diagnosis costs an operator more than a blunt "it failed" does, so the reason
- * is now written where the next turn will read it, in the shape the graphics queue already uses for
- * its own out-of-band notices.
- *
- * Best-effort throughout: this runs on a path that is ALREADY failing, and nothing it does may
- * replace the pipeline error its caller is about to rethrow.
+ * Best-effort: runs on an already-failing path and must not replace the error about to rethrow.
+ * Detects a saved piece from the `generate-content` checkpoint and emits the saved vs nothing-saved
+ * notice shapes.
  */
 export async function settleFailedPipelineRun(
   context: AgentEffectHandlerContext,
@@ -335,7 +332,16 @@ export async function settleFailedPipelineRun(
     const candidate = (prepare as { runId?: unknown } | null)?.runId
     if (typeof candidate === 'string' && candidate) runId = candidate
   } catch {
-    // `prepare` itself failed, so there is no run to settle. The notice below still applies.
+    // No prepare checkpoint — still emit the chat notice below.
+  }
+
+  let contentOutputId: string | null = null
+  try {
+    contentOutputId = contentOutputIdFromValue(
+      await context.effects.getPriorCheckpoint('generate-content'),
+    )
+  } catch {
+    // generate-content checkpoint absent
   }
 
   if (runId) {
@@ -354,6 +360,9 @@ export async function settleFailedPipelineRun(
 
   const conversationId = context.task.conversationId
   if (!conversationId) return
+  const noticeContent = contentOutputId
+    ? formatSavedPipelineFailureNotice(contentOutputId, reason)
+    : formatUnsavedPipelineFailureNotice(reason)
   try {
     await client.from('agent_messages').insert({
       conversation_id: conversationId,
@@ -361,33 +370,21 @@ export async function settleFailedPipelineRun(
       task_id: context.task.id,
       role: 'agent',
       message_type: 'text',
-      content: `Generation did not complete and nothing was saved. The pipeline reported: ${reason}`,
-      metadata: { generation_failure: { run_id: runId, tool: 'generate_full_pipeline' } },
+      content: noticeContent,
+      metadata: {
+        generation_failure: {
+          run_id: runId,
+          tool: 'generate_full_pipeline',
+          ...(contentOutputId ? { content_output_id: contentOutputId } : {}),
+        },
+      },
     })
   } catch (noticeError) {
     console.error('[content effect] failure notice not persisted:', noticeError)
   }
 }
 
-/**
- * §15 R15 / KTD15 — what the operator is told when a strict rule broke.
- *
- * Announced HERE rather than from inside the pipeline for the same reason `settleFailedPipelineRun`
- * is: `generateContentForRun` has a run id and a Supabase client and NO conversation. The trusted
- * task context lives on this side, and the workspace/task ids on the message row come from it —
- * never from anything the model supplied.
- *
- * BEST-EFFORT, ALWAYS. The piece is already persisted when this runs. A failed insert here is a
- * lost notice, and the plan is explicit that a lost notice never undoes a saved piece — so every
- * failure route is swallowed after logging. It also announces ONLY a violation: a `compliant`,
- * `not_applicable` or `judge_failed` verdict is a non-event and narrating it would train the
- * operator to ignore the one message that matters.
- *
- * ⚠ CHAT IS NOT THE ONLY SURFACE, deliberately (KTD15). An unattended automation run has no
- * conversation to announce into, so a blocked piece would be invisible until someone attempted a
- * publish. The content feed carries the same verdict (U10); this is the announcement, not the
- * record.
- */
+/** §15 R15 — operator notice when guideline check returns `violated`. Best-effort after persist. */
 export interface GuidelineChatNotice {
   verdict: string
   violations: Array<{ redLine: string; reason: string; category: string | null }>
@@ -416,8 +413,6 @@ export async function postGuidelineNotice(
     )
   }
 
-  // The repair is stated plainly in all three of its shapes, because "we tried and it did not
-  // stick" and "we did not try" are different facts and the operator acts differently on each.
   const repairLine = !guideline.repair || !guideline.repair.attempted
     ? 'No correction was attempted.'
     : guideline.repair.accepted
@@ -489,7 +484,6 @@ export async function resolveResearchPosture(
   }
 }
 
-/** Resolve the same lens identity for generation that research uses for workspace defaults. */
 export async function resolveGenerationLensId(
   client: SupabaseClient,
   workspaceId: string,
@@ -562,16 +556,45 @@ async function runCheckpointed(
       }
     }
     await context.effects.markFailed(error)
-    // The ledger is settled; the `runs` row and the conversation are not, and neither is anything
-    // else's job. Placed HERE rather than at each `case` because all eight failable pipeline
-    // operations already funnel through this one catch, so a ninth added later is covered without
-    // anyone remembering to. `finalize` is the one operation outside it, and deliberately: by then
-    // the content output exists, so the run is `completed`-with-a-lost-write, not a failure — which
-    // is exactly the distinction the reaper already draws for it.
+    // All failable pipeline ops funnel here; `finalize` is outside (success path, not a failure settle).
     if (context.command.toolName === 'generate_full_pipeline') {
       await settleFailedPipelineRun(context, serviceClientFromContext(context), error)
     }
     throw error
+  }
+}
+
+function boundedCarouselSlideCount(raw: unknown): number {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0) return 0
+  return Math.min(value, 30)
+}
+
+function failedCarouselRenderAfterDraft(params: {
+  runId: string
+  contentOutputId: string
+  error: unknown
+  expectedCount: unknown
+}): ArtifactOperationOutput {
+  const message = params.error instanceof Error ? params.error.message : String(params.error)
+  console.error('[content effect] carousel render threw after the draft was saved', {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    errorName: params.error instanceof Error ? params.error.name : 'UnknownError',
+    message,
+    stack: params.error instanceof Error ? params.error.stack : undefined,
+  })
+  return {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    skipped: true,
+    qa: {
+      status: 'failed',
+      renderedCount: 0,
+      expectedCount: boundedCarouselSlideCount(params.expectedCount),
+      reasonCodes: ['render_failed'],
+      safeSummary: `Carousel content was saved, but its image render failed (${message.slice(0, 180)}). Do NOT call generate_full_pipeline again; the draft is in the feed. Retry rendering from the saved draft.`,
+    },
   }
 }
 
@@ -612,6 +635,7 @@ async function resolveArticleIdForRun(
     client,
     suppliedArticleId,
     recordedArticleId,
+    conversationId: context.task.conversationId,
     // The authenticated turn actor — never a tool argument, never the service identity.
     actorUserId: context.actorUserId,
     toolName: 'generate_full_pipeline',
@@ -641,8 +665,6 @@ async function prepareInputFromArgs(
   let formatIntent: FormatIntent | undefined
 
   const canQuery = typeof (client as { from?: unknown }).from === 'function'
-  // Same `canQuery` fence the lens and format-spec lookups use: a caller with no queryable client
-  // (unit contexts) keeps today's pass-through behavior rather than resolving against nothing.
   const article = canQuery
     ? await resolveArticleIdForRun(context, client)
     : { articleNewsId: stringArg(args, 'article_id'), articleIdRescue: null }
@@ -671,12 +693,7 @@ async function prepareInputFromArgs(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
-  const carouselRenderMethod = isCarouselRenderMethod(args.carousel_render_method)
-    ? args.carousel_render_method
-    : undefined
-  const carouselImageModel = isCarouselAiImageModel(args.carousel_image_model)
-    ? args.carousel_image_model
-    : undefined
+  const carouselRenderMethod = modality === 'carousel' ? DEFAULT_CAROUSEL_RENDER_METHOD : undefined
 
   if (
     modality === 'carousel'
@@ -737,7 +754,6 @@ async function prepareInputFromArgs(
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
       ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
-      ...(modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -748,8 +764,64 @@ async function prepareInputFromArgs(
       args.reference_images.filter((value): value is string => typeof value === 'string').slice(0, 6),
       context.workspaceId,
     )
-    if (!checked.ok) throw new Error('Reference image is not owned by this workspace.')
+    if (!checked.ok) {
+      // Name the offending path and FORBID the silent retry.
+      //
+      // The bare "Reference image is not owned by this workspace." said neither. On prod
+      // 2026-08-30 the model read that, dropped `reference_images`, regenerated, and told the
+      // operator the piece was in the style they asked for — it was not. That is the same failure
+      // as a run that looks successful while citing a source it never read: the operator cannot
+      // see that their reference was discarded.
+      //
+      // So the message states the remedy (attach it again) and rules out the one thing the model
+      // must not do. The local executor already named the path; only the durable path — the one
+      // production actually takes — did not.
+      throw new Error(
+        `Reference image "${checked.bad}" is not one of this workspace's own uploads, so the piece was NOT generated. `
+        + 'Do NOT retry this generation without reference_images, and do NOT tell the operator the '
+        + 'piece matches their reference. Use only a path from the attachment list in their message; '
+        + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.',
+      )
+    }
     adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
+  }
+
+  // ─── ENG-404 U3 (R3, R28) — the piece's ONE language, resolved server-side ───
+  //
+  // THIS is the path production chat takes for `generate_full_pipeline` (the tool is
+  // `external_effect`, so `agent-tool-adapters.ts` routes it here rather than to the legacy
+  // executor). The legacy executor resolves the same way; a field present on one construction site
+  // and absent on the other is exactly how craft direction went missing before.
+  //
+  // Chat origin → English unless the operator named a language this client allows (KD2). A refused
+  // language throws here, before the run row exists, with the allowed list in the message.
+  let language: string | undefined
+  if (canQuery) {
+    const { data: workspace, error: workspaceError } = await client
+      .from('client_workspaces')
+      .select('content_language, content_languages')
+      .eq('id', context.workspaceId)
+      .maybeSingle()
+
+    // A failed read is NOT an empty language menu. Discarding the error and passing `{}` to the
+    // resolver collapses `allowedLanguages` to `['en']`, so an operator legitimately asking for a
+    // Malay piece on a Malay-menu client was told "Malay is not in this client's language menu" and
+    // sent to change a setting that was already correct. Report the read failure as a read failure.
+    if (workspaceError || !workspace) {
+      throw new Error(
+        "Could not read this client's language settings, so the language for this piece cannot be "
+        + 'decided. Nothing was generated. Tell the operator the read failed and offer to retry — '
+        + 'do NOT tell them to change their language settings.',
+      )
+    }
+
+    const resolved = resolveGenerationLanguage({
+      origin: 'chat',
+      workspace: workspace as { content_language?: string | null; content_languages?: string[] | null },
+      requested: typeof args.language === 'string' ? args.language : null,
+    })
+    if (!resolved.ok) throw new Error(resolved.error)
+    language = resolved.language
   }
 
   return {
@@ -761,22 +833,23 @@ async function prepareInputFromArgs(
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     adHocReferences,
+    language,
     client,
     context,
     articleIdRescue: article.articleIdRescue,
   }
 }
 
-/**
- * Read a rescue back off the prepare checkpoint, defensively — the ledger row is data, and a run
- * recorded before ENG-334 has no such field at all.
- */
+/** ENG-334/389 — read rescue from prepare checkpoint; validates reason (incl. conversation_carry). */
 function readArticleIdRescue(checkpoint: Record<string, unknown> | null): ArticleIdRescue | null {
   const raw = checkpoint?.articleIdRescue
   if (!raw || typeof raw !== 'object') return null
   const value = raw as Record<string, unknown>
   const articleId = typeof value.articleId === 'string' ? value.articleId : ''
-  const reason = value.reason === 'wrong_id' || value.reason === 'omitted_id' ? value.reason : null
+  const reason = typeof value.reason === 'string'
+    && (ARTICLE_ID_RESCUE_REASONS as readonly string[]).includes(value.reason)
+    ? value.reason as ArticleIdRescue['reason']
+    : null
   if (!articleId || !reason) return null
   return {
     reason,
@@ -785,19 +858,16 @@ function readArticleIdRescue(checkpoint: Record<string, unknown> | null): Articl
   }
 }
 
-/** The rescue that fired at `prepare`, for an operation running eight steps later. */
 async function priorArticleIdRescue(
   context: AgentEffectHandlerContext,
 ): Promise<ArticleIdRescue | null> {
   try {
     return readArticleIdRescue(await context.effects.getPriorCheckpoint('prepare'))
   } catch {
-    // No prepare checkpoint (the prepare operation's own failure path, or a harness without one).
     return null
   }
 }
 
-/** R5 — the correction rides the tool result the model reads, on the success path. */
 function withArticleIdRescueDisclosure(result: unknown, rescue: ArticleIdRescue | null): unknown {
   if (!rescue) return result
   const record = result && typeof result === 'object' && !Array.isArray(result)
@@ -818,8 +888,7 @@ export function createContentEffectHandlers(
       const client = serviceClientFromContext(context)
       switch (context.operationKey) {
       case 'prepare': {
-        // Held locally because the rescue fires INSIDE this operation: a failure here has no prepare
-        // checkpoint to read it back from.
+        // ENG-334 — rescue fires inside prepare; no checkpoint to read it from on failure.
         let rescue: ArticleIdRescue | null = null
         return await runCheckpointed(context, {
           localRescue: () => rescue,
@@ -902,13 +971,29 @@ export function createContentEffectHandlers(
       case 'render-carousel': {
         const generated = await context.effects.getPriorCheckpoint('generate-content')
         return await runCheckpointed(context, {
-          run: async () => await capabilities.renderCarousel({
-            runId: requirePrior(generated, 'runId'),
-            publisherId: context.actorUserId,
-            client,
-            contentOutputId: requirePrior(generated, 'contentOutputId'),
-            context,
-          }),
+          run: async () => {
+            const runId = requirePrior(generated, 'runId')
+            const contentOutputId = requirePrior(generated, 'contentOutputId')
+            try {
+              return await capabilities.renderCarousel({
+                runId,
+                publisherId: context.actorUserId,
+                client,
+                contentOutputId,
+                context,
+              })
+            } catch (error) {
+              // The draft already exists at this stage. Settle this carousel-only operation as a
+              // failed render checkpoint so the agent can recover from the saved output instead of
+              // retrying the full pipeline and creating a duplicate draft.
+              return failedCarouselRenderAfterDraft({
+                runId,
+                contentOutputId,
+                error,
+                expectedCount: context.command.args.target_slides,
+              })
+            }
+          },
         })
       }
       case 'synthesize-audio': {
@@ -951,6 +1036,8 @@ export function createContentEffectHandlers(
         const sourceUrls = Array.isArray(context.command.args.source_urls)
           ? context.command.args.source_urls.map(String)
           : []
+        const rawLibraryId = stringArg(context.command.args, 'from_library_article_id')
+        const fromLibraryArticleId = rawLibraryId.trim().length > 0 ? rawLibraryId.trim() : undefined
         const postureArg = stringArg(context.command.args, 'research_posture')
         const explicitPosture = postureArg === 'evergreen' || postureArg === 'current_news'
           ? postureArg
@@ -961,6 +1048,7 @@ export function createContentEffectHandlers(
           run: async () => await capabilities.research({
             topic,
             sourceUrls,
+            fromLibraryArticleId,
             explicitPosture,
             widenSearch,
             client,
@@ -1048,14 +1136,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       return await operations.generateAngles(input)
     },
     async selectAngle(input) {
-      // U3 / R25: the chat path used to hand `selectBestAngle` an EMPTY lens, so every angle the
-      // agent picked was chosen with no brand voice at all — while the automation path, running
-      // the same operation through `runContentPipelineOperations`, passed the real one. Same
-      // decision, two different amounts of the client in it.
-      //
-      // Resolved from the run rather than threaded down from `prepare`: this is a durable effect,
-      // so a value carried between steps rides the checkpoint ledger, and the lens document runs
-      // to ~19k characters. One read at the point of use costs less and cannot go stale.
+      // U3/R25 — load lens at use site; checkpointing ~19k chars of lensMarkdown is worse than one read.
       return await operations.selectAngle({
         ...input,
         lensMarkdown: await loadRunLensText(input.client, input.runId),
@@ -1072,10 +1153,6 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
     },
     async generateContent(input) {
       const result = await operations.generateContent(input)
-      // R15 — tell the operator, in the conversation that produced the piece, that a strict rule
-      // broke and whether the repair fixed it. BEST-EFFORT AND AFTER THE FACT: the piece is already
-      // saved by the time this runs, and `postGuidelineNotice` swallows its own failures, so a lost
-      // notice can never undo a persisted article.
       await postGuidelineNotice(input.context, serviceClientFromContext(input.context), result.guideline)
       return result
     },
@@ -1088,7 +1165,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...input,
           isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
         })
-        if ('artifactId' in result && result.qa) {
+        if (result.qa) {
           await appendTaskEvent({
             taskId: input.context.task.id,
             workspaceId: input.context.workspaceId,
@@ -1159,16 +1236,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
-        .select('content, carousel_copy, review_status, confidence_score, runs(status, news(title), format_specs(spec_name))')
+        .select('content, carousel_copy, review_status, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
       const outputRecord = output as Record<string, unknown> | null
-      const content = (
-        outputRecord?.content && typeof outputRecord.content === 'object'
-          ? outputRecord.content
-          : {}
-      ) as Record<string, unknown>
       const run = Array.isArray(outputRecord?.runs)
         ? outputRecord?.runs[0]
         : outputRecord?.runs
@@ -1181,14 +1253,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ? (formatSpec as Record<string, unknown>).spec_name
           : undefined
       )
-      const scoring = scoreContent({
-        content,
-        formatSpecName: typeof formatName === 'string' ? formatName : undefined,
-      })
       // ENG-267 — ALWAYS `pending_review`, and the workspace's `agent_config` is no longer read
       // here at all. It used to select an auto-approve threshold that could return `'approved'`,
       // which is the value `blockedByApprovalGate` clears on across all six publish surfaces.
-      // `confidence_score` stays as a DISPLAY signal only — see the scorer's note.
+      //
+      // ENG-365 — `confidence_score` is no longer written either. It came from a field-presence
+      // check that scored 45 on all 238 production outputs, and the operator was told that number
+      // meant quality. This update writes the review status and nothing else.
       //
       // ENG-197 restored an auto-approve chain here on a branch cut before ENG-267. It is dropped
       // deliberately: the carousel QA summary below is a DISPLAY signal and a downstream field,
@@ -1198,26 +1269,38 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const hasCarousel = Boolean(
         carouselCopy && typeof carouselCopy === 'object' && !Array.isArray(carouselCopy),
       )
-      const carouselQa = readCarouselQaFromCarouselCopy(carouselCopy)
-      const qaSummary: CarouselQaSummary | undefined = carouselQa
-        ? summarizeCarouselQa(carouselQa)
-        : hasCarousel
-          ? {
-              status: 'unknown',
-              renderedCount: 0,
-              expectedCount: Array.isArray((carouselCopy as Record<string, unknown>).slides)
-                ? ((carouselCopy as Record<string, unknown>).slides as unknown[]).length
-                : 0,
-              reasonCodes: ['qa_snapshot_unavailable'],
-              safeSummary: 'Carousel QA evidence is unavailable; manual review is required.',
-            }
-          : undefined
+      let qaSummary: CarouselQaSummary | undefined
+      try {
+        const renderCheckpoint = await input.context.effects.getPriorCheckpoint('render-carousel')
+        const checkpointQa = renderCheckpoint.qa
+        if (checkpointQa) {
+          const parsed = carouselQaSummarySchema.safeParse(checkpointQa)
+          if (parsed.success) {
+            qaSummary = parsed.data
+          }
+        }
+      } catch {
+        // Unit-test stubs omit `effects`; fall through to carousel_copy / synthetic paths.
+      }
+      if (!qaSummary) {
+        const carouselQa = readCarouselQaFromCarouselCopy(carouselCopy)
+        qaSummary = carouselQa
+          ? summarizeCarouselQa(carouselQa)
+          : hasCarousel
+            ? {
+                status: 'unknown',
+                renderedCount: 0,
+                expectedCount: Array.isArray((carouselCopy as Record<string, unknown>).slides)
+                  ? ((carouselCopy as Record<string, unknown>).slides as unknown[]).length
+                  : 0,
+                reasonCodes: ['qa_snapshot_unavailable'],
+                safeSummary: 'Carousel QA evidence is unavailable; manual review is required.',
+              }
+            : undefined
+      }
       await input.client
         .from('content_outputs')
-        .update({
-          review_status: 'pending_review',
-          confidence_score: scoring.score,
-        })
+        .update({ review_status: 'pending_review' })
         .eq('id', input.contentOutputId)
       const news = Array.isArray(runRecord.news) ? runRecord.news[0] : runRecord.news
       const title = news && typeof news === 'object'
@@ -1236,7 +1319,6 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             format: typeof formatName === 'string' ? formatName : 'Content',
             // ENG-267 — a constant now, not a decision (see the sibling site in agent-tools.ts).
             reviewStatus: 'pending_review' as const,
-            confidenceScore: scoring.score,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
             // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
@@ -1272,8 +1354,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const result = await researchTopicToArticle({
         topic: input.topic,
         userId: input.context.actorUserId,
+        // ENG-442 — the durable twin of the inline producer's `workspaceId`. The two research paths
+        // must scope reuse identically or the same ask caches differently depending on which runtime
+        // served it.
+        workspaceId: input.context.workspaceId,
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
+        fromLibraryArticleId: input.fromLibraryArticleId,
         posture: researchPosture,
         deadlineAt: now.getTime() + researchDeadlineMs(),
         recency: {

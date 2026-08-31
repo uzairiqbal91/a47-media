@@ -1,30 +1,30 @@
 /**
- * Release agent tasks and runs that a killed function left mid-flight (2026-07-26).
+ * Release RUNS and media work that a killed function left mid-flight (2026-07-26).
  *
  * ── The failure this exists for ──
- * `runAgentLoop` writes a terminal status at the END of a turn. When Vercel kills the function at its
+ * A worker writes a terminal status at the END of its job. When Vercel kills the function at its
  * 300s ceiling — which a slow image render makes routine — that write never happens, and the row
- * stays `executing` (or `generating`) forever.
+ * stays `generating` (or `rendering`, or `processing`) forever. For the charged tables that also
+ * means the refund, which lives in the same handler's `catch`, dies with it: real money left
+ * deducted. Two `ai_image_generations` rows sat that way for 70 days.
  *
- * That is not merely untidy. The chat route caps a workspace at THREE concurrent tasks to stop cost
- * amplification, counting exactly these statuses. Measured on 2026-07-26: three stranded tasks aged
- * 15, 44 and 47 minutes had pinned a workspace at its ceiling, and every new message came back 429
- * "Too many active tasks". Nothing would ever have cleared them, so the workspace was bricked for
- * chat until someone edited the database by hand. The same rows also inflate the in-flight count the
- * content library now shows, which is how an operator sees "four generating" with three chats.
- *
- * ── Why a reaper rather than "just make the turn faster" ──
- * Faster turns shrink the window; they do not close it. Any process that can be killed without
- * running its own cleanup needs something OUTSIDE it to notice. The image work moving to a
- * background job removes the main cause, and this stays as the backstop for every other cause —
- * a deploy mid-turn, an OOM, a provider hang.
+ * ── Why a reaper rather than "just make the job faster" ──
+ * Faster jobs shrink the window; they do not close it. Any process that can be killed without
+ * running its own cleanup needs something OUTSIDE it to notice — a deploy mid-job, an OOM, a
+ * provider hang.
  *
  * ── Choosing the age ──
- * Deliberately generous. A turn that is genuinely still running must never be reaped out from under
- * a working stream, and the two failure directions are not symmetric: reaping too late leaves a slot
- * blocked for a few more minutes, while reaping too early kills live work and loses content the
- * operator is waiting for. `runAgentLoop` cannot outlive the function ceiling, so anything past a
- * comfortable multiple of it is provably dead rather than probably dead.
+ * Deliberately generous, and the two failure directions are not symmetric: reaping too late leaves a
+ * row stale for a few more minutes, while reaping too early kills live work and loses content the
+ * operator is waiting for. Each sweep is therefore sized to a comfortable multiple of the longest
+ * its own work can physically take, and CAS'd on the status it expects, so a slow-but-healthy job is
+ * never overwritten by this cron.
+ *
+ * ── What this cron deliberately does NOT do (ENG-427, 2026-08-27) ──
+ * It does not touch `agent_tasks`. Every non-terminal agent-task status belongs to
+ * `/api/cron/agent-reconcile`, which runs every minute and settles from the Workflow runtime's own
+ * verdict rather than from age. The long note at the former sweep site records why age is the wrong
+ * instrument there and what the vacuous version of it cost.
  *
  * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
  */
@@ -32,6 +32,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { refundImageCredits } from '@/lib/credits/refund-image-credits'
+import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
+import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
+import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import {
   LAST_CLAIM_AT_PATH,
@@ -122,9 +128,6 @@ const CLAIM_PROBE_CANDIDATES = 50
  */
 const CLAIM_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 
-/** Statuses that consume a concurrency slot — the same list the chat route counts. */
-const IN_FLIGHT_TASK_STATUSES = ['pending', 'processing', 'executing'] as const
-
 /**
  * AI Voice generations whose invocation died after the credit deduction.
  *
@@ -143,6 +146,115 @@ const STRANDED_VOICE_AFTER_MS = envInt('STRANDED_VOICE_MINUTES', 15) * 60 * 1000
 /** Bounded like the graphics sweep — each row costs a refund RPC plus a write. */
 const STRANDED_VOICE_BATCH = envInt('STRANDED_VOICE_BATCH', 25)
 
+/**
+ * AI Image generations whose invocation died after the credit deduction.
+ *
+ * Identical shape to the voice sweep above, and it exists for the identical reason:
+ * `/api/ai-images` charges upfront and records failure only in a per-row `catch` inside
+ * the same handler, so anything that stops the handler — the 300s ceiling, a deploy
+ * mid-request, an OOM — takes the refund with it and leaves the row `processing`
+ * forever with the credits gone. The stranded rows then keep consuming that user's
+ * per-user in-flight allowance, so the same user is refused on every later request.
+ *
+ * Two rows sat that way in production for 70 days (2026-06-16 to 2026-08-25) before a
+ * hand-written census found them. Capping the slow models at one image per request
+ * (`maxBatchFor`) removed the likely CAUSE; it cannot remove the failure, because a
+ * process that can be killed before its own cleanup needs something OUTSIDE it to
+ * notice. This is that something.
+ *
+ * 15 minutes is three times the longest the route can physically run (300s).
+ */
+const STRANDED_IMAGE_AFTER_MS = envInt('STRANDED_IMAGE_MINUTES', 15) * 60 * 1000
+
+/** Bounded like the voice sweep — each row costs a refund RPC plus a write. */
+const STRANDED_IMAGE_BATCH = envInt('STRANDED_IMAGE_BATCH', 25)
+
+/** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
+const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
+const STRANDED_CLONE_PROVIDER_BATCH = envInt('STRANDED_CLONE_PROVIDER_BATCH', 25)
+const STRANDED_CLONE_ALERT_LEASE_MS = 5 * 60 * 1000
+
+/** Cleanup work is leased separately from provider-attempt reconciliation. */
+const STRANDED_CLONE_BATCH = envInt('STRANDED_CLONE_BATCH', 25)
+const STRANDED_CLONE_CLAIM_LEASE_MS = 5 * 60 * 1000
+const CLONE_CLEANUP_ITEM_MAX_MS = 15_000
+const CLONE_CLEANUP_HEADROOM_MS = 10_000
+/**
+ * Below this much remaining budget the clone sweeps do not CLAIM at all.
+ *
+ * They run last, behind sweeps this file already documents as able to spend the whole ceiling. A
+ * starved tick that still claims gets a cleanup deadline already in the past, aborts every provider
+ * call instantly, and raises a `voice_clone_cleanup_failure` alert for all 25 rows — every tick,
+ * forever, for clones that were never actually attempted. Not claiming is strictly better: the rows
+ * stay unclaimed and the next tick, which starts with a fresh budget, picks them up.
+ */
+const CLONE_SWEEP_MIN_BUDGET_MS = 12_000
+/** Concurrent provider + storage calls per sweep. 25-wide was one claim batch's worth in flight. */
+const CLONE_SWEEP_CONCURRENCY = envInt('CLONE_SWEEP_CONCURRENCY', 5)
+
+/**
+ * Run `worker` over `items` with at most `limit` in flight.
+ *
+ * A throwing item is logged and skipped rather than propagated. Every row here has already been
+ * CLAIMED, and the sweeps that follow have their own claimed rows: letting one unexpected throw
+ * escape would abandon every remaining row mid-lease and 500 the whole cron tick. Each worker
+ * already reports its own failures (ops alerts, counters); this is the backstop for the throw
+ * nobody predicted.
+ */
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let cursor = 0
+  const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++]
+      try {
+        await worker(item)
+      } catch (error) {
+        console.error('[reap-stranded] sweep item threw:', error instanceof Error ? error.message : error)
+      }
+    }
+  })
+  await Promise.all(runners)
+}
+
+type StrandedCloneClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string | null
+  provider_adapter: 'qwen_tts_legacy' | 'qwen_audio'
+  provider_status: 'deploying' | 'ok' | 'rejected' | 'unknown' | null
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+  credits_charged: number
+  credits_refunded: boolean
+  debit_confirmed: boolean
+  billing_id: string
+  recovery_action: 'commit' | 'release'
+  claim_token: string
+  claim_marker: string
+}
+
+type QwenAudioDeploymentClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string
+  provider_status: 'deploying' | 'unknown'
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+}
+
+type QwenAudioRejectionClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+  claim_token: string
+}
+
 /** The `generating` runs sweep, bounded for the same reason. */
 const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
 
@@ -150,7 +262,60 @@ const STRANDED_ERROR =
   'Stranded: the function was killed before it could write a terminal status (usually the 300s ' +
   'serverless ceiling). Released automatically so it stops holding a concurrency slot.'
 
+function cleanupController(deadlineMs: number): { controller: AbortController; cancel: () => void } {
+  const controller = new AbortController()
+  const delayMs = deadlineMs - Date.now()
+  if (delayMs <= 0) {
+    controller.abort(new Error('Voice clone cleanup deadline expired'))
+    return { controller, cancel: () => {} }
+  }
+  const timeout = setTimeout(
+    () => controller.abort(new Error('Voice clone cleanup deadline expired')),
+    delayMs,
+  )
+  return { controller, cancel: () => clearTimeout(timeout) }
+}
+
+async function cleanupCloneResources(
+  row: Pick<StrandedCloneClaim,
+    'publisher_id' | 'dashscope_voice_id' | 'provider_adapter' | 'ref_audio_path' | 'ref_audio_bucket'>,
+  deadlineMs: number,
+  providerMissing = false,
+): Promise<boolean> {
+  let complete = true
+  const { controller, cancel } = cleanupController(deadlineMs)
+  try {
+    if (row.dashscope_voice_id && !providerMissing) {
+      try {
+        await getDashScopeVoiceCloneAdapter(row.provider_adapter)
+          .deleteVoice(row.dashscope_voice_id, { signal: controller.signal })
+      } catch (error) {
+        if (!isDashScopeVoiceNotFound(error)) complete = false
+      }
+    }
+    if (row.ref_audio_path) {
+      if (!row.ref_audio_path.startsWith(`${row.publisher_id}/`)) {
+        complete = false
+      } else {
+        try {
+          await deleteVoiceCloneSample(
+            row.ref_audio_bucket || PRIVATE_VOICE_CLONE_BUCKET,
+            row.ref_audio_path,
+            controller.signal,
+          )
+        } catch {
+          complete = false
+        }
+      }
+    }
+  } finally {
+    cancel()
+  }
+  return complete
+}
+
 export async function GET(request: NextRequest) {
+  const cronDeadlineMs = Date.now() + maxDuration * 1_000
   // The `!cronSecret` arm is the load-bearing half, and it is the repo's standing pattern (see
   // `chat-attachments-cleanup`, `feed-build`, `poll-postforme-posts`). Without it an UNSET
   // `CRON_SECRET` interpolates to the literal string `Bearer undefined`, which any caller can send —
@@ -165,17 +330,40 @@ export async function GET(request: NextRequest) {
   const client = await createServiceClient()
   const cutoff = new Date(Date.now() - STRANDED_AFTER_MS).toISOString()
 
-  // Tasks first: these are what block new chat, so they are the ones an operator feels.
-  const { data: tasks, error: taskError } = await client
-    .from('agent_tasks')
-    .update({ status: 'failed', error: STRANDED_ERROR })
-    .in('status', IN_FLIGHT_TASK_STATUSES)
-    .lt('created_at', cutoff)
-    .select('id, workspace_id')
-
-  if (taskError) {
-    console.error('[reap-stranded] task sweep failed:', taskError.message)
-  }
+  /**
+   * There is deliberately NO agent-task sweep here any more (ENG-427, 2026-08-27).
+   *
+   * ── What was here, and why it did nothing ──
+   * This cron used to age `agent_tasks` rows in `['pending', 'processing', 'executing']` to `failed`.
+   * Those three statuses no longer exist. `AgentTaskStatus` (`durable/contracts.ts`) is
+   * `queued | dispatching | running | waiting | cancelling | completed | failed | cancelled |
+   * needs_reconciliation`; no code path writes the old three, and a census of `agent_tasks` on
+   * 2026-08-27 returned ZERO rows carrying any of them across 658 rows. The list was written on
+   * 2026-07-26 for `runAgentLoop`, the request-bound turn the durable runtime replaced — that
+   * function no longer exists in the tree. The sweep had matched nothing since.
+   *
+   * A vacuous guard is worse than no guard, because it reads as a live backstop: the docblock above
+   * still promised to rescue a workspace "bricked for chat" through a three-concurrent-task gate the
+   * chat route no longer has, and `ok` was computed from this arm's error — so the one signal a
+   * monitor watches was structurally `true`.
+   *
+   * ── Why it is deleted rather than repointed at `running` ──
+   * `/api/cron/agent-reconcile` already owns every non-terminal status, every minute, and settles
+   * from a BETTER signal than age: it asks the Workflow runtime for the run's real status
+   * (`reconciler.ts`, `getWorkflowRunStatus`) and mirrors a terminal verdict. Age cannot beat that.
+   *
+   * And age here would actively destroy work. A durable turn's wall clock is bounded by
+   * `MAX_ACTIVE_EXECUTION_MS` (30 min) accumulated across steps, ENFORCED AT STEP BOUNDARIES — so a
+   * single slow step carries a turn well past it before the cap can fire. Measured on the ENG-427
+   * incident: task `c0c74b65` held `running` for 64 minutes and `ef0442a4` for 52+, both alive and
+   * emitting step events throughout. Against this file's 15-minute window both would have been
+   * killed mid-turn, losing content the operator was waiting for — the failure direction the "Choosing
+   * the age" note above names as the worse one.
+   *
+   * The environment scope that guarded this sweep lives on in the reconciler's own candidate load
+   * (`origin-env.ts`), so nothing was lost with it. `agent-turn-status-ownership.test.ts` pins the
+   * invariant that made this rot silent: every non-terminal status must have a settler.
+   */
 
   /**
    * Runs are swept SEPARATELY, not as a side effect of their task.
@@ -190,7 +378,7 @@ export async function GET(request: NextRequest) {
   // backlog here (produced by exactly the incident that strands voice charges) could
   // spend the whole 60s ceiling and silently starve it. Oldest-first so the bound
   // drains deterministically rather than handing back an arbitrary subset.
-  const { data: staleRuns } = await client
+  const { data: staleRuns, error: staleRunsError } = await client
     .from('runs')
     .select('id')
     .eq('status', 'generating')
@@ -407,6 +595,76 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  /** A process death after the provider call is first converted into the same
+   * authoritative billing reconciliation state as an in-process timeout. Alert
+   * delivery is then leased from the billing row, independently of clone status. */
+  let cloneProviderAttemptsAlerted = 0
+  const cloneProviderCutoff = new Date(Date.now() - STRANDED_CLONE_PROVIDER_AFTER_MS).toISOString()
+  const alertLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_ALERT_LEASE_MS).toISOString()
+  const { data: strandedCloneAttempts, error: cloneAttemptReadError } = await client.rpc(
+    'claim_stale_voice_clone_provider_alerts',
+    {
+      p_provider_stale_before: cloneProviderCutoff,
+      p_alert_claim_stale_before: alertLeaseCutoff,
+      p_limit: STRANDED_CLONE_PROVIDER_BATCH,
+    },
+  )
+
+  if (cloneAttemptReadError) {
+    console.error('[reap-stranded] voice-clone provider-attempt read failed:', cloneAttemptReadError.message)
+  }
+  for (const row of strandedCloneAttempts ?? []) {
+    const { error: markUnknownError } = await client.rpc('mark_voice_clone_provider_unknown', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_error_code: 'timeout',
+      p_provider_voice_id: null,
+      p_provider_model: null,
+    })
+    if (markUnknownError) {
+      console.error(`[reap-stranded] voice-clone unknown-outcome transition failed for ${row.id}:`, markUnknownError.message)
+    }
+  }
+
+  const { data: reconciliationAlerts, error: reconciliationAlertError } = await client.rpc(
+    'claim_voice_clone_reconciliation_alerts',
+    { p_claim_stale_before: alertLeaseCutoff, p_limit: STRANDED_CLONE_PROVIDER_BATCH },
+  )
+  if (reconciliationAlertError) {
+    console.error('[reap-stranded] voice-clone reconciliation alert claim failed:', reconciliationAlertError.message)
+  }
+  for (const row of reconciliationAlerts ?? []) {
+    const alertResult = await reportOpsAlert(client, {
+      kind: 'voice_clone_provider_reconciliation',
+      dedupeKey: row.preferred_name,
+      message: `Provider enrollment ${row.preferred_name} requires reconciliation`,
+      context: {
+        cloneId: row.clone_id,
+        publisherId: row.publisher_id,
+        preferredName: row.preferred_name,
+        lifecycleMarker: 'provider_registration_started',
+        action: 'Search DashScope by preferred_name, then attach or delete the result before retrying.',
+        runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
+      },
+    })
+    // An ALLOWLIST, not `!== 'dropped'`. Only these three outcomes mean an alert row is live; anything
+    // else — the reporter's best-effort swallow, or an outcome a future change adds — releases the
+    // lease so the next tick retries. That is the safe direction: re-alerting is noise, but marking an
+    // undelivered alert delivered strands the clone with nobody told. See report-ops-alert.ts.
+    const alerted = alertResult?.outcome === 'inserted'
+      || alertResult?.outcome === 'bumped'
+      || alertResult?.outcome === 'reopened'
+    const { error: finishAlertError } = await client.rpc('complete_voice_clone_reconciliation_alert', {
+      p_billing_id: row.billing_id,
+      p_claim_token: row.claim_token,
+      p_delivered: alerted,
+    })
+    if (finishAlertError) {
+      console.error(`[reap-stranded] voice-clone alert finalization failed for ${row.clone_id}:`, finishAlertError.message)
+    }
+    if (alerted) cloneProviderAttemptsAlerted++
+  }
+
   /**
    * AI Voice: refund first, THEN mark failed.
    *
@@ -474,9 +732,298 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const reapedTasks = tasks?.length ?? 0
+  /**
+   * AI Images: refund first, THEN mark failed — the same order, and load-bearing for the
+   * same reason as the voice sweep above. `refund_image_credits` is made idempotent by
+   * flipping `credits_refunded` on the row itself, so the row must still exist and still
+   * be unrefunded when the refund runs. Marking failed first would not double-refund, but
+   * it would move the row out of this sweep's own selection, so a refund that then failed
+   * could never be retried by a later tick.
+   *
+   * The amount is `IMAGE_CREDITS_PER_IMAGE`, not a stored per-row charge, because the
+   * route deducts exactly that per inserted row and this table has no `credits_charged`
+   * column. That holds only while the price is flat per image: **if image pricing ever
+   * becomes per-model, add `credits_charged` to the row and read it here** — refunding a
+   * flat 1 against a model that cost more silently short-changes the user.
+   */
+  let imagesRefunded = 0
+  let imagesRefundFailed = 0
+  const imageCutoff = new Date(Date.now() - STRANDED_IMAGE_AFTER_MS).toISOString()
+  const { data: strandedImages, error: imageReadError } = await client
+    .from('ai_image_generations')
+    .select('id, publisher_id, credits_refunded')
+    .in('status', ['pending', 'processing'])
+    .lt('created_at', imageCutoff)
+    .order('created_at', { ascending: true })
+    .limit(STRANDED_IMAGE_BATCH)
+
+  if (imageReadError) {
+    // Loud, for the same reason as the voice read: an unreported rejected read is
+    // indistinguishable from an empty queue, and this one is holding credits.
+    console.error('[reap-stranded] ai_image read failed:', imageReadError.message)
+  }
+
+  for (const row of strandedImages ?? []) {
+    const nothingToRefund = row.credits_refunded === true
+    const refunded = nothingToRefund
+      ? false
+      : await refundImageCredits(client, row.id, row.publisher_id, IMAGE_CREDITS_PER_IMAGE, 'timeout')
+
+    const { error: markError } = await client
+      .from('ai_image_generations')
+      .update({
+        status: 'failed',
+        // The FAILURE REASON only. Refund state is rendered from `credits_refunded` — the
+        // column the refund itself sets — so it survives an operator remediation and the
+        // UI never prints the verdict twice.
+        error_message: 'Generation was interrupted and did not finish.',
+      })
+      .eq('id', row.id)
+      // CAS: never overwrite a terminal status the route itself just wrote.
+      .in('status', ['pending', 'processing'])
+
+    // Counted BEFORE the mark-failed result is inspected: the money already moved, and a
+    // rejected status write must not make a real refund invisible in the tick that made it.
+    if (refunded) imagesRefunded++
+    else if (!nothingToRefund) imagesRefundFailed++
+
+    if (markError) {
+      console.error(`[reap-stranded] ai_image mark-failed rejected for ${row.id}:`, markError.message)
+    }
+  }
+
+  /** Reserved registrations are recovered from the domain ledger. A persisted
+   * provider acceptance is committed; a definitely pre-provider strand is cleaned
+   * and released. Unknown provider outcomes are never present in this claim. */
+  let cloneRegistrationsFailed = 0
+  let cloneRegistrationsRecovered = 0
+  /**
+   * MONEY counters, not RPC counters. `cloneRefunded` moves only when a completion RPC reports the
+   * reservation reached `released` — i.e. the credits are back on the balance. `cloneRefundFailed`
+   * moves only when the RPC errored, which is the one case where the money state is unknown and a
+   * human has to look. Reading an RPC error as "refund failed" (or leaving `cloneRefunded` at a
+   * hardcoded zero) makes the endpoint report 0 refunds during an incident where refunds ARE landing.
+   */
+  const REFUND_RELEASED_OUTCOME = 'released'
+  /** True while there is enough of the 60s ceiling left for a clone sweep to do real provider work. */
+  const hasCloneSweepBudget = () =>
+    cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS - Date.now() >= CLONE_SWEEP_MIN_BUDGET_MS
+  let cloneSweepsSkipped = 0
+  const skipCloneSweep = (sweep: string) => {
+    cloneSweepsSkipped++
+    console.warn(`[reap-stranded] skipping ${sweep}: earlier sweeps consumed the tick budget`)
+  }
+  const rpcOutcome = (result: { data: unknown }): string | null => {
+    const row = (Array.isArray(result.data) ? result.data[0] : result.data) as { outcome?: unknown } | null
+    return typeof row?.outcome === 'string' ? row.outcome : null
+  }
+  let cloneRefunded = 0
+  let cloneRefundFailed = 0
+  let cloneCleanupFailed = 0
+  let cloneCreditUnconfirmed = 0
+  const cloneCutoff = new Date(Date.now() - STRANDED_VOICE_AFTER_MS).toISOString()
+  const cloneClaimLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_CLAIM_LEASE_MS).toISOString()
+
+  const settleQwenRejection = async (row: QwenAudioRejectionClaim, providerMissing = false) => {
+    const cleanupComplete = await cleanupCloneResources({
+      ...row,
+      provider_adapter: 'qwen_audio',
+    }, Math.min(
+      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+    ), providerMissing)
+    const completed = await client.rpc('complete_qwen_audio_voice_rejection', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_claim_token: row.claim_token,
+      p_cleanup_complete: cleanupComplete,
+    })
+    if (!cleanupComplete || completed.error) {
+      if (!cleanupComplete) cloneCleanupFailed++
+      if (completed.error) {
+        cloneRefundFailed++
+        console.error('[reap-stranded] Qwen-Audio cleanup completion failed:', completed.error.message)
+      }
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_cleanup_failure',
+        dedupeKey: row.id,
+        message: 'A rejected Qwen-Audio registration has cleanup remaining',
+        context: { providerAdapter: 'qwen_audio' },
+      })
+      return
+    }
+    if (rpcOutcome(completed) === REFUND_RELEASED_OUTCOME) cloneRefunded++
+    cloneRegistrationsFailed++
+  }
+
+  // Reclaim a rejection persisted by a refresh/reaper that died before it
+  // could clean up, plus expired cleanup leases from interrupted attempts.
+  if (!hasCloneSweepBudget()) skipCloneSweep('qwen-audio rejection cleanup')
+  else {
+    const { data: rejectedClaims, error: rejectedClaimError } = await client.rpc(
+      'claim_stale_qwen_audio_voice_rejections',
+      {
+        p_stale_before: cloneCutoff,
+        p_claim_stale_before: cloneClaimLeaseCutoff,
+        p_limit: STRANDED_CLONE_BATCH,
+      },
+    )
+    if (rejectedClaimError) {
+      console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+    }
+    await mapWithConcurrency(
+      (rejectedClaims ?? []) as QwenAudioRejectionClaim[],
+      CLONE_SWEEP_CONCURRENCY,
+      (row) => settleQwenRejection(row),
+    )
+  }
+
+  if (!hasCloneSweepBudget()) skipCloneSweep('qwen-audio deployment reconciliation')
+  else {
+  const { data: qwenDeployments, error: qwenDeploymentClaimError } = await client.rpc(
+    'claim_stale_qwen_audio_voice_deployments',
+    { p_stale_before: cloneCutoff, p_limit: STRANDED_CLONE_BATCH },
+  )
+  if (qwenDeploymentClaimError) {
+    console.error('[reap-stranded] Qwen-Audio deployment claim failed')
+  }
+  await mapWithConcurrency((qwenDeployments ?? []) as QwenAudioDeploymentClaim[], CLONE_SWEEP_CONCURRENCY, (async (row) => {
+    let providerStatus: 'deploying' | 'ok' | 'rejected' | 'unknown'
+    let providerMissing = false
+    try {
+      providerStatus = (await queryQwenAudioVoice({
+        voiceId: row.dashscope_voice_id,
+        deadlineMs: Math.min(
+          cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+          Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+        ),
+      })).status
+    } catch (error) {
+      if (isDashScopeVoiceNotFound(error)) {
+        providerStatus = 'rejected'
+        providerMissing = true
+      } else {
+        console.error('[reap-stranded] Qwen-Audio deployment query failed')
+        return
+      }
+    }
+
+    const { data: persisted, error: statusError } = await client.from('cloned_voices').update({
+      provider_status: providerStatus,
+      updated_at: new Date().toISOString(),
+    }).eq('id', row.id)
+      .eq('publisher_id', row.publisher_id)
+      .eq('status', 'registering')
+      .eq('provider_adapter', 'qwen_audio')
+      .eq('provider_status', row.provider_status)
+      .eq('dashscope_voice_id', row.dashscope_voice_id)
+      .select('id').maybeSingle()
+    if (statusError) {
+      console.error('[reap-stranded] Qwen-Audio deployment status persistence failed')
+      return
+    }
+    if (!persisted || providerStatus === 'deploying' || providerStatus === 'unknown') return
+
+    if (providerStatus === 'ok') {
+      const committed = await client.rpc('commit_voice_clone_charge', {
+        p_clone_id: row.id,
+        p_publisher_id: row.publisher_id,
+      })
+      if (committed.error) {
+        cloneCreditUnconfirmed++
+        await reportOpsAlert(client, {
+          kind: 'voice_clone_credit_reconciliation',
+          dedupeKey: row.id,
+          message: 'A Qwen-Audio provider acceptance is awaiting atomic commit',
+          context: { phase: 'deployment-query-commit' },
+        })
+      } else cloneRegistrationsRecovered++
+      return
+    }
+
+    const claimed = await client.rpc('claim_qwen_audio_voice_rejection', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_claim_stale_before: cloneClaimLeaseCutoff,
+    })
+    if (claimed.error) {
+      console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+      return
+    }
+    const rejection = (Array.isArray(claimed.data) ? claimed.data[0] : claimed.data) as QwenAudioRejectionClaim | null
+    if (rejection) await settleQwenRejection(rejection, providerMissing)
+  }))
+  }
+
+  if (!hasCloneSweepBudget()) skipCloneSweep('stranded voice-clone recovery')
+  else {
+  const { data: strandedClones, error: cloneClaimError } = await client.rpc('claim_stale_voice_clone_reaps', {
+    p_stale_before: cloneCutoff,
+    p_claim_stale_before: cloneClaimLeaseCutoff,
+    p_limit: STRANDED_CLONE_BATCH,
+  })
+
+  if (cloneClaimError) {
+    console.error('[reap-stranded] voice-clone reap claim failed:', cloneClaimError.message)
+  }
+
+  await mapWithConcurrency((strandedClones ?? []) as StrandedCloneClaim[], CLONE_SWEEP_CONCURRENCY, (async (row) => {
+    if (row.recovery_action === 'commit') {
+      const committed = await client.rpc('complete_voice_clone_recovery', {
+        p_clone_id: row.id,
+        p_publisher_id: row.publisher_id,
+        p_action: 'commit',
+        p_claim_token: row.claim_token,
+        p_cleanup_complete: false,
+      })
+      if (committed.error) {
+        cloneCreditUnconfirmed++
+        await reportOpsAlert(client, {
+          kind: 'voice_clone_credit_reconciliation', dedupeKey: row.id,
+          message: `Voice clone ${row.id} has a provider acceptance awaiting atomic commit`,
+          context: { publisherId: row.publisher_id, billingId: row.billing_id, phase: 'reaper-commit' },
+        })
+      } else {
+        cloneRegistrationsRecovered++
+      }
+      return
+    }
+
+    const cleanupDeadlineMs = Math.min(
+      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+    )
+    const cleanupComplete = await cleanupCloneResources(row, cleanupDeadlineMs)
+
+    if (!cleanupComplete) {
+      cloneCleanupFailed++
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_cleanup_failure',
+        dedupeKey: row.id,
+        message: 'A voice clone has interrupted-registration cleanup remaining',
+        context: { providerAdapter: row.provider_adapter },
+      })
+      return
+    }
+
+    const released = await client.rpc('complete_voice_clone_recovery', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_action: 'release',
+      p_claim_token: row.claim_token,
+      p_cleanup_complete: true,
+    })
+    if (released.error) {
+      cloneRefundFailed++
+      console.error(`[reap-stranded] voice-clone reservation release failed for ${row.id}:`, released.error.message)
+    } else {
+      if (rpcOutcome(released) === REFUND_RELEASED_OUTCOME) cloneRefunded++
+      cloneRegistrationsFailed++
+    }
+  }))
+  }
+
   if (
-    reapedTasks ||
     runsFailed ||
     runsCompleted ||
     graphicsFailed ||
@@ -487,11 +1034,18 @@ export async function GET(request: NextRequest) {
     queuedGraphicsSkipped ||
     queuedGraphicsUnresolved ||
     voiceRefunded ||
-    voiceRefundFailed
+    voiceRefundFailed ||
+    imagesRefunded ||
+    imagesRefundFailed ||
+    cloneProviderAttemptsAlerted ||
+    cloneRegistrationsFailed ||
+    cloneRegistrationsRecovered ||
+    cloneRefunded ||
+    cloneRefundFailed ||
+    cloneCleanupFailed ||
+    cloneCreditUnconfirmed
   ) {
     console.warn('[reap-stranded] released', {
-      tasks: reapedTasks,
-      workspaces: Array.from(new Set((tasks ?? []).map((t) => t.workspace_id))).length,
       runsFailed,
       runsCompleted,
       graphicsFailed,
@@ -511,6 +1065,16 @@ export async function GET(request: NextRequest) {
       voiceRefunded,
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
+      imagesRefunded,
+      // Same: still out of pocket, alert already raised by refundImageCredits.
+      imagesRefundFailed,
+      cloneProviderAttemptsAlerted,
+      cloneRegistrationsFailed,
+      cloneRegistrationsRecovered,
+      cloneRefunded,
+      cloneRefundFailed,
+      cloneCleanupFailed,
+      cloneCreditUnconfirmed,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
       queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
@@ -518,15 +1082,23 @@ export async function GET(request: NextRequest) {
     })
   }
 
-  // `ok` reflects the PRIMARY sweep, not merely "the handler returned". A failing `agent_tasks`
-  // update was logged and then reported as a healthy 200, so the one signal a monitor watches would
-  // stay green while stranded tasks kept holding concurrency slots — the condition this cron exists
-  // to clear, invisible for exactly as long as it matters.
+  // `ok` reflects the PRIMARY sweep, not merely "the handler returned". A failing sweep was once
+  // logged and then reported as a healthy 200, so the one signal a monitor watches stayed green
+  // while stranded rows kept accumulating — invisible for exactly as long as it matters.
+  //
+  // ENG-427 re-based this off the agent-task sweep, which had become vacuous: a query matching zero
+  // rows never errors, so `ok` was structurally `true` and this comment was describing its own
+  // failure. The stranded-`generating` runs sweep is the primary one now — it is first, it is what
+  // an operator feels (a feed row stuck mid-generation), and unlike the arm it replaces its filter
+  // matches rows that actually exist.
+  //
+  // The `tasks` counter is GONE from the payload rather than pinned at 0. A counter that can only
+  // ever report zero is the same lie in a different shape, and a consumer reading it should break
+  // loudly rather than quietly read calm.
   return NextResponse.json({
-    ok: !taskError,
-    ...(taskError ? { error: taskError.message } : {}),
+    ok: !staleRunsError,
+    ...(staleRunsError ? { error: staleRunsError.message } : {}),
     reaped: {
-      tasks: reapedTasks,
       runsFailed,
       runsCompleted,
       graphicsFailed,
@@ -538,6 +1110,15 @@ export async function GET(request: NextRequest) {
       queuedGraphicsUnresolved,
       voiceRefunded,
       voiceRefundFailed,
+      imagesRefunded,
+      imagesRefundFailed,
+      cloneProviderAttemptsAlerted,
+      cloneRegistrationsFailed,
+      cloneRegistrationsRecovered,
+      cloneRefunded,
+      cloneRefundFailed,
+      cloneCleanupFailed,
+      cloneCreditUnconfirmed,
     },
   })
 }

@@ -3,7 +3,7 @@ import type { BrandColors } from '@/types/brand-kit'
 export const BRAND_COLOR_ROLES = ['primary', 'secondary', 'accent', 'background', 'text'] as const
 export type BrandColorRole = typeof BRAND_COLOR_ROLES[number]
 export type BrandColorOverrides = Partial<Record<BrandColorRole, string>>
-export type BrandColorSource = 'manual' | 'selected_style' | 'detected' | 'legacy' | 'default'
+export type BrandColorSource = 'manual' | 'selected_style' | 'website' | 'detected' | 'legacy' | 'default'
 
 const HEX = /^#[0-9a-f]{6}$/i
 

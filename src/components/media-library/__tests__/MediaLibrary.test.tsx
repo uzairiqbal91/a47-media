@@ -73,13 +73,14 @@ afterEach(() => {
 
 describe('MediaLibrary', () => {
   it('loads only images on the initial tab', async () => {
-    mockJsonOnce({ images: [IMAGE] })
+    mockJsonOnce({ images: [{ ...IMAGE, sourceLabel: 'Story Studio' }], hasMore: false })
 
     render(<MediaLibrary />)
 
     expect(await screen.findByText(IMAGE.prompt)).toBeInTheDocument()
     expect(fetchMock()).toHaveBeenCalledTimes(1)
-    expect(fetchMock().mock.calls[0][0]).toBe('/api/ai-images')
+    expect(fetchMock().mock.calls[0][0]).toBe('/api/media-library?type=images&offset=0')
+    expect(screen.getByText('Story Studio')).toBeInTheDocument()
   })
 
   it('renders completed and failed images in the consistent Library grid', async () => {
@@ -117,8 +118,8 @@ describe('MediaLibrary', () => {
     expect(await screen.findByText(IMAGE.prompt)).toBeInTheDocument()
 
     expect(fetchMock().mock.calls.map(([url]) => url)).toEqual([
-      '/api/ai-images',
-      '/api/ai-videos?offset=0',
+      '/api/media-library?type=images&offset=0',
+      '/api/media-library?type=videos&offset=0',
     ])
   })
 
@@ -136,9 +137,9 @@ describe('MediaLibrary', () => {
     expect(await screen.findByText('No videos yet.')).toBeInTheDocument()
 
     expect(fetchMock().mock.calls.map(([url]) => url)).toEqual([
-      '/api/ai-images',
-      '/api/ai-videos?offset=0',
-      '/api/ai-videos?offset=0',
+      '/api/media-library?type=images&offset=0',
+      '/api/media-library?type=videos&offset=0',
+      '/api/media-library?type=videos&offset=0',
     ])
   })
 
@@ -177,7 +178,7 @@ describe('MediaLibrary', () => {
     const player = document.querySelector('audio')
     expect(player).toHaveAttribute('src', VOICE.audioUrl)
     expect(player).toHaveAttribute('preload', 'none')
-    expect(fetchMock().mock.calls[1][0]).toBe('/api/ai-voice')
+    expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=voice&offset=0')
   })
 
   it('labels non-terminal media truthfully and routes active videos to the studio', async () => {
@@ -232,6 +233,28 @@ describe('MediaLibrary', () => {
     await user.keyboard('{Enter}')
 
     expect(open).toHaveBeenCalledWith(VIDEO.video_url, '_blank', 'noopener,noreferrer')
+  })
+
+  it('downloads completed videos and loads later video pages', async () => {
+    const user = userEvent.setup()
+    const laterVideo = { ...VIDEO, id: 'video-2', prompt: 'A later video' }
+    mockJsonOnce({ images: [] })
+    mockJsonOnce({ videos: [VIDEO], hasMore: true })
+    mockJsonOnce({ videos: [laterVideo], hasMore: false })
+    render(<MediaLibrary />)
+    await screen.findByText('No images yet.')
+
+    await user.click(screen.getByRole('tab', { name: 'Videos' }))
+    expect(await screen.findByText(VIDEO.prompt)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Download video' })).toHaveAttribute('href', VIDEO.video_url)
+
+    await user.click(screen.getByRole('button', { name: 'Load more videos' }))
+    expect(await screen.findByText(laterVideo.prompt)).toBeInTheDocument()
+    expect(fetchMock().mock.calls.map(([url]) => url)).toEqual([
+      '/api/media-library?type=images&offset=0',
+      '/api/media-library?type=videos&offset=0',
+      '/api/media-library?type=videos&offset=50',
+    ])
   })
 
   it('opens a completed image and reveals Download for keyboard users', async () => {

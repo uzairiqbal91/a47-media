@@ -62,3 +62,29 @@ describe('publicBaseUrl', () => {
     expect(`${process.env.PUBLIC_BASE_URL}/api/webhook/apify`).toBe('undefined/api/webhook/apify')
   })
 })
+
+/**
+ * The preview case, pinned separately because it is a CONFIGURATION decision this test can protect.
+ *
+ * Preview's `PUBLIC_BASE_URL` on Vercel was set to `https://a47media.com` — the production domain.
+ * Every callback a preview deployment handed a media provider therefore pointed at production, so a
+ * video started on a preview would have completed into production. It stayed latent only because
+ * nothing queue-backed was reachable from a preview in the first place.
+ *
+ * The fix is to REMOVE the Preview-scoped value so the `VERCEL_URL` fallback resolves to the
+ * deployment's own host. These two tests are what makes re-adding it visible: the first is the
+ * behaviour preview must have, the second is the behaviour production must keep.
+ */
+describe('preview deployments must reference themselves', () => {
+  it('with no PUBLIC_BASE_URL, a preview resolves to its own deployment host', () => {
+    process.env.VERCEL_URL = 'a47-newsroom-platform-andre-abc123-a47-media.vercel.app'
+    expect(publicBaseUrl()).toBe('https://a47-newsroom-platform-andre-abc123-a47-media.vercel.app')
+    expect(callbackUrl('/api/webhook/kling')).not.toContain('a47media.com')
+  })
+
+  it('production still wins with its own PUBLIC_BASE_URL set', () => {
+    process.env.PUBLIC_BASE_URL = 'https://a47media.com'
+    process.env.VERCEL_URL = 'a47-newsroom-platform-andre-abc123-a47-media.vercel.app'
+    expect(publicBaseUrl()).toBe('https://a47media.com')
+  })
+})

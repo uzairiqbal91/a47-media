@@ -76,10 +76,13 @@ export interface WorkspaceActorRow {
   // already authorized the actor, whether the workspace's full surface is unlocked yet.
   onboarding_status: OnboardingStatus
   content_language: string | null
+  // ENG-404 U3 — the language MENU, so the generation tools can validate an operator's explicit
+  // language choice against what this client actually allows, without a second query.
+  content_languages: string[] | null
 }
 
 const WORKSPACE_COLUMNS =
-  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at, onboarding_status, content_language'
+  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at, onboarding_status, content_language, content_languages'
 
 /**
  * @returns

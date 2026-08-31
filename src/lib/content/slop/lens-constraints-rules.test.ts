@@ -18,6 +18,7 @@ import { SHIPPED_SLOP_CONFIG, enforceableIdsAt, isDetectOnly } from './config'
 import { PATTERN_IDS, patternById, type PatternId } from './catalogue'
 import { runDeterministicStage } from './deterministic'
 import { computeProtectedRanges, maskProtected } from './protected-ranges'
+import { splitSentences } from './sentences'
 import { filterText, selectSentencesToRewrite } from './filter'
 import { HOUSE_DEFAULT_CONSTRAINTS, type DerivedConstraints } from '../../lens/writer-constraints'
 
@@ -172,7 +173,7 @@ describe('end to end, through the path production actually takes', () => {
     expect(fired.has('lens-paragraph-too-long')).toBe(true)
   })
 
-  it('and edits nothing, because all 31 are detect-only', () => {
+  it('and edits nothing, because all 32 are detect-only', () => {
     const result = deterministic(SHIPPED_SLOP_CONFIG.detectOnly)
     expect(result.text).toBe(BODY)
     expect(result.applied).toEqual([])
@@ -220,6 +221,7 @@ describe('end to end, through the path production actually takes', () => {
       const result = await filterText({
         text,
         surface: 'written',
+        language: 'en',
         config: SHIPPED_SLOP_CONFIG,
         disclaimerTexts: [],
         outletNames: [],
@@ -233,7 +235,7 @@ describe('end to end, through the path production actually takes', () => {
   })
 })
 
-describe('all 31 stay detect-only IN THE FILTER; the four edit at the text seam via the loop (U14)', () => {
+describe('all 32 stay detect-only IN THE FILTER; the four edit at the text seam via the loop (U14)', () => {
   it('keeps the four in the filter\'s detect-only — the loop, not the span-rewriter, is their editor', () => {
     // ENG-245's withdrawn exemption would have routed them to `rewriteSentence` (Haiku, no limit
     // in the prompt, no re-score, right-to-left budget) — every reason it was withdrawn still
@@ -252,7 +254,8 @@ describe('all 31 stay detect-only IN THE FILTER; the four edit at the text seam 
     const others = PATTERN_IDS.filter(
       (id) => !(LENS_CONSTRAINT_PATTERN_IDS as readonly string[]).includes(id),
     )
-    expect(others.length).toBe(27)
+    // 27 until ENG-447 added `emoji-anywhere`.
+    expect(others.length).toBe(28)
     for (const id of others) {
       expect(isDetectOnly(SHIPPED_SLOP_CONFIG, id), id).toBe(true)
     }
@@ -340,6 +343,132 @@ describe('sentence boundaries come from the canonical splitter', () => {
       expect(rules()('lens-sentence-too-long', text), wrapped).toHaveLength(1)
     }
   })
+
+  // ─── ENG-377: a superscript citation marker between the terminator and the space ─────────────
+  //
+  // Daman Markets' confirmed §15 guideline requires a marker after every factual claim, so their
+  // prose reads `…in August 2026.⁽⁷⁾ The platform's…`. The splitter used to demand whitespace
+  // IMMEDIATELY after the terminator-plus-closers run, so the marker blocked every boundary and
+  // three compliant sentences measured as one long violation. That is not merely a miscount: the
+  // live enforcement loop shares this splitter and spends model passes rewriting client prose on
+  // it. Both bodies below are the REAL stored text of `content_outputs.3d560f06-…`, the article
+  // the first ENG-371 production flag was raised on — both of its flags were this artefact.
+
+  /** The marker-after-the-stop variant. Was ONE 34-word "sentence"; is three, of 17 / 9 / 8. */
+  const MARKER_AFTER_STOP =
+    "Novig reported $125 million in notional trading volume during its first week of operation in August 2026.⁽⁷⁾ The platform's busiest day generated $26.3 million in volume.⁽⁸⁾ Novig sued five states within days of launch."
+
+  /** The marker-after-a-closing-QUOTE variant. Was ONE 34-word "sentence"; is two, of 18 / 16. */
+  const MARKER_AFTER_QUOTE =
+    'Mitts noted that "the vast majority of informed trading activity is very difficult, if not impossible, to detect."⁽¹²⁾ When regulatory oversight fragments across state and federal lines, no single authority has complete surveillance view.'
+
+  const wordsIn = (text: string, span: { start: number; end: number }) =>
+    text.slice(span.start, span.end).replace(/[#*_`>]/g, '').split(/\s+/).filter(Boolean).length
+
+  it('splits on a marker that follows the full stop — AE1, and the marker rides INSIDE its sentence', () => {
+    const spans = splitSentences(MARKER_AFTER_STOP)
+    expect(spans.map((s) => wordsIn(MARKER_AFTER_STOP, s))).toEqual([17, 9, 8])
+    // In-span, not skipped over: the filter's flag-containment lookup, the fragmentation rule's
+    // whitespace-only-gap adjacency test and the furniture gate's marker-survives-a-rewrite check
+    // all read the marker as part of the sentence it cites (KTD1).
+    expect(MARKER_AFTER_STOP.slice(spans[0]!.start, spans[0]!.end)).toMatch(/⁽⁷⁾$/)
+    // …and at Daman's confirmed 20-word cap the whole paragraph is clean. It used to flag once.
+    expect(rules()('lens-sentence-too-long', `Lead in.\n\n${MARKER_AFTER_STOP}`)).toEqual([])
+  })
+
+  it('splits on a marker that follows a closing quote — AE2', () => {
+    const spans = splitSentences(MARKER_AFTER_QUOTE)
+    expect(spans.map((s) => wordsIn(MARKER_AFTER_QUOTE, s))).toEqual([18, 16])
+    expect(MARKER_AFTER_QUOTE.slice(spans[0]!.start, spans[0]!.end)).toMatch(/\."⁽¹²⁾$/)
+  })
+
+  it('consumes the whole marker run, in any interleaving, and closes the final span', () => {
+    // One boundary after TWO consecutive markers, not one boundary each.
+    expect(splitSentences('Revenue rose again.⁽⁷⁾⁽⁸⁾ The board approved it.')).toHaveLength(2)
+    // Marker BEFORE the closing quote — the run is combined, not "closers then markers".
+    expect(splitSentences('He said the rule was clear.⁽⁷⁾" The panel disagreed.')).toHaveLength(2)
+    // Bare superscript digits with no brackets (KTD2's charset is wider than the marker style).
+    expect(splitSentences('Volume climbed in August.⁷ The next day was quieter.')).toHaveLength(2)
+    // A marker at END OF TEXT closes the last span with the marker inside it.
+    const eot = 'The fund closed on Friday.⁽⁸⁾ The board met the next morning.⁽⁹⁾'
+    const spans = splitSentences(eot)
+    expect(spans).toHaveLength(2)
+    expect(spans[1]!.end).toBe(eot.length)
+    // A soft-wrap newline after the marker is still a boundary, as it is without one.
+    expect(splitSentences('The fund closed on Friday.⁽⁸⁾\nThe board met the next morning.')).toHaveLength(2)
+  })
+
+  it('does not invent a boundary the terminator rule would not have made anyway', () => {
+    // Lowercase after the marker: `nextStartsSentence` still refuses, exactly as it does without
+    // one. The marker run clears the LOOKAHEAD's path; it is not itself a boundary signal.
+    expect(splitSentences('The board met.⁽⁶⁾ and then adjourned without a vote.')).toHaveLength(1)
+    // A marker mid-sentence, attached to a word rather than a terminator, changes nothing.
+    expect(splitSentences('The claim⁽⁴⁾ was disputed by the regulator later that week.')).toHaveLength(1)
+    // A SPACED marker still does not split — deferred, deliberately, and asserted so the deferral
+    // is a recorded decision rather than an accident nobody notices (Scope Boundaries).
+    expect(splitSentences('Revenue rose in 2026. ⁽⁷⁾ The next line follows.')).toHaveLength(1)
+  })
+
+  it('leaves every pre-ENG-377 boundary exactly where it was — AE3, and the probe table (KTD7)', () => {
+    // KTD7: post-fix agreement among the six consumers is one witness quoted six times, so the
+    // evidence is a BOTH-DIRECTIONS probe instead. The `old` column below was recorded by running
+    // these fixtures against the pre-fix splitter (commit 7c0d7663, kept verbatim under
+    // `scripts/eng377-frozen/sentences.ts` for the measurement script) BEFORE the boundary moved.
+    // The literals are that recording. Non-marker fixtures must reproduce it character for
+    // character; marker fixtures must ADD boundaries and lose none.
+    const PROBE: Array<{ id: string; text: string; old: Array<[number, number]>; gains: boolean }> = [
+      { id: 'abbreviation, decimal, honorifics', gains: false,
+        text: 'Dr. Tan raised 3.5 percent. Mr. Bakar disagreed with Mrs. Chan at St. Mary Hospital.',
+        old: [[0, 27], [28, 84]] },
+      { id: 'ordered-list Sources footnote', gains: false,
+        text: 'Sources:\n\n1. Reuters, August 2026.\n2. Bloomberg, August 2026.\n3. The Edge, August 2026.',
+        old: [[0, 8], [10, 34], [35, 61], [62, 87]] },
+      { id: 'closing delimiters', gains: false,
+        text: '**The lender said revenue rose.** (The board disagreed.) "The panel resumed." A final line.',
+        old: [[0, 56], [57, 77], [78, 91]] },
+      { id: 'initials', gains: false, text: 'J. Smith met A. Rahman on Tuesday. They agreed.', old: [[0, 34], [35, 47]] },
+      { id: 'blank-line boundary', gains: false,
+        text: 'A heading without a terminator\n\nThe body begins here. It ends here.',
+        old: [[0, 30], [32, 53], [54, 67]] },
+      { id: 'newline before a list block', gains: false,
+        text: 'The lead sentence runs on\n- a list item\n- another item', old: [[0, 25], [26, 39], [40, 54]] },
+      { id: 'plain multi-sentence', gains: false,
+        text: 'The first sentence lands. The second follows! And the third?', old: [[0, 25], [26, 45], [46, 60]] },
+      { id: 'spaced marker (out of scope)', gains: false,
+        text: 'Revenue rose in 2026. ⁽⁷⁾ The next line follows.', old: [[0, 48]] },
+      { id: 'marker mid-sentence', gains: false,
+        text: 'The claim⁽⁴⁾ was disputed by the regulator later that week and never resolved.', old: [[0, 78]] },
+      { id: 'marker then lowercase', gains: false,
+        text: 'The board met.⁽⁶⁾ and then adjourned without a vote.', old: [[0, 52]] },
+      { id: 'AE1 marker after the stop', gains: true, text: MARKER_AFTER_STOP, old: [[0, 219]] },
+      { id: 'AE2 marker after a closing quote', gains: true, text: MARKER_AFTER_QUOTE, old: [[0, 238]] },
+      { id: 'consecutive marker runs', gains: true, text: 'Revenue rose again this quarter.⁽⁷⁾⁽⁸⁾ The board approved the buyback.', old: [[0, 70]] },
+      { id: 'marker before a closing quote', gains: true, text: 'He said the rule was clear.⁽⁷⁾" The panel disagreed.', old: [[0, 52]] },
+      { id: 'bare superscript digits', gains: true, text: 'Volume climbed in August.⁷ The next day was quieter.', old: [[0, 52]] },
+      { id: 'ellipsis then marker', gains: true, text: 'The chair trailed off...⁽³⁾ The room stayed quiet.', old: [[0, 50]] },
+      { id: 'question mark then marker', gains: true, text: 'Was the filing late?⁽⁵⁾ The regulator said yes.', old: [[0, 47]] },
+      { id: 'closing paren then marker', gains: true, text: 'The board met (twice).⁽⁶⁾ Nothing was decided.', old: [[0, 46]] },
+    ]
+
+    const boundaries = (spans: Array<{ start: number; end: number }> | Array<[number, number]>) =>
+      new Set((spans as Array<any>).flatMap((s) => (Array.isArray(s) ? s : [s.start, s.end])))
+
+    for (const probe of PROBE) {
+      const now = splitSentences(probe.text)
+      const before = boundaries(probe.old)
+      const after = boundaries(now)
+      const lost = [...before].filter((offset) => !after.has(offset))
+      const gained = [...after].filter((offset) => !before.has(offset))
+      expect(lost, `${probe.id}: a pre-existing boundary disappeared`).toEqual([])
+      if (probe.gains) {
+        expect(gained.length, `${probe.id}: expected NEW boundaries`).toBeGreaterThan(0)
+      } else {
+        // The mutation check lives here: revert the marker charset and every `gains: true` row
+        // above fails this same assertion from the other side, so the table cannot go inert.
+        expect(gained, `${probe.id}: boundaries moved on a fixture with no marker after a stop`).toEqual([])
+      }
+    }
+  })
 })
 
 describe('what the scanner does and does not look at', () => {
@@ -373,6 +502,25 @@ describe('what the scanner does and does not look at', () => {
     // 8 real words: must not flag on the raw text NOR on the masked copy.
     expect(rules()('lens-sentence-too-long', withUrl)).toEqual([])
     expect(rules()('lens-sentence-too-long', maskProtected(withUrl, ranges))).toEqual([])
+  })
+
+  it('the two production read paths disagree on a marker inside a quotation — AE4, ENG-377', () => {
+    // `computeProtectedRanges` masks a paired quotation WHOLE, its terminator included, so on the
+    // masked copy the enforcement loop scans there is no full stop at that position at all — and
+    // the marker fix cannot reach it. The COUNTER reads the raw body and does split. The two
+    // numbers are therefore legitimately different, and the ENG-377 before/after measurement
+    // reports them as separate columns instead of pooling them (KTD4 / R6). Asserting it here
+    // stops a future reader "fixing" the disagreement by making one path scan the other's string.
+    const body =
+      'Mitts noted that "the vast majority of informed trading activity is very difficult, if not impossible, to detect."⁽¹²⁾ When regulatory oversight fragments across state and federal lines, no single authority has complete surveillance view.'
+    const ranges = computeProtectedRanges({ text: body, disclaimerTexts: [], outletNames: [] })
+    expect(ranges, 'fixture must actually produce a quotation range').toHaveLength(1)
+    expect(ranges[0]!.kind).toBe('quotation')
+
+    // Raw read (the ENG-371 counter): two sentences, 18 and 16 words.
+    expect(splitSentences(body)).toHaveLength(2)
+    // Masked read (the enforcement loop): still one — the quotation swallowed the terminator.
+    expect(splitSentences(maskProtected(body, ranges))).toHaveLength(1)
   })
 
   it('an unterminated fence silences the rest — KNOWN GAP 4, deliberate, not incidental', () => {

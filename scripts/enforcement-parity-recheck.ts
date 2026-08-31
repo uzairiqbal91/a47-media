@@ -389,8 +389,21 @@ export function loopFingerprint(): string {
  * (review F5): it plants damage, so it fires under any tolerance, and the first version of this
  * pin moved only because the prompts moved. A comparator change with no prompt change would have
  * been invisible to the guard whose whole job is to see it.
+ *
+ * Moved a third time (7385980405c6 -> d2deb8c81ce2) by ENG-447 (U5), and the WAY it moved is worth
+ * recording. `f3PromptFingerprint()` did NOT move: the measured F3 instruction text is byte-
+ * identical, because the annotation gained a rendering branch for a violation KIND that
+ * `FINGERPRINT_VIOLATIONS` does not contain, and the four lens violations still render exactly as
+ * they did. What moved is `recordVersion` — `CONSTRAINT_ENFORCEMENT_VERSION` 5 -> 6 — which is the
+ * register that exists to announce that the loop's record shape or its ship rule changed. Both did:
+ * `firedBefore` can now carry catalogue pattern ids, and under the ENG-447 live switch the loop
+ * repairs sixteen more rules than the four it was measured on.
+ *
+ * So a results file written before ENG-447 refuses to resume and prints as STALE, which is correct:
+ * the 86% repair figure and the ENG-272 voice result were both measured with FOUR annotated rules,
+ * and this loop's behaviour with twenty is unmeasured until R16 runs.
  */
-const LOOP_FINGERPRINT_PIN = '7385980405c6'
+const LOOP_FINGERPRINT_PIN = 'd2deb8c81ce2'
 
 /**
  * The ROUND-3 fingerprint shape: the F3 prompt alone, empty violations, at the default client's
@@ -1089,7 +1102,13 @@ async function run(): Promise<void> {
       disclaimerTexts: [],
       outletNames: [],
       onCandidate: (_pass, _candidate, rescan) => {
-        residue = rescan.map((v) => `${v.kind} ${v.measured ?? '-'}/${v.limit ?? '-'}`)
+        // ENG-447: the re-scan can now carry CATALOGUE violations beside the four measurements, and
+        // those have no measured/limit arithmetic — the tell is the shape of the sentence, not a
+        // number over a threshold. Reported by pattern id instead, so a residue line stays readable
+        // whichever kind produced it rather than printing `catalogue -/-` for every one of them.
+        residue = rescan.map((v) =>
+          v.kind === 'catalogue' ? v.patternId : `${v.kind} ${v.measured ?? '-'}/${v.limit ?? '-'}`,
+        )
       },
     })
     const latencyMs = Date.now() - t0

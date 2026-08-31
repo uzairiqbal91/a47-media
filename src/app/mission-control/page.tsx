@@ -1,26 +1,42 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { MissionControlDashboard } from '@/components/mission-control/MissionControlDashboard'
-import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
 import { listExceptions } from '@/lib/mission-control/exceptions'
 import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
 import { loadRosterComplianceStates } from '@/lib/mission-control/roster-compliance'
-import { loadRosterWriterConstraintStates } from '@/lib/mission-control/roster-writer-constraints'
-import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-control/launchpad'
+import { loadSlopTells } from '@/lib/mission-control/slop-tells'
 
 /**
- * Mission Control (U2): list is gated by Master-Lens Definitive state.
+ * Mission Control — the launchpad (ENG-436).
  *
- * RLS on `client_workspaces` is single-owner (`created_by = auth.uid()`), so
- * the user-bound client would bifurcate visibility across staff — staff A
- * could not see workspaces created by staff B. We fetch via the service
- * client AFTER verifying `is_staff`, which preserves the shared-visibility
+ * RLS on `client_workspaces` is single-owner (`created_by = auth.uid()`), so the user-bound client
+ * would bifurcate visibility across staff — staff A could not see workspaces created by staff B. We
+ * fetch via the service client AFTER verifying `is_staff`, which preserves the shared-visibility
  * actor invariant (mirrors `/dashboard/clients/page.tsx`).
  *
- * The filter is `EXISTS (lens_versions.is_definitive)` semantics, expressed
- * as a two-step JS fetch (mirrors `listClientWorkspaces` in
- * `src/lib/clients/client-crud.ts`) — a bare `lens_id IS NOT NULL` check
- * would leak workspaces whose lens was set by some other path.
+ * ─── One query feeds the whole page ───
+ *
+ * Every region — the tile grid, the health-check line, the four folds, the numbers strip — is
+ * derived from the single select below plus the exception and ops-alert loads that were already
+ * here. `launchpad.ts` does the deriving. The page got THREE columns wider and TWO queries lighter
+ * than the version it replaces: the Definitive-lens gate and the writer-constraints batch are both
+ * gone, because nothing on the launchpad renders either.
+ *
+ * ─── "Live" is now UNLOCKED, not "Master Lens is Definitive" ───
+ *
+ * The page used to gate its scoreboard on a current Definitive master lens. It now keys on the same
+ * predicate the workspace layout's front door enforces, so a tile always opens. The two rules can
+ * disagree in both directions and the sidebar still uses the Definitive one — see the plan's
+ * System-Wide Impact. A census run before this shipped found zero rows where they disagree.
+ *
+ * ─── Why the query's `error` is checked rather than defaulted to [] ───
+ *
+ * A select naming a column production does not have returns a PostgREST 400. The old code read
+ * `data` only, so that arrived as an empty client list: Mission Control rendered a calm, working,
+ * completely empty page. That has happened here before
+ * (docs/solutions/integration-issues/mission-control-clients-definitive-lens-visibility.md). The
+ * error now becomes a state the dashboard renders as a failure, not as "no clients".
  */
 export default async function MissionControlPage() {
   const supabase = await createClient()
@@ -36,41 +52,32 @@ export default async function MissionControlPage() {
 
   const service = await createServiceClient()
 
-  const { data: rawWorkspaces } = await service
+  const { data: rawWorkspaces, error: workspacesError } = await service
     .from('client_workspaces')
     .select(`
-      id, name, slug, lens_id, onboarding_status, am_user_id, updated_at,
-      lenses!client_workspaces_lens_id_fkey (id, name),
+      id, name, onboarding_status, am_user_id, updated_at, is_personal, is_test,
       workspace_content_stats (
         draft_count,
         pending_review_count,
         approved_count,
-        published_count
+        published_count,
+        updated_at
       )
     `)
     .is('archived_at', null)
     .order('created_at', { ascending: false })
 
-  const workspaces = rawWorkspaces ?? []
+  if (workspacesError) {
+    console.error('[mission-control] client query failed:', workspacesError)
+  }
 
-  const lensIds = workspaces
-    .map((w) => w.lens_id as string | null)
-    .filter((id): id is string => !!id)
+  const workspaces = (rawWorkspaces ?? []) as unknown as LaunchpadWorkspaceRow[]
 
-  // Shared Definitive-lens gate (single source of truth — also drives the
-  // cross-staff sidebar list in `listStaffClientWorkspaces`).
-  const definitiveLensIds = await getDefinitiveLensIds(service, lensIds)
-
-  const filtered = workspaces.filter(
-    (w) => w.lens_id && definitiveLensIds.has(w.lens_id as string)
-  )
-
-  // The roster (O4) is the FULL client directory — onboarding AND live — unlike the scoreboard
-  // above, which is gated to Definitive-lens clients. Resolve AM display names in one batch.
+  // Resolve AM display names in one batch, never per row.
   const amIds = Array.from(
     new Set(
       workspaces
-        .map((w) => w.am_user_id as string | null)
+        .map((w) => w.am_user_id ?? null)
         .filter((id): id is string => !!id),
     ),
   )
@@ -86,72 +93,42 @@ export default async function MissionControlPage() {
     }
   }
 
-  const rosterBase = workspaces.map((w) => {
-    const ws = w as {
-      id: string
-      name: string
-      lens_id?: string | null
-      onboarding_status?: string | null
-      am_user_id?: string | null
-      updated_at?: string | null
-    }
-    return {
-      id: ws.id,
-      name: ws.name,
-      // Normalised through the ONE shared predicate (U9a). This used to be an inline
-      // `=== 'onboarding'` literal, which failed OPEN in the opposite direction to the server gate:
-      // any value that was not exactly 'onboarding' rendered here as a live client. Downstream
-      // (`ClientRoster`) compares literals, so normalising here is what makes that safe.
-      onboardingStatus: (isWorkspaceUnlocked(ws.onboarding_status) ? 'onboarded' : 'onboarding') as
-        | 'onboarding'
-        | 'onboarded',
-      amName: ws.am_user_id ? amNameById.get(ws.am_user_id) ?? null : null,
-      lastActivity: ws.updated_at ?? null,
-      // Carried for the constraints loader's divergence check only — stripped before render below.
-      lensPointer: (ws.lens_id as string | null) ?? null,
-    }
-  })
-
-  // U15 · R45 — the writer-constraints state for LIVE rows only. Onboarding rows get the ask at the
-  // promotion moment (the onboarding page's completion banner); the roster answers "is this live
-  // client on confirmed limits or house defaults", which is only a meaningful question once the
-  // workspace generates. TWO batched queries inside, never per-row — the roster is every client.
-  // The denormalised `lens_id` pointer rides along so the loader can DETECT (never resolve
-  // through) a pointer that disagrees with the lens-row rule the roster uses.
-  const liveWorkspaceRefs = rosterBase
-    .filter((r) => r.onboardingStatus === 'onboarded')
-    .map((r) => ({ id: r.id, lensId: r.lensPointer }))
-
-  // The exception stream is NOT gated on the Definitive-lens filter above. That filter
-  // answers "which clients are live enough to show a scoreboard for"; this answers "who
-  // needs a human right now". A client mid-onboarding whose run just failed still needs one.
-  // The exception stream, the U14 ops-alerts panel and the constraints read are independent —
-  // load them together.
-  const [queue, opsAlerts, constraintStates, complianceStates] = await Promise.all([
+  // The exception stream is NOT gated on which clients get tiles. That partition answers "which
+  // clients are live enough to launch into"; this answers "who needs a human right now". A client
+  // mid-onboarding whose run just failed still needs one, and so does a test workspace.
+  const [queue, opsAlerts, complianceStates] = await Promise.all([
     listExceptions(user.id),
     listOpsAlerts(user.id),
-    loadRosterWriterConstraintStates(service, liveWorkspaceRefs),
     // ENG-288 — for EVERY row, not just live ones: a workspace can be marked regulated during
     // onboarding, which is exactly how Daman Markets acquired a jurisdiction and no approvers.
-    loadRosterComplianceStates(service, rosterBase.map((r) => r.id)),
+    loadRosterComplianceStates(service, workspaces.map((w) => w.id)),
   ])
 
-  const roster = rosterBase.map((r) => ({
-    id: r.id,
-    name: r.name,
-    onboardingStatus: r.onboardingStatus,
-    amName: r.amName,
-    lastActivity: r.lastActivity,
-    // `null` for onboarding rows — not applicable, distinct from `unknown` (asked, no answer).
-    // A live id the loader somehow returned no entry for degrades to `unknown`, never to a claim.
-    writerConstraints:
-      r.onboardingStatus === 'onboarded'
-        ? constraintStates.get(r.id) ?? { status: 'unknown' as const }
-        : null,
-    // A row the loader returned nothing for degrades to `unknown`, never to "not regulated" — the
-    // absence of an answer is not an answer that the compliance gate is inactive.
-    compliance: complianceStates.get(r.id) ?? { status: 'unknown' as const },
-  }))
+  const model = buildLaunchpadModel({
+    rows: workspaces,
+    queryFailed: !!workspacesError,
+    amNameById,
+    complianceById: complianceStates,
+    exceptions: queue.exceptions,
+    exceptionTotal: queue.total,
+    exceptionsPartial: queue.partial,
+  })
 
-  return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} opsAlerts={opsAlerts} />
+  // ENG-447 U8 (R17) — the AI-tells tile, scoped to the SAME live partition the other tiles use.
+  //
+  // Loaded after the model rather than inside the `Promise.all` above, because it needs the live
+  // workspace ids that partition produces. Passing the ids in rather than re-deriving them here is
+  // the point: a test or onboarding workspace's throwaway drafts are excluded by exactly the
+  // mechanism that excludes them everywhere else, rather than by a second rule free to drift.
+  const slopTells = await loadSlopTells(service, model.live.map((c) => c.id))
+
+  return (
+    <MissionControlDashboard
+      isStaff
+      userId={user.id}
+      model={model}
+      opsAlerts={opsAlerts}
+      slopTells={slopTells}
+    />
+  )
 }

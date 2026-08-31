@@ -1,8 +1,13 @@
 /**
- * Every generated graphic is ONE image with its lettering drawn in (2026-07-26, operator-directed).
+ * The INFOGRAPHIC is ONE image with its lettering drawn in (2026-07-26, operator-directed).
+ *
+ * Scope note: this once covered the carousel too, via `render-native-graphic.ts`. That renderer had
+ * no callers and was deleted; the live carousel (`render-html-carousel.ts`) makes the OPPOSITE bet —
+ * it forbids the model from drawing letters and typesets every word with satori. So the assertions
+ * below are about the infographic path alone, and "every graphic" is no longer true of the system.
  *
  * ── What changed and why ──
- * Both renderers used to produce BACKGROUND ART and then stamp the copy on top as opaque
+ * The renderer used to produce BACKGROUND ART and then stamp the copy on top as opaque
  * brand-coloured cards — ENG-71's deliberate choice, because a text layer we compose ourselves is
  * always legible and always exactly the copy that was written.
  *
@@ -19,7 +24,6 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const NATIVE = readFileSync(join(process.cwd(), 'src/lib/content/render-native-graphic.ts'), 'utf8')
 const INFOGRAPHIC = readFileSync(join(process.cwd(), 'src/lib/content/infographic-image.ts'), 'utf8')
 const PROMPTS = readFileSync(join(process.cwd(), 'src/lib/ai/infographic-prompts.ts'), 'utf8')
 
@@ -56,35 +60,5 @@ describe('the infographic path draws its own lettering', () => {
     // costs one small composite to be certain of.
     expect(INFOGRAPHIC).toMatch(/layout\.creditText/)
     expect(PROMPTS).toMatch(/Leave the very bottom edge clear/)
-  })
-})
-
-describe('the carousel path draws its own lettering, unconditionally', () => {
-  it('every slide takes the baked-in prompt — there is no style-reference branch left', () => {
-    expect(NATIVE).toMatch(/NATIVE_IMAGE_WITH_TEXT_SYSTEM/)
-    // The C2 branch and the flag that drove it are gone: baking is now the only path.
-    expect(NATIVE).not.toMatch(/ctx\.styleReference/)
-    expect(NATIVE).not.toMatch(/styleReference\?:/)
-  })
-
-  it('no text layer is composed over a slide any more', () => {
-    expect(NATIVE).not.toMatch(/overlaySlideText\(/)
-  })
-
-  it('the background-art prompt is REMOVED, not merely unused', () => {
-    // Leaving it in place would be an invitation to wire it back up, and it carries the exact
-    // instruction ("never depict lettering") that this change exists to reverse.
-    expect(NATIVE).not.toMatch(/NATIVE_IMAGE_SYSTEM/)
-    expect(NATIVE).not.toMatch(/NO TEXT WHATSOEVER/)
-  })
-
-  it('the legibility gate is gone — the operator chose looks over the guarantee', () => {
-    // Recorded deliberately: this is the one place the system can now ship a typo unattended.
-    expect(NATIVE).not.toMatch(/textIsLegible/)
-    expect(NATIVE).toMatch(/can misspell them, and nothing now catches that before it ships/)
-  })
-
-  it('a prompt-generation failure still yields a usable prompt rather than failing the slide', () => {
-    expect(NATIVE).toMatch(/hand-lettered into the artwork/)
   })
 })

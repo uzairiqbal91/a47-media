@@ -520,6 +520,47 @@ export async function PATCH(
       const referenceComplete = typeof body?.style_reference_complete === 'boolean'
         ? body.style_reference_complete
         : sourceSlideCount === requestedIds.length
+      const referenceKind = body?.style_reference_kind == null
+        ? requestedIds.length === 1 && sourceSlideCount === 1
+          ? 'single_image_seed'
+          : referenceComplete === false
+            ? 'partial_carousel'
+            : 'complete_carousel'
+        : body.style_reference_kind
+      const referenceAssignments: Array<{
+        asset_id: string
+        slide_class: 'cover' | 'content' | 'closing'
+      }> = Array.isArray(body?.style_reference_assignments)
+        ? body.style_reference_assignments.flatMap((value: unknown) => {
+            if (!value || typeof value !== 'object') return []
+            const assignment = value as Record<string, unknown>
+            return typeof assignment.asset_id === 'string'
+              && ['cover', 'content', 'closing'].includes(String(assignment.slide_class))
+              ? [{
+                  asset_id: assignment.asset_id,
+                  slide_class: assignment.slide_class as 'cover' | 'content' | 'closing',
+                }]
+              : []
+          })
+        : []
+      const uniqueAssignmentAssets = new Set(referenceAssignments.map((item) => item.asset_id))
+      const uniqueAssignmentClasses = new Set(referenceAssignments.map((item) => item.slide_class))
+      const assignmentsMatchSelection = referenceAssignments.length === requestedIds.length
+        && uniqueAssignmentAssets.size === referenceAssignments.length
+        && uniqueAssignmentClasses.size === referenceAssignments.length
+        && requestedIds.every((id) => uniqueAssignmentAssets.has(id))
+      const referenceKindMatchesSelection = referenceKind === 'single_image_seed'
+        ? requestedIds.length === 1 && sourceSlideCount === 1
+        : referenceKind === 'multi_seed_set'
+          ? requestedIds.length <= 3
+            && sourceSlideCount === 3
+            && referenceComplete === (requestedIds.length === 3)
+            && assignmentsMatchSelection
+        : referenceKind === 'partial_carousel'
+          ? referenceComplete === false
+          : referenceKind === 'complete_carousel'
+            ? referenceComplete === true
+            : false
       if (
         requestedIds.length === 0 ||
         requestedIds.length > 20 ||
@@ -540,9 +581,10 @@ export async function PATCH(
         || sourceSlideCount < requestedIds.length
         || sourceSlideCount > 100
         || typeof referenceComplete !== 'boolean'
+        || !referenceKindMatchesSelection
       ) {
         return NextResponse.json(
-          { error: 'A valid source slide count and completeness flag are required' },
+          { error: 'A valid reference kind, source slide count, and completeness flag are required' },
           { status: 400 },
         )
       }
@@ -575,7 +617,11 @@ export async function PATCH(
         (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
       // A profile describes ONE selected carousel. Never carry its geometry across a new selection;
       // the next render will analyze and cache the newly selected references.
-      const { carousel_style_profile: _staleProfile, ...identityWithoutProfile } = currentIdentity
+      const {
+        carousel_style_profile: _staleProfile,
+        style_reference_assignments: _staleAssignments,
+        ...identityWithoutProfile
+      } = currentIdentity
       const { error: updateError } = await client
         .from('brand_kits')
         .update({
@@ -584,6 +630,10 @@ export async function PATCH(
             style_reference_asset_ids: requestedIds,
             style_reference_slide_count: sourceSlideCount,
             style_reference_complete: referenceComplete,
+            style_reference_kind: referenceKind,
+            ...(referenceKind === 'multi_seed_set'
+              ? { style_reference_assignments: referenceAssignments }
+              : {}),
           },
           updated_at: new Date().toISOString(),
         })
@@ -596,6 +646,10 @@ export async function PATCH(
         style_reference_asset_ids: requestedIds,
         style_reference_slide_count: sourceSlideCount,
         style_reference_complete: referenceComplete,
+        style_reference_kind: referenceKind,
+        ...(referenceKind === 'multi_seed_set'
+          ? { style_reference_assignments: referenceAssignments }
+          : {}),
       })
     }
 

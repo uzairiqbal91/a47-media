@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
 
 import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import {
@@ -9,9 +10,11 @@ import {
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
+  READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
+import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type {
   AgentToolRegistration,
   RegistrationInput,
@@ -58,6 +61,16 @@ const numericCount = (description: string) =>
 const pipelineTextKind = z.enum(['article', 'non_article']).describe(
   'Required for every new text request: article for reader-facing reported/editorial articles; non_article for scripts, captions, poems, social posts, newsletters, threads, and every other written form. Omit for non-text modalities.',
 )
+
+function normalizePipelineSlideCountAlias(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const input = value as Record<string, unknown>
+  if (!Object.hasOwn(input, 'carousel_slide_count')) return value
+  const { carousel_slide_count: legacyCount, ...canonical } = input
+  if (!Object.hasOwn(canonical, 'target_slides')) canonical.target_slides = legacyCount
+  return canonical
+}
+
 const pipelineInputShape = {
   article_id: id('The news_id of the article to use'),
   format_description: z.string().describe(
@@ -70,6 +83,25 @@ const pipelineInputShape = {
     'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
   ),
 }
+/**
+ * ENG-404 U3 — the language argument shared by `generate_full_pipeline` and `generate_video`.
+ *
+ * A closed enum built from the offered content languages, so the model is told the valid values
+ * instead of guessing at a nameless rejection (ajv never surfaces enum values in its errors — the
+ * lesson `format_description` and `text_kind` were both re-learned through). The workspace's own
+ * MENU is narrower than this list and is enforced SERVER-side by `resolveGenerationLanguage`, which
+ * answers with a message naming the client's allowed languages.
+ */
+const contentLanguageArg = z
+  .enum(CONTENT_LANGUAGES.map((l) => l.value) as [string, ...string[]])
+  .describe(
+    'Optional. The single language to write this piece in, as a code: '
+    + CONTENT_LANGUAGES.map((l) => `"${l.value}" (${l.label})`).join(', ')
+    + '. OMIT unless the operator named a language — omitted means English. The language must be in '
+    + 'this client\'s configured menu; one that is not is refused with the allowed list. Never write '
+    + 'the language into the prompt text instead of passing it here.',
+  )
+
 const currentPipelineInputShape = {
   ...pipelineInputShape,
   /**
@@ -87,10 +119,23 @@ const currentPipelineInputShape = {
    * production chat down; see `numericCount` above.) Wording copied from `generate_video`'s own
    * optional id.
    */
+  /**
+   * ENG-389 — the third sentence used to read "Pass it only to generate from a DIFFERENT existing
+   * article", which left the commonest correction with no affordance at all. When the operator says
+   * "now make that one simpler" in a later message, the piece they mean is not a different article,
+   * so the wording read as "do not pass it here" — while the server's own rescue was per-TURN and
+   * had nothing recorded, because turn 2 ran no research. The agent then re-researched the topic
+   * from scratch (a new news_id, new sources, a piece that is not the one they asked to change) or
+   * declined. The server now falls back to the last article this conversation produced, so omitting
+   * the id is the RIGHT move in that case too — and the ENG-334 rule is unchanged either way: the
+   * model never retypes an id it was shown.
+   */
   article_id: id(
-    'The news_id of the article to use. OMIT this when research_topic ran in this same message — the '
-    + 'server uses the article it created, and retyping the id from memory is how runs die. Pass it '
-    + 'only to generate from a DIFFERENT existing article, copied verbatim from a tool result.',
+    'The news_id of the article to use. OMIT this when research_topic ran in this same message, and '
+    + 'also when the operator is asking you to change a piece from earlier in this conversation ("make '
+    + 'that one simpler") — in both cases the server resolves the article itself, and retyping the id '
+    + 'from memory is how runs die. Pass it only to generate from a DIFFERENT article than the one '
+    + 'this conversation last produced, copied verbatim from a tool result.',
   ).optional(),
   format_description: z.string().trim().min(1).describe(
     'WHAT to produce — the deliverable itself, in your words, as specifically as the operator expressed it ("a short commentary article", "a 5-slide explainer carousel"). Craft direction does NOT go here; it goes in instructions.',
@@ -110,25 +155,35 @@ const currentPipelineInputShape = {
   instructions: z.string().trim().max(2_000).optional().describe(
     'HOW to write it — the operator\'s craft direction, verbatim: the angle to take, tone and voice, structure and hook, reading level, what to open and close on, length guidance in prose. This is the ONLY home for angle direction; there is no separate angle parameter. Omit when the operator gave none — never invent direction they did not ask for.',
   ),
+  /**
+   * ENG-404 U3 (R3, R28) — the ONE language this piece is written in.
+   *
+   * OPTIONAL, no default: a pure widening, so every recorded v2 call still validates (the
+   * `article_id` / `instructions` precedent above). Omitted means English for a chat-origin piece
+   * (KD2) — the SERVER resolves and records the final value; the model's prose never decides it.
+   *
+   * A flat `z.enum` on purpose. Anthropic refuses `oneOf`/`allOf`/`anyOf` at the TOP level of a
+   * tool's input_schema and the tool set ships as ONE payload, so anything fancier here risks
+   * taking every workspace's chat down — it did once already (PR #609).
+   */
+  language: contentLanguageArg.optional(),
+
   // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
   // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
   // MERGED on rebase 2026-08-17: upstream's numericCount helper (#579 — accepts a quoted numeric
   // string, models quote numbers) + this branch's ALWAYS-set instruction (QA-022 — the count must
   // arrive as data, not prose). clampIntentInt already coerces the string form downstream.
   target_slides: numericCount(
-    'Slide count for a carousel. ALWAYS set this whenever the operator names a count ("5-slide carousel" → 5) — stating it only in format_description is not sufficient. Omit only when no count was stated. With a selected style, exact_reference uses the reference count even when this differs.',
+    'The ONLY current slide-count field. ALWAYS set target_slides whenever the operator names a count ("5-slide carousel" → 5) — stating it only in format_description is not sufficient. Never emit carousel_slide_count. Omit only when no count was stated. With a selected style, exact_reference uses the reference count even when this differs.',
+  ).optional(),
+  carousel_slide_count: numericCount(
+    'Deprecated compatibility alias. Never emit this field; use target_slides. Accepted only so an old model call can be canonicalized before execution.',
   ).optional(),
   carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
     'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',
   ),
   acknowledge_style_count_mismatch: z.boolean().optional().describe(
     'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
-  ),
-  carousel_render_method: z.enum(['html_css', 'ai_reference', 'compare']).optional().describe(
-    'How carousel pixels should be produced. html_css (the LAYERED default) paints a text-free GPT Image 2 background and draws brand typography over it — its Canva export stays editable; ai_reference generates each whole slide with Seedream 5.0 Pro conditioning on the selected references (typography baked into pixels); compare produces both.',
-  ),
-  carousel_image_model: z.enum(['auto', 'gpt-image-2', 'nano-banana-pro', 'seedream', 'seedream-pro']).optional().describe(
-    'Whole-slide AI model for ai_reference or compare. Choose seedream-pro when the operator wants the selected visual references followed closely or expects later point/bounding-box edits. If an explicit non-auto model is provided without carousel_render_method, ai_reference is implied. Explicit selections never silently fall back to another provider.',
   ),
 }
 const legacyPipelineInputSchema = z.object({
@@ -167,33 +222,49 @@ const legacyPipelineInputSchema = z.object({
  * if/then adds no rejection the union did not already make — so no version bump, and
  * `legacyPipelineInputSchema` replays v1 calls untouched.
  */
-const currentPipelineInputSchema = z.object({
-  ...currentPipelineInputShape,
-  modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
-    'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (multi-slide graphic), "image" (one graphic/infographic), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
-  ),
-  text_kind: pipelineTextKind.optional(),
-})
-  .meta({
-    if: { properties: { modality: { const: 'text' } }, required: ['modality'] },
-    then: { required: ['text_kind'] },
+const currentPipelineInputSchema = z.preprocess(
+  normalizePipelineSlideCountAlias,
+  z.object({
+    ...currentPipelineInputShape,
+    modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
+      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (multi-slide graphic), "image" (one graphic/infographic), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
+    ),
+    text_kind: pipelineTextKind.optional(),
   })
-  .superRefine((value, ctx) => {
-    if (value.modality === 'text' && !value.text_kind) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['text_kind'],
-        message: "text_kind is required when modality is 'text'; allowed values: 'article', 'non_article'.",
-      })
-    }
-  })
+    .meta({
+      if: { properties: { modality: { const: 'text' } }, required: ['modality'] },
+      then: { required: ['text_kind'] },
+    })
+    .superRefine((value, ctx) => {
+      if (value.modality === 'text' && !value.text_kind) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['text_kind'],
+          message: "text_kind is required when modality is 'text'; allowed values: 'article', 'non_article'.",
+        })
+      }
+    }),
+)
 
+/**
+ * Canonical chat-agent tool catalog.
+ *
+ * Add, hide, retire, or customize a tool HERE — not in adapters, labels, prompt lists,
+ * or the unattended-run strip list. Those all derive from this file.
+ *
+ * Catalog switches on each `register({...})`:
+ * - `availability` — workspace policy (`default` / `gated` / `always`)
+ * - `catalogStatus` — `active` (offered) / `hidden` (not offered, still executable) / `retired` (refused)
+ * - `headless` — `forbidden` tools are stripped from unattended (cron) runs
+ * - `label` — operator-facing progress phrase
+ */
 export function createAgentToolRegistry(
   register: (input: RegistrationInput) => AgentToolRegistration<unknown, unknown>,
 ) {
   return Object.freeze([
     register({
       name: 'research_topic',
+      label: 'Researching the topic',
       description:
         'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline.',
       inputSchema: z.object({
@@ -205,10 +276,21 @@ export function createAgentToolRegistry(
         topic: z.string().trim().min(3).max(200).describe(
           'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia budget housing measures", not "trending news". Do NOT put a year or a date in here; the server bounds the search by date on its own.',
         ),
-        source_urls: z.array(workflowHttpUrl('An operator-pasted source URL to pin during research'))
-          .max(10)
+        source_urls: z.array(workflowHttpUrl('A source URL to pin during research'))
+          .max(RESEARCH_SOURCE_URL_LIMIT)
           .optional()
-          .describe('Operator-pasted source URLs that research must read and preserve as sources.'),
+          .describe(
+            'Source URLs that research must read and preserve as sources. Two callers: a link the '
+            + 'operator pasted, and the `source_urls` of a library article returned by '
+            + 'search_articles. Either way these exact pages are fetched and cited, and no keyword '
+            + 'search is run — so never put a topic guess in here.',
+          ),
+        from_library_article_id: id(
+          'When these `source_urls` came from a search_articles result, the `id` of that library '
+          + 'article. Bookkeeping only — it records that this piece started from our own library '
+          + 'rather than a pasted link, and changes nothing about how the piece is researched or '
+          + 'written. Omit it whenever the operator pasted the links themselves.',
+        ).optional(),
         research_posture: z.enum(['evergreen', 'current_news'])
           .optional()
           .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news. Does NOT remove a date window: if the operator used time words, the search stays in news mode with their window.'),
@@ -235,20 +317,31 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'search_articles',
+      label: 'Searching the library',
       description:
-        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). '
-        + 'Returns ONLY articles that carry at least one source: an unsourced library article can never back a piece, so it is never offered here. '
-        + 'Every result carries a `sourcing` block saying how many matches were withheld for missing sources — read it before telling the operator the library has nothing on a topic.',
+        'Search our own pre-indexed article library. FOR A TIMELY / CURRENT-NEWS REQUEST, CALL THIS FIRST — before research_topic. '
+        + 'It is a database read: free, and far faster than a live web search. '
+        + 'Returns ONLY articles that carry at least one source, each with its `source_urls`. '
+        + 'THE RECIPE: pick the article matching what the operator asked for, then call research_topic with that article\'s `source_urls` in `source_urls` — that fetches and cites those exact pages. '
+        + 'Never write from `summary`: it is a 200-character cue for choosing a story, and no article text is stored here. '
+        + 'The library is strong on broad business, markets, crypto and technology coverage and thin on hyper-local stories — if it has nothing for this request, just call research_topic with a topic and carry on without mentioning the search. '
+        + 'Read the `next_step` and `sourcing` blocks on every result; `sourcing` tells you whether the library is genuinely empty on a topic or merely withheld unsourced matches.',
       inputSchema: z.object({
         keywords: z.string().max(500).describe('Search keywords or topic'),
         recency_days: z.number().min(1).max(90).optional().default(7)
-          .describe('How recent (in days) articles should be. Default 7.'),
+          .describe(
+            'How recent (in days) articles should be. MATCH THE OPERATOR\'S OWN WINDOW: "today" is 1, '
+            + '"this week" is 7. Every result carries the article\'s `date` — a story older than what '
+            + 'they asked for is not what they asked for, and must never be called latest or breaking. '
+            + 'Default 7.',
+          ),
       }),
       executionClass: 'read', approval: 'never', availability: 'default',
       maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
       name: 'generate_full_pipeline',
+      label: 'Creating the content',
       version: 2,
       replayInputSchemas: { 1: legacyPipelineInputSchema },
       // ENG-346 — the description IS the contract the model reads. It used to open with
@@ -262,7 +355,7 @@ export function createAgentToolRegistry(
         + '- text_kind — when modality is "text" you MUST also pass text_kind: "article" | "non_article". "article" is a text_kind, NEVER a modality.\n'
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
-        + '- target_words / target_slides / target_seconds (optional) — numeric targets.\n'
+        + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
         + 'Pass no other fields: any key not listed above is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
@@ -281,6 +374,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'edit_carousel_image',
+      label: 'Editing the carousel image',
       description:
         'Edit one already-generated AI carousel slide with Seedream 5.0 Pro. This creates a new flattened review variant; it never overwrites or selects the source variant. THE SELECTION FIELD: selection.type is "point" or "bbox". For "point" pass selection.x and selection.y. For "bbox" pass selection.x1, selection.y1, selection.x2, selection.y2, with x1 < x2 and y1 < y2. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. Use a point for a precise add/replace near one location, a bounding box to replace/remove a bounded region.',
       inputSchema: z.object({
@@ -374,13 +468,38 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'get_workspace_status',
+      label: 'Checking status',
       description: 'Get current production status for this client workspace — counts of content by status, recent activity.',
       inputSchema: z.object({}),
       executionClass: 'read', approval: 'never', availability: 'default',
       maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
+      name: 'get_writer_inputs',
+      label: 'Checking what I read',
+      // ENG-404 U8 (R29) — the agent's half of the writer-inputs panel. It answers the one question
+      // operators could not get a straight answer to, and which the agent used to answer from
+      // imagination because it had no data at all: "did my edit reach you?"
+      //
+      // Description written to be USED, not admired: the model needs to know this is the same data
+      // the operator is looking at, so its answer and their screen cannot disagree.
+      description:
+        'What this client\'s writer is actually reading right now: every standing input (House Lens, '
+        + 'editorial guideline, language settings, custom instructions, desk habits, learned rules), '
+        + 'each with its version, when it was saved, and whether it is LIVE, saved-but-not-reaching-'
+        + 'the-writer, or REBUILDING (the rules are mid-rebuild after a voice edit, or were built '
+        + 'from an earlier version of the voice — do not tell the operator an edit is live when a '
+        + 'rebuild is still catching up). This is the exact data the operator sees in their own "What the writer reads" '
+        + 'panel, so your answer and their screen cannot disagree. Call it whenever the operator asks '
+        + 'what you are reading, whether an edit reached you, why a piece came out a certain way, or '
+        + 'why their change seems to have done nothing. Takes no arguments.',
+      inputSchema: z.object({}),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 60_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
       name: 'review_content',
+      label: 'Updating review',
       description:
         'Approve or reject a content output. Use after reviewing content in the feed. action is "approve" or "reject"; when it is "reject" you MUST also pass reason.',
       // ENG-343 — "(required when rejecting)" lived only in prose, where nothing enforced it. The
@@ -401,7 +520,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'list_content_feed',
-      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
+      label: 'Reading the content feed',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status. The feed is WORKSPACE-WIDE — it includes items from other chats and from automations. Each row carries fromThisConversation: only a row where it is true was produced by THIS conversation, and only such a row may be described to the operator as something you just made.',
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
           .describe('Filter by review status. Default: all.'),
@@ -414,6 +534,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'publish_content',
+      label: 'Publishing',
       description:
         'Publish approved content to social media platforms. platforms is a non-empty array drawn from exactly these values: "youtube", "tiktok", "facebook", "instagram", "linkedin", "x".',
       inputSchema: z.object({
@@ -422,11 +543,13 @@ export function createAgentToolRegistry(
           .min(1).max(6).describe('Platforms to publish to'),
       }),
       executionClass: 'external_effect', approval: 'publish_exact_action', availability: 'gated',
+      headless: 'forbidden',
       maxCredits: 0, timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'],
     }),
     register({
       name: 'get_video_assembly',
+      label: 'Loading the video breakdown',
       description: 'Get the scene breakdown for a video content output. Returns stable scene IDs and the assembly version required by reorder_video_scenes.',
       inputSchema: z.object({ content_output_id: id('The video content output ID') }),
       executionClass: 'read', approval: 'never', availability: 'default',
@@ -434,6 +557,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'reorder_video_scenes',
+      label: 'Reordering scenes',
       version: 2,
       description: 'Reorder all scenes in a video using the stable scene IDs and assembly version returned by get_video_assembly.',
       inputSchema: z.object({
@@ -448,6 +572,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'render_video',
+      label: 'Rendering the video',
       description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
       inputSchema: z.object({ content_output_id: id('The video content output ID to re-render') }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
@@ -456,16 +581,21 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_video',
+      label: 'Making the video',
       description:
-        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes automatically to an avatar, a single scene, or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. The avatar route returns generationId; pass it as avatar_id to get_avatar_status. Returns immediately; poll generation status separately.',
+        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes to a single scene or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. Returns immediately; a multi-scene request posts a storyboard and does not render until the operator approves.',
       inputSchema: z.object({
         prompt: z.string().trim().min(1).max(8_000).describe('What the video is about — the subject/content. Required.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
         script: z.string().max(20_000).optional().describe('Optional spoken script/narration.'),
         length_seconds: z.number().positive().max(600).optional().describe('Optional desired length in seconds.'),
-        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional route override.'),
-        use_avatar: z.boolean().optional().describe('Optional explicit presenter/avatar request.'),
+        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional internal route override. Omit unless the operator named a specific route.'),
+        use_avatar: z.boolean().optional().describe('Optional internal route hint. Omit by default.'),
         aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
+        // ENG-404 U3 — the same optional language argument generate_full_pipeline takes, and the
+        // same rule: a chat-origin video is ENGLISH by default like every other chat piece (KD2 /
+        // KTD2), NOT the client's main language. One rule for all piece types.
+        language: contentLanguageArg.optional(),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
       maxCredits: Math.max(
@@ -476,6 +606,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_avatar',
+      label: 'Creating the avatar video',
+      catalogStatus: 'hidden',
       description:
         'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. avatar_source is "preset" or "generated": with "preset" you MUST also pass preset_id, with "generated" you MUST also pass portrait_url. Uploading a real person\'s photo is not available to the agent.',
       // ENG-343 — the source→field mapping was prose on two `.describe()` calls and enforced
@@ -525,6 +657,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'get_avatar_status',
+      label: 'Checking the avatar',
+      catalogStatus: 'hidden',
       description: 'Poll the status of an avatar generation by id.',
       inputSchema: z.object({
         avatar_id: id(
@@ -536,6 +670,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'list_avatars',
+      label: 'Listing avatars',
+      catalogStatus: 'hidden',
       description: 'List recent avatar generations for this client, newest first.',
       inputSchema: z.object({
         limit: z.number().int().min(1).max(20).optional().describe('Max items to return (1-20). Default 10.'),
@@ -545,6 +681,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'delete_avatar',
+      label: 'Deleting the avatar',
+      catalogStatus: 'hidden',
       description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
       inputSchema: z.object({ avatar_id: id('The avatar generation id to delete or cancel') }),
       executionClass: 'external_effect', approval: 'destructive_external', availability: 'default',
@@ -553,6 +691,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'resolve_partial_video',
+      label: 'Resolving the partial video',
       description:
         'Resolve a partially rendered multi-scene video. retry_failed re-renders only failed scenes. accept_partial irreversibly stitches completed scenes and drops failed scenes. Only call after the human explicitly chooses the action.',
       inputSchema: z.object({
@@ -571,6 +710,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'reframe_as_opinion',
+      label: 'Reframing as opinion',
+      headless: 'forbidden',
       description:
         'After research returned a genuine no-survivors result, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent.',
       inputSchema: z.object({
@@ -581,6 +722,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'read_image_url',
+      label: 'Reading the image',
       description:
         'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference.',
       inputSchema: z.object({
@@ -592,7 +734,30 @@ export function createAgentToolRegistry(
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_image'],
     }),
     register({
+      name: 'read_attachment',
+      label: 'Reading the attachment',
+      description:
+        'Look at an image the operator attached in THIS chat and describe it, including reading any '
+        + 'text in it. Pass the exact path from the attachment manifest. Use this when they ask what '
+        + 'an image shows, says, or contains. To STYLE a generation on the image instead, do NOT call '
+        + 'this — forward the path as reference_images to generate_full_pipeline. What you read here '
+        + 'is context for the conversation, NEVER a citable source: it is not a fetched page, so it can '
+        + 'never appear in a piece’s sources.',
+      inputSchema: z.object({
+        path: z.string().trim().min(1).max(4_000).describe(
+          'The exact own-storage path from the attachment manifest, e.g. '
+          + 'agent-chat-attachments/{workspaceId}/{uuid}.png. A brand-kit asset path works too.',
+        ),
+        question: z.string().trim().max(500).optional()
+          .describe('Optional focus for the read, in the operator’s own words.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: READ_ATTACHMENT_CREDIT_COST, timeoutMs: 180_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['analyze_attachment'],
+    }),
+    register({
       name: 'watch_video',
+      label: 'Watching the video',
       description:
         'Watch a public YouTube video and return an ephemeral transcript plus structural and visual breakdown.',
       inputSchema: z.object({
@@ -605,6 +770,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'remember_desk_habit',
+      label: 'Saving a desk habit',
+      headless: 'forbidden',
       description:
         'Save a durable desk working habit for future turns in this workspace (default format, language, reply length, just-draft). Call this when the operator says remember / from now on / always / never about HOW they want to be helped. Pass their request in candidate — the server keeps or drops it; you do not write the stored line. Never use this for House Lens, brand voice, facts, URLs, or personal likes. After the result: if kept, confirm you will follow it; if dropped, say you only keep desk habits. Never claim you cannot remember between conversations. Never offer Brand Voice, Editorial Guidelines, or Topics Covered.',
       inputSchema: z.object({
@@ -617,6 +784,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'complete_task',
+      label: 'Wrapping up',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       inputSchema: z.object({ summary: z.string().trim().min(1).max(4_000).describe('Brief summary of what was accomplished') }),
       executionClass: 'control', approval: 'never', availability: 'always',

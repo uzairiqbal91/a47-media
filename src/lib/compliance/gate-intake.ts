@@ -8,6 +8,15 @@
  * non-regulated runs (no client_workspace_id, or no jurisdiction) it is a strict no-op, so the
  * existing content flow is unchanged.
  *
+ * ─── ENG-404 U3: intake no longer OVERWRITES the recorded language ───
+ *
+ * `language` used to default to `'en'` and unconditionally UPDATE `content_outputs.language`. The
+ * automation orchestrator calls this with no language argument, so every regulated piece — including
+ * a Malay client's — was re-stamped English seconds after generation recorded the true value. The
+ * language is now written at CREATION by each generation surface; intake only reads it, and writes
+ * only when a caller passes an explicit value. Passing `undefined` is the correct call for any
+ * caller that does not itself resolve the language.
+ *
  * Disclaimer injection + the advisory check run at SUBMIT (gate.submitForApproval); the genesis
  * audit append starts at submit too, so generation does not depend on the audit key being set.
  */
@@ -29,7 +38,8 @@ export async function bindRunIntoComplianceGate(
   serviceClient: DbClient,
   runId: string,
   userId: string,
-  language = 'en',
+  /** Explicit language to STAMP. Omit to preserve whatever generation already recorded (ENG-404 U3). */
+  language?: string | null,
 ): Promise<{ created: boolean; reason?: string }> {
   // Resolve the workspace binding from the run row on the server (not the request body).
   const { data: runRow } = await serviceClient
@@ -48,16 +58,22 @@ export async function bindRunIntoComplianceGate(
     .maybeSingle();
   if (!cfg?.jurisdiction) return { created: false, reason: 'not_regulated' };
 
-  // The just-generated current content_output for this run.
+  // The just-generated current content_output for this run, with the language generation recorded.
   const { data: output } = await serviceClient
     .from('content_outputs')
-    .select('id')
+    .select('id, language')
     .eq('run_id', runId)
     .eq('is_current', true)
     .maybeSingle();
   if (!output) return { created: false, reason: 'no_current_output' };
 
-  await serviceClient.from('content_outputs').update({ language }).eq('id', output.id);
+  // Only an EXPLICIT language writes. Otherwise the recorded value stands — see the ENG-404 note
+  // in this module's docblock for the piece-recorded-as-English bug this closes.
+  const recordedLanguage = (output as { language?: string | null }).language ?? null;
+  const pieceLanguage = language ?? recordedLanguage ?? 'en';
+  if (language && language !== recordedLanguage) {
+    await serviceClient.from('content_outputs').update({ language }).eq('id', output.id);
+  }
 
   // Idempotent: uq_compliance_piece_content_output guarantees one piece per output.
   const { data: existing } = await serviceClient
@@ -73,14 +89,16 @@ export async function bindRunIntoComplianceGate(
     created_by: userId,
     last_editor_id: userId,
     status: 'draft',
-    language,
+    language: pieceLanguage,
   });
   if (error) throw new Error(`failed to create compliance piece: ${error.message}`);
   return { created: true };
 }
 
 export async function enterComplianceGateForRun(ctx: ContentGenContext): Promise<{ created: boolean; reason?: string }> {
-  return bindRunIntoComplianceGate(ctx.serviceClient, ctx.runId, ctx.user.id, ctx.language ?? 'en');
+  // `ctx.language` is optional; passing it through as `undefined` preserves the recorded value
+  // rather than re-stamping English (ENG-404 U3).
+  return bindRunIntoComplianceGate(ctx.serviceClient, ctx.runId, ctx.user.id, ctx.language);
 }
 
 /**

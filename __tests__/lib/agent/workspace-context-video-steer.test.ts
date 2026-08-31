@@ -79,6 +79,8 @@ describe('buildAgentSystemPrompt — video steering (U5)', () => {
     expect(prompt).toMatch(/storyboard/i)
     expect(prompt).toMatch(/approv/i)
     expect(prompt).toMatch(/nothing .* rendered or charged|nothing is rendered or charged|nothing has been rendered or charged/i)
+    expect(prompt).toMatch(/auto-routes to a single scene or a reviewable multi-scene STORYBOARD/)
+    expect(prompt).not.toMatch(/talking-head AVATAR/)
     expect(prompt).toMatch(/NEVER say a video has been created|never claim a finished video|Do not describe a script or a storyboard as a completed video/i)
   })
 })

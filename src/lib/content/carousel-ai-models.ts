@@ -12,7 +12,7 @@ export const CAROUSEL_AI_IMAGE_MODEL_OPTIONS = [
   {
     value: 'nano-banana-pro',
     label: 'Nano Banana Pro',
-    description: 'Reference-guided OpenRouter generation. No provider fallback.',
+    description: 'Reference-guided Google Gemini generation, direct. No provider fallback.',
   },
   {
     value: 'seedream',
@@ -36,6 +36,21 @@ export type ExplicitCarouselAiImageModel = Exclude<CarouselAiImageModel, 'auto'>
 export const DEFAULT_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'seedream-pro'
 
 /**
+ * Raw whole-slide generation is intentionally carousel-scoped. Do not reuse the shared `auto`
+ * ladder here: the comparison needs to prove GPT Image 2's behaviour and record any operator-
+ * chosen retry explicitly instead of silently changing visual engines between slides.
+ */
+export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-image-2'
+
+export const CAROUSEL_AI_REFERENCE_MODES = ['structured', 'raw'] as const
+export type CarouselAiReferenceMode = typeof CAROUSEL_AI_REFERENCE_MODES[number]
+export const DEFAULT_CAROUSEL_AI_REFERENCE_MODE: CarouselAiReferenceMode = 'raw'
+
+export function isCarouselAiReferenceMode(value: unknown): value is CarouselAiReferenceMode {
+  return CAROUSEL_AI_REFERENCE_MODES.includes(value as CarouselAiReferenceMode)
+}
+
+/**
  * The render route has a 300s ceiling. Keep the provider portion within 240s so reference loading,
  * storage uploads, variant selection, and the final response retain roughly one minute of headroom.
  * Five slides render concurrently, so larger carousels divide this window across processing waves.
@@ -45,7 +60,10 @@ const CAROUSEL_AI_PROVIDER_WINDOW_MS = 240_000
 const AUTO_PER_SLIDE_BUDGET_MS = 65_000
 const EXPLICIT_MODEL_BUDGET_CAP_MS: Record<ExplicitCarouselAiImageModel, number> = {
   'gpt-image-2': 180_000,
-  'nano-banana-pro': 90_000,
+  // Matches MAX_SELECTED_NANO_RUNG_MS in generate-graphic-image.ts. These two move together: this
+  // is the smaller of the pair for the carousel, so leaving it at 90s made the ladder's ceiling
+  // unreachable and silently held direct Gemini to OpenRouter-era headroom.
+  'nano-banana-pro': 180_000,
   seedream: 150_000,
   'seedream-pro': 210_000,
 }

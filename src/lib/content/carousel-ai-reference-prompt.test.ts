@@ -1,12 +1,97 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildCarouselAiGuidanceContract,
+  buildCarouselAiRawReferencePrompt,
   buildCarouselAiReferencePrompt,
+  CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 describe('AI-reference carousel prompt', () => {
+  it('builds a raw prompt that separates style facts from article content without scan geometry', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: {
+        runId: 'run-raw',
+        contentOutputId: 'output-raw',
+        width: 1080,
+        height: 1350,
+        slides: [{ position: 1 }, { position: 2 }, { position: 3 }],
+        theme: {
+          brandName: 'Daman Markets',
+          background: '#0a2768',
+          foreground: '#ffffff',
+          accent: '#e6bd32',
+          headingFont: 'sans',
+          bodyFont: 'sans',
+        },
+      } as never,
+      slide: {
+        position: 1,
+        kind: 'cover',
+        headline: 'A new verified headline',
+        body: 'The current article summary.',
+        asset: { assetType: 'real_photo', reasonCode: 'matched' },
+      } as never,
+      manifest: {
+        version: 1,
+        slidePosition: 1,
+        entries: [
+          { role: 'style', url: 'https://storage.example/style.png' },
+          { role: 'content', url: 'https://news.example/photo.jpg' },
+          { role: 'logo', url: 'https://storage.example/logo.png' },
+        ],
+      },
+    })
+
+    expect(prompt).toContain('Reference 1: STYLE')
+    expect(prompt).toContain('Reference 2: CONTENT')
+    expect(prompt).toContain('Reference 3: LOGO')
+    expect(prompt).toContain('CONTENT always wins over people or scenes visible in STYLE')
+    expect(prompt).toContain('Treat every word and person visible in STYLE as disposable template material')
+    expect(prompt).toContain('Headline: A new verified headline')
+    expect(prompt).not.toContain('STRUCTURED GUIDANCE')
+    expect(prompt).not.toContain('normalized from 0 to 1')
+    expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v3')
+  })
+
+  it('forbids invented people, products, and logos when no content reference exists', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: {
+        runId: 'run-no-content',
+        contentOutputId: 'output-no-content',
+        width: 1080,
+        height: 1350,
+        slides: [{ position: 1 }],
+        theme: {
+          brandName: 'Daman Markets',
+          background: '#0a2768',
+          foreground: '#ffffff',
+          accent: '#e6bd32',
+          headingFont: 'sans',
+          bodyFont: 'sans',
+        },
+      } as never,
+      slide: {
+        position: 1,
+        kind: 'content',
+        headline: 'A verified market update',
+        body: 'The current article summary.',
+      } as never,
+      manifest: {
+        version: 1,
+        slidePosition: 1,
+        entries: [{ role: 'style', url: 'https://storage.example/style.png' }],
+      },
+    })
+
+    expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
+    expect(prompt).toContain('do not generate any identifiable person, face, product, product design, or logo')
+    expect(prompt).toContain('Do not infer a spokesperson, executive, device, or branded object')
+    expect(prompt).toContain('Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery')
+  })
+
   it('uses the shared fitted copy and forbids absent fields from being invented', () => {
     const prompt = buildCarouselAiReferencePrompt({
       input: {
@@ -62,7 +147,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v5')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v8')
   })
 
   it('makes user locks hard while keeping high-confidence reference geometry strong', () => {
@@ -121,6 +206,18 @@ describe('AI-reference carousel prompt', () => {
               box: { x: 0.84, y: 0.035, width: 0.11, height: 0.1 },
               confidence: 0.93,
             },
+            semanticElements: [{
+              componentId: 'speaker_name',
+              role: 'headline',
+              box: { x: 0.08, y: 0.72, width: 0.84, height: 0.17 },
+              kind: 'person_name',
+              intent: 'identify',
+              entityType: 'person',
+              observedText: 'Reference Person',
+              canonicalValue: 'Reference Person',
+              relations: [],
+              confidence: 0.91,
+            }],
           },
         }],
       },
@@ -149,6 +246,12 @@ describe('AI-reference carousel prompt', () => {
       source: 'reference_layout.logo_slot',
       enforcement: 'strong',
     })
+    expect(guidance.layout.semanticElements?.value).toEqual([expect.objectContaining({
+      componentId: 'speaker_name',
+      kind: 'person_name',
+      entityType: 'person',
+    })])
+    expect(JSON.stringify(guidance)).not.toContain('Reference Person')
     expect(guidance.fonts.heading.enforcement).toBe('hard')
     expect(guidance.fonts.heading.value).toMatchObject({
       family: 'Client Display', weight: 800, exact: true,
@@ -291,5 +394,153 @@ describe('AI-reference carousel prompt', () => {
     expect(guidance.copy.fields).not.toHaveProperty('highlightedPhrase')
     expect(prompt).toContain('fonts.heading is the only font-family authority')
     expect(prompt).toContain('do not invent italic styling')
+  })
+})
+
+const baseInput = () => ({
+  runId: 'run-safe',
+  contentOutputId: 'output-safe',
+  width: 1080,
+  height: 1350,
+  styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+  slides: [{ position: 1 }, { position: 2 }, { position: 3 }],
+  theme: {
+    brandName: 'Daman Markets',
+    background: '#0a2768',
+    foreground: '#ffffff',
+    accent: '#e6bd32',
+    headingFont: 'sans',
+    bodyFont: 'sans',
+    brandMarkUrl: 'https://storage.example/logo.png',
+  },
+}) as never
+
+const baseSlide = () => ({
+  position: 3,
+  kind: 'receipt',
+  styleArchetypeRole: 'text_editorial',
+  headline: 'Bahrain pays the hosting fee',
+  body: 'Malaysia funds track preparation and resurfacing.',
+  asset: { assetType: 'real_photo', reasonCode: 'matched' },
+}) as never
+
+describe('text safe area in the generation prompt (ENG-416)', () => {
+  it('states the safe area in pixels as a hard constraint on the structured prompt', () => {
+    const prompt = buildCarouselAiReferencePrompt({
+      input: baseInput(),
+      slide: baseSlide(),
+      manifest: { version: 1, slidePosition: 1, entries: [] },
+    })
+
+    expect(prompt).toContain('TEXT SAFE AREA — HARD CONSTRAINT')
+    expect(prompt).toContain('The canvas is 1080 x 1350 pixels.')
+    expect(prompt).toContain('54px right')
+    expect(prompt).toContain('68px bottom')
+    expect(prompt).toContain('The TEXT SAFE AREA above outranks every layout, style and detection cue.')
+    expect(prompt).toContain('Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.')
+  })
+
+  it('states the same margins on the raw whole-slide prompt', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: baseInput(),
+      slide: baseSlide(),
+      manifest: { version: 1, slidePosition: 1, entries: [] },
+    })
+
+    expect(prompt).toContain('TEXT SAFE AREA — HARD CONSTRAINT')
+    expect(prompt).toContain('54px from the left edge')
+    expect(prompt).toContain('The TEXT SAFE AREA outranks STYLE.')
+  })
+
+  it('carries the safe area and the protected regions in the structured guidance', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: baseInput(),
+      slide: baseSlide(),
+    })
+
+    expect(guidance.safeArea.enforcement).toBe('hard')
+    expect(guidance.safeArea.canvasPx).toEqual({ width: 1080, height: 1350 })
+    expect(guidance.safeArea.marginsPx.left).toBe(54)
+    expect(guidance.layout.headline.value.maxCharacters).toBeGreaterThan(0)
+    expect(Array.isArray(guidance.layout.protectedRegions)).toBe(true)
+  })
+})
+
+describe("an attachment strips the brand palette's AUTHORITY, not just its images", () => {
+  /**
+   * The last channel. Even with the brand's reference images gone and its style profile
+   * neutralised, the guidance contract still handed the model three hexes at full strength — and a
+   * prescribed colour outranks any instruction to follow a picture. On staging 2026-08-30 that is
+   * what kept repainting the operator's bright reference in the house palette.
+   *
+   * The shape is unchanged so the contract holds; what drops is authority — sourced to the
+   * attachment, zero confidence, `visual_only`, the same level the layout reference already uses
+   * for "look at this, do not obey it as a spec".
+   */
+  const baseInput = {
+    runId: 'run-ref-led',
+    contentOutputId: 'output-ref-led',
+    width: 1080,
+    height: 1350,
+    slides: [{ position: 1 }],
+    styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+    theme: {
+      background: '#586435',
+      surface: '#586435',
+      foreground: '#ffffff',
+      muted: '#888888',
+      accent: '#00b889',
+      headingFont: 'Inter',
+      bodyFont: 'Inter',
+      brandName: 'Example',
+    },
+  }
+  const slide = {
+    position: 1,
+    kind: 'cover',
+    headline: 'Headline',
+    body: '',
+    asset: { assetType: 'real_photo', reasonCode: 'matched' },
+  } as never
+
+  it('a reference-led render marks every colour visual_only and sources it to the attachment', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: { ...baseInput, referenceLed: true } as never,
+      slide,
+    })
+    for (const role of ['background', 'foreground', 'accent'] as const) {
+      expect(guidance.colors[role].enforcement).toBe('visual_only')
+      expect(guidance.colors[role].source).toBe('attached_style_reference')
+      expect(guidance.colors[role].confidence).toBe(0)
+    }
+  })
+
+  it('without an attachment a SELECTED-STYLE palette keeps its full authority', () => {
+    // The control carries `colorProvenance`, so it exercises a colour that genuinely has authority.
+    // A theme with no provenance is already `visual_only` on both branches, and asserting against
+    // that would have passed no matter what this change did.
+    const guidance = buildCarouselAiGuidanceContract({
+      input: {
+        ...baseInput,
+        theme: { ...baseInput.theme, colorProvenance: { background: 'selected_style' } },
+      } as never,
+      slide,
+    })
+    expect(guidance.colors.background.source).toBe('selected_style')
+    expect(guidance.colors.background.enforcement).toBe('strong')
+    expect(guidance.colors.background.value).toBe('#586435')
+  })
+
+  it('and the SAME selected-style palette loses that authority once a reference is attached', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: {
+        ...baseInput,
+        referenceLed: true,
+        theme: { ...baseInput.theme, colorProvenance: { background: 'selected_style' } },
+      } as never,
+      slide,
+    })
+    expect(guidance.colors.background.enforcement).toBe('visual_only')
+    expect(guidance.colors.background.source).toBe('attached_style_reference')
   })
 })

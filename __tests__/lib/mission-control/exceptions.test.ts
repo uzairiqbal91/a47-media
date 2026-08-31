@@ -23,7 +23,7 @@ const WS_A = 'ws-a'
 const WS_B = 'ws-b'
 
 type Tables = {
-  client_workspaces?: Array<{ id: string; name: string }>
+  client_workspaces?: Array<{ id: string; name: string; is_personal?: boolean }>
   compliance_pieces?: Array<Record<string, unknown>>
   content_outputs?: Array<Record<string, unknown>>
   runs?: Array<Record<string, unknown>>
@@ -41,6 +41,12 @@ type Tables = {
 function makeClient(tables: Tables, isStaff: boolean | null = true) {
   const from = (name: keyof Tables) => {
     let rows = [...((tables[name] ?? []) as Array<Record<string, unknown>>)]
+    // ENG-436 — `listExceptions` now filters `is_personal = false`. Defaulting it here keeps every
+    // existing fixture meaning what it always meant (a CLIENT workspace, not someone's scratchpad)
+    // while letting a test opt a row in explicitly.
+    if (name === 'client_workspaces') {
+      rows = rows.map((r) => ({ is_personal: false, ...r }))
+    }
     let limit: number | null = null
     const builder: Record<string, unknown> = {}
     builder.select = () => builder
@@ -56,6 +62,15 @@ function makeClient(tables: Tables, isStaff: boolean | null = true) {
     }
     builder.eq = (col: string, val: unknown) => {
       rows = rows.filter((r) => r[col] === val)
+      return builder
+    }
+    // The barren-automation lane time-boxes itself with `.gte('created_at', since)`. Applied for
+    // real rather than as a no-op chain, for the same reason `.eq` is: a double that ignored the
+    // bound would let a test "prove" the window while the window did nothing. Fixtures here carry
+    // no `created_at` at all, and an absent value must not silently drop the row — those rows
+    // belong to lanes that never bounded themselves — so a missing column passes the filter.
+    builder.gte = (col: string, val: unknown) => {
+      rows = rows.filter((r) => r[col] === undefined || String(r[col]) >= String(val))
       return builder
     }
     builder.then = (resolve: (v: unknown) => unknown) => {
@@ -114,7 +129,8 @@ describe('listExceptions', () => {
     )
     vi.mocked(createServiceClient).mockResolvedValue(mock as never)
 
-    expect(await listExceptions('outsider')).toEqual({ exceptions: [], total: 0 })
+    // A non-staff caller genuinely has nothing — a true zero, not a partial count.
+    expect(await listExceptions('outsider')).toEqual({ exceptions: [], total: 0, partial: false })
   })
 
   it('returns nothing — not everything — when the staff check fails', async () => {
@@ -122,8 +138,9 @@ describe('listExceptions', () => {
     mock.rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'connection reset' } })
     vi.mocked(createServiceClient).mockResolvedValue(mock as never)
 
-    // Fail closed. An infra blip must not spill every client's exceptions to a stranger.
-    expect(await listExceptions('anyone')).toEqual({ exceptions: [], total: 0 })
+    // Fail closed. An infra blip must not spill every client's exceptions to a stranger — but it
+    // must also not read as "nothing needs you", which is why it comes back partial.
+    expect(await listExceptions('anyone')).toEqual({ exceptions: [], total: 0, partial: true })
   })
 
   it('ignores content that is not actually waiting on a human', async () => {
@@ -356,5 +373,116 @@ describe('sortExceptions', () => {
     const sorted = sortExceptions([mk('2026-07-05T00:00:00Z'), mk('2026-07-01T00:00:00Z')])
 
     expect(sorted[0].createdAt).toBe('2026-07-01T00:00:00Z')
+  })
+})
+
+/**
+ * ENG-436 — the two changes the launchpad needed from this loader.
+ *
+ * `partial` exists because the failure mode here is uniquely bad: a lane whose query errored used to
+ * contribute zero items and zero to the total, so a database hiccup rendered as "nothing needs you"
+ * — the most reassuring sentence on the page, produced by an outage.
+ */
+describe('listExceptions — partial counts and personal workspaces', () => {
+  /** A lane that resolves with an error, the way PostgREST actually reports a failed query. */
+  function makeClientWithFailingLane(failing: keyof Tables) {
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      content_outputs: [
+        {
+          id: 'c1',
+          client_workspace_id: WS_A,
+          review_status: 'pending_review',
+          is_current: true,
+          created_at: '2026-07-01T00:00:00Z',
+        },
+      ],
+    })
+    const realFrom = mock.from
+    mock.from = ((name: keyof Tables) => {
+      const builder = realFrom(name) as Record<string, unknown>
+      if (name === failing) {
+        builder.then = (resolve: (v: unknown) => unknown) =>
+          Promise.resolve({ data: null, count: null, error: { message: 'lane exploded' } }).then(
+            resolve,
+          )
+      }
+      return builder
+    }) as typeof mock.from
+    return mock
+  }
+
+  it('AE11 — one failed lane returns partial: true and the OTHER lanes\' items', async () => {
+    const mock = makeClientWithFailingLane('runs')
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await listExceptions(STAFF)
+
+    expect(result.partial).toBe(true)
+    // The lanes that DID load still deliver. A partial answer is not an empty one.
+    expect(result.exceptions.map((e) => e.kind)).toEqual(['content_review'])
+  })
+
+  it('reports partial: false when every lane loads cleanly', async () => {
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      content_outputs: [
+        {
+          id: 'c1',
+          client_workspace_id: WS_A,
+          review_status: 'pending_review',
+          is_current: true,
+          created_at: '2026-07-01T00:00:00Z',
+        },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await listExceptions(STAFF)
+
+    expect(result.partial).toBe(false)
+    expect(result.total).toBe(1)
+  })
+
+  it('reports partial: false for a genuinely empty queue — an outage is not the same as calm', async () => {
+    const mock = makeClient({ client_workspaces: [{ id: WS_A, name: 'Pure Health' }] })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    expect(await listExceptions(STAFF)).toEqual({ exceptions: [], total: 0, partial: false })
+  })
+
+  it('omits exceptions belonging to a PERSONAL workspace', async () => {
+    // Personal scratchpads are unlocked from creation and belong to no client. Their items would
+    // otherwise arrive in the launchpad's grouping as a client group naming someone's scratchpad.
+    const mock = makeClient({
+      client_workspaces: [
+        { id: WS_A, name: 'Pure Health', is_personal: false },
+        { id: WS_B, name: 'Asad — Personal', is_personal: true },
+      ],
+      content_outputs: [
+        {
+          id: 'c1',
+          client_workspace_id: WS_A,
+          review_status: 'pending_review',
+          is_current: true,
+          created_at: '2026-07-01T00:00:00Z',
+        },
+        {
+          id: 'c2',
+          client_workspace_id: WS_B,
+          review_status: 'pending_review',
+          is_current: true,
+          created_at: '2026-07-01T00:00:00Z',
+        },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await listExceptions(STAFF)
+
+    expect(result.exceptions.map((e) => e.workspaceId)).toEqual([WS_A])
+    // The personal workspace's item is excluded from the TOTAL too, not merely from the list —
+    // otherwise the health-check line would count something the fold can never show.
+    expect(result.total).toBe(1)
   })
 })

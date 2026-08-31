@@ -6,12 +6,16 @@ import { recordCarouselRenderEvent } from '@/lib/content/carousel-render-events'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import {
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
+  DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
+  DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
+  isCarouselAiReferenceMode,
   isCarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
 import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   isCarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
+import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 
 export const maxDuration = 300
 
@@ -38,16 +42,27 @@ export async function POST(
   const actor = await resolveWorkspaceActor(contentOutput.client_workspace_id as string, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
-  const body = await request.json().catch(() => ({})) as { method?: unknown; imageModel?: unknown; typographyMode?: unknown }
-  // Omitted method matches the pipeline default: the layered html_css path (GPT Image 2
-  // background + satori typography — browser-free since plan 2026-08-17-001).
-  const method = isCarouselRenderMethod(body.method) ? body.method : 'html_css'
+  const body = await request.json().catch(() => ({})) as {
+    method?: unknown
+    imageModel?: unknown
+    typographyMode?: unknown
+    referenceMode?: unknown
+  }
+  const method = isCarouselRenderMethod(body.method) ? body.method : DEFAULT_CAROUSEL_RENDER_METHOD
   if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
     return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })
   }
+  if (body.referenceMode !== undefined && !isCarouselAiReferenceMode(body.referenceMode)) {
+    return NextResponse.json({ error: 'Invalid carousel reference mode' }, { status: 400 })
+  }
+  const referenceMode = isCarouselAiReferenceMode(body.referenceMode)
+    ? body.referenceMode
+    : DEFAULT_CAROUSEL_AI_REFERENCE_MODE
   const imageModel = isCarouselAiImageModel(body.imageModel)
     ? body.imageModel
-    : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+    : referenceMode === 'raw'
+      ? DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL
+      : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
   if (body.typographyMode !== undefined && !isCarouselTypographyMode(body.typographyMode)) {
     return NextResponse.json({ error: 'Invalid carousel typography mode' }, { status: 400 })
   }
@@ -64,6 +79,7 @@ export async function POST(
       actorUserId: user.id,
       imageModel,
       typographyMode,
+      referenceMode,
     })
     if (result.qa && result.qaSnapshot) {
       const generatedAt = typeof result.qaSnapshot.generatedAt === 'string'

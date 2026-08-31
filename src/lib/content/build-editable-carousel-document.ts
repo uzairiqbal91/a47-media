@@ -1,12 +1,21 @@
 import type { CarouselRenderInput } from './carousel-render-contract'
 import type { CarouselRenderVariant } from './carousel-render-variants'
 import type { CarouselTypographyResolution } from './carousel-typography-resolution'
-import { resolveCarouselSlideTextSlots } from './carousel-style-profile'
+import {
+  resolveCarouselReferenceEntry,
+  resolveCarouselSlideTextSlots,
+} from './carousel-style-profile'
+import {
+  clampBoxToCarouselSafeArea,
+  resolveCarouselSafeAreaContract,
+} from './carousel-safe-areas'
 import {
   parseEditableCarouselDocument,
+  parseEditableCarouselManifest,
   type EditableCarouselDocument,
   type EditableCarouselElement,
 } from './editable-carousel-manifest'
+import { readCarouselEditableReconstruction } from './carousel-editable-reconstruction'
 
 const DEFAULT_MEDIA_BOX = { x: 0, y: 0, width: 1, height: 0.67 }
 const DEFAULT_PANEL_BOX = { x: 0, y: 0.62, width: 1, height: 0.38 }
@@ -22,8 +31,11 @@ function highlightSpans(text: string, phrase: string | undefined, accent: string
   ].filter((span) => span.text.length > 0)
 }
 
-function selectedReferenceLayout(input: CarouselRenderInput, position: number) {
-  return input.styleProfile.referenceSequence.find((entry) => entry.position === position)?.layout
+function selectedReferenceLayout(
+  input: CarouselRenderInput,
+  slide: CarouselRenderInput['slides'][number],
+) {
+  return resolveCarouselReferenceEntry(input.styleProfile, slide)?.layout
 }
 
 function primaryFontFamily(value: string): string {
@@ -84,9 +96,37 @@ export function buildEditableCarouselDocument(params: {
   const { input, variant } = params
   const reasonCodes = new Set<string>()
   const warnings = new Set<string>()
+  const reconstruction = variant.method === 'ai_reference'
+    ? readCarouselEditableReconstruction(variant.renderMetadata)
+    : null
   const slides = input.slides.map((slide, index) => {
-    const layout = selectedReferenceLayout(input, slide.position)
+    const reconstructed = reconstruction?.slides.find((candidate) => candidate.position === slide.position)
+    if ((reconstructed?.status === 'ready' || reconstructed?.status === 'partial') && reconstructed.manifest) {
+      try {
+        const manifest = parseEditableCarouselManifest(reconstructed.manifest)
+        if (reconstructed.status === 'partial') {
+          reasonCodes.add('post_render_reconstruction_partial')
+          for (const reason of reconstructed.reasonCodes) warnings.add(reason)
+        }
+        return manifest
+      } catch {
+        reasonCodes.add('post_render_reconstruction_invalid')
+      }
+    }
+    const layout = selectedReferenceLayout(input, slide)
     const { headline, body } = resolveCarouselSlideTextSlots(input.styleProfile, slide)
+    // ENG-416: the export ships the SAME resolved geometry the renderer painted. Every editable
+    // text box below is clamped inside the safe area, so a Canva/PowerPoint import cannot carry a
+    // box the render never used.
+    const safeArea = resolveCarouselSafeAreaContract({
+      profile: input.styleProfile,
+      slide,
+      canvas: { width: input.width, height: input.height },
+      hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+      copySample: `${slide.headline} ${slide.body ?? ''}`,
+    })
+    const headlineBox = safeArea.slots.headline.box
+    const bodyBox = safeArea.slots.body.box
     const variantSlides = Array.isArray(variant.renderMetadata?.slides) ? variant.renderMetadata.slides : []
     const storedSlide = variantSlides[index] && typeof variantSlides[index] === 'object'
       ? variantSlides[index] as Record<string, unknown>
@@ -121,17 +161,21 @@ export function buildEditableCarouselDocument(params: {
     for (const warning of layout?.warnings ?? []) warnings.add(warning)
 
     const mediaBox = layout?.mediaBox ?? DEFAULT_MEDIA_BOX
-    const detectedPanel = layout?.backgroundTreatment?.box
-      ? { box: layout.backgroundTreatment.box, fill: layout.backgroundTreatment.color ?? input.theme.background }
-      : { box: DEFAULT_PANEL_BOX, fill: input.theme.background }
+    const detectedPanel = layout?.backgroundTreatment?.type === 'none'
+      ? null
+      : layout?.backgroundTreatment?.box
+        ? { box: layout.backgroundTreatment.box, fill: layout.backgroundTreatment.color ?? input.theme.background }
+        : { box: DEFAULT_PANEL_BOX, fill: input.theme.background }
     // A selected AI slide is flattened and can contain baked date/logo/text near the photo-panel
     // boundary. Extend the opaque editable panel slightly upward so those pixels cannot duplicate
     // the clean editable layers placed above it.
-    const artworkMaskStart = Number(Math.max(
-      0,
-      Math.min(detectedPanel.box.y, layout?.dateBadge?.box.y ?? detectedPanel.box.y) - 0.04,
-    ).toFixed(6))
-    const panel = useFlattenedFallback
+    const artworkMaskStart = detectedPanel
+      ? Number(Math.max(
+          0,
+          Math.min(detectedPanel.box.y, layout?.dateBadge?.box.y ?? detectedPanel.box.y) - 0.04,
+        ).toFixed(6))
+      : null
+    const panel = useFlattenedFallback && detectedPanel && artworkMaskStart != null
       ? {
           ...detectedPanel,
           box: {
@@ -168,12 +212,14 @@ export function buildEditableCarouselDocument(params: {
       reasonCodes.add('slide_asset_missing')
     }
 
-    elements.push({
-      id: `slide-${slide.position}-panel`, name: 'Text panel', type: 'rectangle',
-      box: panel.box, zIndex: 10, locked: false, origin: layout ? 'detected' : 'inferred',
-      confidence: layout?.confidence, warnings: layout?.warnings ?? [], fill: panel.fill,
-      borderRadiusPx: 0,
-    })
+    if (panel) {
+      elements.push({
+        id: `slide-${slide.position}-panel`, name: 'Text panel', type: 'rectangle',
+        box: panel.box, zIndex: 10, locked: false, origin: layout ? 'detected' : 'inferred',
+        confidence: layout?.confidence, warnings: layout?.warnings ?? [], fill: panel.fill,
+        borderRadiusPx: 0,
+      })
+    }
 
     const badge = layout?.dateBadge
     if (slide.dateLabel && badge) {
@@ -202,30 +248,40 @@ export function buildEditableCarouselDocument(params: {
     const headlineRequestedSize = storedTypography?.detected.sizePx ?? headline.typography?.sizePx ?? 64
     const headlineWeight = storedTypography?.selected.weight ?? headline.typography?.weight ?? input.theme.headingFontWeight ?? 700
     const headlineLineHeight = storedTypography?.detected.lineHeight ?? headline.typography?.lineHeight ?? 1.05
+    const headlineMaxLines = Math.min(headline.maxLines, Math.max(1, safeArea.slots.headline.budget.maxLines))
     const headlineSize = fitEditableTextSize({
       text: slide.headline, fontFamily: selectedHeadingFont, fontWeight: headlineWeight,
       requestedSizePx: headlineRequestedSize, lineHeight: headlineLineHeight,
-      maxLines: headline.maxLines, box: headline.box, canvas: input,
+      maxLines: headlineMaxLines, box: headlineBox, canvas: input,
     })
     elements.push({
       id: `slide-${slide.position}-headline`, name: 'Headline', type: 'text',
-      box: headline.box, zIndex: 30, locked: false, origin: 'operator', warnings: [],
+      box: headlineBox, zIndex: 30, locked: false, origin: 'operator', warnings: [],
       text: slide.headline,
-      spans: layout?.headlineHighlightMode && layout.headlineHighlightMode !== 'none'
-        ? highlightSpans(slide.headline, slide.highlightPhrase, input.theme.accent)
+      spans: (headline.colorSemantics?.emphasisColor || (layout?.headlineHighlightMode && layout.headlineHighlightMode !== 'none'))
+        ? highlightSpans(
+            slide.headline,
+            slide.highlightPhrase,
+            headline.colorSemantics?.emphasisColor ?? input.theme.accent,
+          )
         : [],
-      color: headline.typography?.color ?? input.theme.foreground,
+      color: headline.colorSemantics?.baseColor ?? headline.typography?.color ?? input.theme.foreground,
       fontFamily: selectedHeadingFont, detectedFontFamily: detectedHeadingFont,
       fontSelection: headingSubstituted ? 'substituted' : 'exact',
       requestedFontSizePx: headlineRequestedSize, fontSizePx: headlineSize,
       fontWeight: headlineWeight, lineHeight: headlineLineHeight,
-      align: headline.align, paddingPx: 0, borderRadiusPx: 0, maxLines: headline.maxLines,
+      align: headline.align, paddingPx: 0, borderRadiusPx: 0, maxLines: headlineMaxLines,
     })
 
     if (slide.eyebrow) {
       elements.push({
         id: `slide-${slide.position}-eyebrow`, name: 'Eyebrow', type: 'text',
-        box: { x: headline.box.x, y: Math.max(0, headline.box.y - 0.05), width: headline.box.width, height: 0.04 },
+        box: safeArea.slots.eyebrow.presence === 'forbidden'
+          ? clampBoxToCarouselSafeArea(
+              { x: headlineBox.x, y: Math.max(0, headlineBox.y - 0.05), width: headlineBox.width, height: 0.04 },
+              safeArea,
+            )
+          : safeArea.slots.eyebrow.box,
         zIndex: 29, locked: false, origin: 'inferred', warnings: [], text: slide.eyebrow,
         spans: [], color: input.theme.accent, fontFamily: input.theme.accentFont ?? input.theme.bodyFont,
         fontSizePx: 23, fontWeight: input.theme.accentFontWeight ?? 700, lineHeight: 1,
@@ -233,22 +289,33 @@ export function buildEditableCarouselDocument(params: {
       })
     }
 
+    const bodyMaxLines = Math.min(body.maxLines, Math.max(1, safeArea.slots.body.budget.maxLines))
     if (slide.body && body.presence !== 'forbidden') {
       elements.push({
-        id: `slide-${slide.position}-body`, name: 'Body', type: 'text', box: body.box,
+        id: `slide-${slide.position}-body`, name: 'Body', type: 'text', box: bodyBox,
         zIndex: 31, locked: false, origin: 'operator', warnings: [], text: slide.body, spans: [],
-        color: body.typography?.color ?? input.theme.foreground, fontFamily: input.theme.bodyFont,
-        fontSizePx: body.typography?.sizePx ?? 32,
+        color: body.colorSemantics?.baseColor ?? body.typography?.color ?? input.theme.foreground, fontFamily: input.theme.bodyFont,
+        fontSizePx: fitEditableTextSize({
+          text: slide.body, fontFamily: input.theme.bodyFont,
+          fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
+          requestedSizePx: body.typography?.sizePx ?? 32,
+          lineHeight: body.typography?.lineHeight ?? 1.25,
+          maxLines: bodyMaxLines, box: bodyBox, canvas: input,
+        }),
+        requestedFontSizePx: body.typography?.sizePx ?? 32,
         fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
         lineHeight: body.typography?.lineHeight ?? 1.25, align: body.align, paddingPx: 0,
-        borderRadiusPx: 0, maxLines: body.maxLines,
+        borderRadiusPx: 0, maxLines: bodyMaxLines,
       })
     }
 
     if (slide.attribution) {
       elements.push({
         id: `slide-${slide.position}-attribution`, name: 'Attribution', type: 'text',
-        box: { x: body.box.x, y: Math.min(0.92, body.box.y + body.box.height), width: body.box.width, height: 0.05 },
+        box: clampBoxToCarouselSafeArea(
+          { x: bodyBox.x, y: Math.min(0.92, bodyBox.y + bodyBox.height), width: bodyBox.width, height: 0.05 },
+          safeArea,
+        ),
         zIndex: 32, locked: false, origin: 'inferred', warnings: [], text: slide.attribution,
         spans: [], color: input.theme.muted, fontFamily: input.theme.bodyFont, fontSizePx: 26,
         fontWeight: 600, lineHeight: 1.2, align: body.align, paddingPx: 0, borderRadiusPx: 0, maxLines: 2,
@@ -259,7 +326,7 @@ export function buildEditableCarouselDocument(params: {
       const footer = layout?.sourceFooter
       elements.push({
         id: `slide-${slide.position}-source`, name: 'Source footer', type: 'text',
-        box: footer?.box ?? { x: 0.07, y: 0.95, width: 0.86, height: 0.03 },
+        box: safeArea.slots.footer.box,
         zIndex: 33, locked: false, origin: footer ? 'detected' : 'inferred',
         confidence: footer?.confidence, warnings: [], text: slide.sourceLine, spans: [],
         color: footer?.typography?.color ?? input.theme.muted, fontFamily: input.theme.bodyFont,
@@ -293,7 +360,14 @@ export function buildEditableCarouselDocument(params: {
   // blocking here made every empty-brand-kit workspace unexportable (found live 2026-08-17 on the
   // first layered export: Daman has no logo, so 'unavailable' fired despite 7/7 clean backgrounds).
   // Both codes stay REPORTED on the document; neither blocks.
-  const NON_BLOCKING_REASONS = new Set(['clean_source_photo_missing', 'workspace_logo_missing'])
+  const NON_BLOCKING_REASONS = new Set([
+    'clean_source_photo_missing',
+    'workspace_logo_missing',
+    // A partial post-render reconstruction deliberately keeps the affected slide as flattened
+    // artwork while preserving the other editable layers. It must remain downloadable as a
+    // partial PPTX instead of being mislabeled as unsafe/unavailable.
+    'post_render_reconstruction_partial',
+  ])
   const unavailableReasons = [...reasonCodes].some((reason) => !NON_BLOCKING_REASONS.has(reason))
   // 'layered' may carry ZERO reason codes (manifest schema refinement) — any surviving
   // non-blocking code (missing photo, missing logo) downgrades to 'partial', which exports.

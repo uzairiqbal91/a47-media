@@ -23,6 +23,88 @@ const RUNNING_TOOL_STATES = new Set([
   'approval-responded',
 ])
 
+/** Tools whose completion produces a new feed item. Shared with ChatPanel's placeholder. */
+export const CONTENT_PRODUCING_TOOLS = new Set([
+  'generate_full_pipeline',
+  'generate_avatar',
+  'render_video',
+  'generate_video',
+])
+
+/**
+ * A later call of the same tool name supersedes an earlier one that never returned.
+ * Mutating `chat.messages` does not hold — the next stream chunk restores `input-available`.
+ * Parallel *different* tools (research then generate) stay running.
+ */
+export function supersededRunningToolCallIds(messages: readonly UIMessage[]): Set<string> {
+  const tools: { id: string; name: string; running: boolean }[] = []
+  for (const message of messages) {
+    if (message.role === 'user') continue
+    for (const part of message.parts) {
+      if (!isToolUIPart(part)) continue
+      tools.push({
+        id: part.toolCallId,
+        name: getToolName(part),
+        running: RUNNING_TOOL_STATES.has(part.state),
+      })
+    }
+  }
+  const seenLater = new Set<string>()
+  const superseded = new Set<string>()
+  for (let i = tools.length - 1; i >= 0; i--) {
+    const tool = tools[i]
+    if (tool.running && seenLater.has(tool.name)) superseded.add(tool.id)
+    seenLater.add(tool.name)
+  }
+  return superseded
+}
+
+/** Settle live tool parts the stream never closed. Same array when nothing changed. */
+export function settleRunningToolParts(
+  messages: readonly UIMessage[],
+  mode: 'all-failed' | 'oldest-content-done',
+): UIMessage[] {
+  let changed = false
+  let settledContent = false
+  const next = messages.map((message) => {
+    let partsChanged = false
+    const parts = message.parts.map((part) => {
+      if (!isToolUIPart(part) || !RUNNING_TOOL_STATES.has(part.state)) return part
+      // ─── WHY THE CAST, AND WHY IT IS NOT COSMETIC ───
+      //
+      // Settling a live tool part means moving it to a DIFFERENT member of the `UIMessagePart`
+      // union, and a spread cannot express that: the literal widens `state` to `string`, and the
+      // settled variants require fields the running ones declare differently (`input` is optional
+      // on `input-streaming`; `approval.approved` is `never` on `approval-requested` and `true`
+      // once settled). So the object is correct at runtime and unconstructible at the type level
+      // without saying what it has become.
+      //
+      // Without this `next build` fails its TypeScript pass while `npm run test:run` stays green —
+      // which is exactly how it reached production red (deployment dpl_32dXVGaM on 05e2bab6).
+      if (mode === 'all-failed') {
+        partsChanged = true
+        return {
+          ...part,
+          state: 'output-error',
+          errorText: 'This step stopped before it finished.',
+        } as typeof part
+      }
+      if (settledContent || !CONTENT_PRODUCING_TOOLS.has(getToolName(part))) return part
+      settledContent = true
+      partsChanged = true
+      return {
+        ...part,
+        state: 'output-available',
+        output: { success: true, landed: true },
+      } as typeof part
+    })
+    if (!partsChanged) return message
+    changed = true
+    return { ...message, parts }
+  })
+  return changed ? next : (messages as UIMessage[])
+}
+
 /**
  * Row id for a streamed part. Parts carry no id of their own (only the `text-delta` CHUNKS did), so
  * it is derived from the owning message plus the part's index — stable across re-renders because a
@@ -135,6 +217,7 @@ export function uiMessagesToChatMessages(
   messages: readonly UIMessage[],
 ): ChatMessageData[] {
   const rows: ChatMessageData[] = []
+  const superseded = supersededRunningToolCallIds(messages)
 
   for (const message of messages) {
     if (message.role === 'user') {
@@ -169,7 +252,16 @@ export function uiMessagesToChatMessages(
         return
       }
       if (isToolUIPart(part)) {
-        rows.push(toolRow(getToolName(part), part.toolCallId, part))
+        const toolCallId = part.toolCallId
+        rows.push(
+          superseded.has(toolCallId)
+            ? toolRow(getToolName(part), toolCallId, {
+                state: 'output-available',
+                input: part.input,
+                output: { success: true, superseded: true },
+              })
+            : toolRow(getToolName(part), toolCallId, part),
+        )
       }
       // Everything else (reasoning, files, sources, data parts, step markers) has no row in this
       // panel today — the bespoke parser ignored those chunk types too.

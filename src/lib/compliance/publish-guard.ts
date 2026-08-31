@@ -150,16 +150,21 @@ export async function assertPublishAllowed(
   if (jurisdiction) resolved = await loadResolvedRuleset(client, effWorkspaceId, jurisdiction);
 
   // R2/R3: pre-screen the to-be-published social caption/commentary. The caption is supplied at
-  // publish time (request body) and is NOT part of the approved-artifact hash — for a carousel the
-  // disclaimer rides in the rendered slides, not the caption — so without this a regulated piece
-  // could ship a non-compliant caption ("guaranteed returns") alongside approved-clean slides.
+  // publish time (request body) and is NOT part of the approved-artifact hash — so without this a
+  // regulated piece could ship a non-compliant caption ("guaranteed returns") alongside
+  // approved-clean slides.
+  //
+  // ENG-451 removed a claim that stood here: "for a carousel the disclaimer rides in the rendered
+  // slides, not the caption". Nothing implemented it. The block injected at submit lands on
+  // `carousel_copy.__compliance_disclaimer` and NO renderer reads that key — slide copy is fixed at
+  // generation, long before submit injects. It was the sentence that justified skipping this work.
   // Block on a 'fail'-severity prohibited phrase. ('warn' still ships — the advisory-only model.)
   //
   // ENG-185: for a graphic the shipping caption now CONTAINS the mandated disclaimer, so scan the
   // editorial remainder — otherwise a firm whose disclaimer wording matches a phrase its own ruleset
   // prohibits gets a `caption_prohibited` refusal for text the gate itself injected.
   if (captionText && captionText.trim() && jurisdiction && resolved) {
-    const screened = art.isGraphic
+    const screened = art.carriesPublishableCaption
       ? stripDisclaimerTexts(
           captionText,
           requiredDisclaimers(resolved, { jurisdiction, format: art.format, category: null }),
@@ -211,7 +216,7 @@ export async function assertPublishAllowed(
     }
   }
 
-  // ENG-185 / R1: a regulated GRAPHIC must not ship a caption that lacks its required disclaimers.
+  // ENG-185 / R1: a regulated piece must not ship a caption that lacks its required disclaimers.
   //
   // This is the binding control, and it deliberately does NOT trust what we stored. Five of the six
   // publish surfaces take the caption from the request body, so the operator can retype or delete
@@ -223,18 +228,25 @@ export async function assertPublishAllowed(
   //     what is required, so we refuse rather than publish an unscanned regulated caption;
   //   - no caption at all → nothing carries the disclaimer, which is a refusal, not an exemption.
   //
-  // `art.graphicCaption` is the fallback for the two surfaces that pass no caption of their own (the
-  // agent's publish_content and the content-feed dry run): they are not overriding the caption, so
-  // the stored one is what would ship, and checking it is honest rather than vacuous.
+  // `art.publishableCaption` is the fallback for the two surfaces that pass no caption of their own
+  // (the agent's publish_content and the content-feed dry run): they are not overriding the caption,
+  // so the stored one is what would ship, and checking it is honest rather than vacuous.
+  //
+  // ENG-451: this is THE BINDING CONTROL, and it is the one place keyed on
+  // `carriesPublishableCaption` rather than on the caption's presence. Submit and approve both let a
+  // caption-less carousel through — refusing there would block ~85% of carousels, which carry no
+  // caption by design. Here there is no such escape: if nothing is about to ship carrying the
+  // disclaimer, that is a refusal, not an exemption. A carousel reached this line as `isGraphic ===
+  // false` and skipped the whole check.
   //
   // LAST, deliberately: a ruleset that gained a disclaimer since approval is staleness, and the
   // re-queue above is the actionable answer to it. Running this first would report the same drift as
   // a caption defect and leave the piece sitting in 'approved' with nothing prompting a re-approval.
-  if (art.isGraphic) {
+  if (art.carriesPublishableCaption) {
     if (!resolved) {
       throw new PublishBlockedError(
         'caption_unscannable',
-        "the workspace has no resolvable compliance ruleset, so the graphic's caption cannot be checked for required disclaimers — refusing to publish",
+        "the workspace has no resolvable compliance ruleset, so the caption cannot be checked for required disclaimers — refusing to publish",
       );
     }
     const required = requiredDisclaimers(resolved, {
@@ -254,7 +266,7 @@ export async function assertPublishAllowed(
       // `mediaCaptionText` narrows this to the part that accompanies the image where a surface
       // splits the caption (X's thread). It defaults to `captionText`, so every other surface is
       // unchanged — and `undefined` still means "this surface passed no caption of its own".
-      const shippedFull = captionText === undefined || captionText === null ? art.graphicCaption : captionText;
+      const shippedFull = captionText === undefined || captionText === null ? art.publishableCaption : captionText;
       const shipped = mediaCaptionText === undefined || mediaCaptionText === null ? shippedFull : mediaCaptionText;
       const check = captionCarriesDisclaimers(shipped, required);
       if (!check.ok) {

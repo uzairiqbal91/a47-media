@@ -1,79 +1,164 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { createClient } from '@/lib/supabase/client'
 import type { Notification } from '@/types/database'
 
-export function NotificationBell() {
+type NotificationBellProps = {
+  userId: string
+}
+
+type NotificationResponse = {
+  notifications?: Notification[]
+  unread_count?: number
+}
+
+export function NotificationBell({ userId }: NotificationBellProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [isLoading, setIsLoading] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const supabase = useMemo(() => createClient(), [])
+  const fetchControllerRef = useRef<AbortController | null>(null)
+  const activeUserRef = useRef<string | null>(null)
+  const isFetchingRef = useRef(false)
+  const refreshQueuedRef = useRef(false)
+  const refreshScheduledRef = useRef(false)
+  const hasJoinedRef = useRef(false)
 
-  // Initial fetch and visibility-gated polling
-  useEffect(() => {
-    let aborted = false
+  const refreshNotifications = useCallback(async () => {
+    const requestUserId = activeUserRef.current
+    if (!requestUserId) return
+
+    if (isFetchingRef.current) {
+      refreshQueuedRef.current = true
+      return
+    }
+
+    isFetchingRef.current = true
     const controller = new AbortController()
+    fetchControllerRef.current = controller
 
-    const fetchNotifications = async () => {
-      try {
-        const response = await fetch('/api/notifications?limit=10', {
-          signal: controller.signal,
-        })
-        if (aborted) return
-        const data = await response.json()
-
-        if (response.ok) {
-          setNotifications(data.notifications || [])
-          setUnreadCount(data.unread_count || 0)
+    try {
+      const response = await fetch('/api/notifications?limit=10', { signal: controller.signal })
+      const data = await response.json() as NotificationResponse
+      if (!controller.signal.aborted && activeUserRef.current === requestUserId && response.ok) {
+        setNotifications(data.notifications || [])
+        setUnreadCount(data.unread_count || 0)
+      }
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') return
+      // This is a background refresh. A later Realtime event or recovery event retries it.
+    } finally {
+      if (fetchControllerRef.current === controller) {
+        fetchControllerRef.current = null
+        isFetchingRef.current = false
+        if (refreshQueuedRef.current && !controller.signal.aborted) {
+          refreshQueuedRef.current = false
+          void refreshNotifications()
         }
-      } catch (error) {
-        if ((error as Error).name === 'AbortError') return
-        console.error('Failed to fetch notifications:', error)
       }
-    }
-
-    fetchNotifications()
-
-    // Poll every 60 seconds, but only when tab is visible
-    let interval: ReturnType<typeof setInterval> | null = null
-
-    const startPolling = () => {
-      if (!interval) {
-        interval = setInterval(fetchNotifications, 60000)
-      }
-    }
-
-    const stopPolling = () => {
-      if (interval) {
-        clearInterval(interval)
-        interval = null
-      }
-    }
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        fetchNotifications()
-        startPolling()
-      } else {
-        stopPolling()
-      }
-    }
-
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-
-    if (document.visibilityState === 'visible') {
-      startPolling()
-    }
-
-    return () => {
-      aborted = true
-      controller.abort()
-      stopPolling()
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
   }, [])
+
+  const scheduleRefresh = useCallback(() => {
+    if (refreshScheduledRef.current) return
+    refreshScheduledRef.current = true
+    queueMicrotask(() => {
+      refreshScheduledRef.current = false
+      void refreshNotifications()
+    })
+  }, [refreshNotifications])
+
+  useEffect(() => {
+    activeUserRef.current = userId
+    hasJoinedRef.current = false
+    setNotifications([])
+    setUnreadCount(0)
+
+    const channel = supabase
+      .channel(`notifications:${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: `publisher_id=eq.${userId}`,
+        },
+        scheduleRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'notifications',
+          filter: `publisher_id=eq.${userId}`,
+        },
+        scheduleRefresh,
+      )
+      .subscribe((status) => {
+        // A REJOIN has to reconcile, because nothing else will.
+        //
+        // `postgres_changes` does not replay events that happened while the socket was down, and
+        // the 60s poll this replaces was what used to cover that gap. The recovery listeners below
+        // only fire if the operator leaves the page and comes back — someone who simply keeps the
+        // dashboard open through a reconnect (a laptop waking, a proxy timeout, a dropped wifi
+        // frame) would never learn the notification existed at all.
+        //
+        // The FIRST SUBSCRIBED is the initial join, whose fetch is issued below; refreshing on it
+        // too would double every mount.
+        if (status !== 'SUBSCRIBED') return
+        if (!hasJoinedRef.current) {
+          hasJoinedRef.current = true
+          return
+        }
+        scheduleRefresh()
+      })
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'TOKEN_REFRESHED' && session?.access_token) {
+        supabase.realtime.setAuth(session.access_token)
+      } else if (event === 'SIGNED_OUT') {
+        fetchControllerRef.current?.abort()
+        fetchControllerRef.current = null
+        activeUserRef.current = null
+        isFetchingRef.current = false
+        refreshQueuedRef.current = false
+        supabase.removeChannel(channel)
+        setNotifications([])
+        setUnreadCount(0)
+      }
+    })
+
+    void refreshNotifications()
+
+    return () => {
+      fetchControllerRef.current?.abort()
+      fetchControllerRef.current = null
+      activeUserRef.current = null
+      isFetchingRef.current = false
+      refreshQueuedRef.current = false
+      supabase.removeChannel(channel)
+      authSub.subscription.unsubscribe()
+    }
+  }, [scheduleRefresh, supabase, userId, refreshNotifications])
+
+  useEffect(() => {
+    const handleRecovery = () => {
+      if (document.visibilityState === 'visible') scheduleRefresh()
+    }
+
+    document.addEventListener('visibilitychange', handleRecovery)
+    window.addEventListener('focus', handleRecovery)
+    return () => {
+      document.removeEventListener('visibilitychange', handleRecovery)
+      window.removeEventListener('focus', handleRecovery)
+    }
+  }, [scheduleRefresh])
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -90,14 +175,13 @@ export function NotificationBell() {
   const handleToggleRead = async (id: string, currentlyRead: boolean) => {
     const newReadState = !currentlyRead
     try {
-      await fetch(`/api/notifications/${id}/read`, {
+      const response = await fetch(`/api/notifications/${id}/read`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ read: newReadState }),
       })
-      setNotifications(prev =>
-        prev.map(n => (n.id === id ? { ...n, is_read: newReadState } : n))
-      )
+      if (!response.ok) throw new Error('Failed to update notification')
+      setNotifications(prev => prev.map(n => (n.id === id ? { ...n, is_read: newReadState } : n)))
       setUnreadCount(prev => newReadState ? Math.max(0, prev - 1) : prev + 1)
     } catch (error) {
       console.error('Failed to toggle notification read state:', error)
@@ -107,7 +191,8 @@ export function NotificationBell() {
   const handleMarkAllRead = async () => {
     setIsLoading(true)
     try {
-      await fetch('/api/notifications/mark-all-read', { method: 'POST' })
+      const response = await fetch('/api/notifications/mark-all-read', { method: 'POST' })
+      if (!response.ok) throw new Error('Failed to mark notifications as read')
       setNotifications(prev => prev.map(n => ({ ...n, is_read: true })))
       setUnreadCount(0)
     } catch (error) {

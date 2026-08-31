@@ -7,6 +7,11 @@ import {
 } from '@/lib/ai/openrouter'
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
+import {
+  evaluateCarouselSubjectGate,
+  type CarouselSubjectGateResult,
+  type CarouselSubjectRequirement,
+} from '@/lib/content/carousel-subject-requirement'
 
 export const CAROUSEL_IMAGE_MATCHER_MODEL = GEMINI_FLASH_MODEL
 export const MIN_IMAGE_MATCH_SCORE = 0.58
@@ -26,6 +31,8 @@ export interface CarouselImageAnalysis {
   visualSummary: string
   subjects: string[]
   entities: string[]
+  /** Whether the frame shows a recognizable individual at all — the subject gate's first question. */
+  depictsIdentifiablePeople: boolean
   textDensity: number
   editorialPhoto: boolean
   cropSuitability: number
@@ -50,7 +57,10 @@ export interface CarouselImageMatchResult {
   model: string
   status: 'matched' | 'vision_unavailable'
   analyses: CarouselImageAnalysis[]
+  /** Every scored pair, gate-failed ones included — the audit trail must show what was refused. */
   scores: CarouselSlideImageScore[]
+  /** One result per scored pair when requirements were supplied. Empty when they were not. */
+  gateResults: CarouselSubjectGateResult[]
   assignments: CarouselImageAssignment[]
   error?: string
 }
@@ -61,6 +71,10 @@ const responseSchema = z.object({
     visual_summary: z.string().max(600),
     subjects: z.array(z.string().max(100)).max(12).default([]),
     entities: z.array(z.string().max(100)).max(12).default([]),
+    // Defaulted, not required: a model that omits the field must not invalidate the whole response
+    // and take every photo down with it. `true` is the fail-closed default — it keeps the identity
+    // gate switched ON for a frame we cannot characterize, where `false` would wave it through.
+    depicts_identifiable_people: z.boolean().default(true),
     text_density: z.number().min(0).max(1),
     editorial_photo: z.boolean(),
     crop_suitability: z.number().min(0).max(1),
@@ -80,6 +94,11 @@ Analyze each numbered candidate image, then score how well it illustrates each n
 Return ONLY JSON matching the requested schema.
 - semantic_relevance: visual relevance to the slide's specific claim, 0..1.
 - entity_match: visible person/place/organization match, 0..1. Do not infer an identity you cannot see.
+- depicts_identifiable_people: true when any individual human face or figure in the frame could be
+  recognized as a specific person. False for crowds shot from behind, silhouettes, empty scenes,
+  buildings, objects, and documents.
+- entities: names you can actually READ or RECOGNIZE in the frame — captions, signage, chyrons, a
+  known face. Leave empty rather than guessing a name that merely fits the story.
 - same_event: true only when the image plausibly depicts the exact event described, not merely the topic.
 - crop_suitability: whether the important subject survives a centered 4:5 crop with a lower text panel.
 - editorial_photo: false for logos, screenshots, charts, memes, illustrations, generic UI, or mostly text.
@@ -191,6 +210,7 @@ export function assignCarouselImages(
 export async function matchCarouselImages(
   slides: CarouselImageMatchSlide[],
   candidates: CarouselImageCandidate[],
+  requirements: CarouselSubjectRequirement[],
 ): Promise<CarouselImageMatchResult> {
   if (slides.length === 0 || candidates.length === 0) {
     return {
@@ -198,6 +218,7 @@ export async function matchCarouselImages(
       status: 'matched',
       analyses: [],
       scores: [],
+      gateResults: [],
       assignments: [],
     }
   }
@@ -227,6 +248,7 @@ export async function matchCarouselImages(
       status: 'matched',
       analyses: [],
       scores: [],
+      gateResults: [],
       assignments: [],
     }
   }
@@ -244,7 +266,7 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"rationale":"..."}]}]}`
 
   try {
     const raw = await callOpenRouterVision(
@@ -272,6 +294,7 @@ Return:
         visualSummary: row.visual_summary,
         subjects: row.subjects,
         entities: row.entities,
+        depictsIdentifiablePeople: row.depicts_identifiable_people,
         textDensity: row.text_density,
         editorialPhoto: row.editorial_photo,
         cropSuitability: row.crop_suitability,
@@ -307,12 +330,59 @@ Return:
       }
     }
 
+    const requirementByPosition = new Map(
+      requirements.map((requirement) => [requirement.position, requirement]),
+    )
+    const analysisByCandidate = new Map(analyses.map((analysis) => [analysis.candidateId, analysis]))
+    const gateResults: CarouselSubjectGateResult[] = []
+    // A gate-failed pair never reaches the assignment search. Filtering here rather than penalizing
+    // the score keeps the refusal absolute: no amount of semantic relevance can outbid identity.
+    const eligibleScores: CarouselSlideImageScore[] = []
+    for (const score of scores) {
+      const requirement = requirementByPosition.get(score.slidePosition)
+      if (!requirement) {
+        // Empty requirements is the explicit score-only path used by matcher unit tests.
+        // Once ANY requirements were supplied, a missing slide must fail closed — not skip the gate.
+        if (requirements.length === 0) {
+          eligibleScores.push(score)
+          continue
+        }
+        const gate = {
+          slidePosition: score.slidePosition,
+          candidateId: score.candidateId,
+          kind: 'generic' as const,
+          passed: false,
+          reasonCodes: ['identity_evidence_unavailable'],
+        }
+        gateResults.push(gate)
+        score.reasonCodes.push(...gate.reasonCodes)
+        continue
+      }
+      const analysis = analysisByCandidate.get(score.candidateId)
+      const gate = evaluateCarouselSubjectGate({
+        requirement,
+        candidateId: score.candidateId,
+        analysis: analysis
+          ? {
+              entities: analysis.entities,
+              subjects: analysis.subjects,
+              depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
+            }
+          : undefined,
+        score: { entityMatch: score.entityMatch, sameEvent: score.sameEvent },
+      })
+      gateResults.push(gate)
+      if (gate.passed) eligibleScores.push(score)
+      else score.reasonCodes.push(...gate.reasonCodes)
+    }
+
     return {
       model: CAROUSEL_IMAGE_MATCHER_MODEL,
       status: 'matched',
       analyses,
       scores,
-      assignments: assignCarouselImages(slides, attachedCandidates, scores),
+      gateResults,
+      assignments: assignCarouselImages(slides, attachedCandidates, eligibleScores),
     }
   } catch (error) {
     return {
@@ -320,6 +390,7 @@ Return:
       status: 'vision_unavailable',
       analyses: [],
       scores: [],
+      gateResults: [],
       assignments: [],
       error: error instanceof Error ? error.message : String(error),
     }

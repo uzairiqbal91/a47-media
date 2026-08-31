@@ -57,6 +57,11 @@ function buildValidPayloadFixture(): Record<string, unknown> {
         case 'needs_tech_only':
           value = ''
           break
+        case 'fact_list':
+          // ENG-404 U10 — an empty fact list. A guideline the research has not run for holds no
+          // facts, which is a perfectly valid state; facts arrive only from the research engine.
+          value = []
+          break
         case 'multi_string_list':
         case 'multi_select':
           value = []

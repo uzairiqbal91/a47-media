@@ -148,8 +148,39 @@ export const RECORDED_PIPELINE_ACCEPTED: readonly Record<string, unknown>[] = Ob
   { modality: 'text', text_kind: 'article', format_description: 'An explainer', target_words: 900 },
   { modality: 'carousel', format_description: 'A five-slide explainer', target_slides: 5 },
   { modality: 'carousel', format_description: 'A brand-adapted deck', target_slides: '7', carousel_fidelity_mode: 'brand_adapted', acknowledge_style_count_mismatch: true },
-  { modality: 'carousel', format_description: 'A Seedream deck', carousel_render_method: 'ai_reference', carousel_image_model: 'seedream-pro' },
   { modality: 'audio', format_description: 'A short podcast segment', target_seconds: 180 },
   { modality: 'image', format_description: 'An infographic on the numbers' },
   { modality: 'image', format_description: 'A branded graphic', reference_images: ['attachments/ws-1/logo.png'] },
+])
+
+/**
+ * ENG-398 — calls the v2 schema once accepted and DELIBERATELY no longer does.
+ *
+ * R7's guarantee is that the schema only ever widens, so a previously accepted call still
+ * validates. `c4b01a0f` ("Make brand evidence drive editable carousel delivery", 2026-08-20) broke
+ * that on purpose and nobody wrote it down, which is how `main` ended up red with two tests
+ * asserting opposite things: this fixture said the call must still validate, while
+ * `generate-pipeline-format-intent.test.ts` asserted the two fields were gone from the schema. Both
+ * were sincere; the narrowing between them was unrecorded.
+ *
+ * `carousel_render_method` and `carousel_image_model` lived on the schema from 2026-08-07
+ * (`7583e18f`) to 2026-08-20 — thirteen days — so the entry below was genuinely accepted and is not
+ * a fabricated fixture. They were removed because the render method stopped being the model's
+ * choice: every carousel now takes `DEFAULT_CAROUSEL_RENDER_METHOD`, injected server-side.
+ *
+ * Kept rather than deleted so the exception stays visible. A future reader comparing this list
+ * against R7 should find the reason here, not an unexplained gap.
+ *
+ * **Measured before accepting the narrowing** (2026-08-23): exactly ONE production run ever carried
+ * these fields — `45fae784-7b0c-4a4b-95ce-392cbea8e936`, 2026-08-13, workspace `xyz-2`, its
+ * `runs.metadata.format_intent` holding `carouselRenderMethod: 'ai_reference'` and
+ * `carouselImageModel: 'seedream-pro'`. It is `completed`. No run created in the whole 08-07 → 08-21
+ * window is in a non-terminal state (219 completed, 17 failed, 4 draft), so there is nothing left to
+ * replay against the narrowed schema and the removal strands no in-flight work.
+ *
+ * If a call shape is ever narrowed again, add it here with the same three things: when it was
+ * accepted, why it stopped being, and what the production count was.
+ */
+export const RECORDED_PIPELINE_NARROWED: readonly Record<string, unknown>[] = Object.freeze([
+  { modality: 'carousel', format_description: 'A Seedream deck', carousel_render_method: 'ai_reference', carousel_image_model: 'seedream-pro' },
 ])

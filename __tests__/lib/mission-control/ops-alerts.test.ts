@@ -98,10 +98,26 @@ describe('listOpsAlerts', () => {
     expect(res.totals).toEqual({ open: 2, acked: 1, resolved: 1 })
   })
 
-  it('missing table (pre-DDL) → empty panel, no throw', async () => {
+  it('missing table (pre-DDL) → empty panel, no throw, and flagged PARTIAL', async () => {
+    // ENG-436: the empty list was always right; the silence was not. The launchpad hides the whole
+    // Platform alerts fold at zero, so without this flag a read failure and a healthy platform are
+    // the same screen — and the reassuring one is the wrong default during an incident.
     vi.mocked(createServiceClient).mockResolvedValue(makeClient([], { tableMissing: true }) as never)
     const res = await listOpsAlerts(STAFF)
     expect(res.alerts).toHaveLength(0)
+    expect(res.partial).toBe(true)
+  })
+
+  it('reports partial: false when the read succeeded but there is genuinely nothing', async () => {
+    // A true zero. The fold is allowed to disappear for this one.
+    vi.mocked(createServiceClient).mockResolvedValue(makeClient([]) as never)
+    const res = await listOpsAlerts(STAFF)
+    expect(res).toMatchObject({ alerts: [], partial: false })
+  })
+
+  it('reports partial: false for a non-staff caller', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(makeClient([], { isStaff: false }) as never)
+    expect(await listOpsAlerts('outsider')).toMatchObject({ partial: false })
   })
 
   it('caps each status at 50 while the totals stay honest', async () => {

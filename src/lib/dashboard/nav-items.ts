@@ -2,8 +2,8 @@
  * Dashboard navigation — plain data, no React.
  *
  * Lives here rather than inside `NavSheetContent` (a `'use client'` module) so server-side
- * consumers — notably the Help Assistant's prompt assembly in `src/lib/help/knowledge-facts.ts`
- * — can read the live nav without dragging a client component across the boundary.
+ * consumers such as static Help content can read the live nav without dragging a client component
+ * across the boundary.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
  *   - Every user sees `navItems`.
@@ -49,13 +49,24 @@ export const staffOnlyNavItems: readonly NavItem[] = [
   { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
 
-/** Home plus the four creator surfaces. Staff reach Mission Control via More. */
+/**
+ * Home, Library and — for staff — Mission Control stay within thumb reach; creation tools live in
+ * More.
+ *
+ * Mission Control was pinned by ENG-436. It used to sit in the More sheet, which is two taps from
+ * anywhere and three from inside a client's workspace, and a staff phone user's whole loop is
+ * "launchpad → client → back to the launchpad". `partitionNavItems` drops staff entries for
+ * non-staff before this list is applied, so a non-staff user still gets exactly two pinned tabs —
+ * this is not a third tab for them.
+ *
+ * The bar is ONE shared component, so the `/dashboard` shell gains the same pinned tab for staff.
+ * That is intended, not a side effect: two shells disagreeing about where Mission Control lives is
+ * the thing that made it feel like a separate product.
+ */
 export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard',
-  '/dashboard/ai-images',
-  '/dashboard/ai-videos',
-  '/dashboard/ai-voice',
   '/dashboard/library',
+  '/mission-control',
 ]
 
 export function partitionNavItems(isStaff: boolean): {
@@ -70,4 +81,26 @@ export function partitionNavItems(isStaff: boolean): {
     ),
     overflow: all.filter((item) => !PINNED_NAV_HREFS.includes(item.href)),
   }
+}
+
+/**
+ * Is the Mission Control TAB the active one?
+ *
+ * Deliberately local to the tab bar rather than folded into the shared `isDashboardRouteActive`.
+ * The tab covers two route trees — `/mission-control/*` and `/w/*` — because from a phone the
+ * launchpad and the client workspace you launched into are one place: a tab that goes dark the
+ * moment you arrive somewhere reads as "you have left the app".
+ *
+ * `/w/*` is NOT a Mission Control route in any other sense, so teaching the generic matcher about it
+ * would light the desktop sidebar's Mission Control entry on every workspace page too. Keeping the
+ * rule here is what confines the change to the bar.
+ */
+export function isMissionControlTabActive(pathname: string | null): boolean {
+  if (!pathname) return false
+  return (
+    pathname === '/mission-control' ||
+    pathname.startsWith('/mission-control/') ||
+    pathname === '/w' ||
+    pathname.startsWith('/w/')
+  )
 }

@@ -76,7 +76,27 @@ export async function GET(
     .limit(1)
     .maybeSingle()
   if (error) return Response.json({ error: 'Active task lookup failed' }, { status: 500 })
-  if (!task) return Response.json({ task: null })
+  if (!task) {
+    // `task: null` still means nothing to resume. `latest` is the terminal row so a hung stream
+    // can tell a finished save from a death.
+    const { data: latest, error: latestError } = await service
+      .from('agent_tasks')
+      .select('id, status, last_error_code')
+      .eq('workspace_id', workspaceId)
+      .eq('conversation_id', conversationId)
+      .eq('runtime', AGENT_RUNTIME)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (latestError) return Response.json({ error: 'Active task lookup failed' }, { status: 500 })
+    const row = latest as { id: string; status: string; last_error_code: string | null } | null
+    return Response.json({
+      task: null,
+      latest: row
+        ? { id: row.id, status: row.status, errorCode: row.last_error_code }
+        : null,
+    })
+  }
 
   const activeTask = task as TaskRow
   const { data: event, error: eventError } = await service

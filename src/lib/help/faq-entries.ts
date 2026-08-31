@@ -70,7 +70,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     question: 'How do I generate an AI video?',
     answer:
-      'Go to AI Videos from the sidebar. Describe the video you want — be specific about the scene, subject, lighting, and camera angle — then pick a model and its options and click Generate. Each model has its own duration and resolution range, and the credit cost is shown before you confirm. Videos usually take a few minutes.',
+      'Open AI Videos from navigation. Describe the video you want — be specific about the scene, subject, lighting, and camera angle — then pick a model and its options and click Generate. Each model has its own duration and resolution range, and the credit cost is shown before you confirm. Videos usually take a few minutes.',
     bullets: bulletsFrom(renderVideoModels()),
   },
   {
@@ -78,7 +78,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     // The batch ceiling is per-model — see renderImageCosts. Keep the prose on the general case
     // and let the rendered cost bullet carry the per-model exceptions, so this answer cannot
     // promise a batch size the route refuses.
-    answer: `Go to AI Images from the sidebar. Enter a prompt, choose a model and an image size, and generate — up to ${MAX_BATCH_SIZE} images per batch, though some models return a single image per request. Upload or select reference images to guide the style. A generated image can be reused as a reference for video generation.`,
+    answer: `Open AI Images from navigation. Enter a prompt, choose a model and an image size, and generate — up to ${MAX_BATCH_SIZE} images per batch, though some models return a single image per request. Upload or select reference images to guide the style. A generated image can be reused as a reference for video generation.`,
     // Model roster only. The cost line belongs to the "How much do videos and images cost?" entry;
     // repeating it here would print the same bullet twice on one page.
     bullets: bulletsFrom(renderImageModels('studio')),
@@ -102,7 +102,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     question: 'How do I generate voice?',
     answer:
-      'Go to AI Voice from the sidebar, paste or write your script, choose a voice, preview it if a sample is available, and generate. The cost updates from the script length before you confirm.',
+      'Open AI Voice from navigation, paste or write your script, choose a voice, preview it if a sample is available, and generate. The cost updates from the script length before you confirm.',
     bullets: [...bulletsFrom(renderVoiceModels()), ...bulletsFrom(renderVoiceCosts())],
   },
   {
@@ -130,7 +130,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     question: 'Where can I find past generations?',
     answer:
-      'Open Library from the sidebar to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
+      'Open Library from navigation to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
   },
   {
     question: 'Tips for creating great AI videos',
@@ -156,7 +156,7 @@ export const GETTING_STARTED_STEPS: readonly GettingStartedStep[] = [
     step: 2,
     title: 'Generate Your First AI Video',
     description:
-      'Go to AI Videos from the sidebar. Write a descriptive prompt — scene, subject, lighting, camera angle — then pick a model and its options and click Generate.',
+      'Open AI Videos from navigation. Write a descriptive prompt — scene, subject, lighting, camera angle — then pick a model and its options and click Generate.',
     link: '/dashboard/ai-videos',
   },
   {

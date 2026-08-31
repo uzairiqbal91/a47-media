@@ -52,6 +52,7 @@ import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-mode
 import { createServiceClient } from '@/lib/supabase/service'
 import {
   attachmentManifestFor,
+  attachmentsForTurn,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import {
@@ -61,7 +62,9 @@ import {
 import {
   looksLikeExplicitRemember,
   rememberDeskHabitHandledInMessages,
+  shouldRunPassiveNap,
 } from '@/lib/chat-preferences/detect'
+import { countConversationUserMessages } from '@/lib/chat-preferences/store'
 import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
 import {
   createWorkflowToolAdapters,
@@ -71,6 +74,8 @@ import {
   type SendWorkflowEffectCommand,
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
+import { type AgentToolName } from '@/lib/agent/tool-registry'
+import { loadEnabledTools } from '@/lib/agent/tool-policy'
 import { preferenceNapWorkflow } from './preference-nap'
 import {
   collectToolInputRejections,
@@ -107,9 +112,16 @@ export interface ProductionTaskRow {
   status: string
 }
 
+export type LoadedAgentSystemPrompt = {
+  prompt: string
+  /** Workspace policy set from the same durable prompt step. Includes hidden names. */
+  enabledTools: AgentToolName[]
+}
+
 export type LoadedProductionAgentTurn = {
   task: ProductionTaskRow
   systemPrompt: string
+  enabledTools: AgentToolName[]
   messages: ModelMessage[]
   inputMessageCount: number
   userInstruction: string
@@ -145,8 +157,13 @@ export interface ProductionAgentRuntime {
   buildSystemPrompt: (
     workspaceId: string,
     actorUserId: string,
-  ) => Promise<string>
+  ) => Promise<LoadedAgentSystemPrompt>
   loadHistory: (conversationId: string | null) => Promise<AgentHistoryRow[]>
+  /** The most recent attachments from EARLIER in this conversation, for the carry-forward. */
+  loadPriorAttachments: (
+    conversationId: string | null,
+    beforeTaskId: string,
+  ) => Promise<{ attachments: ChatAttachmentRef[]; uploadedAt: string } | null>
   generateConversationTitle: (
     conversationId: string,
     userInstruction: string,
@@ -400,11 +417,17 @@ async function resolveActorFromDatabase(
 async function buildSystemPromptFromDatabase(
   workspaceId: string,
   actorUserId: string,
-): Promise<string> {
+): Promise<LoadedAgentSystemPrompt> {
   'use step'
+  // Prompt and workspace policy share one checkpoint. A second durable step was a full
+  // workflow round-trip for a policy set the prompt builder already had to read.
   const { buildAgentSystemPrompt } = await import('@/lib/agent/workspace-context')
   const service = await createServiceClient()
-  return await buildAgentSystemPrompt(workspaceId, actorUserId, service)
+  const [prompt, enabled] = await Promise.all([
+    buildAgentSystemPrompt(workspaceId, actorUserId, service),
+    loadEnabledTools(workspaceId, service),
+  ])
+  return { prompt, enabledTools: [...enabled] }
 }
 
 async function loadHistoryFromDatabase(conversationId: string | null): Promise<AgentHistoryRow[]> {
@@ -419,6 +442,57 @@ async function loadHistoryFromDatabase(conversationId: string | null): Promise<A
     .limit(MAX_CONVERSATION_MESSAGES)
   if (error) throw new Error(`Failed to load conversation history: ${error.message}`)
   return ([...(data ?? [])].reverse()) as AgentHistoryRow[]
+}
+
+/**
+ * The most recent attachments from an earlier turn of this conversation.
+ *
+ * The data was always there — `agent_tasks.input.attachments`, keyed by `conversation_id` — it was
+ * simply never read again, which is why a follow-up turn had no path and the model invented one.
+ * Reading it needs no new column and no migration.
+ *
+ * `created_at < ` the current task pins this to turns that genuinely precede this one, so a
+ * concurrent turn cannot lend its attachments sideways. Newest-first with limit 1 is what makes
+ * re-attaching win: the latest set in the conversation is the one in play.
+ */
+async function loadPriorAttachmentsFromDatabase(
+  conversationId: string | null,
+  beforeTaskId: string,
+): Promise<{ attachments: ChatAttachmentRef[]; uploadedAt: string } | null> {
+  'use step'
+  if (!conversationId) return null
+  const service = await createServiceClient()
+  const { data: current } = await service
+    .from('agent_tasks')
+    .select('created_at')
+    .eq('id', beforeTaskId)
+    .maybeSingle()
+  const createdAt = (current as { created_at?: string } | null)?.created_at
+  if (!createdAt) return null
+  const { data, error } = await service
+    .from('agent_tasks')
+    .select('input, created_at')
+    .eq('conversation_id', conversationId)
+    .lt('created_at', createdAt)
+    .order('created_at', { ascending: false })
+    .limit(MAX_CONVERSATION_MESSAGES)
+  // A failed read must not take the turn down: the operator loses the carry, not the message.
+  if (error) {
+    console.error('[agent-turn] prior-attachment lookup failed:', error.message)
+    return null
+  }
+  for (const row of (data ?? []) as Array<{ input?: unknown; created_at: string }>) {
+    const raw = (row.input as { attachments?: unknown } | null)?.attachments
+    if (!Array.isArray(raw)) continue
+    const attachments = raw.flatMap((value): ChatAttachmentRef[] => {
+      if (!value || typeof value !== 'object') return []
+      const entry = value as Record<string, unknown>
+      if (typeof entry.path !== 'string' || !entry.path.trim()) return []
+      return [{ path: entry.path, ...(typeof entry.name === 'string' ? { name: entry.name } : {}) }]
+    })
+    if (attachments.length > 0) return { attachments, uploadedAt: row.created_at }
+  }
+  return null
 }
 
 async function generateConversationTitleFromDatabase(
@@ -453,9 +527,23 @@ async function enqueuePreferenceNapFromStep(
   input: PreferenceNapInput,
 ): Promise<{ started: boolean }> {
   'use step'
-  if (!looksLikeExplicitRemember(input.userMessage)) return { started: false }
+  let kind = input.kind
+  if (!kind && looksLikeExplicitRemember(input.userMessage)) {
+    kind = 'explicit'
+  }
+  if (!kind) {
+    if (!input.conversationId) return { started: false }
+    try {
+      const client = await createServiceClient()
+      const count = await countConversationUserMessages(client, input.conversationId)
+      if (!shouldRunPassiveNap(count)) return { started: false }
+      kind = 'passive'
+    } catch {
+      return { started: false }
+    }
+  }
   try {
-    await start(preferenceNapWorkflow, [input])
+    await start(preferenceNapWorkflow, [{ ...input, kind }])
     return { started: true }
   } catch (error) {
     throw new RetryableError(
@@ -472,6 +560,11 @@ async function runWorkflowAgentStream(
     requestApproval?: RequestWorkflowApproval
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
+  const forbiddenTools = Array.isArray(loaded.task.input?.forbiddenTools)
+    ? loaded.task.input.forbiddenTools.filter(
+        (value): value is string => typeof value === 'string',
+      )
+    : []
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(AGENT_MODEL),
@@ -483,11 +576,8 @@ async function runWorkflowAgentStream(
         actorUserId: loaded.task.actorUserId,
         conversationId: loaded.task.conversationId,
       },
-      forbiddenTools: Array.isArray(loaded.task.input?.forbiddenTools)
-        ? loaded.task.input.forbiddenTools.filter(
-            (value): value is any => typeof value === 'string',
-          )
-        : [],
+      enabledTools: new Set(loaded.enabledTools),
+      forbiddenTools,
       executeLocalTool: executeLocalWorkflowToolFromStep,
       sendEffectCommand: sendWorkflowEffectCommandFromStep,
       prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
@@ -921,6 +1011,8 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     buildSystemPrompt: (workspaceId, actorUserId) =>
       buildSystemPromptFromDatabase(workspaceId, actorUserId),
     loadHistory: (conversationId) => loadHistoryFromDatabase(conversationId),
+    loadPriorAttachments: (conversationId, beforeTaskId) =>
+      loadPriorAttachmentsFromDatabase(conversationId, beforeTaskId),
     generateConversationTitle: (conversationId, userInstruction) =>
       generateConversationTitleFromDatabase(conversationId, userInstruction),
     enqueuePreferenceNap: (input) => enqueuePreferenceNapFromStep(input),
@@ -976,7 +1068,7 @@ async function loadProductionAgentTurn(
   if (!instruction.trim() || instruction.length > 10_000) {
     throw new Error('Agent task instruction is invalid')
   }
-  const attachments = Array.isArray(task.input?.attachments)
+  const ownAttachments = Array.isArray(task.input?.attachments)
     ? task.input.attachments.flatMap((value): ChatAttachmentRef[] => {
         if (!value || typeof value !== 'object') return []
         const row = value as Record<string, unknown>
@@ -987,12 +1079,26 @@ async function loadProductionAgentTurn(
         }]
       })
     : []
-  const modelInstruction = attachmentManifestFor(instruction, attachments)
+  // An attachment stays in play for the REST OF THE CONVERSATION, not just the message it rode in
+  // on. Without this the natural two-step — "what does this say?" then "make a carousel in this
+  // style" — left the model with no path on the second turn, so it invented one, the workspace
+  // guard refused it, and the run died. Only looked up when this message brought none of its own:
+  // re-attaching is how the operator swaps the reference.
+  const prior = ownAttachments.length > 0
+    ? null
+    : await runtime.loadPriorAttachments(task.conversationId, task.id)
+  const { attachments, carried } = attachmentsForTurn({
+    current: ownAttachments,
+    prior: prior?.attachments,
+    priorUploadedAt: prior?.uploadedAt,
+  })
+  const modelInstruction = attachmentManifestFor(instruction, attachments, carried)
 
-  const [systemPrompt, historyRows] = await Promise.all([
+  const [promptBundle, historyRows] = await Promise.all([
     runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
     runtime.loadHistory(task.conversationId),
   ])
+  const systemPrompt = promptBundle.prompt
   // `create_agent_turn` already inserts this turn's plain user row as `user:initial` before the
   // workflow starts. History therefore already contains it — drop that trailing row so we append
   // the (possibly attachment-enriched) modelInstruction exactly once. Without this the model saw
@@ -1027,6 +1133,7 @@ async function loadProductionAgentTurn(
   return {
     task,
     systemPrompt,
+    enabledTools: promptBundle.enabledTools,
     messages,
     inputMessageCount: messages.length,
     userInstruction: instruction,

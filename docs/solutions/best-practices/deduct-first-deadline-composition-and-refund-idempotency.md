@@ -89,7 +89,7 @@ Two smaller regressions in the same review:
   falling back to a *different* source that changes the delivered output. A refunded,
   retryable failure beats a silently-wrong paid result.
 
-## Process note — worktree detach during multi-track review
+## Process note — verify HEAD before trusting it
 
 Entering an existing git worktree by path can leave it **detached at another branch's
 commit**. A commit-range code review (`git diff A~1...A`) still diffs the right objects,
@@ -97,3 +97,13 @@ but its finder agents READ the working tree — so a detached worktree makes the
 the wrong files. Always `git rev-parse --abbrev-ref HEAD` / `git switch <branch>` to
 confirm the worktree is on its branch before trusting a review run; re-run any review that
 read a mismatched tree.
+
+**The rule is broader than the trigger and the blast radius stated above**, both of which
+this note originally scoped too narrowly. `HEAD` can be wrong with no worktree, no
+path-entry and no detach — a peer agent session sharing the checkout moves it, and elapsed
+time since your last look is the only precondition. And the damage is not confined to a
+bad *read*: branching from an unverified `HEAD` produces a bad *write*, a branch whose base
+is another session's commit, which then rides into `main` inside your squash merge. Verify
+before a branch or a commit, not only before a review, and prefer naming the base outright
+(`git checkout -b <name> origin/main`) so there is no observation left to go stale. Full
+case: [`git checkout -b` branches from live HEAD](../workflow-issues/git-checkout-b-branches-from-live-head-not-the-session-banner.md).

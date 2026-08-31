@@ -10,6 +10,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isFormatSentinel } from '@/lib/content/article-body';
 import { canonicalize, sha256Hex } from './audit-chain';
 import { type AppendResult, appendAuditAndTransition } from './audit-store';
 import { runAdvisoryCheck, collectScannableText } from './check';
@@ -26,12 +27,18 @@ import {
   captionCarriesDisclaimers,
   composeDisclosedCaption,
   graphicCaption,
+  carouselCaption,
   graphicScanContent,
   isGraphicContent,
   mergeGraphicScanContent,
   stripDisclaimerTexts,
 } from './graphic-caption';
-import { createRulesetSnapshot, loadResolvedRuleset } from './ruleset-store';
+import {
+  createRulesetSnapshot,
+  hashResolvedRules,
+  loadResolvedRuleset,
+  MissingBaselineRulesetError,
+} from './ruleset-store';
 
 type DbClient = SupabaseClient<any, any, any>;
 
@@ -99,7 +106,41 @@ const STATUS_BY_CODE: Record<string, number> = {
   // gone" (see loadPieceArtifact), and a client keying off the code could not tell an operator-
   // actionable "write a caption" from an internal lookup failure.
   graphic_caption_missing: 409,
+  // ENG-404 U4 — the workspace names a jurisdiction with no approved baseline rulebook. A
+  // configuration state the operator can fix (409), not the raw 500 it used to be: the one
+  // regulated workspace in production carried a hand-typed jurisdiction matching no rulebook, and
+  // every submit and approve for it died with an unreadable error.
+  ruleset_missing: 409,
 };
+
+/**
+ * ENG-404 U4 — resolve the in-force ruleset, turning a missing baseline into a typed, readable
+ * refusal instead of a raw 500.
+ *
+ * Every gate path that resolves a ruleset goes through here. Wrapping at the two call sites
+ * individually was the alternative and is exactly the shape this codebase has been bitten by
+ * before (six publish surfaces, one of them ungated): a third call site added later would inherit
+ * the 500 silently.
+ */
+async function resolveRulesetOrGateError(
+  client: DbClient,
+  workspaceId: string,
+  jurisdiction: string,
+) {
+  try {
+    return await loadResolvedRuleset(client, workspaceId, jurisdiction);
+  } catch (err) {
+    if (err instanceof MissingBaselineRulesetError) {
+      throw new GateError(
+        'ruleset_missing',
+        `This client is set to "${err.jurisdiction}", which has no approved rulebook. `
+        + `Pick the client's country and regulator again in its compliance settings — `
+        + `only regimes with an approved rulebook are offered.`,
+      );
+    }
+    throw err;
+  }
+}
 
 /** Map a gate/RPC error to an HTTP status + body. Framework-agnostic (no Next import here). */
 export function gateErrorToHttp(e: unknown): { status: number; body: { error: string; code?: string } } {
@@ -176,8 +217,36 @@ export interface PieceArtifact {
    * The GRAPHIC's stored social caption, or null for every other format (ENG-185). The publish
    * chokepoint needs it as the fallback for the two surfaces that pass no caption of their own —
    * without it they would have nothing to verify and would have to refuse outright.
+   *
+   * ENG-451: prefer {@link publishableCaption}, which is this for a graphic and the equivalent for
+   * a carousel. This field is kept only for the one rule that is genuinely graphic-specific.
    */
   graphicCaption: string | null;
+  /**
+   * True iff this shape publishes a CAPTION BESIDE ITS MEDIA — graphic or carousel (ENG-451).
+   *
+   * This, not `isGraphic`, is the guard signal for the disclaimer controls. `isGraphic` reads as a
+   * hazard-presence test and its docblock claims to be one, but it asks "is this row shaped like an
+   * infographic?" The hazard is a caption that ships and that the approval hash does not bind —
+   * five of six publish surfaces take it from the request body. A carousel has exactly that hazard
+   * and `isGraphic` is false for it, so every caption control silently skipped.
+   *
+   * The existing defence one field up guards the FORMAT LADDER against reordering. It cannot help
+   * here: this signal going false is not a reordering, it is a shape the ladder never described.
+   */
+  carriesPublishableCaption: boolean;
+  /**
+   * The stored caption that will ship beside the media, or null when there is none (ENG-451).
+   * `infographic_image.caption` for a graphic, `carousel_copy.caption` for a carousel.
+   *
+   * **Null means different things for the two shapes, and the controls must not treat them alike.**
+   * A graphic's caption is its ENTIRE published text, so a missing one is a defect and submit
+   * refuses. A carousel's is optional commentary beside slides that carry their own copy — 933 of
+   * 1101 carousels in production have none — so refusing on it at submit or approve would block
+   * ~85% of carousels in a regulated workspace. The publish chokepoint still refuses, because by
+   * then "no caption anywhere" means nothing carries the disclaimer.
+   */
+  publishableCaption: string | null;
   persistScanContent: (updated: Record<string, unknown>) => Promise<void>;
 }
 
@@ -248,6 +317,8 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       hasVideo,
       isGraphic: false,
       graphicCaption: null,
+      carriesPublishableCaption: true,
+      publishableCaption: carouselCaption(data.carousel_copy),
       persistScanContent: async (updated) => {
         const { error: e } = await client.from('content_outputs').update({ carousel_copy: updated }).eq('id', contentOutputId);
         if (e) throw new GateError('disclaimer_inject_failed', e.message);
@@ -269,6 +340,8 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       hasVideo,
       isGraphic: true,
       graphicCaption: storedGraphicCaption,
+      carriesPublishableCaption: true,
+      publishableCaption: storedGraphicCaption,
       persistScanContent: async (updated) => {
         // Re-read before merging: the graphics queue writes this same column from its own cron, and
         // a wholesale write from the row we read at the top of this function would undo whatever it
@@ -289,7 +362,24 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     };
   }
 
-  const scan = data.content && typeof data.content === 'object' ? (data.content as Record<string, unknown>) : {};
+  // ─── ENG-393 — the scan target must never be able to REPLACE the article ───
+  //
+  // This was `… typeof data.content === 'object' ? data.content : {}`, and `persistScanContent`
+  // below writes the result straight over the `content` column. A body stored as a bare markdown
+  // string — a shape `resolveArticleBody` fully supports — fell through to `{}`, so the first
+  // submit of such a piece replaced the whole article with a lone disclaimer key. Silent, total,
+  // and on the one class of workspace where the copy is legally sensitive.
+  //
+  // ENG-185 caught exactly this for the GRAPHIC sentinel and fixed it with the branch above ("the
+  // generic branch below would have handed `persistScanContent` the `content` column and
+  // overwritten the sentinel"). This is the same hole, left open for real prose.
+  //
+  // A string body is WRAPPED rather than refused: `{ content: "…" }` is a first-class shape for
+  // `resolveArticleBody` (path `['content']`), so the prose is preserved byte-for-byte and the
+  // disclaimer becomes its SIBLING, exactly as it is on an object-shaped row. Refusing instead
+  // would dead-end the operator — `replaceArticleBody` returns a bare string for a bare string, so
+  // re-saving through the editor cannot change the shape and there would be no way out.
+  const scan = scanTargetFor(data.content);
   return {
     scanContent: scan,
     hashInput: { content: data.content ?? null, language, media },
@@ -298,11 +388,50 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     hasVideo,
     isGraphic: false,
     graphicCaption: null,
+    // Text and audio publish their BODY, which the approval hash binds and the advisory check
+    // already scans. There is no second, unhashed string riding alongside, so there is no caption
+    // hazard to guard — widening the controls here would enforce disclaimers on prose that already
+    // carries them under the reserved key.
+    carriesPublishableCaption: false,
+    publishableCaption: null,
     persistScanContent: async (updated) => {
       const { error: e } = await client.from('content_outputs').update({ content: updated }).eq('id', contentOutputId);
       if (e) throw new GateError('disclaimer_inject_failed', e.message);
     },
   };
+}
+
+/**
+ * The object a disclaimer block may be merged into, for a piece whose text lives in `content`.
+ *
+ * NEVER returns an object that would lose prose: the caller writes what comes back over the whole
+ * column, so anything dropped here is deleted from the client's article (ENG-393).
+ *
+ *   object            → itself; the block joins its existing keys, which is the shape that always worked
+ *   markdown string   → `{ content: <string> }`, the wrapper shape `resolveArticleBody` reads at
+ *                       path `['content']`; the prose is preserved verbatim and gains a sibling
+ *   format marker     → THROWS. A row whose `content` is `CAROUSEL_FORMAT` / `INFOGRAPHIC_FORMAT`
+ *                       carries no article prose at all, so there is nothing to disclaim — and both
+ *                       wrapping it (which breaks the equality tests that classify the row) and
+ *                       writing over it (the ENG-185 disaster) corrupt the row. The ladder above
+ *                       claims these first, so reaching here means classification slipped; refuse
+ *                       loudly rather than guess. `isFormatSentinel` TRIMS, which the ladder's
+ *                       `data.content === 'CAROUSEL_FORMAT'` does not — so a whitespace-padded
+ *                       marker lands here, and this is the arm that catches it.
+ *   null / empty      → `{}`; there is no body to lose.
+ */
+function scanTargetFor(content: unknown): Record<string, unknown> {
+  if (content && typeof content === 'object') return content as Record<string, unknown>;
+  if (typeof content === 'string') {
+    if (isFormatSentinel(content)) {
+      throw new GateError(
+        'content_missing',
+        'this piece stores a format marker in `content`, not article text, so there is nothing to attach a disclaimer to — it was misclassified upstream and must not be submitted as text',
+      );
+    }
+    if (content.trim()) return { content };
+  }
+  return {};
 }
 
 async function workspaceJurisdiction(client: DbClient, workspaceId: string): Promise<string | null> {
@@ -409,7 +538,7 @@ export async function submitForApproval(
   const jurisdiction = await workspaceJurisdiction(client, piece.client_workspace_id);
   if (!jurisdiction) throw new GateError('preconditions', 'workspace has no jurisdiction');
 
-  const resolved = await loadResolvedRuleset(client, piece.client_workspace_id, jurisdiction);
+  const resolved = await resolveRulesetOrGateError(client, piece.client_workspace_id, jurisdiction);
 
   // Ensure the mandatory disclaimer block is present + correct (inject if missing). Structurally
   // protected under the reserved key, carrying its source snapshot for publish-time re-validation.
@@ -431,6 +560,13 @@ export async function submitForApproval(
     // Scoped to "a disclaimer is actually required": with no disclaimer rule in force nothing would
     // be written, so a caption-less graphic is simply an un-captioned picture and not the gate's
     // business.
+    //
+    // ENG-451 deliberately did NOT widen this to `carriesPublishableCaption`. It is the one rule
+    // here that is genuinely graphic-specific: a graphic's caption is its ENTIRE published text, so
+    // its absence is a defect. A carousel's caption is optional commentary beside slides that carry
+    // their own copy — 933 of 1101 carousels in production have none — so refusing here would block
+    // ~85% of carousel submits in a regulated workspace. The carousel case is caught at the publish
+    // chokepoint instead, where the operator supplies the caption and can still act on the refusal.
     if (art.isGraphic && !art.graphicCaption) {
       throw new GateError(
         'graphic_caption_missing',
@@ -443,17 +579,26 @@ export async function submitForApproval(
     // text, so the disclaimer has to appear in the caption itself or it does not appear at all.
     // Re-derived every submit (not only when the block is missing) so a caption that had its
     // disclaimer stripped is repaired rather than passed through on a still-valid block.
+    //
+    // ENG-451: keyed on the CAPTION'S PRESENCE, not on the shape. A carousel ships the same kind of
+    // unhashed caption and was skipping this entirely. Presence is also what keeps the rule above
+    // intact — with no caption there is nothing to append to, and the gate must not author copy, so
+    // a caption-less carousel simply composes nothing and is caught at the publish chokepoint.
     const captionNeedsDisclaimer =
-      art.isGraphic && !captionCarriesDisclaimers(art.graphicCaption, required).ok;
+      art.publishableCaption != null
+      && !captionCarriesDisclaimers(art.publishableCaption, required).ok;
 
     if (!blockValid || captionNeedsDisclaimer) {
       const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
       const block = buildDisclaimerBlock(required, snapshot.id);
       scan = injectDisclaimerBlock(scan, block);
-      if (art.isGraphic) {
+      if (art.publishableCaption != null) {
+        // `scan.caption` is the right target for BOTH shapes: the graphic's scan surface is
+        // projected from `infographic_image` (caption + block), and a carousel's IS `carousel_copy`,
+        // whose caption lives at the same key.
         scan = {
           ...scan,
-          caption: composeDisclosedCaption(art.graphicCaption, block, GRAPHIC_CAPTION_MAX_CHARS),
+          caption: composeDisclosedCaption(art.publishableCaption, block, GRAPHIC_CAPTION_MAX_CHARS),
         };
       }
       await art.persistScanContent(scan);
@@ -472,7 +617,7 @@ export async function submitForApproval(
   // the OPERATOR wrote — quietly narrowing the advisory report on formats this change is not about.
   const scannable = collectScannableText(scan, new Set([COMPLIANCE_DISCLAIMER_KEY]));
   const report = runAdvisoryCheck(
-    art.isGraphic ? stripDisclaimerTexts(scannable, required) : scannable,
+    art.carriesPublishableCaption ? stripDisclaimerTexts(scannable, required) : scannable,
     resolved,
     dimension,
   );
@@ -484,7 +629,16 @@ export async function submitForApproval(
     newStatus: 'in_approval_queue',
     action: 'submit',
     actorId: args.userId,
-    detail: { advisoryReport: report, disclaimerEnforced: required.length > 0 },
+    // ENG-404 U4 (KTD3) — the ruleset's fingerprint AT SUBMIT. Dropdowns make a mid-queue
+    // jurisdiction change reachable (it used to need a hand-typed edit in the SQL editor), so
+    // approve compares this against the ruleset in force at approval and re-runs the advisory check
+    // when they differ. Without it, a piece could be queued under one regime and approved under
+    // another with the first regime's report still attached.
+    detail: {
+      advisoryReport: report,
+      disclaimerEnforced: required.length > 0,
+      rulesetContentHash: hashResolvedRules(resolved),
+    },
   });
 }
 
@@ -493,6 +647,33 @@ export async function submitForApproval(
  * artifact hash, and transitions via the RPC — which enforces separation of duties + approver
  * authority + a resolved approver name in the same transaction.
  */
+/**
+ * The ruleset content hash recorded by this piece's most recent SUBMIT, or null.
+ *
+ * Reads the audit log rather than a column: the hash is part of the submit entry's signed content,
+ * so it cannot drift from the entry it describes. `null` covers two cases that must both behave the
+ * same way — a piece submitted before ENG-404 (no hash was written) and an unreadable log — and in
+ * both the approve path simply skips the re-check rather than inventing a mismatch. Skipping is the
+ * safe direction here: the disclaimer content-equality checks above still run unconditionally, so a
+ * missing hash never removes a hard guard, only an advisory refresh.
+ */
+async function lastSubmitRulesetHash(client: DbClient, pieceId: string): Promise<string | null> {
+  const { data } = await client
+    .from('compliance_audit_log')
+    .select('content')
+    .eq('compliance_piece_id', pieceId)
+    .eq('action', 'submit')
+    .order('seq', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const content = (data as { content?: unknown } | null)?.content;
+  if (!content || typeof content !== 'object') return null;
+  const detail = (content as { detail?: unknown }).detail;
+  const source = detail && typeof detail === 'object' ? detail : content;
+  const hash = (source as { rulesetContentHash?: unknown }).rulesetContentHash;
+  return typeof hash === 'string' && hash.length > 0 ? hash : null;
+}
+
 export async function approvePiece(
   client: DbClient,
   args: { pieceId: string; userId: string; expectedVersion?: number },
@@ -518,7 +699,7 @@ export async function approvePiece(
   // not bound by the artifact hash, so a post-approval swap would be undetectable at publish).
   // hasVideo catches a dual-populated output that derives a non-'video' format yet ships video.
   if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) throw new GateError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE);
-  const resolved = await loadResolvedRuleset(client, piece.client_workspace_id, jurisdiction);
+  const resolved = await resolveRulesetOrGateError(client, piece.client_workspace_id, jurisdiction);
 
   // Disclaimer must be present + content-equal at approval, not just at publish.
   const required = requiredDisclaimers(resolved, { jurisdiction, format: art.format, category: null });
@@ -526,17 +707,31 @@ export async function approvePiece(
     const v = validateDisclaimerContentEquality(art.scanContent, required);
     if (!v.ok) throw new GateError('disclaimer_invalid', `disclaimer ${v.reason} at approval`);
 
-    // ENG-185: a graphic's caption is the published text, so a valid block over a caption that does
-    // not carry the disclaimer is an approval of something that cannot legally ship. The publish
-    // chokepoint refuses it either way; failing here means the approver is told why now, instead of
-    // signing off on a piece that dead-ends at publish. A graphic with NO caption fails this too —
-    // there is nothing to disclaim on, which is the fail-closed answer, not an exemption.
-    if (art.isGraphic) {
-      const c = captionCarriesDisclaimers(art.graphicCaption, required);
+    // ENG-185: a caption that ships beside the media is published text, so a valid block over a
+    // caption that does not carry the disclaimer is an approval of something that cannot legally
+    // ship. The publish chokepoint refuses it either way; failing here means the approver is told
+    // why now, instead of signing off on a piece that dead-ends at publish.
+    //
+    // ENG-451: two conditions, not one, and the difference is load-bearing.
+    //
+    //   `art.isGraphic` — a graphic is refused even with NO caption. That is this guard's original
+    //   purpose and it must stay reachable INDEPENDENTLY of submit. An earlier version of submit
+    //   auto-authored a caption from the disclaimer text, which made this branch unreachable ("submit
+    //   always gave it something to find"); keying only on presence would recreate exactly that hole
+    //   from the other side, and a caption-less graphic would approve. Caught by
+    //   `gate-graphic-caption-disclaimer.test.ts`.
+    //
+    //   `publishableCaption != null` — extends the rule to any other shape that HAS a caption, which
+    //   is what brings carousels in. Deliberately not `carriesPublishableCaption`: that would refuse
+    //   every caption-less carousel, and 933 of 1101 carousels have none, so approval would stop for
+    //   ~85% of them. That case is caught at the publish chokepoint, the binding control and the one
+    //   place the operator can still fix it.
+    if (art.isGraphic || art.publishableCaption != null) {
+      const c = captionCarriesDisclaimers(art.publishableCaption, required);
       if (!c.ok) {
         throw new GateError(
           'disclaimer_invalid',
-          `the graphic's caption does not carry the required disclaimer (${c.missing.join('; ')}) — re-submit to re-inject it`,
+          `the caption does not carry the required disclaimer (${c.missing.join('; ')}) — re-submit to re-inject it`,
         );
       }
     }
@@ -544,6 +739,28 @@ export async function approvePiece(
 
   const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
   const artifactHash = computeArtifactHash(art.hashInput);
+
+  // ─── ENG-404 U4 (KTD3) — did the rulebook change while this piece sat in the queue? ───
+  //
+  // The jurisdiction dropdown makes a mid-queue regime change a normal operator action; before it,
+  // changing one meant hand-editing a row. So the advisory report attached at submit can now be a
+  // report about a DIFFERENT regime's rules than the one this approval is being made under.
+  //
+  // The comparison is the ruleset's content hash, not the jurisdiction string: a rulebook can also
+  // be superseded in place (a new `is_current` version of the same key), which leaves the
+  // jurisdiction identical and every rule different. Re-running the check costs one pure function
+  // over text already loaded; getting it wrong means an approver signs off against phrases that
+  // stopped applying, or misses ones that started.
+  const submitHash = await lastSubmitRulesetHash(client, piece.id);
+  let advisoryRecheck: ReturnType<typeof runAdvisoryCheck> | undefined;
+  if (submitHash && submitHash !== snapshot.contentHash) {
+    const scannable = collectScannableText(art.scanContent, new Set([COMPLIANCE_DISCLAIMER_KEY]));
+    advisoryRecheck = runAdvisoryCheck(
+      art.carriesPublishableCaption ? stripDisclaimerTexts(scannable, required) : scannable,
+      resolved,
+      { jurisdiction, format: art.format, category: null },
+    );
+  }
 
   return appendAuditAndTransition(client, {
     clientWorkspaceId: piece.client_workspace_id,
@@ -555,7 +772,14 @@ export async function approvePiece(
     rulesetSnapshotId: snapshot.id,
     renderedOutputHash: artifactHash,
     approval: { approverName: actor.displayName, approvedArtifactHash: artifactHash },
-    detail: { rulesetContentHash: snapshot.contentHash },
+    detail: {
+      rulesetContentHash: snapshot.contentHash,
+      // Present ONLY when the rulebook actually changed, so its presence is itself the signal that
+      // this approval was made against different rules than the submit it followed.
+      ...(advisoryRecheck
+        ? { rulesetChangedSinceSubmit: true, advisoryReport: advisoryRecheck }
+        : {}),
+    },
   });
 }
 

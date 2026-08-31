@@ -363,6 +363,12 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
           seam: 'podcast-script',
           surface: 'spoken',
           workspaceId: null,
+          // ENG-447 (R14, KTD8) — REQUIRED, and `'en'` here is a statement rather than a default.
+          // This route has no client workspace at all (`workspaceId: null` above), so there is no
+          // workspace language to resolve; the podcast script generator is prompted in English and
+          // every episode this route has produced is English. If that ever stops being true, this
+          // line is what has to change, and a reader can see that it was decided.
+          language: 'en',
           client: serviceClient,
           metadata: marker,
           disclaimerTexts: [],

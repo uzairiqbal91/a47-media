@@ -86,7 +86,7 @@
 import { randomBytes } from 'node:crypto'
 
 import { callOpenRouterWithFinishReason, parseAIResponse } from '../../ai/openrouter'
-import { LENS_CONSTRAINT_PATTERN_IDS, type PatternId } from './catalogue'
+import { LENS_CONSTRAINT_PATTERN_IDS, patternById, type PatternId } from './catalogue'
 import { enforceableIdsAt } from './config'
 import { furnitureRegressions } from './furniture-parity'
 import {
@@ -96,6 +96,7 @@ import {
 } from './lens-constraints-rules'
 import type { SlopFilterDeclaration } from './lens-exemptions'
 import { computeProtectedRanges, maskProtected } from './protected-ranges'
+import { scanText } from './rules'
 import { ceilingFor, type SeamId } from './seam-ceilings'
 import type { DerivedConstraints } from '../../lens/writer-constraints'
 
@@ -168,8 +169,21 @@ export const CONSTRAINT_ENFORCEMENT_KEY = 'constraint_enforcement'
  * articles, that moved `original-kept` 4 → 1. Pooling v2 and v3 rows into one convergence rate
  * therefore averages two gates, which is exactly the comparison this field exists to prevent —
  * and unlike a results file, a production record carries no loop fingerprint to separate them by.
+ *
+ * 5 since ENG-377, and this bump is a THIRD kind the two paragraphs above do not cover: neither the
+ * record's shape nor the ship rule's expression changed — the INSTRUMENT UNDERNEATH THE SHIP RULE
+ * did. `splitSentences` now ends a sentence through a superscript citation-marker run, so the
+ * violation counts this loop scans, annotates and re-scans against are measured over different
+ * sentences. A v4 and a v5 row deserialize identically and were produced by the same code path;
+ * they were not produced by the same measurement, and pooling them into one violation or
+ * convergence rate averages two instruments. Read a v4 row as "counted with the pre-ENG-377
+ * splitter" — on a marker-bearing body its `violationsBefore` is inflated by merged spans.
+ *
+ * Counted across all 1,756 current production outputs before it merged
+ * (`docs/analysis/2026-08-22-eng377-splitter-before-after.md`): 43 phantom sentence flags removed,
+ * 5 genuine paragraph flags newly surfaced, net enforceable violations −10, all on one workspace.
  */
-export const CONSTRAINT_ENFORCEMENT_VERSION = 4
+export const CONSTRAINT_ENFORCEMENT_VERSION = 6
 
 /**
  * Kill switch — DEFAULT OFF: only the exact string 'true' enables (#542 review F13).
@@ -471,7 +485,7 @@ export interface EnforceConstraintsInput {
    * has been taken, and it is wrapped so a throwing observer cannot fail a pass. Production passes
    * nothing.
    */
-  readonly onCandidate?: (pass: number, candidate: string, rescan: readonly LensViolation[]) => void
+  readonly onCandidate?: (pass: number, candidate: string, rescan: readonly EnforcementViolation[]) => void
   /**
    * OBSERVER ONLY — the REJECTED half of the same window (ENG-270 U0).
    *
@@ -629,9 +643,12 @@ Before you answer, count the words of every span you changed and the sentences o
  * breaks that can satisfy it (`⌈measured / limit⌉ − 1`), and lets the model choose where they fall.
  * The sentence arm keeps its subtraction, which is exactly right for a one-word miss.
  */
-function targetedAnnotationBlock(violations: readonly LensViolation[]): string {
+function targetedAnnotationBlock(violations: readonly EnforcementViolation[]): string {
   const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`
-  const describe = (v: LensViolation): string => {
+  const describe = (v: EnforcementViolation): string => {
+    // ENG-447: a catalogue tell has no arithmetic to state — the catalogue's own repair note IS the
+    // instruction, quoted rather than paraphrased here so the rule has one definition.
+    if (isCatalogueViolation(v)) return `${v.title} — ${v.repairNote}`
     if (v.kind === 'sentence_length' && v.measured !== null && v.limit !== null) {
       const deficit = Math.max(1, v.measured - v.limit)
       return `${v.measured} words against a limit of ${v.limit} — it must lose at least ${plural(deficit, 'word')}`
@@ -660,9 +677,11 @@ ${lines.join('\n')}
 The offsets above are character positions into the piece text between the piece tags, exactly as supplied.`
 }
 
-function annotationBlock(violations: readonly LensViolation[]): string {
+function annotationBlock(violations: readonly EnforcementViolation[]): string {
   const lines = violations.map((v, i) => {
-    const what =
+    const what = isCatalogueViolation(v)
+      ? `${v.title} — ${v.repairNote}`
+      :
       v.kind === 'sentence_length'
         ? `${v.measured} words (limit ${v.limit})`
         : v.kind === 'paragraph_length'
@@ -693,7 +712,7 @@ The offsets above are character positions into the piece text between the piece 
 export function buildEnforcementPrompt(
   body: string,
   constraints: DerivedConstraints,
-  violations: readonly LensViolation[],
+  violations: readonly EnforcementViolation[],
   nonce: string = randomBytes(6).toString('hex'),
 ): string {
   return `${wrappedPiece(body, nonce)}
@@ -765,7 +784,7 @@ ${body}
 export function buildTargetedPrompt(
   body: string,
   constraints: DerivedConstraints,
-  violations: readonly LensViolation[],
+  violations: readonly EnforcementViolation[],
   nonce: string = randomBytes(6).toString('hex'),
 ): string {
   return `${wrappedPiece(body, nonce)}
@@ -784,6 +803,74 @@ ${outputContract(nonce)}`
 }
 
 // ── scanning ────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * ENG-447 (KTD4) — a CATALOGUE tell the loop may repair, as a second violation type.
+ *
+ * WHY NOT STRETCH `LensViolation`.
+ * -------------------------------
+ * `LensViolation` is typed to the four lens ids and carries `measured`/`limit` numbers the
+ * annotation renders as arithmetic ("24 words against a limit of 20 — it must lose at least 4
+ * words"). A rule-of-three has no measurement and no limit; widening the lens type would mean two
+ * nullable numbers that are meaningless for sixteen of the twenty ids, and an annotation branch
+ * that has to guess from `null` which kind of thing it is holding. The union makes the kind
+ * explicit, so neither renderer can be handed a shape it cannot describe.
+ *
+ * The repair instruction is the CATALOGUE's own `repairNote`, quoted rather than restated. This
+ * file inventing its own phrasing for "what to do about a colon reveal" would be a second
+ * definition of the rule, sitting one module away from the first and free to drift from it.
+ */
+export interface CatalogueViolation {
+  readonly patternId: PatternId
+  readonly kind: 'catalogue'
+  readonly start: number
+  readonly end: number
+  /** The offending span, sliced from the ORIGINAL text (never the masked copy). */
+  readonly text: string
+  /** The catalogue pattern's title, as the annotation names it. */
+  readonly title: string
+  /** The catalogue's own one-line statement of what a safe repair is. */
+  readonly repairNote: string
+}
+
+/** What the loop annotates, re-scans and counts: the four measurements plus the catalogue tells. */
+export type EnforcementViolation = LensViolation | CatalogueViolation
+
+function isCatalogueViolation(v: EnforcementViolation): v is CatalogueViolation {
+  return v.kind === 'catalogue'
+}
+
+/**
+ * The catalogue half of the scan, over the SAME masked copy the lens half measures.
+ *
+ * Only instances whose flag is NON-MECHANICAL are annotated. A mechanical instance was already
+ * swapped by the deterministic stage upstream (KTD5's ordering puts the swaps first), so annotating
+ * one would either point the model at a span that no longer exists or spend a call on a repair a
+ * lexicon performs for free.
+ */
+function scanCatalogueViolations(
+  masked: string,
+  original: string,
+  licensedIds: readonly PatternId[],
+  declared: ReadonlySet<string>,
+): CatalogueViolation[] {
+  const ids = licensedIds.filter((id) => !declared.has(id))
+  if (ids.length === 0) return []
+  return scanText(masked, ids)
+    .filter((flag) => flag.disposition !== 'mechanical')
+    .map((flag) => {
+      const pattern = patternById(flag.patternId)
+      return {
+        patternId: flag.patternId,
+        kind: 'catalogue' as const,
+        start: flag.start,
+        end: flag.end,
+        text: original.slice(flag.start, flag.end),
+        title: pattern.title,
+        repairNote: pattern.repairNote,
+      }
+    })
+}
 
 /**
  * Scan the way production scans: protected ranges masked first, so a quotation, link target or
@@ -808,9 +895,9 @@ export function scanEnforceableViolations(
 /** A scan split into what is RECORDED and what may be REPAIRED — see the fields' docs (F9/F15). */
 interface PartitionedScan {
   /** Every violation, post-declaration (a declared pattern is house style, not a violation). */
-  readonly all: LensViolation[]
+  readonly all: EnforcementViolation[]
   /** The repairable subset: everything except closing-block LENGTH flags. */
-  readonly enforceable: LensViolation[]
+  readonly enforceable: EnforcementViolation[]
 }
 
 function scanPartitioned(
@@ -819,25 +906,42 @@ function scanPartitioned(
   disclaimerTexts: readonly string[],
   outletNames: readonly string[],
   declared: ReadonlySet<string>,
+  catalogueIds: readonly PatternId[] = [],
 ): PartitionedScan {
   const ranges = computeProtectedRanges({ text, disclaimerTexts, outletNames })
   const masked = maskProtected(text, ranges)
-  const all = measureLensViolations(masked, constraints)
+  const lens: EnforcementViolation[] = measureLensViolations(masked, constraints)
     .map((v) => ({ ...v, text: text.slice(v.start, v.end) }))
     // R11 (#542 F9): a pattern the workspace declares as house style is not a violation for it —
     // same semantics as `resolveRuleSet` removing declared patterns from the filter's rule set.
     .filter((v) => !declared.has(v.patternId))
+  // ENG-447 (KTD4) — the catalogue half, over the SAME masked copy, so a tell inside a quotation,
+  // a link target or an outlet name is as invisible here as a lens measurement is.
+  const catalogue = scanCatalogueViolations(masked, text, catalogueIds, declared)
+  const all: EnforcementViolation[] = [...lens, ...catalogue]
   // #542 F15: the closing window is computed on the SAME masked string the scan measured, so the
   // paragraph segmentation cannot drift between the two.
   const closingStart = closingCarveOutStart(masked)
-  const enforceable = all.filter(
-    (v) =>
-      !(
-        (v.kind === 'sentence_length' || v.kind === 'paragraph_length') &&
-        closingStart !== null &&
-        v.start >= closingStart
-      ),
-  )
+  const inClosingBlock = (v: EnforcementViolation): boolean =>
+    closingStart !== null && v.start >= closingStart
+  const enforceable = all.filter((v) => {
+    if ((v.kind === 'sentence_length' || v.kind === 'paragraph_length') && inClosingBlock(v)) return false
+    // ENG-447 — a CATALOGUE tell in the closing block is recorded and never repaired, for the same
+    // reason the length rules are, and the reason is sharper here.
+    //
+    // The closing-block BYTE-IDENTITY gate rejects any candidate that changes the last two
+    // paragraphs at all. So a rule-of-three or an em dash sitting there would be annotated, the
+    // model would dutifully repair it, and the gate would reject the candidate — twice, because the
+    // loop gets two passes. The piece then ships `original-kept` having spent both model calls on a
+    // span it was never permitted to change. Measured on a three-paragraph fixture during
+    // implementation: every candidate rejected with `closing-block`, outcome `original-kept`.
+    //
+    // The lens question/exclamation rules never reach this filter because `measureLensViolations`
+    // already declines to fire them inside the window. The catalogue rules have no such carve-out
+    // of their own, so it is applied here — the one place that knows where the window is.
+    if (isCatalogueViolation(v) && inClosingBlock(v)) return false
+    return true
+  })
   return { all, enforceable }
 }
 
@@ -861,16 +965,16 @@ function closingBlockOf(
   return start === null ? null : text.slice(start)
 }
 
-function firedCounts(violations: readonly LensViolation[]) {
+function firedCounts(violations: readonly EnforcementViolation[]) {
   const counts = new Map<PatternId, number>()
   for (const v of violations) counts.set(v.patternId, (counts.get(v.patternId) ?? 0) + 1)
   return Array.from(counts.entries()).map(([patternId, instances]) => ({ patternId, instances }))
 }
 
 /**
- * Mirrors `billableWords` in `src/lib/ai/ai-voice-models.ts` (its MIN_CHARS_PER_BILLABLE_WORD),
- * replicated with this pointer rather than imported — the voice-billing module is the owner of
- * that rule and this seam must not couple to a billing module's exports (#542 review F11). A
+ * This content-quality rule intentionally remains independent of voice billing, which now meters
+ * raw input characters. Its word-like floor still prevents a spaceless or CJK body from
+ * collapsing the shrink guard without coupling this module to billing exports (#542 review F11). A
  * spaceless or CJK script is ONE whitespace token, so the plain split collapsed the shrink guard:
  * a gutted CJK body still counted "1 word before, 1 word after" and sailed past the ratio.
  */
@@ -1009,6 +1113,10 @@ export async function enforceConstraints(
 
   // R44 — refuse any seam the config does not name, before scanning anything. The four ids act as
   // one instrument, so partial coverage is refused the same as none.
+  //
+  // ENG-457: no longer a function of the anti-slop switch. ENG-447 widened this licence to sixteen
+  // catalogue tells and the R16 voice measurement rejected it (q = 0.667 on the pairs the loop
+  // rewrote); the four measured rules stand on their own August evidence.
   const editable = enforceableIdsAt(input.seam)
   if (LENS_CONSTRAINT_PATTERN_IDS.some((id) => !editable.includes(id))) {
     return unchanged('seam-not-enforceable', null)
@@ -1061,8 +1169,22 @@ export async function enforceConstraints(
   }
   const declared: ReadonlySet<string> = new Set(input.declaration?.declared_patterns ?? [])
 
+  // The catalogue ids this seam is licensed for, which is empty unless the switch is on. Derived
+  // from `editable` rather than re-read, so the R44 refusal above and the scan below are answering
+  // the same question with the same value.
+  const catalogueIds = editable.filter(
+    (id) => !(LENS_CONSTRAINT_PATTERN_IDS as readonly PatternId[]).includes(id),
+  )
+
   const scan = (text: string): PartitionedScan =>
-    scanPartitioned(text, input.constraints, input.disclaimerTexts, input.outletNames, declared)
+    scanPartitioned(
+      text,
+      input.constraints,
+      input.disclaimerTexts,
+      input.outletNames,
+      declared,
+      catalogueIds,
+    )
 
   const before = scan(input.text)
   // #542 F15 — 'clean' means NOTHING REPAIRABLE: a piece whose only violations sit in the closing
@@ -1093,7 +1215,7 @@ export async function enforceConstraints(
   const originalClosingBlock = closingBlockOf(input.text, input.disclaimerTexts, input.outletNames)
   let basisText = input.text
   let basisEnforceable = before.enforceable
-  let accepted: { text: string; enforceable: LensViolation[] } | null = null
+  let accepted: { text: string; enforceable: EnforcementViolation[] } | null = null
   /**
    * ENG-268 — the BEST gate-passing candidate, which is not necessarily the last one. `accepted` is
    * the loop's working basis and is overwritten by every acceptance; nothing in `attempt` requires a
@@ -1105,7 +1227,7 @@ export async function enforceConstraints(
    * ship decision and every use of it to `never` — a compile error here, but the same shape reads
    * as working code whenever the narrowed branch happens to be unreachable.
    */
-  let best: { text: string; enforceable: LensViolation[] } | null = null
+  let best: { text: string; enforceable: EnforcementViolation[] } | null = null
 
   /**
    * ONE attempt, full or targeted, through ONE set of gates.
@@ -1122,7 +1244,7 @@ export async function enforceConstraints(
    * caller's decision to keep it is visible at the call site.
    */
   type Attempt =
-    | { control: 'accepted'; candidate: { text: string; enforceable: LensViolation[] } }
+    | { control: 'accepted'; candidate: { text: string; enforceable: EnforcementViolation[] } }
     | { control: 'rejected' }
     | { control: 'stopped' }
 
@@ -1130,7 +1252,7 @@ export async function enforceConstraints(
     pass: number,
     mode: 'full' | 'targeted',
     text: string,
-    violations: LensViolation[],
+    violations: EnforcementViolation[],
   ): Promise<Attempt> => {
     const basis: EnforcementPassRecord['basis'] = text === input.text ? 'original' : 'previous-pass'
     const startedAt = now()

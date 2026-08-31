@@ -1,5 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
+import {
+  carouselQaSummarySchema,
+  type CarouselQaSummary,
+} from '@/lib/content/carousel-qa-snapshot'
 import {
   completeCarouselRenderVariant,
   createCarouselRenderVariant,
@@ -9,10 +12,17 @@ import {
   type CarouselRenderMethod,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
-import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
-import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
-import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import {
+  renderAiReferenceCarouselForRun,
+  type RenderAiReferenceCarouselResult,
+} from '@/lib/content/render-ai-reference-carousel'
+import {
+  renderHtmlCarouselForRun,
+  type RenderHtmlCarouselResult,
+} from '@/lib/content/render-html-carousel'
+import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
+import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 
 export interface RenderCarouselVariantsResult {
   ok: boolean
@@ -99,6 +109,77 @@ async function renderHtmlVariant(params: {
   return { result, variant }
 }
 
+function deriveQaFromSnapshot(
+  snap: Record<string, unknown> | null | undefined,
+): CarouselQaSummary | undefined {
+  if (!snap) return undefined
+  const parsed = carouselQaSummarySchema.safeParse({
+    status: snap.status,
+    renderedCount: snap.renderedCount,
+    expectedCount: snap.expectedCount,
+    reasonCodes: snap.reasonCodes,
+    safeSummary: snap.safeSummary,
+  })
+  return parsed.success ? parsed.data : undefined
+}
+
+function qaEvidenceFromSources(
+  sources: Array<{ qa?: CarouselQaSummary; snap?: Record<string, unknown> | null | undefined }>,
+): { qa?: CarouselQaSummary; qaSnapshot?: Record<string, unknown> } {
+  for (const { qa, snap } of sources) {
+    if (qa) {
+      return {
+        qa,
+        ...(snap ? { qaSnapshot: snap } : {}),
+      }
+    }
+    const derived = deriveQaFromSnapshot(snap)
+    if (derived) {
+      return {
+        qa: derived,
+        ...(snap ? { qaSnapshot: snap } : {}),
+      }
+    }
+  }
+  return {}
+}
+
+/**
+ * `primary` is whichever renderer's result the chosen method treats as authoritative — the AI one
+ * for `ai_reference`, the HTML one otherwise. Only the HTML result carries `qa`/`qaSnapshot`;
+ * `RenderAiReferenceCarouselResult` has neither field, and its QA evidence arrives through
+ * `ai.variant.qaSnapshot` below. Typing the parameter as `{ qa?; qaSnapshot? }` alone made the
+ * AI branch a weak-type error (`RenderAiReferenceCarouselResult` has no property in common with
+ * it), which broke `next build` while `vitest` stayed green.
+ */
+function resolveCarouselQaEvidence(params: {
+  method: CarouselRenderMethod
+  primary: RenderHtmlCarouselResult | RenderAiReferenceCarouselResult | null | undefined
+  html: Awaited<ReturnType<typeof renderHtmlVariant>> | null
+  ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null
+}): { qa?: CarouselQaSummary; qaSnapshot?: Record<string, unknown> } {
+  const htmlQa = params.html?.result.qa
+  const htmlSnap = params.html?.result.qaSnapshot as Record<string, unknown> | undefined
+  // Present only on the HTML result; `undefined` on the AI one, which is the correct answer there.
+  const primaryWithQa = params.primary as Partial<RenderHtmlCarouselResult> | null | undefined
+  const primaryQa = primaryWithQa?.qa
+  const primarySnap = primaryWithQa?.qaSnapshot as Record<string, unknown> | undefined
+  const aiSnap = (params.ai?.variant?.qaSnapshot ?? null) as Record<string, unknown> | null
+
+  if (params.method === 'compare') {
+    return qaEvidenceFromSources([
+      { qa: htmlQa, snap: htmlSnap },
+      { snap: aiSnap },
+    ])
+  }
+
+  return qaEvidenceFromSources([
+    { qa: primaryQa, snap: primarySnap },
+    { qa: htmlQa, snap: htmlSnap },
+    { snap: aiSnap },
+  ])
+}
+
 export async function renderCarouselVariantsForRun(params: {
   runId: string
   client: SupabaseClient
@@ -107,11 +188,9 @@ export async function renderCarouselVariantsForRun(params: {
   actorUserId?: string | null
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
+  referenceMode?: CarouselAiReferenceMode
 }): Promise<RenderCarouselVariantsResult> {
-  // The LAYERED path (html_css: GPT Image 2 text-free background + satori-drawn brand typography)
-  // is the default — browser-free since plan 2026-08-17-001 U3, so the 2026-08-13 missing-Chrome
-  // failure cannot recur. ai_reference (Seedream Pro whole-slide) stays as the explicit option.
-  const method = params.method ?? 'html_css'
+  const method = params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
     throw new Error('Carousel output workspace mismatch')
@@ -170,6 +249,7 @@ export async function renderCarouselVariantsForRun(params: {
       expectedWorkspaceId: output.workspaceId,
       imageModel: params.imageModel,
       typographyMode: params.typographyMode,
+      referenceMode: params.referenceMode,
     })
     if (method === 'ai_reference' && ai.variant) {
       await autoSelect(ai.variant.id, ai)
@@ -182,14 +262,15 @@ export async function renderCarouselVariantsForRun(params: {
   const failure = method === 'compare'
     ? html?.result.error ?? ai?.error
     : primary?.error
+  const qaEvidence = resolveCarouselQaEvidence({ method, primary, html, ai })
   return {
     ok,
     method,
     rendered: primary?.rendered ?? 0,
     total: primary?.total ?? 0,
     imageUrls: primary?.imageUrls ?? [],
-    ...(html?.result.qa ? { qa: html.result.qa } : {}),
-    ...(html?.result.qaSnapshot ? { qaSnapshot: html.result.qaSnapshot as unknown as Record<string, unknown> } : {}),
+    ...(qaEvidence.qa ? { qa: qaEvidence.qa } : {}),
+    ...(qaEvidence.qaSnapshot ? { qaSnapshot: qaEvidence.qaSnapshot } : {}),
     variants,
     ...(!ok ? { error: failure ?? 'Carousel render failed' } : {}),
   }

@@ -10,6 +10,7 @@
  * contracts; this module never fetches, uploads, or reads the DB.
  */
 import sharp from 'sharp'
+import { colorContrastRatio, isBrandHex } from '@/lib/brand/brand-color-overrides'
 import {
   overlayWeight,
   renderAbsoluteTextLayer,
@@ -17,8 +18,19 @@ import {
 } from '@/lib/content/overlay-text-layer'
 import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/carousel-satori-fonts'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
+import {
+  DEFAULT_CAROUSEL_LOGO_BOX,
+  type CarouselSafeAreaContract,
+  type CarouselTextSlotName,
+} from '@/lib/content/carousel-safe-areas'
+import {
+  evaluateCarouselSafeAreaFit,
+  type CarouselSafeAreaAudit,
+  type CarouselTextPlacement,
+} from '@/lib/content/carousel-safe-area-audit'
 import type { CarouselRenderSlide, CarouselRenderTheme } from '@/lib/content/carousel-render-contract'
 import type {
+  CarouselReferenceLayout,
   CarouselSlideArchetype,
   CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
@@ -38,6 +50,21 @@ export interface SatoriSlideMetrics {
   /** The faces that actually typeset — the export's font report reads this, never guesses. */
   fontsUsed: { headline: string | null; body: string | null }
   uploadedFont: 'used' | 'unusable' | 'absent'
+  /** Geometry verdict for what was actually painted (ENG-416). Absent when no contract was supplied. */
+  safeArea: CarouselSafeAreaAudit | null
+  /** Resolved semantic colours are persisted with render QA so audits can compare scan vs output. */
+  colorsUsed: {
+    headlineRequested: string | null
+    headlineBase: string | null
+    headlineContrast: number | null
+    headlineAdjusted: boolean
+    headlineEmphasis: string | null
+    headlineEmphasisAdjusted: boolean
+    bodyRequested: string | null
+    bodyBase: string | null
+    bodyContrast: number | null
+    bodyAdjusted: boolean
+  }
 }
 
 export interface ComposeSatoriSlideResult {
@@ -48,8 +75,9 @@ export interface ComposeSatoriSlideResult {
   metrics: SatoriSlideMetrics
 }
 
-/** Same default the Canva export uses when no measured logo slot exists. */
-export const DEFAULT_LAYERED_LOGO_BOX = { x: 0.82, y: 0.04, width: 0.14, height: 0.12 } as const
+/** Same default the Canva export uses when no measured logo slot exists. One spelling, shared
+ *  with the safe-area contract that keeps text off it. */
+export const DEFAULT_LAYERED_LOGO_BOX = DEFAULT_CAROUSEL_LOGO_BOX
 
 interface SlotLayout {
   lines: string[]
@@ -62,12 +90,12 @@ interface SlotLayout {
  *  the line count obeys maxLines, then ellipsize as the last resort. */
 function layoutSlot(
   text: string,
-  slot: CarouselTextSlotContract,
+  maxLinesAllowed: number,
   widthPx: number,
   baseSizePx: number,
   weight: number,
 ): SlotLayout {
-  const maxLines = Math.max(1, slot.maxLines || 1)
+  const maxLines = Math.max(1, maxLinesAllowed || 1)
   const overlayWt = overlayWeight(weight)
   let sizePx = baseSizePx
   let lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
@@ -83,12 +111,62 @@ function layoutSlot(
   return { lines, sizePx, fitScale: sizePx / baseSizePx, truncated }
 }
 
-function slotBoxPx(slot: CarouselTextSlotContract, width: number, height: number) {
+function slotBoxPx(
+  box: { x: number; y: number; width: number; height: number },
+  width: number,
+  height: number,
+) {
   return {
-    x: Math.round(slot.box.x * width),
-    y: Math.round(slot.box.y * height),
-    w: Math.max(1, Math.round(slot.box.width * width)),
-    h: Math.max(1, Math.round(slot.box.height * height)),
+    x: Math.round(box.x * width),
+    y: Math.round(box.y * height),
+    w: Math.max(1, Math.round(box.width * width)),
+    h: Math.max(1, Math.round(box.height * height)),
+  }
+}
+
+/** Where the ink actually landed — not the box it was offered. The audit judges this. */
+function paintedPlacement(params: {
+  slot: CarouselTextSlotName
+  box: { x: number; y: number; w: number; h: number }
+  lines: string[]
+  sizePx: number
+  lineHeight: number
+  weight: number
+  align: 'left' | 'center' | 'right'
+  verticalAlign: string
+  truncated: boolean
+  fontFallback: boolean
+  canvas: { width: number; height: number }
+}): CarouselTextPlacement {
+  const measuredWidthPx = params.lines.reduce(
+    (widest, line) => Math.max(widest, measureLineWidth(line, params.sizePx, overlayWeight(params.weight))),
+    0,
+  )
+  const stackHeightPx = params.lines.length * params.sizePx * params.lineHeight
+  const left = params.align === 'center'
+    ? params.box.x + (params.box.w - measuredWidthPx) / 2
+    : params.align === 'right'
+      ? params.box.x + params.box.w - measuredWidthPx
+      : params.box.x
+  const top = params.verticalAlign === 'bottom'
+    ? params.box.y + Math.max(0, params.box.h - stackHeightPx)
+    : params.verticalAlign === 'center'
+      ? params.box.y + Math.max(0, (params.box.h - stackHeightPx) / 2)
+      : params.box.y
+  return {
+    slot: params.slot,
+    box: {
+      x: Math.max(0, left / params.canvas.width),
+      y: Math.max(0, top / params.canvas.height),
+      width: Math.max(0, Math.min(1, measuredWidthPx / params.canvas.width)),
+      height: Math.max(0, Math.min(1, stackHeightPx / params.canvas.height)),
+    },
+    lines: params.lines.length,
+    fontSizePx: params.sizePx,
+    truncated: params.truncated,
+    fontFallback: params.fontFallback,
+    measuredWidthPx,
+    wordCount: params.lines.join(' ').trim().split(/\s+/).filter(Boolean).length,
   }
 }
 
@@ -109,31 +187,18 @@ function anchorX(slot: CarouselTextSlotContract, box: { x: number; w: number }):
   return { x: box.x, align: 'left' }
 }
 
-/** Split one line into ≤3 colored runs around the highlight phrase (left-aligned slots only). */
-function highlightRuns(
-  line: string,
-  phrase: string,
-  xStart: number,
-  sizePx: number,
-  weight: number,
-  baseColor: string,
-  accent: string,
-) {
+/** Split one line into ≤3 semantic colour runs. The renderer keeps these runs in one text line,
+ * so a colour boundary can never invent spacing or change the line's typography. */
+function highlightRuns(line: string, phrase: string, baseColor: string, accent: string): AbsoluteTextItem['runs'] | null {
   const at = line.toLowerCase().indexOf(phrase.toLowerCase())
   if (at < 0) return null
-  const overlayWt = overlayWeight(weight)
   const before = line.slice(0, at)
   const match = line.slice(at, at + phrase.length)
   const after = line.slice(at + phrase.length)
-  const runs: Array<{ text: string; x: number; color: string }> = []
-  let x = xStart
-  if (before) {
-    runs.push({ text: before, x, color: baseColor })
-    x += measureLineWidth(before, sizePx, overlayWt)
-  }
-  runs.push({ text: match, x, color: accent })
-  x += measureLineWidth(match, sizePx, overlayWt)
-  if (after) runs.push({ text: after, x, color: baseColor })
+  const runs: NonNullable<AbsoluteTextItem['runs']> = []
+  if (before) runs.push({ text: before, color: baseColor })
+  runs.push({ text: match, color: accent })
+  if (after) runs.push({ text: after, color: baseColor })
   return runs
 }
 
@@ -149,6 +214,176 @@ function scrimSvg(width: number, height: number, opacity: number): Buffer {
   )
 }
 
+function normalizedBoxPx(
+  box: { x: number; y: number; width: number; height: number },
+  width: number,
+  height: number,
+) {
+  return {
+    left: Math.max(0, Math.round(box.x * width)),
+    top: Math.max(0, Math.round(box.y * height)),
+    width: Math.max(1, Math.round(box.width * width)),
+    height: Math.max(1, Math.round(box.height * height)),
+  }
+}
+
+function rgbHex(red: number, green: number, blue: number): string {
+  return `#${[red, green, blue]
+    .map((channel) => Math.max(0, Math.min(255, Math.round(channel))).toString(16).padStart(2, '0'))
+    .join('')}`
+}
+
+async function sampleBackgroundColors(
+  image: Buffer,
+  box: { x: number; y: number; width: number; height: number },
+  width: number,
+  height: number,
+): Promise<string[]> {
+  const region = normalizedBoxPx(box, width, height)
+  const left = Math.min(width - 1, region.left)
+  const top = Math.min(height - 1, region.top)
+  const sampled = await sharp(image)
+    .extract({
+      left,
+      top,
+      width: Math.min(region.width, width - left),
+      height: Math.min(region.height, height - top),
+    })
+    .resize(8, 8, { fit: 'fill' })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  const colors: string[] = []
+  for (let index = 0; index < sampled.data.length; index += sampled.info.channels) {
+    colors.push(rgbHex(
+      sampled.data[index],
+      sampled.data[index + 1],
+      sampled.data[index + 2],
+    ))
+  }
+  return colors
+}
+
+function lowerContrastPercentile(color: string, backgrounds: string[]): number {
+  const ratios = backgrounds
+    .map((background) => colorContrastRatio(color, background))
+    .filter((ratio): ratio is number => ratio != null)
+    .sort((left, right) => left - right)
+  if (ratios.length === 0) return 0
+  return ratios[Math.floor((ratios.length - 1) * 0.2)]
+}
+
+function resolveReadableTextColor(params: {
+  preferred: string
+  backgrounds: string[]
+  fallbacks: string[]
+  minimumContrast: number
+}): { color: string; contrast: number; adjusted: boolean } {
+  const requested = isBrandHex(params.preferred) ? params.preferred.toLowerCase() : '#ffffff'
+  const requestedContrast = lowerContrastPercentile(requested, params.backgrounds)
+  if (requestedContrast >= params.minimumContrast) {
+    return { color: requested, contrast: requestedContrast, adjusted: false }
+  }
+  const candidates = Array.from(new Set([
+    ...params.fallbacks,
+    '#ffffff',
+    '#000000',
+  ].filter(isBrandHex).map((candidate) => candidate.toLowerCase())))
+  const winner = candidates
+    .map((color) => ({ color, contrast: lowerContrastPercentile(color, params.backgrounds) }))
+    .sort((left, right) => right.contrast - left.contrast)[0]
+  if (!winner || winner.contrast < params.minimumContrast) {
+    return { color: requested, contrast: requestedContrast, adjusted: false }
+  }
+  return { ...winner, adjusted: winner.color !== requested }
+}
+
+/** Keep manually approved colours fixed; otherwise use the selected slide archetype as one
+ * coherent palette instead of mixing its text colours with an unrelated global background. */
+export function resolveArchetypeRenderTheme(
+  theme: CarouselRenderTheme,
+  archetype: CarouselSlideArchetype,
+): CarouselRenderTheme {
+  if (!archetype.colors) return theme
+  return {
+    ...theme,
+    background: theme.colorProvenance?.background === 'manual'
+      ? theme.background
+      : archetype.colors.background,
+    foreground: theme.colorProvenance?.text === 'manual'
+      ? theme.foreground
+      : archetype.colors.foreground,
+    accent: theme.colorProvenance?.accent === 'manual'
+      ? theme.accent
+      : archetype.colors.accent,
+  }
+}
+
+function treatmentSvg(
+  width: number,
+  height: number,
+  treatment: NonNullable<CarouselReferenceLayout['backgroundTreatment']>,
+  fallbackColor: string,
+): Buffer | null {
+  if (treatment.type === 'none') return null
+  const box = normalizedBoxPx(
+    treatment.box ?? { x: 0, y: 0, width: 1, height: 1 },
+    width,
+    height,
+  )
+  const color = treatment.color ?? fallbackColor
+  const opacity = treatment.opacity ?? 1
+  let fill = color
+  let definitions = ''
+  if (treatment.type === 'linear_fade') {
+    const bottomToTop = treatment.direction === 'bottom_to_top'
+    const y1 = bottomToTop ? '100%' : '0%'
+    const y2 = bottomToTop ? '0%' : '100%'
+    definitions = `<defs><linearGradient id="t" x1="0" y1="${y1}" x2="0" y2="${y2}"><stop offset="${treatment.startPercent ?? 0}%" stop-color="${color}" stop-opacity="0"/><stop offset="${treatment.endPercent ?? 100}%" stop-color="${color}" stop-opacity="${opacity}"/></linearGradient></defs>`
+    fill = 'url(#t)'
+  } else if (treatment.type === 'radial_gradient') {
+    definitions = `<defs><radialGradient id="t"><stop offset="0%" stop-color="${color}" stop-opacity="${opacity}"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/></radialGradient></defs>`
+    fill = 'url(#t)'
+  }
+  const rectOpacity = treatment.type === 'solid_panel' || treatment.type === 'uniform_overlay'
+    ? ` opacity="${opacity}"`
+    : ''
+  return Buffer.from(
+    `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${definitions}<rect x="${box.left}" y="${box.top}" width="${box.width}" height="${box.height}" fill="${fill}"${rectOpacity}/></svg>`,
+  )
+}
+
+async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise<Buffer> {
+  const base = sharp({
+    create: { width: params.width, height: params.height, channels: 4, background: params.theme.background },
+  })
+  const layers: sharp.OverlayOptions[] = []
+  if (params.background) {
+    const media = normalizedBoxPx(
+      params.referenceLayout?.mediaBox ?? { x: 0, y: 0, width: 1, height: 1 },
+      params.width,
+      params.height,
+    )
+    layers.push({
+      input: await sharp(params.background)
+        .resize(media.width, media.height, { fit: 'cover', position: 'centre' })
+        .png()
+        .toBuffer(),
+      left: media.left,
+      top: media.top,
+    })
+  }
+  const treatments = [
+    params.referenceLayout?.backgroundTreatment,
+    ...(params.referenceLayout?.overlayTreatments ?? []),
+  ].filter((treatment): treatment is NonNullable<typeof treatment> => Boolean(treatment))
+  for (const treatment of treatments) {
+    const input = treatmentSvg(params.width, params.height, treatment, params.theme.background)
+    if (input) layers.push({ input })
+  }
+  return base.composite(layers).png().toBuffer()
+}
+
 export interface ComposeSatoriSlideParams {
   slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'eyebrow'>
   archetype: CarouselSlideArchetype
@@ -160,10 +395,16 @@ export interface ComposeSatoriSlideParams {
   height: number
   /** Text-free AI field; absent → solid theme background. */
   background?: Buffer
-  /** Workspace brand mark; fitted inside `logoBox` at measured aspect. */
+  /** Workspace brand mark; composited into the detected slot at measured aspect. */
   logo?: Buffer
-  /** Normalized 0–1 box. Defaults to the same inferred slot the Canva export uses. */
-  logoBox?: { x: number; y: number; width: number; height: number }
+  /** Reconciled scan geometry. Coordinates are normalized to the source slide's 4:5 plane. */
+  referenceLayout?: CarouselReferenceLayout
+  /**
+   * Resolved safe-area geometry (ENG-416). When supplied, text is painted into the RESOLVED slot
+   * boxes — clamped to the safe margins and carved clear of the logo/header — never the raw slot
+   * boxes, and the returned metrics carry the geometry verdict.
+   */
+  safeArea?: CarouselSafeAreaContract
 }
 
 export interface LayoutSatoriSlideTextResult {
@@ -171,103 +412,216 @@ export interface LayoutSatoriSlideTextResult {
   metrics: SatoriSlideMetrics
 }
 
-/** Pure text layout for the copy-fit loop — no sharp, no ImageResponse. */
-export function layoutSatoriSlideText(params: ComposeSatoriSlideParams): LayoutSatoriSlideTextResult {
+/** Layout-only copy-fit pass. It samples the composed background but does not render text pixels. */
+export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): Promise<LayoutSatoriSlideTextResult> {
   const { width, height, archetype, theme } = params
+  const background = await composeCleanBackground(params)
+
+  const gradientOpacity = typeof archetype.gradientOpacity === 'number' ? archetype.gradientOpacity : 0.5
+  const scrim = gradientOpacity > 0 ? scrimSvg(width, height, gradientOpacity) : null
+  const legibilitySurface = scrim
+    ? await sharp(background).composite([{ input: scrim }]).png().toBuffer()
+    : background
   const items: AbsoluteTextItem[] = []
   const uploaded = registerUploadedHeadingFont(theme.headingFontDataUrl, theme.headingFontResolvedName, {
     variable: theme.headingFontVariable,
     source: theme.fontProvenance?.heading?.source,
   })
   const uploadedFace = uploaded.status === 'used' ? uploaded.name : null
+  const placements: CarouselTextPlacement[] = []
   const metrics: SatoriSlideMetrics = {
     headline: null, body: null, highlightRun: 'absent',
     fontsUsed: { headline: null, body: null },
     uploadedFont: uploaded.status,
+    safeArea: null,
+    colorsUsed: {
+      headlineRequested: null,
+      headlineBase: null,
+      headlineContrast: null,
+      headlineAdjusted: false,
+      headlineEmphasis: null,
+      headlineEmphasisAdjusted: false,
+      bodyRequested: null,
+      bodyBase: null,
+      bodyContrast: null,
+      bodyAdjusted: false,
+    },
   }
 
   const headlineText = (params.slide.headline ?? '').trim()
   if (headlineText && params.headlineSlot.presence !== 'forbidden') {
     const slot = params.headlineSlot
-    const box = slotBoxPx(slot, width, height)
+    const resolved = params.safeArea?.slots.headline
+    const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
+    const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
     const family = slot.typography?.family ?? archetype.headingFamily
     const weight = slot.typography?.weight ?? archetype.headingWeight
     const sizeBase = slot.typography?.sizePx ?? archetype.headingSizePx
     const lineHeight = slot.typography?.lineHeight ?? archetype.headingLineHeight
-    const color = slot.typography?.color ?? theme.foreground
+    const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
+    const requestedEmphasisColor = slot.colorSemantics?.emphasisColor ?? theme.accent
+    const sampledBackgrounds = await sampleBackgroundColors(
+      legibilitySurface,
+      resolved?.box ?? slot.box,
+      width,
+      height,
+    )
+    const resolvedColor = resolveReadableTextColor({
+      preferred: requestedColor,
+      backgrounds: sampledBackgrounds,
+      fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
+      minimumContrast: 3,
+    })
+    const resolvedEmphasis = resolveReadableTextColor({
+      preferred: requestedEmphasisColor,
+      backgrounds: sampledBackgrounds,
+      fallbacks: [theme.accent, resolvedColor.color, theme.foreground],
+      minimumContrast: 3,
+    })
+    const color = resolvedColor.color
+    const emphasisColor = resolvedEmphasis.color
     const fontFamily = uploadedFace ?? carouselFamilyFor(family)
     const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
-    const layout = layoutSlot(text, slot, box.w, sizeBase, weight)
+    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight)
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.headline = fontFamily
     const phrase = (params.slide.highlightPhrase ?? '').trim()
     const wantHighlight = phrase.length > 0
-    const canRunHighlight = wantHighlight && anchor.align === 'left'
+    const canRunHighlight = wantHighlight && (
+      slot.colorSemantics?.emphasisMode !== 'none' || !slot.colorSemantics
+    )
     let highlightRendered = false
+    metrics.colorsUsed.headlineRequested = requestedColor
+    metrics.colorsUsed.headlineBase = color
+    metrics.colorsUsed.headlineContrast = resolvedColor.contrast
+    metrics.colorsUsed.headlineAdjusted = resolvedColor.adjusted
+    metrics.colorsUsed.headlineEmphasis = wantHighlight ? emphasisColor : null
+    metrics.colorsUsed.headlineEmphasisAdjusted = wantHighlight && resolvedEmphasis.adjusted
     layout.lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, layout.sizePx, lineHeight, layout.lines.length, slot.verticalAlign)
         + index * Math.round(layout.sizePx * lineHeight)
       const matchTarget = archetype.headingUppercase ? phrase.toUpperCase() : phrase
       const runs = canRunHighlight && !highlightRendered
-        ? highlightRuns(line, matchTarget, box.x, layout.sizePx, weight, color, theme.accent)
+        ? highlightRuns(line, matchTarget, color, emphasisColor)
         : null
       if (runs) {
         highlightRendered = true
-        for (const run of runs) items.push({ text: run.text, x: run.x, baseline, fontSize: layout.sizePx, fontWeight: weight, color: run.color, fontFamily })
+        items.push({
+          text: line,
+          runs,
+          baseline,
+          fontSize: layout.sizePx,
+          fontWeight: weight,
+          color,
+          fontFamily,
+          ...anchor,
+        })
       } else {
         items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily, ...anchor })
       }
     })
     metrics.headline = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
     metrics.highlightRun = wantHighlight ? (highlightRendered ? 'rendered' : 'fallback_whole_headline') : 'absent'
+    placements.push(paintedPlacement({
+      slot: 'headline', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
+      weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,
+      fontFallback: uploaded.status !== 'used', canvas: { width, height },
+    }))
 
     const eyebrow = (params.slide.eyebrow ?? '').trim()
+    const rawEyebrowSlot = params.safeArea?.slots.eyebrow
+    // A `forbidden` eyebrow means the contract found no STRIP above the headline — not that the
+    // slide has no eyebrow. It resolves that way for any reference layout whose headline is the
+    // topmost measured box, because `margins.top` is derived from a union that includes the
+    // headline itself, leaving `headline.box.y - safeArea.y === 0`.
+    //
+    // Every non-cover slide is given an eyebrow by default ("What happened", "Why it matters",
+    // "The takeaway" — `render-html-carousel.ts`), and before ENG-416 the compositor always painted
+    // it above the headline box. Treating "no strip" as "no eyebrow" therefore deleted visible
+    // copy. Fall back to that legacy placement instead, and still record the placement so the
+    // audit reports the overlap rather than the render hiding it.
+    const eyebrowSlot = rawEyebrowSlot?.presence === 'forbidden' ? undefined : rawEyebrowSlot
     if (eyebrow) {
-      const eyebrowSize = 23
+      const eyebrowSize = eyebrowSlot?.typography.sizePx ?? 23
+      const eyebrowBox = eyebrowSlot ? slotBoxPx(eyebrowSlot.box, width, height) : null
       items.push({
         text: eyebrow,
-        x: box.x,
-        baseline: Math.max(eyebrowSize, box.y - Math.round(eyebrowSize * 1.2)),
+        x: eyebrowBox?.x ?? box.x,
+        baseline: eyebrowBox
+          ? eyebrowBox.y + eyebrowBox.h - Math.round(eyebrowSize * 0.14)
+          : Math.max(eyebrowSize, box.y - Math.round(eyebrowSize * 1.2)),
         fontSize: eyebrowSize,
         fontWeight: 700,
         color: theme.accent,
         fontFamily: carouselFamilyFor(slot.typography?.family ?? 'sans'),
         align: slot.align === 'right' ? 'right' : slot.align === 'center' ? 'center' : 'left',
-        boxWidth: box.w,
+        boxWidth: eyebrowBox?.w ?? box.w,
       })
+      if (eyebrowBox) {
+        placements.push(paintedPlacement({
+          slot: 'eyebrow', box: eyebrowBox, lines: [eyebrow], sizePx: eyebrowSize, lineHeight: 1,
+          weight: 700, align: slot.align, verticalAlign: 'bottom', truncated: false,
+          fontFallback: false, canvas: { width, height },
+        }))
+      }
     }
   }
 
   const bodyText = (params.slide.body ?? '').trim()
   if (bodyText && params.bodySlot.presence !== 'forbidden') {
     const slot = params.bodySlot
-    const box = slotBoxPx(slot, width, height)
+    const resolved = params.safeArea?.slots.body
+    const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
+    const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
     const weight = slot.typography?.weight ?? archetype.bodyWeight
     const sizeBase = slot.typography?.sizePx ?? 34
     const lineHeight = slot.typography?.lineHeight ?? 1.35
-    const color = slot.typography?.color ?? theme.foreground
+    const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
+    const sampledBackgrounds = await sampleBackgroundColors(
+      legibilitySurface,
+      resolved?.box ?? slot.box,
+      width,
+      height,
+    )
+    const resolvedColor = resolveReadableTextColor({
+      preferred: requestedColor,
+      backgrounds: sampledBackgrounds,
+      fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
+      minimumContrast: 4.5,
+    })
+    const color = resolvedColor.color
     const bodyFamily = carouselFamilyFor(slot.typography?.family ?? 'sans')
-    const layout = layoutSlot(bodyText, slot, box.w, sizeBase, weight)
+    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight)
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.body = bodyFamily
+    metrics.colorsUsed.bodyRequested = requestedColor
+    metrics.colorsUsed.bodyBase = color
+    metrics.colorsUsed.bodyContrast = resolvedColor.contrast
+    metrics.colorsUsed.bodyAdjusted = resolvedColor.adjusted
     layout.lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, layout.sizePx, lineHeight, layout.lines.length, slot.verticalAlign)
         + index * Math.round(layout.sizePx * lineHeight)
       items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily: bodyFamily, ...anchor })
     })
     metrics.body = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
+    placements.push(paintedPlacement({
+      slot: 'body', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
+      weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,
+      fontFallback: false, canvas: { width, height },
+    }))
+  }
+
+  if (params.safeArea) {
+    metrics.safeArea = evaluateCarouselSafeAreaFit({ contract: params.safeArea, placements })
   }
 
   return { items, metrics }
 }
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {
-  const { width, height, theme } = params
-  const { items, metrics } = layoutSatoriSlideText(params)
-
-  const background = params.background
-    ? await sharp(params.background).resize(width, height, { fit: 'cover', position: 'centre' }).png().toBuffer()
-    : await sharp({ create: { width, height, channels: 4, background: theme.background } }).png().toBuffer()
+  const { width, height } = params
+  const { items, metrics } = await layoutSatoriSlideText(params)
+  const background = await composeCleanBackground(params)
 
   const layers: sharp.OverlayOptions[] = []
   const gradientOpacity = typeof params.archetype.gradientOpacity === 'number' ? params.archetype.gradientOpacity : 0.5
@@ -279,17 +633,21 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
   if (params.logo) {
     const meta = await sharp(params.logo).metadata()
     if (meta.width && meta.height) {
-      const box = params.logoBox ?? DEFAULT_LAYERED_LOGO_BOX
-      const boxW = Math.max(1, Math.round(box.width * width))
-      const boxH = Math.max(1, Math.round(box.height * height))
-      const scale = Math.min(boxW / meta.width, boxH / meta.height)
-      const logoW = Math.max(1, Math.round(meta.width * scale))
-      const logoH = Math.max(1, Math.round(meta.height * scale))
-      const resized = await sharp(params.logo).resize(logoW, logoH).png().toBuffer()
+      const detected = params.referenceLayout?.logoSlot?.box
+      const slot = detected
+        ? normalizedBoxPx(detected, width, height)
+        : normalizedBoxPx(DEFAULT_CAROUSEL_LOGO_BOX, width, height)
+      const resized = await sharp(params.logo)
+        .resize(slot.width, slot.height, { fit: 'inside', withoutEnlargement: false })
+        .png()
+        .toBuffer()
+      const resizedMeta = await sharp(resized).metadata()
+      const logoW = resizedMeta.width ?? slot.width
+      const logoH = resizedMeta.height ?? slot.height
       layers.push({
         input: resized,
-        left: Math.round(box.x * width),
-        top: Math.round(box.y * height),
+        left: slot.left + Math.max(0, Math.round((slot.width - logoW) / 2)),
+        top: slot.top + Math.max(0, Math.round((slot.height - logoH) / 2)),
       })
     }
   }

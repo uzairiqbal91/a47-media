@@ -21,7 +21,6 @@ const BASE: FeedItem = {
   format: 'text',
   formatName: 'Custom Text',
   reviewStatus: 'draft',
-  confidenceScore: null,
   reviewedBy: null,
   reviewedAt: null,
   rejectionReason: null,

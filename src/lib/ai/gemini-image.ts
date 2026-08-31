@@ -1,0 +1,191 @@
+/**
+ * Nano Banana Pro (Gemini 3 Pro Image) — DIRECT Google provider adapter.
+ *
+ * This is one of two deliberate exceptions to the repo's "all AI via OpenRouter" rule (Seedream via
+ * BytePlus/Ark is the other). Going direct means `GEMINI_API_KEY` is the credential and a provider
+ * error arrives as Google wrote it, rather than reshaped by a gateway. See `docs/ARCHITECTURE.md`.
+ */
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
+
+/**
+ * GOOGLE'S model id, used only in the request URL. Deliberately its own constant rather than an
+ * alias of `NANO_BANANA_PRO_MODEL` (`ai-image-models.ts`): that one is the value stored in
+ * `ai_image_generations.model` and is pinned by a DB CHECK, so if Google versions or renames this
+ * endpoint (a `-preview`/`-002` suffix) only this line moves — no migration, and existing rows keep
+ * a provenance id that still means what it meant when they were written.
+ */
+export const GEMINI_NANO_BANANA_PRO_API_MODEL = 'gemini-3-pro-image'
+
+/**
+ * Ceiling on the combined base64 length of the references we inline into one `generateContent`
+ * request. Measured on the ENCODED strings, which is what actually crosses the wire — Google caps
+ * the whole inline request at 20MB, and 15MB of references leaves the prompt and JSON envelope
+ * room they will never come close to needing.
+ *
+ * Enforced here, at the provider boundary, rather than at each call site: a caller knows how many
+ * references the user attached, but only this function knows what the wire can carry — and without
+ * it an oversized set comes back as a bare `HTTP 400` the user cannot act on.
+ *
+ * The auto graphics ladder can still exceed this: `generate-graphic-image.ts` allows 4 references
+ * at up to 4MB each, which encodes to ~21MB. That set legitimately does not fit in one Gemini
+ * request, and failing it here is what lets the ladder fall through to Seedream with a reason
+ * attached instead of burning the rung on a 400.
+ */
+export const MAX_INLINE_REFERENCE_BYTES = 15 * 1024 * 1024
+
+/** Spacing between retries of a genuinely retryable failure (429 / 5xx). */
+const RETRY_DELAY_MS = 1_000
+
+export interface GeminiImageReference {
+  base64: string
+  mimeType: string
+}
+
+export interface GeminiImageOptions {
+  aspectRatio?: string
+  referenceImageBase64s?: GeminiImageReference[]
+  timeoutMs?: number
+  maxRetries?: number
+}
+
+export interface GeminiImageResult {
+  base64Data: string
+  mimeType: string
+}
+
+/**
+ * A failure the ladder must NOT re-attempt: an invalid request stays invalid, and a safety refusal
+ * is a content verdict, not an outage. Retrying either burns the caller's budget to arrive at the
+ * same answer — and re-attempting a refusal is the provider-shopping `generate-graphic-image.ts`
+ * exists to prevent.
+ */
+class GeminiNonRetryableError extends Error {
+  readonly nonRetryable = true
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500
+}
+
+function responseMessage(data: GeminiResponse): string | undefined {
+  const safety = data.promptFeedback?.blockReason
+  if (safety) return `Gemini blocked the prompt: ${safety}`
+  return data.candidates
+    ?.flatMap((candidate) => candidate.content?.parts ?? [])
+    .find((part) => typeof part.text === 'string')
+    ?.text
+}
+
+interface GeminiResponse {
+  promptFeedback?: { blockReason?: string }
+  candidates?: Array<{
+    finishReason?: string
+    content?: {
+      parts?: Array<{
+        text?: string
+        inlineData?: { data?: string; mimeType?: string }
+        inline_data?: { data?: string; mime_type?: string }
+      }>
+    }
+  }>
+}
+
+/** Generate an image through Google's Gemini API, without routing through OpenRouter. */
+export async function callGeminiImageGen(
+  prompt: string,
+  options: GeminiImageOptions = {},
+): Promise<GeminiImageResult> {
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey) throw new Error('GEMINI_API_KEY is not configured')
+
+  const maxRetries = Math.max(1, options.maxRetries ?? 1)
+  const timeoutMs = options.timeoutMs ?? 90_000
+  const references = options.referenceImageBase64s ?? []
+
+  const inlineBytes = references.reduce((total, reference) => total + reference.base64.length, 0)
+  if (inlineBytes > MAX_INLINE_REFERENCE_BYTES) {
+    throw new GeminiNonRetryableError(
+      `Reference images encode to ${(inlineBytes / 1024 / 1024).toFixed(1)}MB, above the ` +
+        `${MAX_INLINE_REFERENCE_BYTES / 1024 / 1024}MB we inline into one Gemini request — ` +
+        'remove or shrink some references and try again',
+    )
+  }
+
+  const parts: Array<Record<string, unknown>> = [
+    { text: prompt },
+    ...references.map((reference) => ({
+      inlineData: { data: reference.base64, mimeType: reference.mimeType },
+    })),
+  ]
+
+  let lastError: Error | undefined
+  for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+    const isFinalAttempt = attempt >= maxRetries - 1
+    try {
+      const response = await fetch(
+        `${GEMINI_API_BASE}/models/${GEMINI_NANO_BANANA_PRO_API_MODEL}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts }],
+            generationConfig: {
+              responseModalities: ['IMAGE'],
+              imageConfig: { aspectRatio: options.aspectRatio ?? '1:1' },
+            },
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        },
+      )
+
+      const data = await response.json().catch(() => ({})) as GeminiResponse & {
+        error?: { message?: string }
+      }
+      if (!response.ok) {
+        const message =
+          `Gemini image generation failed (HTTP ${response.status}): ${data.error?.message ?? 'unknown error'}`
+        if (!isRetryableStatus(response.status)) throw new GeminiNonRetryableError(message)
+        lastError = new Error(message)
+        if (isFinalAttempt) throw lastError
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS * (attempt + 1)))
+        continue
+      }
+
+      const imagePart = data.candidates
+        ?.flatMap((candidate) => candidate.content?.parts ?? [])
+        .find((part) => part.inlineData?.data || part.inline_data?.data)
+      const inline = imagePart?.inlineData
+      const legacyInline = imagePart?.inline_data
+      const base64Data = inline?.data ?? legacyInline?.data
+      if (!base64Data) {
+        const message = responseMessage(data)
+        // "refused" is load-bearing, not phrasing: `isModerationRefusal` in
+        // `generate-graphic-image.ts` matches /refus/ but neither "declined" nor "blocked the", so a
+        // `blockReason` of OTHER or PROHIBITED_CONTENT used to read as an outage and the ladder
+        // shopped the prompt to the next vendor — exactly what that ladder exists to prevent.
+        throw new GeminiNonRetryableError(message
+          ? `Gemini refused: ${message.slice(0, 300)}`
+          : 'Gemini refused: returned no image; the prompt or reference may have been blocked by safety filters')
+      }
+
+      return {
+        base64Data,
+        mimeType: inline?.mimeType ?? legacyInline?.mime_type ?? 'image/png',
+      }
+    } catch (error) {
+      // A verdict or a malformed request survives a retry unchanged — surface it as-is. Only
+      // transport and availability failures (a timeout abort, a socket reset) get another attempt.
+      if (error instanceof GeminiNonRetryableError) throw error
+      lastError = error instanceof Error ? error : new Error(String(error))
+      if (isFinalAttempt) throw lastError
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS * (attempt + 1)))
+    }
+  }
+
+  // Unreachable: every path above either returns or throws on the final attempt. Kept as a typed
+  // backstop so a future edit to the loop cannot fall out of it silently.
+  throw lastError ?? new Error('Gemini image generation failed')
+}

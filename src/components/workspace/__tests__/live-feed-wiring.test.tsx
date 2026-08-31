@@ -26,6 +26,14 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import { WorkspaceProvider } from '../WorkspaceProvider'
 import { ContentFeed } from '../ContentFeed'
 
+// `WorkspaceProvider` calls `router.refresh()` to re-read the awaiting-review count from the
+// server (ENG-439 U4/KTD3), so anything rendering the real provider needs a router here.
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/w/ws-1',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const WS = 'ws-1'
@@ -76,7 +84,6 @@ function feedItem(over: Record<string, unknown> = {}) {
     format: 'Social Post',
     formatName: 'Social Post',
     reviewStatus: 'pending_review',
-    confidenceScore: null,
     reviewedBy: null,
     reviewedAt: null,
     rejectionReason: null,
@@ -135,7 +142,7 @@ afterEach(() => {
 function renderFeed() {
   const workspace = { id: WS } as never
   return render(
-    <WorkspaceProvider workspace={workspace} stats={null}>
+    <WorkspaceProvider workspace={workspace} stats={null} isStaffViewer={false}>
       <ContentFeed statusFilter="all" formatFilter="all" />
     </WorkspaceProvider>,
   )

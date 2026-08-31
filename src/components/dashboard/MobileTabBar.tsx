@@ -5,7 +5,11 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { partitionNavItems, type NavItem } from '@/lib/dashboard/nav-items'
+import {
+  isMissionControlTabActive,
+  partitionNavItems,
+  type NavItem,
+} from '@/lib/dashboard/nav-items'
 import { isDashboardRouteActive } from '@/lib/dashboard/routes'
 import { isOAuthCallbackRoute } from '@/lib/dashboard/mobile-chrome'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
@@ -15,6 +19,10 @@ interface MobileTabBarProps {
 }
 
 function isRouteActive(pathname: string | null, href: string): boolean {
+  // The Mission Control tab also covers `/w/*` (ENG-436): from a phone, the launchpad and the client
+  // workspace you launched into are one place. The rule lives in `nav-items.ts` rather than in the
+  // shared `isDashboardRouteActive`, so the desktop sidebar's highlighting is untouched.
+  if (href === '/mission-control') return isMissionControlTabActive(pathname)
   return isDashboardRouteActive(pathname, href)
 }
 
@@ -23,7 +31,7 @@ const TAB_CLASS =
   'relative flex h-full min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium leading-none transition-colors'
 
 /**
- * The product's mobile navigation below `lg` — Home and the creator tools, plus More for staff.
+ * The product's mobile navigation below `lg` — Home and Library, with creation tools in More.
  *
  * `fixed`, and rendered outside the dashboard shell's `flex h-screen` row (KTD1).
  * A static or sticky sibling of `<main>` becomes a horizontal flex item there and

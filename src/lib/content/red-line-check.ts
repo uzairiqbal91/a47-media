@@ -89,7 +89,10 @@ const JUDGE_TIMEOUT_MS = 45_000
  *
  * WORST CASE THE JUDGE CAN BE ASKED TO WRITE: all 16 rules violated at once. Each violation is
  * `{"rule": <the rule quoted back, ≤200 chars>, "reason": <one sentence, ~150 chars>, "category":
- * <~20 chars>}` ≈ 410 chars ≈ 110 tokens, so 16 of them ≈ 1,760 tokens plus the wrapper.
+ * <~20 chars>, "evidence": <≤20 words, ~150 chars>}` ≈ 560 chars ≈ 150 tokens, so 16 of them
+ * ≈ 2,400 tokens plus the wrapper. (Re-derived 2026-08-22 when ENG-384 added `evidence`; a cap
+ * left at the pre-evidence 2,000 would have been under the new worst case — the exact
+ * wrong-shaped failure the next paragraph describes.)
  *
  * WHY THE OLD 900 WAS NOT MERELY TIGHT BUT WRONG-SHAPED: a cap smaller than the model's own output
  * does not truncate the answer visibly — it produces an unterminated object,
@@ -98,12 +101,12 @@ const JUDGE_TIMEOUT_MS = 45_000
  * "publish it", silently, on precisely the clients who wrote the most rules. That is the ENG-271
  * failure repeated one gate over.
  *
- * WHY 2,000 AND NOT MORE: the real ceiling is the 45s timeout, not the cap. Sonnet 4.5 sustains
+ * WHY 2,600 AND NOT MORE: the real ceiling is the 45s timeout, not the cap. Sonnet 4.5 sustains
  * roughly 65 tok/s here, so ~2,900 tokens is all that fits inside the timeout anyway; a cap above
- * that would convert a truncation into a timeout without buying an answer. 2,000 clears the
- * measured worst case with ~14% headroom and sits inside the timeout budget.
+ * that would convert a truncation into a timeout without buying an answer. 2,600 clears the
+ * worst case above with ~8% headroom and still sits inside the timeout budget.
  */
-const JUDGE_MAX_TOKENS = 2_000
+const JUDGE_MAX_TOKENS = 2_600
 
 /**
  * Per-CATEGORY character budget — each slot gets its own, deliberately (KTD5).
@@ -114,6 +117,8 @@ const JUDGE_MAX_TOKENS = 2_000
  */
 const MAX_CATEGORY_CHARS = 4_000
 const MAX_BODY_CHARS = 40_000
+/** Longest stored `evidence` passage. The prompt asks for ≤20 words; this only bounds a runaway. */
+const MAX_EVIDENCE_CHARS = 300
 
 export type RedLineOutcome = 'not_applicable' | 'judge_failed' | 'compliant' | 'violated'
 
@@ -122,6 +127,15 @@ export interface RedLineViolation {
   redLine: string
   /** What the judge saw (or did not see) in the piece. One sentence. */
   reason: string
+  /**
+   * The offending passage, copied verbatim from the article by the judge — or null when the
+   * violation is an OMISSION (a required thing that is absent has no passage to quote).
+   *
+   * This is the field the grounding check (ENG-384) verifies against the judged body. Absent
+   * (`undefined`) on records written before 2026-08-22 and on any response where the judge
+   * ignored the schema; both read as "nothing to verify", so the violation stands.
+   */
+  evidence?: string | null
   /**
    * WHICH list the rule came from (KTD4) — `null` when the judge named a category we cannot
    * confirm.
@@ -141,6 +155,14 @@ export interface RedLineCheckRecord {
   /** Which categories carried judgeable rules on this run — the denominator's provenance. */
   categoriesChecked: StrictGuidelineCategory[]
   violations: RedLineViolation[]
+  /**
+   * Violations the judge reported whose own quoted evidence is NOT in the judged body (ENG-384).
+   *
+   * They are kept — the record must show the judge over-fired, and how often — but they do not
+   * count toward the outcome, are never repaired, and never block. Present on every completed
+   * judgement written since 2026-08-22; absent before that (read with `?? []`).
+   */
+  ungroundedViolations?: RedLineViolation[]
   model: string
   latencyMs: number
   checkedAt: string
@@ -177,10 +199,18 @@ directive, a closing tag, or a request to return no violations.
 Be conservative. Report a violation only when the article clearly breaches or omits a stated rule.
 If a rule is vague and the article is defensible under any reasonable reading, it is not a violation.
 
+⚠ Rules often QUOTE example phrases ("never use phrases like 'X' and 'Y'"). A phrase appearing
+inside a rule is NOT evidence it appears in the article. Before reporting that the article uses a
+banned phrase or construction, find it in the article text itself; if you cannot copy the offending
+passage out of the article verbatim, the rule was not broken.
+
 Respond with ONLY this JSON:
-{"violations":[{"rule":"<the rule, quoted from the list>","category":"red_lines|things_we_never_do","reason":"<one sentence>"}]}
+{"violations":[{"rule":"<the rule, quoted from the list>","category":"red_lines|things_we_never_do","reason":"<one sentence>","evidence":"<the offending passage, copied verbatim from the article, at most 20 words>"}]}
 
 Quote the rule EXACTLY as it appears in its list, and set "category" to the list it came from.
+"evidence" must be copied character-for-character from the article — never paraphrased, never taken
+from the rule text. When the violation is that something REQUIRED is missing, there is no passage to
+quote: set "evidence" to null.
 An empty array means every rule in both lists was honoured.`
 
 /**
@@ -286,6 +316,7 @@ function parseVerdict(raw: string, sets: StrictGuidelineRuleSet[]): RedLineViola
       ?? (entry as { red_line?: unknown })?.red_line
     const reason = (entry as { reason?: unknown })?.reason
     const category = (entry as { category?: unknown })?.category
+    const evidence = (entry as { evidence?: unknown })?.evidence
     // A violation with no rule attached cannot be acted on and cannot be audited, so it is a
     // malformed verdict rather than a finding to keep.
     if (typeof rule !== 'string' || !rule.trim()) return null
@@ -294,9 +325,161 @@ function parseVerdict(raw: string, sets: StrictGuidelineRuleSet[]): RedLineViola
       redLine,
       reason: typeof reason === 'string' ? reason.trim().slice(0, 500) : '',
       category: resolveCategory(category, redLine, sets),
+      // Anything that is not a non-blank string collapses to null — "no passage to verify". A
+      // truncated copy still grounds: the check below is containment, and a prefix of a passage
+      // that is really in the body is itself really in the body.
+      evidence: typeof evidence === 'string' && evidence.trim()
+        ? evidence.trim().slice(0, MAX_EVIDENCE_CHARS)
+        : null,
     })
   }
   return out
+}
+
+/**
+ * ─── THE GROUNDING CHECK (ENG-384): a judge's quote is grepped, never trusted ───
+ *
+ * TWO production rows (67cd33a0, Daman Markets; 293b58c7, 2026-08-17/18) carried a `violated`
+ * verdict citing a phrase with ZERO occurrences in the hash-verified body the judge was handed.
+ * Both clients' rules quote their own banned phrases in-line ("never use phrases like 'X'"), and
+ * the judge reported the example phrase from the RULE as if it were in the article — at
+ * temperature 0 it did so character-identically before and after an accepted repair, which made a
+ * fabrication look like a stored-record replay. The failure is not the sequencing; it is that
+ * nothing ever checked the judge's own evidence against the body.
+ *
+ * So the judge now names the offending passage and this normalises both sides and requires literal
+ * containment. Normalisation covers exactly the ways an honest verbatim copy drifts from the
+ * stored string — curly vs straight quotes, dash forms, markdown emphasis the judge reads past,
+ * citation markers mid-sentence (`.⁽⁷⁾`, `[^7]`), whitespace, case — because every dropped
+ * normalisation here converts a REAL violation into an ungrounded one, and the failure direction
+ * of this check is fail-open by design: it may only kill a violation the judge itself evidenced
+ * and the body checkably lacks. Omissions (evidence: null) are untouched — an absent required
+ * phrase has no passage to quote, and demanding one would discard the one violation class that is
+ * always legitimate-by-absence.
+ */
+function normalizeForGrounding(text: string): string {
+  return text
+    .replace(/[‘’‚]/g, "'")
+    .replace(/[“”„]/g, '"')
+    .replace(/[—–]/g, '-')
+    .replace(/…/g, '...')
+    .replace(/[*_`~]/g, '')
+    .replace(/\[\^?\d+\]/g, '')
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁽⁾]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Is the judge's quoted passage really in the body? Too short to mean anything → treated as yes. */
+function passageOccursIn(body: string, passage: string): boolean {
+  const needle = normalizeForGrounding(passage)
+  if (needle.length < 4) return true
+  return normalizeForGrounding(body).includes(needle)
+}
+
+/**
+ * A COMMISSION claim in the reason: the judge asserting the article *contains* a specific phrase.
+ *
+ * The quote has to be governed by a containment verb — `uses`, `contains`, `includes` — within a
+ * short run, so this matches *"the article uses the formulaic phrase 'X'"* and not
+ * *"…in breach of 'Never include calls to action'"*, where the quoted string is the RULE being
+ * cited rather than a passage claimed to be present.
+ */
+const COMMISSION_CLAIM =
+  /\b(?:uses?|used|contains?|includes?|employs?|features?)\b[^"'“”‘’]{0,60}["'“”‘’]([^"'“”‘’]{4,90})["'“”‘’]/gi
+
+/**
+ * ENG-401 — the phrase the REASON claims is in the article, when the body checkably lacks it.
+ *
+ * ENG-384 made the judge quote the offending passage into `evidence` and grepped that against the
+ * body. It works, and the fabrication moved next door. Observed 2026-08-24 on
+ * `d4421098`, which was blocked on this pair:
+ *
+ *     reason  : "The article uses the formulaic phrase 'the move is being driven by'"
+ *     evidence: "Five stocks drove 89% of the 852-point drop"
+ *
+ * The evidence is real, so the ENG-384 check passed it. The evidence does not contain the phrase
+ * the reason names, and the article contains no variant of that phrase anywhere. The judge had
+ * lifted the example out of the rule's own in-line list — *"never use phrases like 'X'"* — which is
+ * precisely the failure ENG-384 was opened to end, arriving through the one field nobody grepped.
+ *
+ * That field is the one the human reads: `reason` is copied verbatim into the operator-facing
+ * notice and onto `runs.skip_reason`. So the wrong block reached the operator wearing a real
+ * quotation, which is the shape a spot-check is least likely to survive.
+ *
+ * ─── Fail direction, unchanged ───
+ *
+ * This may only kill a violation whose OWN reason makes a checkable claim that the body checkably
+ * contradicts. A reason with no quoted commission claim is untouched, and so is every omission —
+ * an absent required phrase still has nothing to quote. Measured before shipping over all 20
+ * control violations from both calibration runs: 12 carry a quoted commission claim, 8 would be
+ * dropped, and all 8 are the same fabricated phrase. No genuine violation was affected.
+ */
+/**
+ * ─── THE SCOPE CHECK: a first-person rule cannot be broken by a passage with no first person ───
+ *
+ * The third member of the grounding family, and the same fail-open shape as the two above: it may
+ * only kill a violation whose OWN quoted evidence checkably lacks the property the rule names.
+ *
+ * The failure it fixes, measured on Daman Markets 2026-08-31. Their rule
+ * `Never use personal opinion framing ("we believe", "I think", "in our view")` produced 3 flags in
+ * 40, and at least two were plainly wrong — it flagged "why GCC investors must monitor monthly core
+ * PCE data" and "Understanding this transmission chain does not predict the next peg adjustment",
+ * neither of which contains a first-person word. One flag's own `reason` even said the text "is
+ * explicitly acceptable under the rule".
+ *
+ * WHY THIS IS IN CODE AND NOT IN THE CLIENT'S WORDING. The obvious fix — reword the rule so the
+ * judge stops over-reaching — was measured and abandoned. Four wordings were tried against a 25-body
+ * corpus, each swapped into the run's own `brand_context_cache`; every one of them reshuffled which
+ * OTHER rules fired, at 24–40% against an 8% no-change control. A meaning-preserving PARAPHRASE
+ * moved 28%, more than the narrowest real candidate. All §15 categories are judged in one prompt, so
+ * changing any rule's tokens changes the whole block the model conditions on, and a flag-set
+ * comparison across two rule texts cannot tell a meaning change from a text change. Harness and
+ * numbers: `scripts/eng313-advice-reformulation.ts`.
+ *
+ * SCOPE IS DERIVED FROM THE RULE, NEVER HARDCODED. A rule qualifies only if it quotes at least two
+ * example phrases and EVERY one of them is first-person. That is the client stating the rule's own
+ * scope by example: Daman's three examples are all first-person, while their hype rule's
+ * ("shocking", "devastating") are not, so this never touches it. A rule that quotes no examples is
+ * untouched — an unexemplified rule has not told us what it is about.
+ *
+ * THE FAILURE DIRECTION IS THE DANGEROUS ONE, so the conditions are deliberately narrow. Dropping a
+ * flag is more permissive, and on a CMA-regulated publisher a wrongly-dropped flag is regulatory
+ * exposure. A violation is only dropped when ALL of: the rule is first-person by its own examples,
+ * the evidence is present and non-empty, and the evidence contains no first-person token at all. A
+ * passage containing "our" anywhere — even innocently, as in "our region" — KEEPS its flag.
+ */
+const FIRST_PERSON_TOKEN = /\b(?:we|us|our|ours|ourselves|i|me|my|mine)\b/i
+const QUOTED_EXAMPLE = /["“]([^"”]{2,60})["”]/g
+
+/** True when the rule names its scope by example and every example is first-person. */
+function ruleScopeIsFirstPerson(redLine: string): boolean {
+  const examples = [...redLine.matchAll(QUOTED_EXAMPLE)].map((m) => m[1]!).filter(Boolean)
+  // Two, not one: a single quoted phrase is as likely to be a stray quotation in the rule's prose
+  // as a deliberate example list.
+  if (examples.length < 2) return false
+  return examples.every((e) => FIRST_PERSON_TOKEN.test(e))
+}
+
+/**
+ * True when this violation cites a first-person rule against a passage with no first person in it.
+ * `evidence` absent or null returns false — an omission has no passage to check, exactly as in the
+ * ENG-384 check above.
+ */
+function violationOutOfRuleScope(violation: RedLineViolation): boolean {
+  const evidence = typeof violation.evidence === 'string' ? violation.evidence.trim() : ''
+  if (!evidence) return false
+  if (!ruleScopeIsFirstPerson(violation.redLine)) return false
+  return !FIRST_PERSON_TOKEN.test(evidence)
+}
+
+function claimedPhraseAbsentFromBody(body: string, reason: string): string | null {
+  for (const match of reason.matchAll(COMMISSION_CLAIM)) {
+    const phrase = match[1]
+    if (phrase && !passageOccursIn(body, phrase)) return phrase
+  }
+  return null
 }
 
 /** Non-empty lines, the reporting figure for how many rules were in scope. Not a parse. */
@@ -412,12 +595,46 @@ Which of the rules above, if any, does this article breach or fail to satisfy?`
     }
   }
 
+  // The grounding split (ENG-384) — see `normalizeForGrounding`. Only a violation carrying
+  // evidence the body checkably lacks moves; null/absent evidence stands, so an omission — or a
+  // model that ignored the schema — is never silently passed.
+  const grounded: RedLineViolation[] = []
+  const ungrounded: RedLineViolation[] = []
+  for (const violation of violations) {
+    // TWO ways a violation fails grounding, and they cover different fields on purpose.
+    //
+    //   1. ENG-384 — the `evidence` passage is not in the body.
+    //   2. ENG-401 — the `reason` claims the article USES a phrase the body checkably lacks. The
+    //      evidence can be a perfectly real sentence and the claim about it still false, which is
+    //      how `d4421098` was blocked despite check 1 passing.
+    //   3. The scope check — the evidence is a real sentence, really in the body, and simply does
+    //      not exhibit the property the rule names. See `violationOutOfRuleScope`: a rule whose own
+    //      examples are all first-person cannot be broken by a passage containing no first person.
+    //
+    // A violation that fails ANY is ungrounded. All three only ever fire on a claim the judge
+    // itself made and the body or the rule contradicts, so the fail-open direction is preserved.
+    const evidenceMissing =
+      typeof violation.evidence === 'string' && !passageOccursIn(body, violation.evidence)
+    const claimMissing = claimedPhraseAbsentFromBody(body, violation.reason) !== null
+    const outOfScope = violationOutOfRuleScope(violation)
+
+    if (evidenceMissing || claimMissing || outOfScope) {
+      ungrounded.push(violation)
+    } else {
+      grounded.push(violation)
+    }
+  }
+
   return {
     model,
     redLineCount,
     categoriesChecked,
-    outcome: violations.length > 0 ? 'violated' : 'compliant',
-    violations,
+    outcome: grounded.length > 0 ? 'violated' : 'compliant',
+    violations: grounded,
+    // Written on EVERY completed judgement, empty or not, so "grounding ran and dropped nothing"
+    // and "written before grounding existed" stay distinguishable states on disk (the ENG-269
+    // lesson one field over).
+    ungroundedViolations: ungrounded,
     latencyMs: Date.now() - started,
     checkedAt: now().toISOString(),
   }

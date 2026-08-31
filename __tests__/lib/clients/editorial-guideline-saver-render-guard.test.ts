@@ -22,7 +22,7 @@ const GUIDELINE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const initialPayload: EditorialGuidelinePayload = {
   schema_version: 1,
   sections: {
-    section_3: { fields: { 'section_3.primary_beats': { value: ['old'], marker: 'INFERRED' } } },
+    section_3: { fields: { 'section_3.banned_beats': { value: ['old'], marker: 'INFERRED' } } },
   },
   question_set: null,
   transcript_draft: null,
@@ -56,28 +56,42 @@ function buildClient() {
 
 beforeEach(() => vi.clearAllMocks())
 
-describe('saveGuidelineInPlace — render guard', () => {
-  it('still persists the edit (status ok) and omits rendered_markdown when the renderer throws', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+describe('saveGuidelineInPlace — render guard is now FAIL-CLOSED (ENG-404 U9 / KTD7)', () => {
+  it('REJECTS the save and writes nothing when the renderer throws', async () => {
+    // The reversal, and the harder of the two choices.
+    //
+    // This used to warn-and-skip: persist the payload, omit the render, keep the operator's edit.
+    // That was right while approval gated what the writer read — the stale render was never served.
+    // Under liveness the stored render IS what the writer reads, so skipping it would leave the row
+    // saved, visible in the editor, and invisible to the writer. That is the invisible-dead-edit
+    // bug, rebuilt by its own fix.
+    //
+    // So the save is refused. The cost is real: that keystroke's edit is lost, and the operator has
+    // to see it — hence a persistent inline banner naming the field, never a toast.
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { client, update } = buildClient()
 
     const result = await saveGuidelineInPlace(client, {
       versionId: VERSION_ID,
       jsonPayloadPatch: {
-        sections: { section_3: { fields: { 'section_3.primary_beats': { value: ['new'], marker: 'INFERRED' } } } },
+        sections: { section_3: { fields: { 'section_3.banned_beats': { value: ['new'], marker: 'INFERRED' } } } },
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
-    expect(result.status).toBe('ok')
-    const updateArg = update.mock.calls[0][0] as Record<string, unknown>
-    // json_payload + version still written…
-    expect(updateArg.json_payload).toBeDefined()
-    expect(updateArg.version).toBe(2)
-    // …but rendered_markdown omitted (render failed, don't fail the save).
-    expect('rendered_markdown' in updateArg).toBe(false)
-    expect(warn).toHaveBeenCalled()
-    warn.mockRestore()
+    expect(result.status).toBe('render_failed')
+    // NOTHING was written — not the payload, not the version. A half-written row is the one outcome
+    // worse than a lost save, because the operator would have no way to tell which half landed.
+    expect(update).not.toHaveBeenCalled()
+    // The failing field is named, so the editor can pin the banner to it.
+    // A REAL field key, deliberately: `section_3.primary_beats` (what this fixture used before) is
+    // not declared in the spec, so the saver drops it as unknown and the patched-field list comes
+    // back empty — the banner would have had nothing to point at, and the test would have been
+    // asserting the fallback rather than the behaviour.
+    expect((result as { fieldKey: string }).fieldKey).toBe('section_3.banned_beats')
+    expect(error).toHaveBeenCalled()
+    error.mockRestore()
   })
 })

@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const env = vi.hoisted(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co'
+  process.env.GEMINI_API_KEY = 'test-gemini-key'
   return {}
 })
 void env
@@ -27,6 +28,11 @@ vi.mock('@/lib/ai/seedream', () => ({
 const generateGptImage2 = vi.fn()
 vi.mock('@/lib/ai/gpt-image', () => ({
   generateGptImage2: (...args: unknown[]) => generateGptImage2(...args),
+}))
+
+const callGeminiImageGen = vi.fn()
+vi.mock('@/lib/ai/gemini-image', () => ({
+  callGeminiImageGen: (...args: unknown[]) => callGeminiImageGen(...args),
 }))
 
 vi.mock('@/lib/ai/image-storage', () => ({
@@ -124,6 +130,7 @@ beforeEach(() => {
   createServiceClient.mockResolvedValue(serviceFor(state))
   generateSingleImage.mockResolvedValue({ tempUrl: 'https://cdn.volces.com/tmp.png' })
   downloadAndReupload.mockResolvedValue('https://example.supabase.co/storage/final.png')
+  callGeminiImageGen.mockResolvedValue({ base64Data: 'iVBORw0KGgo=', mimeType: 'image/png' })
 })
 
 describe('POST /api/ai-images — seedream-pro', () => {
@@ -243,5 +250,99 @@ describe('POST /api/ai-images — Lite regression', () => {
     expect(generateSingleImage.mock.calls[0][4]).toHaveLength(14)
     // Lite passes no model override — the shared default applies
     expect(generateSingleImage.mock.calls[0][5]).toBeUndefined()
+  })
+})
+
+describe('POST /api/ai-images — Nano Banana Pro direct Gemini', () => {
+  it('accepts Nano Banana, records the Gemini model ID, and generates without OpenRouter', async () => {
+    const res = await POST(makeRequest({
+      prompt: 'a yellow circle on navy',
+      model: 'nano-banana-pro',
+      gpt_size: '16:9',
+    }))
+
+    expect(res.status).toBe(200)
+    expect(state.inserted[0].model).toBe('gemini-3-pro-image')
+    expect(callGeminiImageGen).toHaveBeenCalledWith('a yellow circle on navy', {
+      aspectRatio: '16:9',
+      referenceImageBase64s: undefined,
+      timeoutMs: 240_000,
+      maxRetries: 1,
+    })
+    expect(generateGptImage2).not.toHaveBeenCalled()
+    expect(generateSingleImage).not.toHaveBeenCalled()
+  })
+
+  it('rejects Nano Banana before charging when the Gemini key is absent', async () => {
+    const key = process.env.GEMINI_API_KEY
+    delete process.env.GEMINI_API_KEY
+    try {
+      const res = await POST(makeRequest({ prompt: 'a mug', model: 'nano-banana-pro' }))
+      expect(res.status).toBe(503)
+      expect((await res.json()).error).toMatch(/Gemini image generation not configured/)
+      expect(state.rpcCalls.filter(c => c.fn === 'deduct_credits')).toHaveLength(0)
+    } finally {
+      process.env.GEMINI_API_KEY = key
+    }
+  })
+
+  it('validates the shared aspect-ratio control', async () => {
+    const res = await POST(makeRequest({
+      prompt: 'a mug',
+      model: 'nano-banana-pro',
+      gpt_size: '2K',
+    }))
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('Invalid size')
+  })
+
+  it('clamps a batch request to ONE image, and charges for one', async () => {
+    // Not a preference. Gemini gets a 240s window inside a 300s function; four of those in
+    // parallel can outlive `maxDuration`, and when the function is killed the per-row catch never
+    // runs — the rows stay `processing` forever with the credits kept, and the route's own
+    // concurrency guard then 429s that user permanently. Two gpt-image-2 rows are stranded in prod
+    // this way. The clamp is what stops a batch from being requested at all.
+    const res = await POST(makeRequest({
+      prompt: 'four of these please',
+      model: 'nano-banana-pro',
+      gpt_size: '1:1',
+      count: 4,
+    }))
+
+    expect(res.status).toBe(200)
+    expect(state.inserted).toHaveLength(1)
+    expect(callGeminiImageGen).toHaveBeenCalledTimes(1)
+    const deductions = state.rpcCalls.filter(c => c.fn === 'deduct_credits')
+    expect(deductions).toHaveLength(1)
+    expect(deductions[0].args.p_amount).toBe(1)
+  })
+
+  it('fetches each reference ONCE for the whole request, not once per row', async () => {
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), {
+      status: 200, headers: { 'content-type': 'image/png' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const refs = [
+        'https://example.supabase.co/storage/v1/object/public/ai-generated-images/user-1/a.png',
+        'https://example.supabase.co/storage/v1/object/public/ai-generated-images/user-1/b.png',
+      ]
+      const res = await POST(makeRequest({
+        prompt: 'use these',
+        model: 'nano-banana-pro',
+        gpt_size: '1:1',
+        reference_image_urls: refs,
+      }))
+
+      expect(res.status).toBe(200)
+      expect(fetchMock).toHaveBeenCalledTimes(refs.length)
+      const passed = callGeminiImageGen.mock.calls[0][1] as {
+        referenceImageBase64s?: Array<{ base64: string }>
+      }
+      expect(passed.referenceImageBase64s).toHaveLength(refs.length)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

@@ -106,6 +106,54 @@ export interface SlopChangeRecord {
   }
   /** Observations that gated nothing — entity drift, non-Latin numerals (R8). */
   readonly observations: readonly SlopRefusalRecord[]
+  /**
+   * ENG-447 (KTD10) — words in the text that SHIPPED, and the tells still in it.
+   *
+   * WHY `fired` COULD NOT SERVE THE TILE.
+   * ------------------------------------
+   * `fired` counts the WRITER'S DRAFT — what the scan found before any repair. A post-generation
+   * filter never lowers it, and cannot: the draft is the draft. A "tells per 1,000 words" tile built
+   * on `fired` would therefore print the same number through a completely successful switch-on, and
+   * the operator watching for the rate to fall would watch a flat line and conclude the feature did
+   * nothing. `shippedFired` is a re-scan of the final text with the same resolved rule set, so it
+   * measures what a reader actually meets.
+   *
+   * Both are OPTIONAL and `SLOP_RECORD_VERSION` does not change, because every record written before
+   * ENG-447 is still a valid record — it simply predates the fields. Bumping the version would have
+   * made `readRecord` return null for all of them, discarding the 30-day history the tile's own
+   * baseline comes from. The tile's live-config filter is what partitions old from new, not a
+   * version number.
+   */
+  readonly words?: number
+  readonly shippedFired?: ReadonlyArray<{ readonly patternId: PatternId; readonly instances: number }>
+  /**
+   * ENG-448 — the text as the WRITER produced it, before the deterministic swaps touched it.
+   *
+   * Stored ONLY on the article seam's deterministic pass, and only when the swaps actually changed
+   * something. It exists for one consumer: the ENG-272 voice test's PRE arm.
+   *
+   * WHY IT CANNOT BE RECONSTRUCTED INSTEAD, which was the first design and it failed on live data.
+   * ---------------------------------------------------------------------------------------------
+   * The record's `edits` carry offsets into the writer's text, so reverse-applying them looks like
+   * it should recover it from a later copy. It does — but only from a copy that is still the string
+   * the filter produced. The enforcement loop's `originalText` IS that string, so a loop-edited run
+   * reconstructs perfectly.
+   *
+   * A SWAPS-ONLY run has no such copy. The only later text is the SHIPPED body, and between the
+   * seam and storage the pipeline appends the Sources footnote, inserts inline images, and may run
+   * the article-requirements repair — so the offsets point into different characters, or into an
+   * image placeholder that did not exist when the record was written. Measured on the first 22
+   * post-flip runs: 7 of them (32%) refused reconstruction, and every one was a swaps-only run.
+   *
+   * Refusing is the safe behaviour — a half-undone body is the one string it would be worst to judge
+   * — but the pairs it discards are precisely the PURE ENG-447 effect, the ones where the swaps are
+   * the only thing that changed. Excluding them would have biased R16 toward re-measuring the loop,
+   * which ENG-272 already measured in August.
+   *
+   * The cost is one extra copy of an article body on runs the swaps changed. `originalText` on the
+   * loop's record is the same trade for the same reason.
+   */
+  readonly preSwapText?: string
 }
 
 /**
@@ -120,6 +168,8 @@ export function emptyRecord(params: {
   surface: Surface
   disabled?: boolean
   declaredPatterns?: readonly PatternId[]
+  words?: number
+  shippedFired?: ReadonlyArray<{ readonly patternId: PatternId; readonly instances: number }>
 }): SlopChangeRecord {
   return {
     version: SLOP_RECORD_VERSION,
@@ -134,7 +184,69 @@ export function emptyRecord(params: {
     unfiltered: [],
     rewrites: { attempted: 0, applied: 0, refused: 0, failed: 0, cappedOut: 0 },
     observations: [],
+    // Explicit zeroes, never absent. The tile divides by `words`; an undefined here would either
+    // throw in the loader or coerce to a rate of zero, and a disabled workspace would read as a
+    // clean one — the same confusion between "no tells" and "no measurement" that `emptyRecord`
+    // itself exists to prevent.
+    words: params.words ?? 0,
+    shippedFired: params.shippedFired ?? [],
   }
+}
+
+// ── R18: the payload that has no text to filter ─────────────────────────────────────────────────
+
+/**
+ * ENG-447 U4 (R18, KTD9) — the record for a run whose payload carries NO reader-facing text.
+ *
+ * WHY IT IS NOT A SEAM RECORD.
+ * ---------------------------
+ * Five completed video runs in the 30 days to 2026-08-29 wrote no filter record at all. One of the
+ * two shapes behind that is the agent media bridge's: a payload that is a POINTER to a generated
+ * media file (`kind`, `modality`, `source_generation_id`), created at the run insert and never
+ * passing through any seam. There is nothing to filter and never will be.
+ *
+ * The obvious move — invent an `agent-media-pointer` seam so the record can be keyed like every
+ * other — was tried and rejected. A seam id obliges a `SEAM_CEILINGS` row, and every row asserts a
+ * positive time budget for filter work. This path does no filter work, so the row would have had to
+ * state a budget that is a fiction, and `no seam has a negative or zero residual` would have been
+ * satisfied by a number nobody could defend.
+ *
+ * So this is its own key. The coverage claim R18 makes is "every completed run carries a record of
+ * one kind or the other", and a checker reads both keys; what it must never do is read an ABSENCE
+ * as "no text", because absence is also what a missing field reader looks like. That ambiguity is
+ * what cost the time.
+ */
+export const SLOP_NO_TEXT_KEY = 'slop_filter_no_text'
+
+export interface SlopNoTextRecord {
+  readonly version: typeof SLOP_RECORD_VERSION
+  readonly at: string
+  /** Why there was nothing to filter. A payload SHAPE, never a failure. */
+  readonly reason: 'no-reader-facing-text'
+  /** What the payload was, so the claim is checkable against the row rather than trusted. */
+  readonly payloadKind: string
+}
+
+export function withNoReaderFacingTextRecord(
+  metadata: unknown,
+  params: { at?: string; payloadKind: string },
+): Record<string, unknown> {
+  return {
+    ...objectOrEmpty(metadata),
+    [SLOP_NO_TEXT_KEY]: {
+      version: SLOP_RECORD_VERSION,
+      at: params.at ?? new Date().toISOString(),
+      reason: 'no-reader-facing-text',
+      payloadKind: params.payloadKind,
+    } satisfies SlopNoTextRecord,
+  }
+}
+
+/** True when this run was explicitly recorded as having no reader-facing text. Never inferred. */
+export function hasNoReaderFacingTextRecord(metadata: unknown): boolean {
+  const raw = objectOrEmpty(metadata)[SLOP_NO_TEXT_KEY]
+  if (!raw || typeof raw !== 'object') return false
+  return (raw as Partial<SlopNoTextRecord>).reason === 'no-reader-facing-text'
 }
 
 export function toRefusalRecords(
@@ -263,12 +375,22 @@ export function mergeRecords(records: readonly SlopChangeRecord[], fallback: Slo
   if (records.length === 0) return fallback
   if (records.length === 1) return records[0]!
   const fired = new Map<PatternId, number>()
+  const shippedFired = new Map<PatternId, number>()
   for (const r of records) {
     for (const f of r.fired) fired.set(f.patternId, (fired.get(f.patternId) ?? 0) + f.instances)
+    // ENG-447 — the artifact's rate is over its whole reader-facing text, so a 10-slide carousel's
+    // words and residual tells sum across slides exactly as `fired` already does. A per-field
+    // rate would divide each slide's tells by that slide's handful of words and produce a number
+    // an order of magnitude off the article seam's.
+    for (const f of r.shippedFired ?? []) {
+      shippedFired.set(f.patternId, (shippedFired.get(f.patternId) ?? 0) + f.instances)
+    }
   }
   const head = records[0]!
   return {
     ...head,
+    words: records.reduce((n, r) => n + (r.words ?? 0), 0),
+    shippedFired: Array.from(shippedFired.entries()).map(([patternId, instances]) => ({ patternId, instances })),
     fired: Array.from(fired.entries()).map(([patternId, instances]) => ({ patternId, instances })),
     edits: records.flatMap((r) => r.edits),
     refusals: records.flatMap((r) => r.refusals),

@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { AlertTriangle, Bot, CircleStop, Eye, RadioTower, ShieldCheck, Wrench, ArrowRight } from 'lucide-react'
+import { AlertTriangle, Bot, CircleStop, Eye, RadioTower, ShieldCheck, Wrench, ArrowRight, BellOff } from 'lucide-react'
 import type { ExceptionKind, WorkspaceException } from '@/lib/mission-control/exceptions'
 
 /**
@@ -15,7 +15,7 @@ import type { ExceptionKind, WorkspaceException } from '@/lib/mission-control/ex
  * about who is allowed in — is a bug this repo has already shipped once.
  */
 
-const KIND_META: Record<
+export const KIND_META: Record<
   ExceptionKind,
   { icon: typeof AlertTriangle; label: string; className: string }
 > = {
@@ -37,6 +37,14 @@ const KIND_META: Record<
   failed_task: {
     icon: AlertTriangle,
     label: 'Failed',
+    className: 'text-destructive',
+  },
+  // Its own icon and word on purpose. This lane exists because a barren run looks EXACTLY like a
+  // healthy one from outside, so labelling it 'Failed' beside the runs that genuinely errored would
+  // re-merge the distinction the lane was added to draw.
+  automation_barren: {
+    icon: BellOff,
+    label: 'Silent',
     className: 'text-destructive',
   },
   agent_dispatch_stuck: {
@@ -114,41 +122,71 @@ export function ExceptionQueue({
       </div>
 
       <ul>
-        {exceptions.map((exception) => {
-          const meta = KIND_META[exception.kind]
-          const Icon = meta.icon
-
-          return (
-            <li key={exception.id} className="border-b border-editorial-rule last:border-b-0">
-              <Link
-                href={exception.href}
-                className="group flex items-center gap-4 px-6 py-4 hover:bg-muted/40 transition-colors"
-              >
-                <Icon className={`h-4 w-4 shrink-0 ${meta.className}`} aria-hidden />
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-sans text-sm font-medium text-foreground truncate">
-                      {exception.workspaceName}
-                    </span>
-                    <span className="font-sans text-xs text-muted-foreground">
-                      {exception.title}
-                    </span>
-                  </div>
-                  <p className="font-sans text-xs text-muted-foreground truncate mt-0.5">
-                    {exception.detail}
-                  </p>
-                </div>
-
-                <ArrowRight
-                  className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
-                  aria-hidden
-                />
-              </Link>
-            </li>
-          )
-        })}
+        {exceptions.map((exception) => (
+          <ExceptionRow key={exception.id} exception={exception} />
+        ))}
       </ul>
     </section>
+  )
+}
+
+/**
+ * One exception, as a row.
+ *
+ * Extracted so the launchpad's Needs you fold renders the SAME row rather than a second copy that
+ * drifts. The two surfaces differ in how they GROUP these — this queue lists them flat, the fold
+ * nests them under their client — but a row that shows a different destination or a different kind
+ * label depending on which page you are on is a bug waiting to be reported as two bugs.
+ *
+ * `showClientName` is the one difference: inside a fold the client's name is already the row above.
+ */
+export function ExceptionRow({
+  exception,
+  showClientName = true,
+  className,
+}: {
+  exception: WorkspaceException
+  showClientName?: boolean
+  className?: string
+}) {
+  const meta = KIND_META[exception.kind]
+  const Icon = meta.icon
+
+  return (
+    <li className={`border-b border-editorial-rule last:border-b-0 ${className ?? ''}`}>
+      <Link
+        href={exception.href}
+        className="group flex items-center gap-4 px-6 py-4 hover:bg-muted/40 transition-colors"
+      >
+        <Icon className={`h-4 w-4 shrink-0 ${meta.className}`} aria-hidden />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-2">
+            {showClientName && (
+              <span className="font-sans text-sm font-medium text-foreground truncate">
+                {exception.workspaceName}
+              </span>
+            )}
+            <span
+              className={
+                showClientName
+                  ? 'font-sans text-xs text-muted-foreground'
+                  : 'font-sans text-sm font-medium text-foreground truncate'
+              }
+            >
+              {exception.title}
+            </span>
+          </div>
+          <p className="font-sans text-xs text-muted-foreground truncate mt-0.5">
+            {exception.detail}
+          </p>
+        </div>
+
+        <ArrowRight
+          className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
+          aria-hidden
+        />
+      </Link>
+    </li>
   )
 }
