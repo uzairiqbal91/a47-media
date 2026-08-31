@@ -116,6 +116,30 @@ export type LensReviewSource = (typeof LENS_REVIEW_SOURCES)[number]
 export interface LensReviewEvidence {
   source: LensReviewSource
   quote: string
+  /**
+   * ENG-469 — a replacement for THIS passage, when the finding needs more than one changed.
+   *
+   * The finding-level `proposedRewrite` replaces `evidence[0]` and nothing else. That was a
+   * deliberate safety property (the model nominates the passage it edits, rather than the apply
+   * guessing) with an unexamined consequence: a finding routinely cites two or three passages, and
+   * the second is often the OTHER HALF of the contradiction. Applying rewrote the first, the card
+   * vanished marked `accepted`, and the conflict stayed live.
+   *
+   * Measured on Daman Markets 2026-08-31: an operator accepted all six findings and **four** left
+   * their second passage untouched — including one still instructing the writer to end articles
+   * with a source list, which gets the piece DISCARDED.
+   *
+   * So a passage that must also change carries its own replacement here. Same safety property —
+   * the model still nominates every passage it edits, explicitly, one rewrite per passage.
+   *
+   * Only meaningful on `master_lens` entries: the other four sources are evidence ABOUT the client,
+   * not documents we may edit. Enforced in {@link parseLensReviewFindings}.
+   *
+   * ABSENT means "this passage is fine as it is" — the common case, and the reason this is optional
+   * rather than required. An empty string is rejected rather than treated as a deletion; deleting a
+   * passage outright is not something to express by omission.
+   */
+  rewrite?: string
 }
 
 export interface LensReviewFinding {
@@ -294,7 +318,36 @@ export function parseLensReviewFindings(raw: string | null): LensReviewFinding[]
       if (typeof ev.quote !== 'string' || ev.quote.trim() === '') {
         throw new LensReviewParseError(`finding ${i} evidence ${j} had no quote`)
       }
-      return { source: ev.source as LensReviewSource, quote: ev.quote }
+      // ENG-469 — a per-passage replacement. Absent is the normal case ("this passage is fine").
+      //
+      // `null` counts as absent. A model told a field exists routinely emits an explicit null for
+      // the case it was told to omit, and null here MEANS what absence means. Throwing on it would
+      // fail the whole run — `LensReviewParseError` is caught by the runner, which marks the review
+      // `failed` and discards every other finding — so reviews that pass today would start dying
+      // wholesale over a field that carried no instruction. An empty STRING is still rejected:
+      // that is a model trying to express a deletion by omission, which it may not do.
+      if (ev.rewrite !== undefined && ev.rewrite !== null) {
+        if (typeof ev.rewrite !== 'string' || ev.rewrite.trim() === '') {
+          throw new LensReviewParseError(
+            `finding ${i} evidence ${j} carried an empty rewrite — omit the field instead`,
+          )
+        }
+        // The other four sources are evidence ABOUT the client (their samples, their interview,
+        // their guideline). They are not ours to edit, and the apply path only ever writes the
+        // lens. A rewrite attached to one of them is a model error worth failing on rather than
+        // ignoring: silently dropping it would leave the operator believing it applied.
+        if (ev.source !== 'master_lens') {
+          throw new LensReviewParseError(
+            `finding ${i} evidence ${j} proposed a rewrite for ${String(ev.source)}, `
+            + 'which is not a document we may edit',
+          )
+        }
+      }
+      return {
+        source: ev.source as LensReviewSource,
+        quote: ev.quote,
+        ...(typeof ev.rewrite === 'string' ? { rewrite: ev.rewrite } : {}),
+      }
     })
 
     const rewrite = f.proposedRewrite

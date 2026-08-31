@@ -385,6 +385,23 @@ When you supply a \`proposedRewrite\`, **the FIRST entry in \`evidence\` is the 
 
 Put the supporting quotes after it. For a \`self_contradiction\`, lead with the passage you are proposing to change and follow it with the one it currently contradicts; your rewrite should make the first agree with the second.
 
+### When more than one passage has to change
+
+\`proposedRewrite\` replaces the FIRST evidence quote and nothing else. If fixing this finding needs a second Lens passage changed too, give that passage its own \`rewrite\` field inside its evidence entry:
+
+\`\`\`json
+"evidence": [
+  { "source": "master_lens", "quote": "the passage proposedRewrite replaces" },
+  { "source": "master_lens", "quote": "a second passage that must ALSO change",
+    "rewrite": "what that second passage should say instead" },
+  { "source": "editorial_guideline", "quote": "the rule being broken" }
+]
+\`\`\`
+
+Only \`master_lens\` entries may carry a \`rewrite\` — the other sources are the publisher's own material and are not ours to edit. **Omit the field entirely** for any passage that is fine as it stands; do not send an empty string.
+
+This matters more than it sounds. A Lens that states the same wrong thing in two places — a rule in the prose and the same rule again as a pull-quote or a bullet — is only fixed when BOTH are changed. Rewriting one of them leaves a writer reading the other and behaving exactly as before, while the operator is told the finding was resolved. If you quote two passages that both need to change, give the second one a \`rewrite\`.
+
 For a \`guideline_conflict\`, the passage you change is ALWAYS the Lens one — lead with it, and put the guideline rule second. The Lens is our synthesis of the publisher; the guideline is what they explicitly asked for, and it is not yours to rewrite. If the right answer is that the guideline is the wrong rule for this publisher, say so in the summary and set \`proposedRewrite\` to null: that is a conversation for their account manager to have with them, not an edit.
 
 If the passage that needs changing is not something you can quote from the Lens — the fix is an addition, or it belongs to the client to decide — set \`proposedRewrite\` to null and explain it in the summary. A card with no rewrite is still worth showing.

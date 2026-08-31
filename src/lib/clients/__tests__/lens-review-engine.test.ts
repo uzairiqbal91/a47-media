@@ -47,6 +47,7 @@ import {
   LENS_REVIEW_MAX_TOKENS,
   type LensReviewSourceTexts,
 } from '@/lib/clients/lens-review-engine'
+import { LENS_REVIEW_PROMPT } from '@/lib/ai/lens-prompts'
 
 // The planted contradiction: "never use the first person" against "write as we". Both are ordinary
 // sentences; only reading them together shows a writer cannot obey both.
@@ -595,5 +596,87 @@ describe('ENG-391 · guideline_conflict', () => {
     const userPrompt = mocks.callOpenRouter.mock.calls[0][1] as string
     expect(userPrompt).toContain('<editorial_guideline>')
     expect(userPrompt).toContain('(none supplied)')
+  })
+})
+
+/**
+ * ENG-469 — a finding may nominate MORE THAN ONE lens passage for rewriting.
+ *
+ * The parser is where this is made safe: a rewrite may only ever attach to a `master_lens` quote,
+ * because the apply path writes the lens and nothing else. A rewrite aimed at the client's own
+ * guideline, samples or interview is a model error that must FAIL rather than be dropped — dropping
+ * it would leave an operator believing an edit applied when nothing could have.
+ */
+describe('ENG-469 · per-passage rewrites', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const withEvidence = (evidence: unknown[]) => JSON.stringify({
+    findings: [{
+      category: 'self_contradiction',
+      summary: 'two passages disagree',
+      evidence,
+      proposedRewrite: 'Write in the first person plural.',
+    }],
+  })
+
+  it('accepts a rewrite on a second master_lens passage', () => {
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we', rewrite: 'Write as the publication' },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBe('Write as the publication')
+  })
+
+  it('leaves rewrite ABSENT when the model did not supply one', () => {
+    // Absent must stay absent rather than becoming '' or null: "this passage is fine" and "this
+    // passage should become nothing" are different instructions about a client's document.
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we' },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBeUndefined()
+    expect('rewrite' in parsed[0].evidence[1]).toBe(false)
+  })
+
+  it('REJECTS a rewrite aimed at a document we may not edit', () => {
+    expect(() => parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'editorial_guideline', quote: 'their rule', rewrite: 'not ours to write' },
+    ]))).toThrow(LensReviewParseError)
+  })
+
+  it('treats an explicit null as absent, because it fails the WHOLE run otherwise', () => {
+    // A model told a field exists routinely emits `null` for the case it was told to omit, and null
+    // means exactly what absence means. `LensReviewParseError` is caught by the runner and marks
+    // the review `failed`, discarding every OTHER finding with it — so throwing here turned one
+    // out-of-spec field into a wholesale loss of reviews that pass today.
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we', rewrite: null },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBeUndefined()
+    expect('rewrite' in parsed[0].evidence[1]).toBe(false)
+  })
+
+  it('a null rewrite on a NON-lens source is also just absent, not a rejection', () => {
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'editorial_guideline', quote: 'their rule', rewrite: null },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBeUndefined()
+  })
+
+  it('REJECTS an empty rewrite rather than treating it as a deletion', () => {
+    expect(() => parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we', rewrite: '   ' },
+    ]))).toThrow(LensReviewParseError)
+  })
+
+  it('tells the model how to nominate a second passage', () => {
+    // The capability is worthless if the prompt never asks for it — the shipped default would stay
+    // one-passage-per-finding forever and this whole change would be inert.
+    expect(LENS_REVIEW_PROMPT).toContain('"rewrite"')
+    expect(LENS_REVIEW_PROMPT).toMatch(/Only `master_lens` entries may carry a `rewrite`/)
   })
 })

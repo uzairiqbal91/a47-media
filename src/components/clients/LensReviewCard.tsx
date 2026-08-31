@@ -330,7 +330,9 @@ function RunView({
         <div className="flex items-center justify-between gap-3 border-t border-border px-4 py-3">
           <p className="font-sans text-xs text-muted-foreground">
             {accepted > 0
-              ? `Finishing saves ${accepted} change${accepted === 1 ? '' : 's'} as a new Lens version.`
+              // FINDINGS, not changes. One accepted finding now rewrites every passage it
+              // nominates (ENG-469), so "3 changes" understated an edit that touched five passages.
+              ? `Finishing applies ${accepted} accepted finding${accepted === 1 ? '' : 's'} as a new Lens version.`
               : 'Nothing is accepted, so finishing will not change the Lens.'}
           </p>
           <Button size="sm" onClick={() => void finish()} disabled={finishing || undecided > 0}>
@@ -407,8 +409,28 @@ function FindingCard({
               <dt className="font-sans text-[11px] uppercase tracking-wide text-muted-foreground">
                 {SOURCE_LABEL[ev.source] ?? ev.source}
                 {i === 0 && finding.proposedRewrite ? ' · this is the passage that changes' : ''}
+                {/* ENG-469 — a secondary passage this card ALSO rewrites. Said on the evidence
+                    itself rather than only in the replacement box below, because the operator's
+                    question while reading a quote is "does accepting change this one?" — and for
+                    four of six findings on Daman the honest answer used to be "no", silently.
+
+                    Gated on `finding.proposedRewrite` because `rewritesToApply` returns before it
+                    reads these: an ADVISORY card applies nothing at all, whatever its secondary
+                    passages carry. Ungated, such a card promised "this one changes too" beside the
+                    very words "No replacement suggested" — this PR's own defect, inverted. */}
+                {i > 0 && ev.rewrite && finding.proposedRewrite ? ' · this one changes too' : ''}
+                {/* And the converse, which is the actual defect: a Lens passage the finding named
+                    that accepting will NOT touch. Never left implicit again. */}
+                {i > 0 && !ev.rewrite && ev.source === 'master_lens' && finding.proposedRewrite
+                  ? ' · stays as it is'
+                  : ''}
               </dt>
               <dd className="mt-1 font-serif text-sm text-foreground">&ldquo;{ev.quote}&rdquo;</dd>
+              {i > 0 && ev.rewrite && finding.proposedRewrite ? (
+                <dd className="mt-2 border-t border-border pt-2 font-serif text-sm text-emerald-700">
+                  &rarr; &ldquo;{ev.rewrite}&rdquo;
+                </dd>
+              ) : null}
             </div>
           ))}
         </dl>

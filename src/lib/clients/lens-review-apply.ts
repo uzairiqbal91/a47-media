@@ -90,16 +90,54 @@ export function rewritesToApply(
   for (const f of findings) {
     if (f.outcome !== 'accepted' && f.outcome !== 'accepted_edited') continue
     const replacement = f.outcome === 'accepted_edited' ? f.editedRewrite : f.proposedRewrite
+    // A finding with no rewrite is ADVISORY-ONLY and edits nothing — an operator can accept it as
+    // "noted". That is why this returns before reading the per-passage rewrites below: an advisory
+    // card must stay advisory whole, never half-apply because a secondary passage carried one.
     if (!replacement) continue
-    // U12 guarantees evidence[0] is the master_lens passage the rewrite replaces, for any finding
-    // that carries a rewrite. A finding without one is advisory-only and simply does not appear
-    // here — an operator can accept it as "noted" without it editing anything.
+    // U12 guarantees evidence[0] is the master_lens passage the finding-level rewrite replaces.
     const target = f.evidence[0]
     if (!target || target.source !== 'master_lens') continue
     out.push({ findingId: f.id, target: target.quote, replacement })
+
+    // ENG-469 — every OTHER passage this finding nominated for change.
+    //
+    // Before this, only evidence[0] was ever rewritten. On Daman 2026-08-31 four of six accepted
+    // findings left their second cited passage in place while the card reported `accepted`, and one
+    // of those survivors still told the writer to end articles with a source list — an instruction
+    // that gets the piece DISCARDED. A `self_contradiction` is DEFINED as two passages that cannot
+    // both be followed, so rewriting one of them and closing the card was, by that category's own
+    // definition, half a fix the operator could not see.
+    //
+    // Note the operator's edit (`accepted_edited`) governs evidence[0] only — that is the passage
+    // the card's edit box is bound to. The secondary rewrites are the model's, shown on the card
+    // before the decision, and accepted or rejected with it as one unit.
+    for (const ev of f.evidence.slice(1)) {
+      if (ev.source !== 'master_lens' || !ev.rewrite) continue
+      out.push({ findingId: f.id, target: ev.quote, replacement: ev.rewrite })
+    }
   }
   return out
 }
+
+/**
+ * ─── A residue WARNING was built here and deliberately removed. Do not rebuild it. ───
+ *
+ * The first cut of ENG-469 also reported every `master_lens` passage an accepted finding cited but
+ * did not rewrite, on the theory that those were leftovers the operator should be warned about.
+ *
+ * MEASURED against two real Opus 5 reviews of Daman's lens (v3 and v5, 2026-08-31) before shipping:
+ * **6 of 6 such passages were correct by design.** For a `self_contradiction` the second quote is
+ * the passage being CONTRADICTED — the rule the first one breaks — and it is supposed to survive
+ * untouched. Three of the six were literally the fixed rules: "No sentence exceeds 20 words.", "Do
+ * not write out a source list at the end…". Warning about those would have told an operator their
+ * lens was inconsistent because it contained the right rule.
+ *
+ * A warning with a zero hit rate in its only measurement is not a safety net; it is training to
+ * ignore warnings. The honest signal is the one the model already gives: a passage carries a
+ * `rewrite` when it needs changing, and its absence means "fine as it is". The card states that
+ * per-passage — "this one changes too" against "stays as it is" — which answers the operator's
+ * actual question without asserting a problem that is not there.
+ */
 
 /**
  * Apply the rewrites to the lens markdown.
@@ -114,26 +152,59 @@ export function applyRewrites(
   markdown: string,
   rewrites: Array<{ findingId: string; target: string; replacement: string }>,
 ): { markdown: string; missing: string | null } {
-  let out = markdown
+  // EVERY SPAN IS RESOLVED AGAINST THE ORIGINAL DOCUMENT, before a single splice, and the writes
+  // then run back-to-front so an earlier offset is still valid when its turn comes.
+  //
+  // ENG-469 is what makes this necessary. Searching the MUTATING document let a later target match
+  // text an EARLIER replacement had just inserted — and the reviewer prompt asks for precisely that
+  // shape ("your rewrite should make the first agree with the second"), so a finding-level rewrite
+  // routinely contains the second passage's wording verbatim. Measured on the real code: the
+  // primary replacement landed, the secondary rewrite then found that fresh copy ahead of the
+  // passage it was aimed at and overwrote it. The operator's approved edit was destroyed, the
+  // passage that had to change was left untouched, and the apply returned `ok` — a silent
+  // corruption of a client's brand document, which is worse than the half-fix ENG-469 set out to
+  // repair.
+  const claimed: Array<{ start: number; end: number; replacement: string }> = []
   for (const r of rewrites) {
-    const index = findFlexible(out, r.target)
-    if (index === null) return { markdown, missing: r.findingId }
-    out = out.slice(0, index.start) + r.replacement + out.slice(index.end)
+    const occurrences = findAllFlexible(markdown, r.target)
+    // Absent from the document entirely — the passage genuinely is not there. Unchanged: refuse the
+    // whole apply rather than write a partial edit to a brand document.
+    if (occurrences.length === 0) return { markdown, missing: r.findingId }
+
+    // A phrase appearing twice is two different passages, so a second rewrite naming the same
+    // phrase takes the next FREE occurrence. Two findings quoting one repeated line therefore still
+    // edit one occurrence each, exactly as the mutating search used to.
+    const free = occurrences.find(
+      (o) => !claimed.some((c) => o.start < c.end && c.start < o.end),
+    )
+
+    // Every occurrence is already spoken for: this target is a passage cited TWICE by the same
+    // finding, not a missing one. Drop the duplicate claim instead of refusing. Refusing bricks the
+    // review — every card is already decided, so the operator's retry reproduces it forever and a
+    // brand-new review run is the only way out.
+    if (!free) continue
+
+    claimed.push({ ...free, replacement: r.replacement })
+  }
+
+  let out = markdown
+  for (const c of [...claimed].sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, c.start) + c.replacement + out.slice(c.end)
   }
   return { markdown: out, missing: null }
 }
 
 /**
- * Locate `needle` in `haystack` ignoring differences in whitespace RUNS only, and return the span in
- * the ORIGINAL string so the replacement preserves everything around it.
+ * Locate every occurrence of `needle` in `haystack`, ignoring differences in whitespace RUNS only,
+ * and return spans in the ORIGINAL string so a replacement preserves everything around it.
  *
  * A plain `indexOf` fails whenever the quote crossed a line break in the source, which is most long
  * quotes in a markdown document. Normalising the haystack instead would give an offset into the
  * normalised copy, and slicing the original at it would cut mid-word.
  */
-function findFlexible(haystack: string, needle: string): { start: number; end: number } | null {
+function findAllFlexible(haystack: string, needle: string): Array<{ start: number; end: number }> {
   const target = needle.replace(/\s+/g, ' ').trim()
-  if (target === '') return null
+  if (target === '') return []
 
   // Map each non-space position of the normalised haystack back to its original index.
   const map: number[] = []
@@ -154,9 +225,13 @@ function findFlexible(haystack: string, needle: string): { start: number; end: n
     map.push(i)
   }
 
-  const at = normalised.indexOf(target)
-  if (at === -1) return null
-  return { start: map[at], end: map[at + target.length - 1] + 1 }
+  // EVERY occurrence, in document order. `applyRewrites` needs the alternatives so a target whose
+  // first match is already claimed can take the next one rather than being reported missing.
+  const spans: Array<{ start: number; end: number }> = []
+  for (let at = normalised.indexOf(target); at !== -1; at = normalised.indexOf(target, at + target.length)) {
+    spans.push({ start: map[at], end: map[at + target.length - 1] + 1 })
+  }
+  return spans
 }
 
 export async function applyLensReview(
