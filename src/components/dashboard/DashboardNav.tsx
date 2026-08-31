@@ -6,7 +6,6 @@ import { PanelLeftClose, PanelLeftOpen, Zap } from 'lucide-react'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
-import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -46,7 +45,7 @@ export function DashboardNav({ user, isStaff = false }: DashboardNavProps) {
   const creditLabel = balance === null ? 'Credits loading' : `${formatCredits(balance)} credits`
 
   const footer = (
-    <div className="border-t border-border px-3 py-3">
+    <div className="space-y-1 px-3 pb-3">
       <Tooltip>
         <TooltipTrigger asChild>
           <button
@@ -70,15 +69,13 @@ export function DashboardNav({ user, isStaff = false }: DashboardNavProps) {
       </Tooltip>
 
       <div
-        className={cn(
-          'mt-2 flex items-center',
-          collapsed ? 'flex-col gap-2' : 'justify-between px-1'
-        )}
-      >
-        <div className="text-muted-foreground [&_button]:text-muted-foreground [&_button:hover]:text-foreground">
-          <NotificationBell />
-        </div>
-        <DashboardAccountMenu user={user} isStaff={isStaff} side="right" />
+        role="separator"
+        aria-label="Credits and account divider"
+        className="my-2 border-t border-border"
+      />
+
+      <div className={cn('flex', collapsed ? 'justify-center' : 'justify-start')}>
+        <DashboardAccountMenu user={user} side="top" showLabel={!collapsed} />
       </div>
     </div>
   )
@@ -88,11 +85,12 @@ export function DashboardNav({ user, isStaff = false }: DashboardNavProps) {
       data-collapsed={collapsed}
       className={cn(
         'peer fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-border bg-card transition-[width] duration-200 lg:flex',
-        collapsed ? 'w-24' : 'w-40'
+        collapsed ? 'w-20' : 'w-48'
       )}
     >
       <NavSheetContent
         showLabels={!collapsed}
+        isStaff={isStaff}
         headerAction={
           <button
             type="button"

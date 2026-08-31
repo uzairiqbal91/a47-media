@@ -15,10 +15,6 @@ vi.mock('@/lib/supabase/client', () => ({
   createClient: () => ({ auth: { signOut: vi.fn() } }),
 }))
 
-vi.mock('@/components/notifications/NotificationBell', () => ({
-  NotificationBell: () => <button type="button" aria-label="Open Activity" />,
-}))
-
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({
   useCreditBalance: () => ({ balance: 1234, refresh: vi.fn() }),
 }))
@@ -41,8 +37,10 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
 
     expect(screen.getByRole('complementary')).toHaveAttribute('data-collapsed', 'true')
+    expect(screen.getByRole('complementary')).toHaveClass('w-20')
     expect(window.localStorage.getItem('a47-dashboard-sidebar-collapsed')).toBe('true')
     expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'A47' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument()
   })
 
@@ -56,17 +54,44 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
     })
   })
 
-  it('keeps credits, Activity, and the account menu available in the sidebar footer', async () => {
+  it('keeps the expanded rail compact enough for its labels', () => {
     render(<DashboardNav user={user} isStaff />)
+
+    expect(screen.getByRole('complementary')).toHaveClass('w-48')
+  })
+
+  it('centers the collapsed account control with the other rail icons', async () => {
+    render(<DashboardNav user={user} />)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
+
+    expect(screen.getByRole('button', { name: 'Open account menu' }).parentElement).toHaveClass(
+      'justify-center'
+    )
+  })
+
+  it('shows only credits and the named account row in the sidebar footer', async () => {
+    render(<DashboardNav user={user} isStaff />)
+
+    expect(screen.getByRole('separator', { name: 'Credits and account divider' })).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '1,234 credits' }))
     expect(push).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
-    expect(screen.getByRole('button', { name: 'Open Activity' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open Activity' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open account menu for Publisher One' })).toHaveTextContent(
+      'Publisher One'
+    )
 
-    await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
-    expect(screen.getByRole('menu')).toHaveAttribute('data-side', 'right')
+    await userEvent.click(screen.getByRole('button', { name: 'Open account menu for Publisher One' }))
+    expect(screen.getByRole('menu')).toHaveAttribute('data-side', 'top')
+    expect(screen.getByRole('menu')).toHaveClass('rounded-xl')
+    expect(screen.getByRole('menu')).toHaveClass('w-48')
+    expect(screen.getByRole('menu')).not.toHaveClass('w-56')
     expect(screen.getByRole('menuitem', { name: 'Settings' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'Mission Control' })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: 'Help & docs' })).not.toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Help & docs' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Log out' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Profile' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Mission Control' })).not.toBeInTheDocument()
+    expect(screen.getByRole('separator')).toBeInTheDocument()
   })
 })

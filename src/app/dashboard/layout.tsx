@@ -75,7 +75,7 @@ export default async function DashboardLayout({
         <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
           <DashboardNav user={user} isStaff={isStaff} />
 
-          <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-40 lg:peer-data-[collapsed=true]:pl-24">
+          <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:peer-data-[collapsed=true]:pl-20">
             <DashboardHeader user={user} isStaff={isStaff} />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
