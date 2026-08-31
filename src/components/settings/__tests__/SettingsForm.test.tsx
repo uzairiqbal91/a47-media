@@ -13,6 +13,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('../ProfileTab', () => ({ ProfileTab: () => <div>Profile content</div> }))
 vi.mock('../AccountSecurityTab', () => ({ AccountSecurityTab: () => <div>Security content</div> }))
 vi.mock('../BillingTab', () => ({ BillingTab: () => <div>Credits content</div> }))
+vi.mock('../UsageTab', () => ({ UsageTab: () => <div>Usage content</div> }))
 
 import { SettingsForm } from '../SettingsForm'
 
@@ -48,6 +49,23 @@ describe('SettingsForm', () => {
     render(<SettingsForm {...props} />)
     expect(screen.getByRole('heading', { name: 'Credits' })).toBeInTheDocument()
     expect(screen.getByText('Credits content')).toBeInTheDocument()
+  })
+
+  it('opens Usage from the URL-driven section selector', async () => {
+    query.value = ''
+    const userEventInstance = userEvent.setup()
+    render(<SettingsForm {...props} />)
+
+    await userEventInstance.selectOptions(screen.getByRole('combobox', { name: 'Settings section' }), 'usage')
+    expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=usage', { scroll: false })
+  })
+
+  it('renders Usage for the usage tab', () => {
+    query.value = 'tab=usage'
+    render(<SettingsForm {...props} />)
+
+    expect(screen.getByRole('heading', { name: 'Usage' })).toBeInTheDocument()
+    expect(screen.getByText('Usage content')).toBeInTheDocument()
   })
 
   it('does not expose retired Integrations and sends old integration URLs to Profile', () => {

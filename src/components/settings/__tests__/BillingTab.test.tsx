@@ -22,35 +22,31 @@ function response(body: unknown, status = 200) { return new Response(JSON.string
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); sessionStorage.clear(); search.value = ''; balance.value = 720 })
 
 describe('BillingTab', () => {
-  it('renders every canonical package and marks the canonical popular tier', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [] })))
+  it('renders every canonical package and marks the canonical popular tier', () => {
     render(<BillingTab />)
     for (const tier of PRICING_TIERS) expect(screen.getByText(tier.name)).toBeInTheDocument()
     expect(screen.getByText('Most popular')).toBeInTheDocument()
   })
 
-  it('shows a retryable transaction error without changing checkout controls', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(response({ error: 'History unavailable' }, 500)).mockResolvedValueOnce(response({ transactions: [] }))
+  it('does not request credit transactions on mount', async () => {
+    const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     render(<BillingTab />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('History unavailable')
-    await userEvent.click(screen.getByRole('button', { name: 'Retry activity' }))
-    expect(await screen.findByText('No credit activity yet.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Choose Pro' })).toBeEnabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose Pro' })).toBeEnabled())
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/credits/transactions?limit=20')
   })
 
   it('opens review before checkout and sends only the selected canonical tier on confirmation', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(response({ transactions: [] })).mockResolvedValueOnce(response({}))
+    const fetchMock = vi.fn().mockResolvedValueOnce(response({}))
     vi.stubGlobal('fetch', fetchMock)
     render(<BillingTab />)
     await userEvent.click(await screen.findByRole('button', { name: 'Choose Pro' }))
-    expect(fetchMock).toHaveBeenCalledTimes(1)
     await userEvent.click(screen.getByRole('button', { name: 'Continue to payment — $310' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({ method: 'POST', body: JSON.stringify({ tierName: 'Pro' }) })))
   })
 
   it('keeps the review open and reports a checkout error', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(response({ transactions: [] })).mockResolvedValueOnce(response({ error: 'Payment unavailable' }, 500))
+    const fetchMock = vi.fn().mockResolvedValueOnce(response({ error: 'Payment unavailable' }, 500))
     vi.stubGlobal('fetch', fetchMock)
     render(<BillingTab />)
     await userEvent.click(await screen.findByRole('button', { name: 'Choose Pro' }))
@@ -61,9 +57,8 @@ describe('BillingTab', () => {
 
   it('does not open packages that would exceed the credit ceiling', async () => {
     balance.value = 99_000
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [] })))
     render(<BillingTab />)
-    expect(await screen.findAllByRole('button', { name: 'Exceeds limit' })).not.toHaveLength(0)
+    expect(screen.getAllByRole('button', { name: 'Exceeds limit' })).not.toHaveLength(0)
     for (const button of screen.getAllByRole('button', { name: 'Exceeds limit' })) expect(button).toBeDisabled()
   })
 
@@ -71,8 +66,6 @@ describe('BillingTab', () => {
     search.value = 'success=true'
     sessionStorage.setItem('a47:billing:pre-checkout-balance', '720')
     balance.value = 900
-    const fetchMock = vi.fn().mockResolvedValue(response({ transactions: [] }))
-    vi.stubGlobal('fetch', fetchMock)
     render(<BillingTab />)
     await waitFor(() => expect(refresh).toHaveBeenCalled())
     expect(await screen.findByRole('status')).toHaveTextContent('Credits added: +180')
@@ -91,15 +84,13 @@ describe('BillingTab', () => {
 
   it('does not persist or announce a purchase when the pre-checkout balance was unknown', async () => {
     balance.value = null
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(response({ transactions: [] }))
-      .mockResolvedValueOnce(response({ url: 'https://checkout.stripe.test/session' }))
+    const fetchMock = vi.fn().mockResolvedValueOnce(response({ url: 'https://checkout.stripe.test/session' }))
     vi.stubGlobal('fetch', fetchMock)
     const navigationError = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { rerender } = render(<BillingTab />)
     await userEvent.click(await screen.findByRole('button', { name: 'Choose Pro' }))
     await userEvent.click(screen.getByRole('button', { name: 'Continue to payment — $310' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
     expect(sessionStorage.getItem('a47:billing:pre-checkout-balance')).toBeNull()
     navigationError.mockRestore()
     search.value = 'success=true'
@@ -111,7 +102,6 @@ describe('BillingTab', () => {
 
   it('shows the no-charge message for a cancelled Stripe return', async () => {
     search.value = 'cancelled=true'
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [] })))
     render(<BillingTab />)
     await waitFor(() => expect(toast.message).toHaveBeenCalledWith('Purchase cancelled. No charges were made.'))
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=billing')

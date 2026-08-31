@@ -16,7 +16,7 @@ describe('activity normalization', () => {
   })
 
   it('normalizes credit purchases and refunds from recorded transaction facts', () => {
-    expect(normalizeCreditActivity({ id: 'credit-1', created_at: '2026-08-30T08:00:00.000Z', amount: 500, type: 'purchase', description: 'Credit purchase' })).toMatchObject({ title: '500 credits added', tone: 'primary' })
+    expect(normalizeCreditActivity({ id: 'credit-1', created_at: '2026-08-30T08:00:00.000Z', amount: 500, type: 'purchase', description: 'Credit purchase' })).toMatchObject({ title: '500 credits added', tone: 'primary', actionLabel: 'View usage', href: '/dashboard/settings?tab=usage' })
     expect(normalizeCreditActivity({ id: 'credit-2', created_at: '2026-08-30T08:00:00.000Z', amount: 10, type: 'refund', description: 'Video refund' })).toMatchObject({ title: '10 credits refunded', tone: 'primary' })
   })
 
