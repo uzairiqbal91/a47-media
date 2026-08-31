@@ -6,10 +6,13 @@ const fromRoot = (...path: string[]) => resolve(process.cwd(), ...path)
 const readSource = (...path: string[]) => readFileSync(fromRoot(...path), 'utf8')
 
 describe('dashboard settings modal route', () => {
-  it('provides a null parallel-route default and an intercepted Settings route', () => {
+  it('provides null parallel-route root and default routes plus an intercepted Settings route', () => {
+    const modalRootRoute = fromRoot('src/app/dashboard/@modal/page.tsx')
     const defaultRoute = fromRoot('src/app/dashboard/@modal/default.tsx')
     const interceptedRoute = fromRoot('src/app/dashboard/@modal/(.)settings/page.tsx')
 
+    expect(existsSync(modalRootRoute)).toBe(true)
+    expect(readFileSync(modalRootRoute, 'utf8')).toMatch(/return null/)
     expect(existsSync(defaultRoute)).toBe(true)
     expect(readFileSync(defaultRoute, 'utf8')).toMatch(/return null/)
     expect(existsSync(interceptedRoute)).toBe(true)
