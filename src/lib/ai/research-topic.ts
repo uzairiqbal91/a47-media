@@ -53,6 +53,13 @@ import {
   type SourceQualityAssessment,
 } from '@/lib/ai/source-quality'
 import { normalizeSources, sourceClassNote, type SourceClass } from '@/lib/content/sources'
+import {
+  findReusableResearch,
+  claimResearchServe,
+  isResearchCacheable,
+} from '@/lib/ai/research-cache'
+import { generateEmbedding } from '@/lib/ai/embeddings'
+import { SOURCE_DROP_REASONS, type SourceDropReason } from '@/lib/ai/source-quality-types'
 import type { SourceQualityReport } from '@/lib/agent/source-quality-fields'
 import {
   MAX_CITED_SOURCES,
@@ -1778,6 +1785,19 @@ export async function researchTopicToArticle(params: {
    * direction for a metric, and far better than trusting an unverified claim.
    */
   fromLibraryArticleId?: string | null
+  /**
+   * ENG-442 — the client workspace this research is being run for, so a second operator on the same
+   * client gets the same sources rather than a second search.
+   *
+   * OPTIONAL because one caller genuinely has none: `POST /api/search/topic` runs outside any
+   * conversation (see its own ENG-335 R16 note). Those runs still reuse the operator's OWN research —
+   * `find_reusable_research` unions the two pools — they simply cannot share across a workspace.
+   *
+   * Never read from a request body. Both agent callers take it from the same server-resolved
+   * `workspaceId` every other tool on that path is scoped by, so it cannot be spoofed into reading
+   * another client's research.
+   */
+  workspaceId?: string | null
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -1835,6 +1855,47 @@ export async function researchTopicToArticle(params: {
         `sourced from while each still carries enough text to check claims against. These were NOT ` +
         `read: ${excess.join(', ')}. Send them in a second request, or drop them and re-send.`,
       status: 400,
+    }
+  }
+
+  // ── Step 0.5: reuse an equivalent recent run instead of researching again (ENG-442) ───────────
+  //
+  // BEFORE the byte budget and before any fetch, because the whole point is to spend neither. After
+  // the `sourceUrls` validation above, because a pasted-URL ask is matched on those URLs too.
+  //
+  // SILENT BY DESIGN (Andre, 2026-08-31): nothing is added to the returned article to say it was
+  // reused, and the model is told nothing. `claimResearchServe` is what keeps that safe — see its
+  // docblock for why an operator's second ask always gets a real search.
+  //
+  // Every failure path here falls through to the ordinary research below. A cache that cannot decide
+  // must research, never guess.
+  const reuse = await findReusableResearch({
+    topic,
+    posture,
+    actorUserId: params.userId,
+    workspaceId: params.workspaceId,
+    serviceClient: params.serviceClient,
+    sourceUrls,
+    now,
+  })
+  if (reuse) {
+    const reused = await loadReusableArticle(params.serviceClient, reuse.newsId, sourceUrls)
+    // `loadReusableArticle` returns null for a row it cannot report honestly — most often a
+    // pre-ENG-335 row with no stored window. Researching fresh is the correct outcome there: the
+    // alternative is inventing a recency claim for a run we did not make.
+    if (reused && await claimResearchServe(params.serviceClient, reuse.newsId, params.userId)) {
+      if (reuse.publisherId === params.userId) return { ok: true, article: reused }
+      // A workspace-mate's row. It must be COPIED under this operator or the id we hand back fails
+      // the `news` privacy predicate on the very next read — see the migration's docblock.
+      const copied = await copyResearchForActor(params.serviceClient, reused, {
+        userId: params.userId,
+        workspaceId: params.workspaceId ?? null,
+        topic,
+        posture,
+        sourceUrls,
+        reusedFrom: reuse.newsId,
+      })
+      if (copied) return { ok: true, article: copied }
     }
   }
 
@@ -2202,6 +2263,10 @@ export async function researchTopicToArticle(params: {
     }
   }
 
+  // ENG-442 — computed here rather than at the top of the call so a run that never reaches the
+  // insert (a refused pinned read, an empty window) does not pay for an embedding it will not store.
+  const topicEmbedding = await embedResearchTopic(topic)
+
   const { error: insertError } = await params.serviceClient.from('news').insert({
     id: safeId,
     news_id: newsId,
@@ -2222,6 +2287,19 @@ export async function researchTopicToArticle(params: {
     publisher_id: params.userId,
     search_keyword: topic,
     research_posture: posture,
+    // ENG-442 — what makes this row reusable later.
+    //
+    // `research_cacheable` is the CLASSIFIER'S verdict on this topic, stored because the measured
+    // rule disqualifies a pair when either side is a sweep or a beat: the incoming ask is classified
+    // in app code, but the candidates have to be filtered in SQL.
+    //
+    // The AND with a non-null embedding is not redundant belt-and-braces. A row flagged cacheable
+    // with no embedding is invisible to `find_reusable_research` anyway (it requires both), so
+    // letting the flag disagree with reality would leave a column that says "reusable" about rows
+    // that never can be — exactly the kind of quietly-false field an audit later trusts.
+    client_workspace_id: params.workspaceId ?? null,
+    research_topic_embedding: topicEmbedding,
+    research_cacheable: topicEmbedding !== null && isResearchCacheable(topic),
     // ENG-335 R10/KTD6 — the audit record: the window this run searched under plus every searched
     // source's component scores and the provider's own ordering position.
     //
@@ -2319,6 +2397,180 @@ export async function researchTopicToArticle(params: {
       ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),
       ...(socialOnly ? { unverified_reason: 'social_only' as const } : {}),
     },
+  }
+}
+
+/**
+ * ENG-442 — rebuild a `ResearchedArticle` from a saved `news` row, or null if it cannot be rebuilt
+ * HONESTLY.
+ *
+ * The null arm is the important one. `recency` and `source_quality` are on the success contract
+ * because the agent has to be able to answer "how far back did you look?" and "did you filter
+ * anything out?" on a follow-up turn — so a reused article that made those numbers up would be worse
+ * than no cache at all, and would be undetectable. A row whose `research_recency.window` predates
+ * ENG-335 (45% of the last 90 days' rows, 0% of new ones) therefore is not reusable, and the caller
+ * researches instead.
+ *
+ * The one field this run states about ITSELF rather than about the original is `refill_ran`, and
+ * `false` is literally true: no search ran, so no refill ran. Everything else describes the run that
+ * produced the article being served, which is the run whose sources the operator is being given.
+ */
+async function loadReusableArticle(
+  serviceClient: SupabaseClient,
+  newsId: string,
+  sourceUrls: string[],
+): Promise<ResearchedArticle | null> {
+  const { data, error } = await serviceClient
+    .from('news')
+    .select('news_id, title, summary, deep_research_article, sources, research_recency')
+    .eq('news_id', newsId)
+    .maybeSingle()
+  if (error || !data) return null
+
+  const window = (data.research_recency as { window?: Record<string, unknown> } | null)?.window
+  if (!window || typeof window.posture !== 'string') return null
+  const audit = data.research_recency as {
+    sources?: unknown[]
+    dropped?: Array<{ reason: string }>
+  }
+
+  const stored = normalizeSources(data.sources)
+  if (stored.length === 0) return null
+  const pinnedSet = new Set(sourceUrls)
+  // The SAME citation-only projection the fresh path returns (R22/R23): url/title/outlet/date and a
+  // LENGTH, never the excerpt itself. Reuse must not become a second door through which fetched page
+  // text re-enters the model context.
+  const sources = stored.map((s) => ({
+    url: s.url,
+    title: s.title ?? '',
+    source_name: s.source_name ?? '',
+    ...(s.published_date ? { published_date: s.published_date } : {}),
+    excerpt_chars: typeof s.excerpt === 'string' ? s.excerpt.length : 0,
+    ...(s.source_class ? { source_class: s.source_class as SourceClass } : {}),
+    ...(pinnedSet.has(s.url) ? { pinned: true as const } : {}),
+  }))
+
+  const dropped = Array.isArray(audit?.dropped) ? audit.dropped : []
+  // VALIDATED against the closed enum rather than cast. `reasons` is a closed set on the success
+  // contract and this one comes out of a jsonb column, so a legacy or hand-edited row could carry a
+  // string the schemas downstream reject — `message-store.ts`'s strict source schema THROWS on one.
+  // Filtering here costs an unrecognised reason its line in the report rather than the whole turn.
+  const reasons = Array.from(new Set(dropped.map((d) => d.reason)))
+    .filter((r): r is SourceDropReason => (SOURCE_DROP_REASONS as readonly string[]).includes(r))
+  return {
+    news_id: data.news_id,
+    title: String(data.title ?? ''),
+    summary: String(data.summary ?? ''),
+    deep_research_article: String(data.deep_research_article ?? ''),
+    sources,
+    recency: {
+      requested_days: (window.requested_days as number | null) ?? null,
+      effective_days: (window.effective_days as number | null) ?? null,
+      widened: window.widened === true,
+      newest_source_date: (window.newest_source_date as string | null) ?? null,
+      posture: window.posture === 'evergreen' ? 'evergreen' : 'current_news',
+      forced_news: window.forced_news === true,
+    },
+    source_quality: {
+      dropped_count: dropped.length,
+      reasons,
+      refill_ran: false,
+      refill_skipped_no_budget: false,
+      final_searched_count: Array.isArray(audit?.sources) ? audit.sources.length : 0,
+    },
+    search_fill_target: Math.max(0, MAX_CITED_SOURCES - sourceUrls.length),
+    pinned_urls: sourceUrls,
+  }
+}
+
+/**
+ * ENG-442 — copy a workspace-mate's research under the requesting operator.
+ *
+ * Runs ONLY on a cross-operator hit, and exists because of the `news` privacy predicate rather than
+ * for any editorial reason: `source_type = 'editorial' OR publisher_id = actor` is enforced in app
+ * code with no RLS backstop, so an id whose `publisher_id` is someone else resolves to nothing on the
+ * next read and the generation silently loses its sources. See the migration for the two alternatives
+ * that were rejected.
+ *
+ * The copy carries the ORIGINAL's body and sources byte-for-byte — that identity IS the brand
+ * consistency win, and any re-derivation here would reopen the gap it closes. What it does not carry
+ * is the original's `research_topic_embedding` or `research_cacheable`: those are recomputed from
+ * THIS operator's topic string, so the copy is matched on the words that produced it.
+ *
+ * Returns null on any write failure, which sends the caller to a real search — the same fail-toward-
+ * research rule as everything else on this path.
+ */
+async function copyResearchForActor(
+  serviceClient: SupabaseClient,
+  article: ResearchedArticle,
+  ctx: {
+    userId: string
+    workspaceId: string | null
+    topic: string
+    posture: ResearchPosture
+    sourceUrls: string[]
+    reusedFrom: string
+  },
+): Promise<ResearchedArticle | null> {
+  const { data: original, error: readError } = await serviceClient
+    .from('news')
+    .select('sources, research_recency, image_scrape_url, category, "Geo region"')
+    .eq('news_id', ctx.reusedFrom)
+    .maybeSingle()
+  if (readError || !original) return null
+
+  const embedding = await embedResearchTopic(ctx.topic)
+  const newsId = crypto.randomUUID()
+  const safeId = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)
+  const { error: insertError } = await serviceClient.from('news').insert({
+    id: safeId,
+    news_id: newsId,
+    title: article.title,
+    summary: article.summary,
+    deep_research_article: article.deep_research_article,
+    category: original.category ?? 'Business',
+    'Geo region': original['Geo region'] ?? 'Global',
+    // The FULL persisted survivor shape from the original row, not the citation-only projection on
+    // `article` — the publish-time claim check reads excerpts and hashes from here, and a copy
+    // carrying only citations would be unpublishable.
+    sources: original.sources,
+    date: new Date().toISOString(),
+    trending_velocity: 'medium',
+    editor_approved: true,
+    source_type: ctx.sourceUrls.length > 0 ? 'user_url' : 'user_topic',
+    publisher_id: ctx.userId,
+    client_workspace_id: ctx.workspaceId,
+    search_keyword: ctx.topic,
+    research_posture: ctx.posture,
+    research_recency: original.research_recency,
+    research_topic_embedding: embedding,
+    research_cacheable: embedding !== null && isResearchCacheable(ctx.topic),
+    research_reused_from: ctx.reusedFrom,
+    image_scrape_url: original.image_scrape_url ?? null,
+  })
+  if (insertError) {
+    console.warn('[research-topic] reuse copy failed, researching fresh:', insertError.message)
+    return null
+  }
+  return { ...article, news_id: newsId }
+}
+
+/**
+ * The topic's meaning fingerprint for the reuse index (ENG-442), or null.
+ *
+ * Null is a supported permanent state, not a gap to close: `find_reusable_research` requires the
+ * column to be non-null, so an embedding outage costs future reuse of this row and can never cause a
+ * wrong one. It must therefore never fail the research call that produced the article.
+ */
+async function embedResearchTopic(topic: string): Promise<string | null> {
+  if (!isResearchCacheable(topic)) return null
+  try {
+    const vec = await generateEmbedding(topic.trim())
+    // pgvector's text input form. PostgREST sends this straight through to the `vector` column.
+    return JSON.stringify(vec)
+  } catch (err) {
+    console.warn('[research-topic] topic embedding failed (non-fatal):', (err as Error).message)
+    return null
   }
 }
 

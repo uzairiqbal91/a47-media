@@ -44,6 +44,30 @@ vi.mock('@/lib/ai/source-quality', async (importOriginal) => {
   return { ...actual, judgeSourceRelevance: vi.fn() }
 })
 
+/**
+ * ENG-442 — two new seams, mocked for the same reason as the three above: this suite is about the
+ * research pipeline, and the reuse path has its own file (`src/lib/ai/__tests__/research-cache.ts`).
+ *
+ * `generateEmbedding` is mocked because it is a real `fetch`, and this suite reads Tavily's request
+ * body POSITIONALLY (`tavilyBody(fetchMock, n)`). An unmocked embedding call lands at index 0 and
+ * every window/topic assertion then reads the wrong request — which is exactly how it failed before
+ * this mock was added, four tests reporting `undefined` for a field they had asserted for months.
+ *
+ * `findReusableResearch` is pinned to null so these 158 tests keep asserting what they were written
+ * to assert: that a research call RESEARCHES. That makes this file the regression baseline for
+ * "reuse did not change the miss path", which is the path every one of these tests takes.
+ * `isResearchCacheable` stays REAL, so the insert payload's `research_cacheable` is genuinely
+ * computed here rather than stubbed into agreement.
+ */
+vi.mock('@/lib/ai/embeddings', () => ({
+  generateEmbedding: vi.fn(async () => new Array(1536).fill(0.01)),
+  generateEmbeddings: vi.fn(async (texts: string[]) => texts.map(() => new Array(1536).fill(0.01))),
+}))
+vi.mock('@/lib/ai/research-cache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ai/research-cache')>()
+  return { ...actual, findReusableResearch: vi.fn(async () => null) }
+})
+
 import {
   researchTopicToArticle,
   tavilySearch,
@@ -2207,16 +2231,23 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     )
   })
 
-  async function run(sourceUrls: string[], searchJson: string | null = RESEARCH_JSON) {
+  const RUN_TOPIC = 'the minister diagnosis story, as a how-to explainer'
+  async function run(
+    sourceUrls: string[],
+    searchJson: string | null = RESEARCH_JSON,
+    // ENG-442 — an override so a test can drive the same harness with a topic the reuse classifier
+    // treats differently. Defaulted, so every existing caller is unchanged.
+    topic: string = RUN_TOPIC,
+  ) {
     const cap: { insert?: Record<string, unknown> } = {}
     if (searchJson) {
       vi.mocked(callOpenRouter)
         .mockResolvedValueOnce(searchJson) // step 1: Grok web research (fallback, no Tavily key)
-        .mockResolvedValueOnce(currentNewsSynthesis('the minister diagnosis story, as a how-to explainer')) // step 2: synthesis
+        .mockResolvedValueOnce(currentNewsSynthesis(topic)) // step 2: synthesis
     }
     const result = await researchTopicToArticle({
       deadlineAt: TEST_DEADLINE_AT,
-      topic: 'the minister diagnosis story, as a how-to explainer',
+      topic,
       sourceUrls,
       userId: 'user-1',
       serviceClient: serviceClient(cap),
@@ -2246,6 +2277,25 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     const withoutUrls = await run([])
     expect(withoutUrls.insert?.source_type).toBe('user_topic')
     expect(readOperatorUrls).toHaveBeenCalledTimes(1) // not called at all for a plain topic
+  })
+
+  it('ENG-442 — a fresh run writes what makes it reusable later', async () => {
+    // The write half of the reuse feature, asserted where the row is actually built. Without these
+    // three columns `find_reusable_research` matches nothing and the cache is a permanent miss that
+    // every other test would still pass.
+    const { insert } = await run([])
+    expect(insert?.research_topic_embedding).toEqual(expect.any(String))
+    expect(insert?.research_cacheable).toBe(true)
+    expect(insert).toHaveProperty('client_workspace_id')
+  })
+
+  it('ENG-442 — a sweep is written NOT reusable, however it was researched', async () => {
+    // The classifier's verdict has to reach the ROW, not just the lookup. A sweep stored as
+    // cacheable would become a candidate for every later ask — and sweeps were judged reusable 3
+    // times in 110, so that is the single most damaging way this could be wired wrong.
+    const { insert } = await run([], RESEARCH_JSON, 'biggest business and tech news today')
+    expect(insert?.research_cacheable).toBe(false)
+    expect(insert?.research_topic_embedding).toBeNull()
   })
 
   it('search corroboration still runs when the pinned set leaves slots', async () => {

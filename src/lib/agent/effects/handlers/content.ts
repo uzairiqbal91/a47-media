@@ -1354,6 +1354,10 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const result = await researchTopicToArticle({
         topic: input.topic,
         userId: input.context.actorUserId,
+        // ENG-442 — the durable twin of the inline producer's `workspaceId`. The two research paths
+        // must scope reuse identically or the same ask caches differently depending on which runtime
+        // served it.
+        workspaceId: input.context.workspaceId,
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
         fromLibraryArticleId: input.fromLibraryArticleId,

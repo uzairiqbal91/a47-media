@@ -1128,6 +1128,8 @@ async function executeResearchTopic(
     sourceUrls,
     fromLibraryArticleId,
     userId,
+    // ENG-442 — the server-resolved workspace this tool is already scoped by, never a model argument.
+    workspaceId,
     serviceClient,
     posture: researchPosture,
     // The ladder's ceiling is THIS tool's registered timeout, read from the registry rather than
