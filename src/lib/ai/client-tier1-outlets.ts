@@ -72,6 +72,21 @@ const FIELD_KEY = 'section_9.region_specific_tier1_sources'
  */
 const MIN_PREFIX_TOKEN_CHARS = 6
 
+/**
+ * A URL or a bare host inside declared prose.
+ *
+ * Requires at least one dot and a final label of 2 or more letters, which is what keeps it off
+ * ordinary writing: `e.g` fails the length, and a sentence-final `Reuters.` has nothing after the
+ * dot. An optional scheme and path are consumed so the whole link leaves the line in one go.
+ *
+ * The final label is NOT capped at six characters. A cap does not reject a longer TLD, it TRUNCATES
+ * it: `example.finance` matched as `example.financ`, and `financ` is exactly long enough to turn
+ * prefix-matching on, so it claimed `financialexpress.com`. The colon is excluded from the path so
+ * a link written before a region header (`per https://x.com/: Gulf News`) cannot swallow the
+ * separator and glue the header onto the first outlet.
+ */
+const URL_LIKE = /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,24}(?:\/[^\s,;:|)]*)?/gi
+
 /** Lowercase, alphanumerics only. The one normalisation both sides of the comparison go through. */
 function tokenize(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -80,8 +95,11 @@ function tokenize(raw: string): string {
 /**
  * Public suffixes stripped before a host becomes a token, longest first so `.com.my` wins over
  * `.my`. Deliberately short: this is not a public-suffix-list dependency, it covers the country
- * shapes our clients' outlets actually use, and an unstripped suffix costs a missed match rather
- * than a wrong one.
+ * shapes our clients' outlets actually use.
+ *
+ * A suffix missing from this list costs a missed match, never a wrong one — but only because
+ * `hostToken` drops the final label when nothing here matches. Remove that fallback and an unlisted
+ * TLD becomes the token itself, matching every host under it.
  */
 const HOST_SUFFIXES = [
   '.com.my', '.com.pk', '.com.bd', '.com.au', '.co.uk', '.co.in', '.com.sa', '.com.lb',
@@ -89,24 +107,56 @@ const HOST_SUFFIXES = [
   '.in', '.bd', '.lk', '.sg', '.uk', '.com', '.net', '.org', '.news', '.co', '.io',
 ].sort((a, b) => b.length - a.length)
 
-/** `www.khaleejtimes.com/business` -> `khaleejtimes`. Returns '' when there is no usable host. */
+/**
+ * Labels that are part of a public suffix rather than a name, whatever country code follows them.
+ * Dropped after the suffix strip so `spa.gov.sa` is `spa`, not `gov`.
+ */
+const GENERIC_SECOND_LEVEL = new Set(['gov', 'com', 'net', 'org', 'edu', 'ac', 'co', 'mil', 'go'])
+
+/**
+ * `www.khaleejtimes.com/business` -> `khaleejtimes`. Returns '' when there is no usable host.
+ *
+ * Accepts a bare host as well as a full URL, because the declared side supplies both: an operator
+ * types `dawn.com` as readily as `https://dawn.com/`. A scheme is prepended before parsing rather
+ * than hand-rolling a host regex, so both sides of the comparison go through the same parser.
+ */
 export function hostToken(url: string): string {
   let host: string
   try {
-    host = new URL(url).hostname.toLowerCase()
+    host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`).hostname.toLowerCase()
   } catch {
     return ''
   }
   host = host.replace(/^www\./, '')
-  for (const suffix of HOST_SUFFIXES) {
-    if (host.endsWith(suffix)) {
-      host = host.slice(0, -suffix.length)
-      break
-    }
+  const suffix = HOST_SUFFIXES.find((s) => host.endsWith(s))
+  if (suffix) {
+    host = host.slice(0, -suffix.length)
+  } else {
+    // NO LISTED SUFFIX MATCHED, so the final label is a TLD this module does not enumerate, and
+    // DROPPING it is what leaves the registrable name behind.
+    //
+    // Keeping it was safe only while this function saw one side of the comparison. The declared
+    // side now runs through it too (below), and `sec.gov` reduced to the token `gov` — which
+    // exact-matches whitehouse.gov, irs.gov and every other host on an unlisted TLD. One pasted
+    // link would declare an entire TLD: precisely the global tier list this module refuses to keep.
+    // `example.finance` had the same shape.
+    //
+    // A single-label input (`Reuters`, `localhost`) has nothing left after the drop and returns '',
+    // which is also what restores the fail-closed contract the scheme-prepend above removed.
+    const labels = host.split('.').filter(Boolean)
+    host = labels.slice(0, -1).join('.')
   }
   // A remaining dot means a subdomain survived (`sports.thestar` -> `thestar`): keep the last label,
   // which is the registrable name once the public suffix is gone.
   const parts = host.split('.').filter(Boolean)
+
+  // …unless that label is the SECOND half of a two-part public suffix this list does not carry.
+  // `spa.gov.sa` (Saudi Press Agency) strips `.sa`, leaves `spa.gov`, and the last label is `gov` —
+  // so it declared every `.gov.sa` host, the same failure as an unlisted TLD reached by a different
+  // route, and squarely aimed at the Gulf publishers this module serves. Listing `.gov.sa` and each
+  // sibling would be whack-a-mole; these labels are never a registrable name.
+  while (parts.length > 1 && GENERIC_SECOND_LEVEL.has(parts[parts.length - 1])) parts.pop()
+
   return tokenize(parts[parts.length - 1] ?? '')
 }
 
@@ -152,7 +202,31 @@ export function confirmedTier1TokensFromPayload(payload: unknown): ReadonlySet<s
   // enough to prefix-match hosts nobody declared. Bullet lists still work without it: `tokenize`
   // drops every non-alphanumeric, so a leading "- " on "- The Star" disappears anyway.
   const tokens = new Set<string>()
-  for (const line of value.split('\n')) {
+  for (const rawLine of value.split('\n')) {
+    // URLS COME OUT FIRST, and the order is the fix rather than an optimisation.
+    //
+    // MENA Fintech was the first list a human ever confirmed (2026-08-31) and it was a pasted URL:
+    // `https://www.thenationalnews.com/`. Run through the name path it became
+    // `wwwthenationalnewscom` — the scheme's colon read as a region-header separator, the slashes
+    // split the rest, and `tokenize` glued `www` + domain + `com` into one string that matches no
+    // host anywhere. The confirmation counted and did nothing.
+    //
+    // A field labelled "tier-1 sources" gets URLs pasted into it; that is not misuse. Extracting
+    // them through `hostToken` — the SAME function the match side uses — is what makes a pasted
+    // link and a typed name converge on one token.
+    let line = rawLine
+    for (const match of rawLine.match(URL_LIKE) ?? []) {
+      const token = hostToken(match)
+      // Two characters, not the three the prose path below demands. That guard exists to keep
+      // fragments of ordinary writing out of the set; a token here already survived URL parsing and
+      // suffix-stripping, so it is a registrable name. `ft.com` and `ap.org` — both named in this
+      // file's own docblock — produced `ft`/`ap` and were silently dropped, leaving the confirmation
+      // doing nothing, which is the exact bug this extraction was written to fix. Two-character
+      // tokens are below MIN_PREFIX_TOKEN_CHARS, so they can only ever match exactly.
+      if (token.length >= 2) tokens.add(token)
+      line = line.replace(match, ' ')
+    }
+
     const colon = line.indexOf(':')
     const body = colon >= 0 ? line.slice(colon + 1) : line
     for (const piece of body.split(/[,;/()•|]+/)) {

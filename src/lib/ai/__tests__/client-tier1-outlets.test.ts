@@ -118,6 +118,47 @@ describe('matching real declared lists against real hosts', () => {
   })
 })
 
+describe('URLs, because that is what people actually paste', () => {
+  // VERBATIM from MENA Fintech (prod), the first list ever confirmed by a human — 2026-08-31,
+  // by Andre, minutes after the field went live. He pasted a URL. The parser was written for
+  // display names and produced `wwwthenationalnewscom`, which matches no host on earth, so the
+  // confirmation counted and did nothing.
+  //
+  // A field labelled "tier-1 sources" gets URLs pasted into it. That is not misuse.
+  const MENA_REAL = 'https://www.thenationalnews.com/ '
+
+  it("matches the outlet a pasted URL names — the MENA Fintech regression", () => {
+    const tokens = confirmedTier1TokensFromPayload(payload(MENA_REAL, 'confirmed by AM'))
+    expect(isClientDeclaredOutlet('https://www.thenationalnews.com/business/x', tokens)).toBe(true)
+    expect(isClientDeclaredOutlet('https://thenationalnews.com/uae/y', tokens)).toBe(true)
+    expect(isClientDeclaredOutlet('https://www.khaleejtimes.com/z', tokens)).toBe(false)
+  })
+
+  it.each([
+    ['https://www.khaleejtimes.com/business', 'https://www.khaleejtimes.com/x', true],
+    ['www.thestar.com.my', 'https://thestar.com.my/news/1', true],
+    ['dawn.com', 'https://www.dawn.com/news/1', true],
+    ['http://gulfnews.com/', 'https://gulfnews.com/uae/x', true],
+    ['dawn.com', 'https://www.dawnfoods.com/x', false],
+  ])('%s declared -> %s is %s', (declared, url, expected) => {
+    const tokens = confirmedTier1TokensFromPayload(payload(declared, 'confirmed by AM'))
+    expect(isClientDeclaredOutlet(url, tokens)).toBe(expected)
+  })
+
+  it('handles names and URLs mixed on one line, which is how a real list grows', () => {
+    const mixed = 'GCC: Khaleej Times, https://gulfnews.com/, The National'
+    const tokens = confirmedTier1TokensFromPayload(payload(mixed, 'confirmed by AM'))
+    for (const url of [
+      'https://www.khaleejtimes.com/x',
+      'https://gulfnews.com/uae/y',
+      'https://www.thenationalnews.com/z',
+    ]) {
+      expect(isClientDeclaredOutlet(url, tokens), url).toBe(true)
+    }
+    expect(isClientDeclaredOutlet('https://economictimes.indiatimes.com/x', tokens)).toBe(false)
+  })
+})
+
 describe('fail-neutral', () => {
   it('an empty declared set never matches anything — the 100% case in production today', () => {
     const none: ReadonlySet<string> = new Set()
@@ -127,6 +168,86 @@ describe('fail-neutral', () => {
       'https://anything.example/x',
     ]) {
       expect(isClientDeclaredOutlet(url, none)).toBe(false)
+    }
+  })
+})
+
+/**
+ * The declared side runs through `hostToken` as of this change, and that is a NEW direction for a
+ * function written when only the match side used it. Everything below was RED on the first cut:
+ * `sec.gov` declared the whole `.gov` TLD, `example.finance` truncated to `financ` and claimed
+ * `financialexpress.com`, `ft.com` produced nothing at all, and a link sitting before a region
+ * header ate the colon that separates the header from its outlets.
+ */
+describe('a pasted URL must declare ONE outlet, never a whole TLD', () => {
+  const confirmed = (value: string) =>
+    confirmedTier1TokensFromPayload(payload(value, 'confirmed by AM'))
+
+  it('an unlisted TLD is dropped, not kept as the token', () => {
+    const tokens = confirmed('https://www.sec.gov/')
+    expect([...tokens]).toEqual(['sec'])
+    expect(isClientDeclaredOutlet('https://www.sec.gov/edgar', tokens)).toBe(true)
+    // The failure this guards: one confirmed link boosting every other host on the same TLD.
+    expect(isClientDeclaredOutlet('https://www.whitehouse.gov/x', tokens)).toBe(false)
+    expect(isClientDeclaredOutlet('https://www.irs.gov/y', tokens)).toBe(false)
+  })
+
+  it('a TLD longer than six characters matches whole rather than truncating', () => {
+    const tokens = confirmed('https://example.finance/')
+    expect([...tokens]).toEqual(['example'])
+    // `financ` — the truncated remainder — is exactly MIN_PREFIX_TOKEN_CHARS long, so it used to
+    // switch prefix-matching on and claim an outlet sharing only those six letters.
+    expect(isClientDeclaredOutlet('https://www.financialexpress.com/a', tokens)).toBe(false)
+  })
+
+  it('a two-letter outlet name survives the length guard', () => {
+    for (const [url, token, probe] of [
+      ['https://www.ft.com/', 'ft', 'https://www.ft.com/markets'],
+      ['https://www.ap.org/', 'ap', 'https://www.ap.org/hub'],
+    ] as const) {
+      const tokens = confirmed(url)
+      expect([...tokens], url).toEqual([token])
+      expect(isClientDeclaredOutlet(probe, tokens), probe).toBe(true)
+    }
+  })
+
+  it('a link before a region header does not swallow the header separator', () => {
+    const tokens = confirmed('Tier-1 per https://www.thenationalnews.com/: Khaleej Times, Gulf News')
+    expect([...tokens].sort()).toEqual(['gulfnews', 'khaleejtimes', 'thenationalnews'])
+    expect(isClientDeclaredOutlet('https://www.khaleejtimes.com/x', tokens)).toBe(true)
+  })
+
+  it('a two-part public suffix this list does not carry is stripped whole', () => {
+    // `spa.gov.sa` — Saudi Press Agency, a plausible tier-1 for the Gulf publishers this serves.
+    // `.sa` strips, `spa.gov` remains, and the last label was `gov`: the unlisted-TLD failure by a
+    // different route, declaring every Saudi government host from one confirmed link.
+    const tokens = confirmed('https://www.spa.gov.sa/')
+    expect([...tokens]).toEqual(['spa'])
+    expect(isClientDeclaredOutlet('https://www.spa.gov.sa/n/1', tokens)).toBe(true)
+    expect(isClientDeclaredOutlet('https://www.moi.gov.sa/x', tokens)).toBe(false)
+  })
+
+  it('leaves a real registrable name that merely SITS beside a suffix label alone', () => {
+    for (const [url, token] of [
+      ['https://sports.thestar.com.my/', 'thestar'],
+      ['https://economictimes.indiatimes.com/', 'indiatimes'],
+      ['https://www.bbc.co.uk/news', 'bbc'],
+      ['https://www.wam.ae/', 'wam'],
+    ] as const) {
+      expect(hostToken(url), url).toBe(token)
+    }
+  })
+
+  it('the case this change was written for: a bare pasted link', () => {
+    const tokens = confirmed('https://www.thenationalnews.com/')
+    expect(isClientDeclaredOutlet('https://www.thenationalnews.com/uae', tokens)).toBe(true)
+  })
+
+  it('hostToken still fails closed on anything that is not a host', () => {
+    // The scheme-prepend made `new URL()` accept these; without the unlisted-TLD drop they came
+    // back as `reuters` and `foo`, silently ending the contract this function documents.
+    for (const junk of ['Reuters', '/foo/bar', 'not a url', '', 'localhost']) {
+      expect(hostToken(junk), junk).toBe('')
     }
   })
 })
