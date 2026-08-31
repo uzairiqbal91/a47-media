@@ -27,6 +27,9 @@ describe('UsageTab', () => {
     render(<UsageTab />)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('History unavailable')
+    expect(screen.getByRole('heading', { name: 'Credit activity unavailable' })).toBeInTheDocument()
+    expect(screen.queryByText('Generation failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('No credit activity yet.')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Retry activity' }))
     expect(await screen.findByText('No credit activity yet.')).toBeInTheDocument()
   })

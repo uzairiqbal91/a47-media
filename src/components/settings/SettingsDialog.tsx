@@ -15,13 +15,23 @@ interface SettingsDialogProps {
 export function SettingsDialog({ user, publisher, closeMode }: SettingsDialogProps) {
   const router = useRouter()
 
+  function restoreSettingsTriggerFocus() {
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(
+        '[data-settings-return-focus], button[aria-label^="Open account menu"], nav[aria-label="Primary"] button[aria-haspopup="dialog"]'
+      )?.focus()
+    })
+  }
+
   function closeSettings() {
     if (closeMode === 'back') {
       router.back()
+      restoreSettingsTriggerFocus()
       return
     }
 
     router.replace('/dashboard')
+    restoreSettingsTriggerFocus()
   }
 
   return (

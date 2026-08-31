@@ -1,9 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowDownRight, ArrowUpRight } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, CircleAlert } from 'lucide-react'
 import type { CreditTransaction } from '@/types/database'
-import { GenerationStatePanel } from '@/components/shared/GenerationStatePanel'
+import { Button } from '@/components/ui/button'
 
 const formatter = new Intl.NumberFormat('en-US')
 const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US', {
@@ -39,16 +39,23 @@ export function UsageTab() {
     void fetchTransactions()
   }, [fetchTransactions])
 
+  if (transactionError) {
+    return (
+      <div role="alert" className="flex flex-col items-center justify-center gap-3 border border-border bg-card p-6 text-center">
+        <CircleAlert className="h-7 w-7 text-destructive" aria-hidden="true" />
+        <div>
+          <h3 className="text-sm font-medium text-foreground">Credit activity unavailable</h3>
+          <p className="mt-1 max-w-md text-sm text-muted-foreground">{transactionError}</p>
+        </div>
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => void fetchTransactions()}>
+          Retry activity
+        </Button>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-8">
-      {transactionError && (
-        <GenerationStatePanel
-          status="failed"
-          errorMessage={transactionError}
-          onRetry={() => void fetchTransactions()}
-          retryLabel="Retry activity"
-        />
-      )}
       <section aria-labelledby="credit-activity-heading">
         <h3 id="credit-activity-heading" className="font-display text-2xl font-medium text-foreground">
           Recent activity

@@ -39,7 +39,7 @@ export function CreditPurchaseSheet({
       <SheetContent
         side="bottom"
         aria-label="Review purchase"
-        className="inset-x-0 bottom-0 z-[60] max-h-[min(42rem,calc(100dvh-env(safe-area-inset-bottom)))] rounded-t-2xl border-border bg-card p-0 sm:inset-x-auto sm:bottom-6 sm:left-1/2 sm:w-[28rem] sm:-translate-x-1/2 sm:rounded-lg"
+        className="theme-creator inset-x-0 bottom-0 z-[60] max-h-[min(42rem,calc(100dvh-env(safe-area-inset-bottom)))] rounded-t-2xl border-border bg-card p-0 sm:inset-x-auto sm:bottom-6 sm:left-1/2 sm:w-[28rem] sm:-translate-x-1/2 sm:rounded-lg"
       >
         <div className="mx-auto mt-3 h-1 w-10 rounded-full bg-muted-foreground/30 sm:hidden" aria-hidden="true" />
         <div className="border-b border-border px-6 pb-5 pt-6">

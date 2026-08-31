@@ -20,7 +20,7 @@ describe('CreditPurchaseSheet', () => {
       />
     )
 
-    expect(screen.getByRole('dialog', { name: 'Review purchase' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Review purchase' })).toHaveClass('theme-creator')
     expect(screen.getByText('1,800 credits')).toBeInTheDocument()
     expect(screen.getByText('720 credits')).toBeInTheDocument()
     expect(screen.getByText('2,520 credits')).toBeInTheDocument()

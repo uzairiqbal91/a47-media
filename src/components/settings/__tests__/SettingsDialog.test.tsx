@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { User } from '@supabase/supabase-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -35,6 +35,11 @@ describe('SettingsDialog', () => {
     expect(dialog).toHaveClass('inset-0', 'min-h-dvh', 'lg:inset-auto')
     expect(dialog).toHaveClass('pt-[var(--safe-top)]', 'pb-[var(--safe-bottom)]')
     expect(dialog).toHaveClass('theme-creator')
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveClass(
+      'h-11',
+      'w-11',
+      'top-[max(0.5rem,var(--safe-top))]'
+    )
   })
 
   it('uses the dashboard destination for Escape and the shared Close control', async () => {
@@ -51,10 +56,15 @@ describe('SettingsDialog', () => {
 
   it('returns through browser history when the intercepted route is closed', async () => {
     const userEventApi = userEvent.setup()
+    const opener = document.createElement('button')
+    opener.dataset.settingsReturnFocus = ''
+    document.body.append(opener)
+    const focus = vi.spyOn(opener, 'focus')
     render(<SettingsDialog user={user} publisher={null} closeMode="back" />)
 
     await userEventApi.click(screen.getByRole('button', { name: 'Close' }))
     expect(back).toHaveBeenCalledOnce()
     expect(replace).not.toHaveBeenCalled()
+    await waitFor(() => expect(focus).toHaveBeenCalledOnce())
   })
 })
