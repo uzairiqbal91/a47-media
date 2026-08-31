@@ -303,25 +303,21 @@ describe('/mission-control — the launchpad query', () => {
 })
 
 describe('/mission-control — access', () => {
-  it('R23 — a non-staff user gets the staff-only note and no service-client lookup', async () => {
+  it('redirects a non-staff user before any service-client lookup', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: false, error: null })
 
-    const props = propsOf(await MissionControlPage())
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/dashboard')
 
-    expect(props.isStaff).toBe(false)
-    expect(props.model).toBeUndefined()
-    // No client data is even fetched for them — the gate is before the read, not after it.
     expect(createServiceClient).not.toHaveBeenCalled()
   })
 
-  it('treats an is_staff RPC failure as not-staff — the gate fails closed', async () => {
+  it('redirects when the is_staff RPC fails — the gate fails closed', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: null, error: { message: 'connection reset' } })
 
-    const props = propsOf(await MissionControlPage())
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/dashboard')
 
-    expect(props.isStaff).toBe(false)
     expect(createServiceClient).not.toHaveBeenCalled()
   })
 

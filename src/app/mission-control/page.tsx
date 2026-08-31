@@ -48,11 +48,7 @@ export default async function MissionControlPage() {
 
   const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
 
-  if (!isStaff) {
-    // A plain staff-only note. The page used to render its empty state here, complete with a
-    // working-looking Add client button that 403s — an invitation to do something impossible.
-    return <MissionControlDashboard isStaff={false} userId={user.id} />
-  }
+  if (!isStaff) redirect('/dashboard')
 
   const service = await createServiceClient()
 
