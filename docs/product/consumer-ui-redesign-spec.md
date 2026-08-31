@@ -159,7 +159,7 @@ export interface MediaLibraryItem {
 | Library | `MediaLibrary`, `ImageCard`, `VideoCard`, `VoiceHistoryList`, type-specific delete endpoints. |
 | Detail | `ImageLightbox`, `VideoLightbox`, existing download/refine/retry helpers. |
 | Activity | Notifications GET/read APIs plus generation and credit tables. |
-| Help | `FAQ_ENTRIES`, `knowledge-facts`, Help Assistant endpoint/widget. |
+| Help | `FAQ_ENTRIES`, `knowledge-facts`, `HelpSearch`. |
 | Profile | `ProfileTab`, avatar API, publisher fields, password modal. |
 
 ## Non-goals

@@ -426,22 +426,9 @@
       padding-bottom: var(--safe-bottom);
     }
 
-    /* Rung 1 — `bottom` for a fixed control floating clear of the tab bar. The
-       Create button owns the right corner at this rung; the help bubble moves to
-       the left corner at the same rung, so neither ever covers the other. */
+    /* `bottom` for a fixed control floating clear of the tab bar. */
     .above-mobile-nav {
       bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 1rem);
-    }
-
-    /* Rung 3 — the help panel, docked above the toast band (rung 2, set by
-       `--toaster-offset-bottom` below) so a toast raised while the panel is open
-       is still readable rather than stacked on top of it. The cap is what is
-       actually left between rung 3 and the mobile header. */
-    .mobile-help-panel {
-      bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 11.5rem);
-      max-height: calc(
-        100dvh - var(--mobile-header-h) - var(--mobile-tab-bar-h) - var(--safe-bottom) - 12.5rem
-      );
     }
 
     /* The height of the band between the mobile header and the tab bar. A studio

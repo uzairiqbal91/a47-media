@@ -2,8 +2,7 @@
  * Dashboard navigation — plain data, no React.
  *
  * Lives here rather than inside `NavSheetContent` (a `'use client'` module) so server-side
- * consumers — notably the Help Assistant's prompt assembly in `src/lib/help/knowledge-facts.ts`
- * — can read the live nav without dragging a client component across the boundary.
+ * consumers can read the live nav without dragging a client component across the boundary.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
  *   - Every user sees `navItems`.

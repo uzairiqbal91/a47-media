@@ -64,7 +64,6 @@ describe('globals.css — the mobile shell utilities are defined once', () => {
       '.mobile-nav-clearance',
       '.safe-bottom-inset',
       '.above-mobile-nav',
-      '.mobile-help-panel',
       '.mobile-shell-height',
       '.mobile-shell-min-height',
       '.mobile-sheet-cap',

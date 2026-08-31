@@ -1,5 +1,5 @@
 /**
- * U6 — `/dashboard/help` reads the same derived facts as the Help Assistant (R10).
+ * U6 — `/dashboard/help` reads derived facts instead of hand-copying them.
  *
  * Asserted against the exported entries rather than the rendered page: there is no
  * server-component page test anywhere in `src/app`, and establishing async-RSC rendering in
@@ -221,12 +221,8 @@ describe('the page is a renderer, not a third copy of the facts', () => {
     expect(pageSource).not.toContain('GPT Image')
   })
 
-  it('mounts the Help Assistant on the help page, not the dashboard shell', () => {
-    expect(pageSource).toContain('FAQChatWidget')
-    const layoutSource = fs.readFileSync(
-      path.join(process.cwd(), 'src/app/dashboard/layout.tsx'),
-      'utf8',
-    )
-    expect(layoutSource).not.toContain('FAQChatWidget')
+  it('does not import or render a chatbot', () => {
+    expect(pageSource).not.toContain('FAQChatWidget')
+    expect(pageSource).not.toContain('/api/help/chat')
   })
 })

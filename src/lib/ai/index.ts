@@ -70,11 +70,6 @@ export { ARTICLE_EXTRACTION_PROMPT } from './article-prompts'
 // Video-specific storyboard prompt (dynamic builder + backward-compatible static export)
 export { buildVideoStoryboardPrompt, GENERATE_VIDEO_STORYBOARD } from './video-storyboard-prompt'
 
-// Help Assistant prompt — assembled per request from a narrative + facts derived from the
-// constants that drive the UI. There is deliberately no static export: a constant prompt is
-// what let this content drift out of sync with the product in the first place.
-export { buildHelpSystemPrompt, type HelpPromptContext } from './help-prompts'
-
 // YouTube analysis prompts
 export { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT, WATCH_VIDEO_SYSTEM } from './youtube-prompts'
 

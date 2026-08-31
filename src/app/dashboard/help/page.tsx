@@ -1,7 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { Clock3, ExternalLink, Mail } from 'lucide-react'
-import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 import { HelpSearch } from '@/components/help/HelpSearch'
 
 export default async function HelpPage() {
@@ -11,8 +10,7 @@ export default async function HelpPage() {
   if (!user) redirect('/auth/login')
 
   return (
-    <>
-      <main className="mx-auto max-w-5xl pb-12">
+    <main className="mx-auto max-w-5xl pb-12">
         <header className="mb-10 border-b pb-6">
           <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-primary">Creator support</p>
           <h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Help &amp; support</h1>
@@ -43,8 +41,6 @@ export default async function HelpPage() {
             </a>
           </div>
         </section>
-      </main>
-      <FAQChatWidget />
-    </>
+    </main>
   )
 }
