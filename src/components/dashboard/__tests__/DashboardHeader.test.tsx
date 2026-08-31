@@ -64,24 +64,21 @@ describe('DashboardHeader — no lens count (ENG-123)', () => {
 describe('DashboardHeader — Credits pill is unaffected', () => {
   it('renders the formatted balance and labels it for assistive tech', () => {
     render(<DashboardHeader user={user} />)
-    // Two renderings now — the mobile bar and the desktop bar — one of which is
-    // display:none at any given width. Both carry the same number and label.
-    expect(screen.getAllByText('1,234')).toHaveLength(2)
-    expect(screen.getByText('Credits')).toBeInTheDocument()
-    expect(screen.getAllByLabelText('1234 credits')).toHaveLength(2)
+    expect(screen.getByText('1,234')).toBeInTheDocument()
+    expect(screen.getByLabelText('1234 credits')).toBeInTheDocument()
   })
 
   it('still navigates to the billing tab when clicked', async () => {
     render(<DashboardHeader user={user} />)
-    await userEvent.click(screen.getByText('Credits'))
+    await userEvent.click(screen.getByLabelText('1234 credits'))
     expect(push).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
   })
 
   it('shows an em dash and a loading label while the balance is null', () => {
     mockBalance = null
     render(<DashboardHeader user={user} />)
-    expect(screen.getAllByText('—')).toHaveLength(2)
-    expect(screen.getAllByLabelText('Credits loading')).toHaveLength(2)
+    expect(screen.getByText('—')).toBeInTheDocument()
+    expect(screen.getByLabelText('Credits loading')).toBeInTheDocument()
   })
 })
 
@@ -125,6 +122,13 @@ describe('DashboardHeader — hamburger retired (ENG-303 U2 / R5)', () => {
     expect(screen.queryByRole('button', { name: /open menu/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: /main navigation/i })).not.toBeInTheDocument()
   })
+
+  it('renders only the mobile header because desktop controls live in the sidebar', () => {
+    const { container } = render(<DashboardHeader user={user} />)
+
+    expect(container.querySelectorAll('header')).toHaveLength(1)
+    expect(container.querySelector('header.lg\\:hidden')).not.toBeNull()
+  })
 })
 
 describe('DashboardHeader — account menu', () => {
@@ -137,20 +141,19 @@ describe('DashboardHeader — account menu', () => {
     expect(push).toHaveBeenCalledWith('/dashboard/settings')
   })
 
-  it('navigates to Help & docs from the avatar menu without a Profile item', async () => {
+  it('does not duplicate Help & docs in the avatar menu', async () => {
     render(<DashboardHeader user={user} />)
 
-    await userEvent.click(screen.getAllByRole('button', { name: 'Open account menu' })[0])
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Help & docs' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
 
-    expect(push).toHaveBeenCalledWith('/dashboard/help')
+    expect(screen.queryByRole('menuitem', { name: 'Help & docs' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Profile' })).not.toBeInTheDocument()
   })
 
   it('keeps staff Mission Control in the account menu instead of the creator rail', async () => {
     render(<DashboardHeader user={user} isStaff />)
 
-    await userEvent.click(screen.getAllByRole('button', { name: 'Open account menu' })[0])
+    await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Mission Control' }))
 
     expect(push).toHaveBeenCalledWith('/mission-control')

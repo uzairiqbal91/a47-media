@@ -71,11 +71,11 @@ export default async function DashboardLayout({
 
   return (
     <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
-      <DashboardNav />
+      <CreditBalanceErrorBoundary>
+        <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+          <DashboardNav user={user} isStaff={isStaff} />
 
-      <div className="flex h-screen flex-1 flex-col overflow-hidden lg:pl-40">
-        <CreditBalanceErrorBoundary>
-          <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+          <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-40 lg:peer-data-[collapsed=true]:pl-24">
             <DashboardHeader user={user} isStaff={isStaff} />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
@@ -85,9 +85,9 @@ export default async function DashboardLayout({
             <main className="flex-1 overflow-y-auto px-3 py-4 mobile-nav-clearance sm:px-4 lg:px-6 lg:py-5">
               {children}
             </main>
-          </CreditBalanceProvider>
-        </CreditBalanceErrorBoundary>
-      </div>
+          </div>
+        </CreditBalanceProvider>
+      </CreditBalanceErrorBoundary>
 
       {/* Everything below is `fixed` and therefore OUTSIDE the `flex h-screen` row
           above — a static or sticky sibling of `<main>` becomes a horizontal flex

@@ -15,15 +15,9 @@ export default async function SettingsPage() {
 
   const [
     publisherResult,
-    preferencesResult,
-    lensesResult,
-    formatsResult,
     socialResult,
   ] = await Promise.all([
     supabase.from('publishers').select('*').eq('id', user.id).single(),
-    supabase.from('user_preferences').select('*').eq('publisher_id', user.id).single(),
-    supabase.from('lenses').select('id, name, publisher_id, created_at').eq('publisher_id', user.id).is('archived_at', null),
-    supabase.from('format_specs').select('id, format, spec_name, is_active').eq('is_active', true),
     // Personal scope only — per-client (ENG-89) bindings carry a non-NULL
     // client_workspace_id and belong to the workspace Connectors tab, not here.
     supabase
@@ -40,16 +34,13 @@ export default async function SettingsPage() {
           Settings
         </h1>
         <p className="text-sm text-muted-foreground font-sans">
-          Manage your account settings, preferences, and billing
+          Manage your account settings and billing
         </p>
       </div>
 
       <SettingsForm
         user={user}
         publisher={publisherResult.data}
-        preferences={preferencesResult.data}
-        lenses={lensesResult.data || []}
-        formats={formatsResult.data || []}
         socialConnections={socialResult.data || []}
         isStaff={publisherResult.data?.is_staff ?? false}
       />

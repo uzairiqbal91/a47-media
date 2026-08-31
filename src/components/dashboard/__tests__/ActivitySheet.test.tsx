@@ -9,14 +9,14 @@ function response(body: unknown, status = 200) { return new Response(JSON.string
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }) })
 
 describe('ActivitySheet', () => {
-  it('fetches only when opened, renders one preferences link, and marks only notifications read', async () => {
+  it('fetches only when opened, omits retired notification preferences, and marks notifications read', async () => {
     const fetchMock = vi.fn().mockResolvedValue(response({ items: [item, { ...item, key: 'notification:notice-1', kind: 'notification', title: 'Welcome to A47', notificationId: 'notice-1', unread: true }], unreadCount: 1 }))
     vi.stubGlobal('fetch', fetchMock)
     const { rerender } = render(<ActivitySheet open={false} onOpenChange={vi.fn()} />)
     expect(fetchMock).not.toHaveBeenCalled()
     rerender(<ActivitySheet open onOpenChange={vi.fn()} />)
     expect(await screen.findByText('Your image is ready')).toBeInTheDocument()
-    expect(screen.getAllByRole('link', { name: 'Notification preferences' })).toHaveLength(1)
+    expect(screen.queryByRole('link', { name: 'Notification preferences' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Mark all read' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/notifications/mark-all-read', expect.objectContaining({ method: 'POST' })))
   })

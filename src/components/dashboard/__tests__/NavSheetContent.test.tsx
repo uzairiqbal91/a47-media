@@ -13,7 +13,7 @@ let pathname = '/dashboard'
 vi.mock('next/navigation', () => ({ usePathname: () => pathname }))
 
 const PRIMARY_NAV = ['Home', 'Create', 'Library']
-const REMOVED_FROM_SIDEBAR = ['Settings', 'Help', 'AI Avatars', 'Story Studio', 'Reels', 'Image', 'Video', 'Voice']
+const REMOVED_FROM_SIDEBAR = ['Settings', 'AI Avatars', 'Story Studio', 'Reels', 'Image', 'Video', 'Voice']
 const RETIRED_OPS = ['Dashboard', 'Templates', 'Automations', 'Clients']
 
 describe('NavSheetContent — simplified navigation', () => {
@@ -31,6 +31,7 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(links.filter((label) => PRIMARY_NAV.includes(label as string))).toEqual(PRIMARY_NAV)
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/dashboard')
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Help & docs' })).toHaveAttribute('href', '/dashboard/help')
     expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
 
     for (const label of REMOVED_FROM_SIDEBAR) {
@@ -40,6 +41,15 @@ describe('NavSheetContent — simplified navigation', () => {
     for (const label of RETIRED_OPS) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
+  })
+
+  it('keeps every destination accessible when the sidebar labels are collapsed', () => {
+    render(<NavSheetContent showLabels={false} />)
+
+    expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Create' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Library' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Help & docs' })).toBeInTheDocument()
   })
 
   it('marks Create active instead of Home on every creator route', () => {

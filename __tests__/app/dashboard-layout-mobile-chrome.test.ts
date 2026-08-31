@@ -21,6 +21,16 @@ const source = readFileSync(
 )
 
 describe('dashboard layout — mobile chrome wiring', () => {
+  it('mounts every credit consumer inside the shared credit provider', () => {
+    const providerOpenAt = source.indexOf('<CreditBalanceProvider')
+    const navAt = source.indexOf('<DashboardNav')
+    const providerCloseAt = source.indexOf('</CreditBalanceProvider>')
+
+    expect(providerOpenAt).toBeGreaterThan(-1)
+    expect(navAt).toBeGreaterThan(providerOpenAt)
+    expect(providerCloseAt).toBeGreaterThan(navAt)
+  })
+
   it('mounts the tab bar outside the flex row that holds <main>', () => {
     const flexRowEnd = source.indexOf('</div>', source.indexOf('<main'))
     const tabBarAt = source.indexOf('<MobileTabBar')

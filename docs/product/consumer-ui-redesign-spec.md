@@ -13,6 +13,7 @@ The mockups are authoritative for the creator product's information architecture
 Where the two conflict:
 
 - The mockups intentionally replace the self-serve desktop dark hover rail with a light, labelled three-item rail: Home, Create, Library.
+- The desktop creator shell has no top app bar. Its fixed left rail contains the A47 mark, a collapse control, Home/Create/Library, a visible Help & docs destination, and the credits/activity/account controls. The rail collapses to an accessible icon-only state and remembers that preference in the current browser.
 - The approved gallery-led mobile direction is authoritative at a 390 × 844 reference viewport. It uses Home, Create, Library, and More as the four persistent destinations.
 - Generated mobile mockups govern composition and interaction hierarchy, but image-generation artifacts do not override product truth. Exact copy, prices, credit balances, status/refund data, accessibility, and the single `Notification preferences` destination come from this spec and production constants.
 - Creator product UI uses Inter by default. Fraunces is reserved for isolated display moments that are visibly present in the approved mockups.
@@ -63,7 +64,16 @@ Where the two conflict:
 - Create → `/dashboard/ai-images`, `/dashboard/ai-videos`, and `/dashboard/ai-voice` as one active section; `/dashboard/create` redirects to Image.
 - Library → `/dashboard/library`
 
-Settings and Help stay in the account menu. Staff retain Mission Control in the mobile More sheet and desktop account menu; it is not added to the consumer rail.
+Settings stays in the desktop account menu, while Help & docs is visible in the desktop rail. Both remain available from the mobile More sheet. Staff retain Mission Control in the mobile More sheet and desktop account menu; it is not added to the consumer rail.
+
+### Desktop shell contract
+
+- At `lg` and wider, the left rail remains fixed while route content scrolls. The main content inset follows the expanded or collapsed rail width.
+- The A47 mark and collapse/expand control share the rail header. Expanded mode shows navigation labels; collapsed mode keeps the same destinations as icons with hover/focus tooltips.
+- Help & docs is a persistent utility link above the account footer. It is not duplicated in the avatar menu.
+- The footer shows the live credit balance as a full-width billing link, with Activity and the profile avatar beneath it. Collapsed mode reduces credits to a lightning icon whose tooltip and accessible name expose the exact balance.
+- The avatar menu retains Settings, staff-only Mission Control, and Log out. Credit, notification, account, and staff authorization behavior is unchanged.
+- Below `lg`, the existing compact mobile header and four-item bottom navigation remain authoritative; desktop collapse state does not affect them.
 
 ### Mobile interaction contract
 

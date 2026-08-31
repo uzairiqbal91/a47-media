@@ -1,13 +1,114 @@
 'use client'
 
+import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { PanelLeftClose, PanelLeftOpen, Zap } from 'lucide-react'
+import type { User as SupabaseUser } from '@supabase/supabase-js'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
+import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
+import { NotificationBell } from '@/components/notifications/NotificationBell'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 
-export function DashboardNav() {
+interface DashboardNavProps {
+  user: SupabaseUser
+  isStaff?: boolean
+}
+
+const SIDEBAR_STORAGE_KEY = 'a47-dashboard-sidebar-collapsed'
+const creditFormatter = new Intl.NumberFormat(
+  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
+)
+
+function formatCredits(balance: number | null): string {
+  if (balance === null) return '—'
+  return creditFormatter.format(Math.max(0, balance))
+}
+
+export function DashboardNav({ user, isStaff = false }: DashboardNavProps) {
+  const router = useRouter()
+  const { balance } = useCreditBalance()
+  const [collapsed, setCollapsed] = useState(false)
+
+  useEffect(() => {
+    setCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true')
+  }, [])
+
+  const toggleCollapsed = () => {
+    setCollapsed((current) => {
+      const next = !current
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next))
+      return next
+    })
+  }
+
+  const creditLabel = balance === null ? 'Credits loading' : `${formatCredits(balance)} credits`
+
+  const footer = (
+    <div className="border-t border-border px-3 py-3">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={() => router.push('/dashboard/settings?tab=billing')}
+            aria-label={creditLabel}
+            className={cn(
+              'flex min-h-11 w-full items-center gap-1 rounded-xl px-2 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-primary',
+              collapsed ? 'justify-center' : 'justify-start'
+            )}
+          >
+            <Zap className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
+            {!collapsed && (
+              <span className="min-w-0 truncate whitespace-nowrap tabular-nums">
+                {formatCredits(balance)} Credits
+              </span>
+            )}
+          </button>
+        </TooltipTrigger>
+        {collapsed && <TooltipContent side="right">{creditLabel}</TooltipContent>}
+      </Tooltip>
+
+      <div
+        className={cn(
+          'mt-2 flex items-center',
+          collapsed ? 'flex-col gap-2' : 'justify-between px-1'
+        )}
+      >
+        <div className="text-muted-foreground [&_button]:text-muted-foreground [&_button:hover]:text-foreground">
+          <NotificationBell />
+        </div>
+        <DashboardAccountMenu user={user} isStaff={isStaff} side="right" />
+      </div>
+    </div>
+  )
+
   return (
     <aside
-      className="fixed inset-y-0 left-0 z-40 hidden w-40 flex-col border-r border-border bg-card lg:flex"
+      data-collapsed={collapsed}
+      className={cn(
+        'peer fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-border bg-card transition-[width] duration-200 lg:flex',
+        collapsed ? 'w-24' : 'w-40'
+      )}
     >
-      <NavSheetContent />
+      <NavSheetContent
+        showLabels={!collapsed}
+        headerAction={
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {collapsed ? (
+              <PanelLeftOpen className="h-5 w-5" />
+            ) : (
+              <PanelLeftClose className="h-5 w-5" />
+            )}
+          </button>
+        }
+        footer={footer}
+      />
     </aside>
   )
 }

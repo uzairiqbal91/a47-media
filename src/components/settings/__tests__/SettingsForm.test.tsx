@@ -12,7 +12,6 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('../ProfileTab', () => ({ ProfileTab: () => <div>Profile content</div> }))
 vi.mock('../AccountSecurityTab', () => ({ AccountSecurityTab: () => <div>Security content</div> }))
-vi.mock('../PreferencesTab', () => ({ PreferencesTab: () => <div>Preferences content</div> }))
 vi.mock('../BillingTab', () => ({ BillingTab: () => <div>Credits content</div> }))
 vi.mock('../IntegrationsTab', () => ({ IntegrationsTab: () => <div>Integrations content</div> }))
 
@@ -22,9 +21,6 @@ const user = { id: 'publisher-1', email: 'creator@example.com', identities: [{ p
 const props = {
   user,
   publisher: null,
-  preferences: null,
-  lenses: [],
-  formats: [],
   socialConnections: [],
   isStaff: false,
 }
@@ -37,8 +33,17 @@ describe('SettingsForm', () => {
 
     expect(screen.getByRole('heading', { name: 'Profile' })).toBeInTheDocument()
     expect(screen.getByText('Profile content')).toBeInTheDocument()
-    await userEventInstance.selectOptions(screen.getByRole('combobox', { name: 'Settings section' }), 'preferences')
-    expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=preferences', { scroll: false })
+    await userEventInstance.selectOptions(screen.getByRole('combobox', { name: 'Settings section' }), 'credits')
+    expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=credits', { scroll: false })
+  })
+
+  it('does not expose retired Preferences and sends old preference URLs to Profile', () => {
+    query.value = 'tab=preferences'
+    render(<SettingsForm {...props} />)
+
+    expect(screen.getByRole('heading', { name: 'Profile' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Preferences' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Preferences content')).not.toBeInTheDocument()
   })
 
   it('maps the legacy Billing tab to Credits', () => {
