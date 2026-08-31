@@ -37,7 +37,7 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 ### Database ([Architecture](docs/ARCHITECTURE.md))
 - **brand_kits: never query the table directly.** Go through `resolvePersonalBrandKit` (read) / `getOrCreatePersonalBrandKitId` (write) in `src/lib/brand/personal-brand-kit.ts` — service client, workspace-first with a legacy `publisher_id` fallback. #344 nulls `publisher_id`, which breaks a direct `.eq('publisher_id', …)` **by filter alone**, independent of RLS.
-- **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` — **app-code only; RLS does not enforce it** (`news` SELECT policy is `USING (true)`), so a missed call site has no backstop: `prepareRun`'s was missed until #597. Which reads skip it deliberately: `docs/NEWS-TABLE.md` §6.
+- **Articles privacy boundary**: `news` RLS enforces `source_type = 'editorial' OR publisher_id = auth.uid()` for authenticated reads. Keep `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` on user-facing queries as explicit product scope/defence in depth; service-role pipelines bypass RLS by design. Details: `docs/NEWS-TABLE.md` §6.
 - **Cursor pagination**: validate ISO timestamp + UUID before interpolating (injection).
 - **`credits` is in `supabase_realtime`** — every column ships to the browser; no sensitive columns.
 - **The writer reads the CURRENT SAVED editorial guideline, not the last approved one** (ENG-404, 2026-08-25). Approval is a recorded milestone, not a switch. Do NOT re-add an `is_approved` filter to the guideline read — it made every post-approval edit reach no model at all, silently. "Unapproved and live" is a real, surfaced state.
