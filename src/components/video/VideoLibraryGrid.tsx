@@ -14,7 +14,6 @@ import {
   Video,
   Loader2,
   Share2,
-  ExternalLink,
 } from 'lucide-react'
 import { VideoPreviewModal } from './VideoPreviewModal'
 import type { VideoRecord } from '@/types/video'
@@ -114,7 +113,6 @@ export function VideoLibraryGrid({
   const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE)
   const [previewVideo, setPreviewVideo] = useState<VideoRecord | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
-  const [connectPrompt, setConnectPrompt] = useState<{ platformId: string; platformName: string; icon: React.ReactNode; color: string } | null>(null)
 
   const filteredVideos = useMemo(() => {
     if (!searchQuery) return videos
@@ -128,6 +126,9 @@ export function VideoLibraryGrid({
 
   const visibleVideos = filteredVideos.slice(0, visibleCount)
   const hasMore = visibleCount < filteredVideos.length
+  const connectedSharePlatforms = SHARE_PLATFORMS.filter(
+    (platform) => isConnected?.(platform.id) ?? false
+  )
 
   const handleDelete = async (id: string) => {
     if (!window.confirm('Delete this video? This cannot be undone.')) return
@@ -148,19 +149,6 @@ export function VideoLibraryGrid({
     e.stopPropagation()
     setOpenShareDropdown?.(null)
 
-    // Check connection status — show branded prompt if not connected
-    if (isConnected && !isConnected(platformId)) {
-      const platform = SHARE_PLATFORMS.find((p) => p.id === platformId)
-      setConnectPrompt({
-        platformId,
-        platformName: platform?.name ?? platformId,
-        icon: platform?.icon ?? null,
-        color: platform?.color ?? '#000',
-      })
-      return
-    }
-
-    // Platform is connected — delegate to parent handler
     onShareToPlatform?.(video, platformId)
   }
 
@@ -287,7 +275,7 @@ export function VideoLibraryGrid({
                       </Button>
 
                       {/* Share dropdown */}
-                      {onShareToPlatform && setOpenShareDropdown && (
+                      {onShareToPlatform && setOpenShareDropdown && connectedSharePlatforms.length > 0 && (
                         <div className="relative">
                           <Button
                             variant="ghost"
@@ -306,9 +294,7 @@ export function VideoLibraryGrid({
                                   Share to
                                 </p>
 
-                                {SHARE_PLATFORMS.map((platform) => {
-                                  const connected = isConnected?.(platform.id) ?? false
-                                  return (
+                                {connectedSharePlatforms.map((platform) => (
                                     <button
                                       key={platform.id}
                                       onClick={(e) => handlePlatformClick(e, video, platform.id)}
@@ -320,12 +306,8 @@ export function VideoLibraryGrid({
                                       >
                                         {platform.name}
                                       </span>
-                                      {!connected && (
-                                        <ExternalLink className="w-3 h-3 text-muted-foreground/50" />
-                                      )}
                                     </button>
-                                  )
-                                })}
+                                ))}
                               </div>
                             </div>
                           )}
@@ -371,53 +353,6 @@ export function VideoLibraryGrid({
       {/* Preview Modal */}
       <VideoPreviewModal video={previewVideo} onClose={() => setPreviewVideo(null)} />
 
-      {/* Connect Platform Prompt */}
-      {connectPrompt && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
-          onClick={() => setConnectPrompt(null)}
-        >
-          <div
-            className="relative w-full max-w-sm mx-4 bg-card rounded-2xl shadow-2xl overflow-hidden border"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-6 text-center">
-              {/* Platform icon */}
-              <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-4"
-                style={{ backgroundColor: `${connectPrompt.color}10` }}
-              >
-                <div className="scale-125">{connectPrompt.icon}</div>
-              </div>
-
-              <h3 className="text-lg font-display font-bold text-foreground mb-2">
-                Connect {connectPrompt.platformName}
-              </h3>
-              <p className="text-sm text-muted-foreground mb-6">
-                You need to connect your {connectPrompt.platformName} account before sharing. Head to Settings to get started.
-              </p>
-
-              <div className="flex gap-3">
-                <Button
-                  variant="outline"
-                  className="flex-1"
-                  onClick={() => setConnectPrompt(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  className="flex-1"
-                  onClick={() => {
-                    window.location.href = '/dashboard/settings?tab=integrations'
-                  }}
-                >
-                  Go to Settings
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   )
 }

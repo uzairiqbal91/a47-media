@@ -169,34 +169,19 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
 const handleShareToYoutube = async (video: VideoRecord) => {
     setOpenShareDropdown(null)
 
-    // ✅ Use hook state directly — no redundant API call
-    if (hasYoutubeToken) {
-      setYoutubeForm({
-        title: video.title || '',
-        description: '',
-        privacy: 'private',
-        tags: '',
-      })
-      setYoutubeUploadVideo({
-        video_s3_url: video.video_url,
-        title: video.title,
-        id: video.id,
-      })
-      setShowYoutubeModal(true)
-    } else {
-      sessionStorage.setItem(
-        'youtube_pending_video',
-        JSON.stringify({
-          video_s3_url: video.video_url,
-          title: video.title,
-          id: video.id,
-        }),
-      )
-      const confirm = window.confirm(
-        'You need to connect your YouTube account first. Go to Settings → Integrations?'
-      )
-      if (confirm) window.location.href = '/dashboard/settings?tab=integrations'
-    }
+    if (!hasYoutubeToken) return
+    setYoutubeForm({
+      title: video.title || '',
+      description: '',
+      privacy: 'private',
+      tags: '',
+    })
+    setYoutubeUploadVideo({
+      video_s3_url: video.video_url,
+      title: video.title,
+      id: video.id,
+    })
+    setShowYoutubeModal(true)
   }
 
   const handleYoutubeUpload = async () => {
@@ -312,8 +297,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
           </p>
         </div>
 
-        {!checkingToken && (
-          hasYoutubeToken ? (
+        {!checkingToken && hasYoutubeToken && (
             <div className="flex items-center gap-2 px-4 py-2 bg-green-50 border border-green-200 rounded-xl">
               <svg className="w-4 h-4 text-[#FF0000]" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
@@ -323,21 +307,6 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
               </svg>
             </div>
-          ) : (
-            <button
-              onClick={async () => {
-                const res = await fetch('/api/youtube')
-                const data = await res.json()
-                if (data.auth_url) window.location.href = data.auth_url
-              }}
-              className="flex items-center gap-2 px-4 py-2 bg-[#FF0000] hover:bg-[#CC0000] text-white rounded-xl font-semibold text-sm transition-colors shadow-sm"
-            >
-              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
-              </svg>
-              Connect YouTube
-            </button>
-          )
         )}
       </div>
 
