@@ -58,8 +58,8 @@ The `news` table is the central article store for the platform. It holds news ar
 
 | Column | Type | Nullable | Default | Description |
 |--------|------|----------|---------|-------------|
-| `source_type` | `text` | YES | `'editorial'` | Article origin classification. Values: `editorial` (n8n pipeline), `user_search` (user keyword search), `user_topic` (user topic creation). **Critical for privacy filtering** — user-facing reads apply `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` so a user sees editorial articles plus their own. Applied per call site in application code, **not** by RLS — see §6. |
-| `publisher_id` | `uuid` | YES | — | Owner of user-contributed articles. NULL for editorial articles. References `publishers.id`. Used in the application-level privacy filter above; the table's RLS policy does not reference it. |
+| `source_type` | `text` | YES | `'editorial'` | Article origin classification. Values include `editorial` (n8n pipeline), `user_search` (legacy user keyword search), `user_topic` (user topic creation), and `user_url` (user URL research). **Critical for privacy filtering** — RLS and user-facing reads allow editorial articles plus the caller's own publisher-owned research; see §6. |
+| `publisher_id` | `uuid` | YES | — | Owner of user-contributed research. NULL for editorial articles. References `publishers.id`. Used by the database RLS policy and application filters to isolate private research. |
 | `editor_approved` | `boolean` | YES | `false` | Editorial approval gate. Only articles with `editor_approved = true` are eligible for automation pipelines (`article-selector.ts`). Not checked in manual wizard flows. |
 
 ### 1.5 Verification Pipeline
@@ -307,9 +307,16 @@ This type is more permissive (all optional, string types) and correctly uses `'G
 
 ---
 
-## 6. Privacy Patterns (application-level, not RLS)
+## 6. Privacy Boundary (RLS plus application scope)
 
-User-facing reads apply a consistent privacy filter:
+The authenticated SELECT policy on `news` enforces this predicate for every query, including direct
+PostgREST/Data API calls:
+
+```sql
+source_type = 'editorial' OR publisher_id = (SELECT auth.uid())
+```
+
+User-facing reads also apply the equivalent filter explicitly:
 
 ```sql
 .or('source_type.eq.editorial,publisher_id.eq.${user.id}')
@@ -317,28 +324,24 @@ User-facing reads apply a consistent privacy filter:
 
 Where it is applied, this means:
 - **Editorial articles** (`source_type = 'editorial'`): Visible to all authenticated users
-- **User articles** (`source_type = 'user_search'` or `'user_topic'`): Only visible to the creating user
+- **User research** (`source_type = 'user_search'`, `'user_topic'`, or `'user_url'`): Only visible to the creating user
 
-**The database does not enforce this.** RLS is enabled on `news`, but its only SELECT policy
-(`news_select_authenticated`) is `USING (true)` for the `authenticated` role — it grants unrestricted
-read and never references `publisher_id`. The filter is therefore a per-call-site convention in
-application code with no backstop: a new `news` query that omits it is not caught by anything.
+Before ENG-340, `news_select_authenticated` used `USING (true)`. The application filter was therefore
+only a convention: a signed-in caller could omit it in a direct Data API request and read every
+publisher's `search_keyword` and full research article. The policy is now the authorization backstop;
+the application filter remains useful because it makes intended query scope explicit and avoids
+fetching rows the UI will not use.
 
-That is not hypothetical. `prepareRun` selected a pre-selected article by `news_id` alone, with no
-filter, from the day it was written until PR #597 (2026-08-18) — so an article in another client's
-private workspace could be generated from by id. It was found by asking whether two layers agreed on
-what "accessible" means, not by a security review.
-
-Reads that deliberately do **not** carry the filter, and why they are not gaps:
+Reads that deliberately do **not** carry the application filter, and why they still work:
 - **Hydration by id** — rows already reached through an authorized parent (a run's articles, a podcast
   episode's articles). The access decision was made upstream, on the parent.
-- **Cron and pipeline reads** — no user in context; they operate over the whole feed by design.
+- **Cron and pipeline reads** — no user in context; they use the service role and operate over the whole feed by design.
 - **Read-after-write** — research re-reading the row it just created.
 - **Own-publisher reads** — some paths apply the stricter `.eq('publisher_id', actor)` instead, which
   is narrower than this filter rather than weaker than it.
 
-When adding a `news` read, decide which of those it is. If it is none of them, it is user-facing and
-needs the filter.
+When adding a `news` read, decide which of those it is. User-facing reads should keep the explicit
+filter, but confidentiality does not depend on every call site remembering it.
 
 Additional gates:
 - **Automation pipeline**: Adds `.eq('editor_approved', true)` — only editorially-approved articles enter automated content generation
