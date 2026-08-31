@@ -24,7 +24,16 @@ export function normalizeCreditActivity(row: Row): ActivityItem {
   const type = typeof row.type === 'string' ? row.type.toLowerCase() : ''
   const refunded = type.includes('refund') || (typeof row.description === 'string' && row.description.toLowerCase().includes('refund'))
   const added = refunded || (typeof row.amount === 'number' && row.amount > 0)
-  return { key: `credit:${row.id}`, kind: 'credit', createdAt: createdAt(row), title: `${pluralCredits(amount)} ${refunded ? 'refunded' : added ? 'added' : 'used'}`, message: typeof row.description === 'string' && row.description.trim() ? row.description : 'Credit balance updated', actionLabel: 'View usage', href: '/dashboard/settings?tab=usage', tone: added ? 'primary' : 'default' }
+  return {
+    key: `credit:${row.id}`,
+    kind: 'credit',
+    createdAt: createdAt(row),
+    title: `${pluralCredits(amount)} ${refunded ? 'refunded' : added ? 'added' : 'used'}`,
+    message: typeof row.description === 'string' && row.description.trim() ? row.description : 'Credit balance updated',
+    actionLabel: 'View usage',
+    href: '/dashboard/settings?tab=usage',
+    tone: added ? 'primary' : 'default',
+  }
 }
 
 export function normalizeNotificationActivity(row: Row): ActivityItem {

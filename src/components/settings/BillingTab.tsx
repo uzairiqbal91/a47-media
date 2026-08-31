@@ -52,10 +52,14 @@ export function BillingTab() {
     if (searchParams.get('success') === 'true') {
       const beforeCheckout = consumePreCheckoutBalance()
       if (beforeCheckout !== null) {
-        if (liveBalance !== null && liveBalance > beforeCheckout) setCreditsAdded(liveBalance - beforeCheckout)
-        else preCheckoutBalance.current = beforeCheckout
+        if (liveBalance !== null && liveBalance > beforeCheckout) {
+          setCreditsAdded(liveBalance - beforeCheckout)
+        } else {
+          preCheckoutBalance.current = beforeCheckout
+        }
       }
-      void refresh(); router.replace('/dashboard/settings?tab=billing')
+      void refresh()
+      router.replace('/dashboard/settings?tab=billing')
     } else if (searchParams.get('cancelled') === 'true') {
       sessionStorage.removeItem(PRE_CHECKOUT_BALANCE_KEY)
       toast.message('Purchase cancelled. No charges were made.')
@@ -65,21 +69,117 @@ export function BillingTab() {
 
   const confirmPurchase = async () => {
     if (!selectedTier || isCheckingOut) return
-    setIsCheckingOut(true); setCheckoutError(null)
+    setIsCheckingOut(true)
+    setCheckoutError(null)
     try {
-      const response = await fetch('/api/checkout/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tierName: selectedTier.name }) })
+      const response = await fetch('/api/checkout/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tierName: selectedTier.name }),
+      })
       const data = await response.json() as { url?: string; error?: string }
-      if (!response.ok || !data.url) { setCheckoutError(data.error ?? 'Failed to start checkout'); return }
+      if (!response.ok || !data.url) {
+        setCheckoutError(data.error ?? 'Failed to start checkout')
+        return
+      }
       if (typeof liveBalance === 'number' && Number.isFinite(liveBalance) && liveBalance >= 0) {
         sessionStorage.setItem(PRE_CHECKOUT_BALANCE_KEY, String(liveBalance))
       }
       window.location.href = data.url
-    } catch { setCheckoutError('Failed to start checkout') } finally { setIsCheckingOut(false) }
+    } catch {
+      setCheckoutError('Failed to start checkout')
+    } finally {
+      setIsCheckingOut(false)
+    }
   }
 
-  return <div className="space-y-8">
-    <section aria-labelledby="credit-balance-heading" className="border-b border-border pb-8"><p className="text-sm font-medium text-muted-foreground">Pay as you go</p><div className="mt-2 flex items-end gap-4"><AnimatedCreditCounter value={balance} animate={animateCounter} onAnimationComplete={() => setAnimateCounter(false)} /><span className="mb-1 text-lg text-muted-foreground">credits available</span></div>{creditsAdded && <p role="status" className="mt-4 border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-medium text-foreground"><Zap className="mr-2 inline h-4 w-4 text-primary" aria-hidden="true" />Credits added: +{formatter.format(creditsAdded)}. Your balance is up to date.</p>}</section>
-    <section aria-labelledby="credit-packages-heading"><div className="mb-4"><h3 id="credit-packages-heading" className="font-display text-2xl font-medium text-foreground">Credit packages</h3><p className="mt-1 text-sm text-muted-foreground">One-time purchases. Choose a package, then review it before checkout.</p></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{PRICING_TIERS.map((tier) => { const popular = 'isPopular' in tier && tier.isPopular; const overLimit = balance + tier.credits > 100000; return <article key={tier.name} className="relative border border-border bg-card p-4">{popular && <Badge className="absolute -top-3 left-4 rounded-sm">Most popular</Badge>}<p className="font-medium text-foreground">{tier.name}</p><p className="mt-4 font-display text-3xl font-medium text-foreground">{formatter.format(tier.credits)}</p><p className="text-sm text-muted-foreground">credits</p><p className="mt-4 text-lg font-semibold text-foreground">${tier.price}</p><p className="text-sm text-muted-foreground">${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)} per credit</p><Button type="button" variant={popular ? 'default' : 'outline'} className="mt-5 min-h-11 w-full" disabled={overLimit} onClick={() => { setCheckoutError(null); setSelectedTier(tier) }}>{overLimit ? 'Exceeds limit' : `Choose ${tier.name}`}</Button></article> })}</div></section>
-    {selectedTier && <CreditPurchaseSheet open onOpenChange={(open) => { if (!open && !isCheckingOut) { setSelectedTier(null); setCheckoutError(null) } }} tier={selectedTier} balance={balance} onConfirm={() => void confirmPurchase()} isSubmitting={isCheckingOut} error={checkoutError} />}
-  </div>
+  return (
+    <div className="space-y-8">
+      <section aria-labelledby="credit-balance-heading" className="border-b border-border pb-8">
+        <p id="credit-balance-heading" className="text-sm font-medium text-muted-foreground">
+          Pay as you go
+        </p>
+        <div className="mt-2 flex items-end gap-4">
+          <AnimatedCreditCounter
+            value={balance}
+            animate={animateCounter}
+            onAnimationComplete={() => setAnimateCounter(false)}
+          />
+          <span className="mb-1 text-lg text-muted-foreground">credits available</span>
+        </div>
+        {creditsAdded && (
+          <p
+            role="status"
+            className="mt-4 border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-medium text-foreground"
+          >
+            <Zap className="mr-2 inline h-4 w-4 text-primary" aria-hidden="true" />
+            Credits added: +{formatter.format(creditsAdded)}. Your balance is up to date.
+          </p>
+        )}
+      </section>
+
+      <section aria-labelledby="credit-packages-heading">
+        <div className="mb-4">
+          <h3 id="credit-packages-heading" className="font-display text-2xl font-medium text-foreground">
+            Credit packages
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            One-time purchases. Choose a package, then review it before checkout.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {PRICING_TIERS.map((tier) => {
+            const popular = 'isPopular' in tier && tier.isPopular
+            const overLimit = balance + tier.credits > 100000
+
+            return (
+              <article key={tier.name} className="relative border border-border bg-card p-4">
+                {popular && (
+                  <Badge className="absolute -top-3 left-4 rounded-sm">Most popular</Badge>
+                )}
+                <p className="font-medium text-foreground">{tier.name}</p>
+                <p className="mt-4 font-display text-3xl font-medium text-foreground">
+                  {formatter.format(tier.credits)}
+                </p>
+                <p className="text-sm text-muted-foreground">credits</p>
+                <p className="mt-4 text-lg font-semibold text-foreground">${tier.price}</p>
+                <p className="text-sm text-muted-foreground">
+                  ${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)} per credit
+                </p>
+                <Button
+                  type="button"
+                  variant={popular ? 'default' : 'outline'}
+                  className="mt-5 min-h-11 w-full"
+                  disabled={overLimit}
+                  onClick={() => {
+                    setCheckoutError(null)
+                    setSelectedTier(tier)
+                  }}
+                >
+                  {overLimit ? 'Exceeds limit' : `Choose ${tier.name}`}
+                </Button>
+              </article>
+            )
+          })}
+        </div>
+      </section>
+
+      {selectedTier && (
+        <CreditPurchaseSheet
+          open
+          onOpenChange={(open) => {
+            if (!open && !isCheckingOut) {
+              setSelectedTier(null)
+              setCheckoutError(null)
+            }
+          }}
+          tier={selectedTier}
+          balance={balance}
+          onConfirm={() => void confirmPurchase()}
+          isSubmitting={isCheckingOut}
+          error={checkoutError}
+        />
+      )}
+    </div>
+  )
 }

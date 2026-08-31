@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { User } from '@supabase/supabase-js'
@@ -24,8 +24,12 @@ const props = {
 }
 
 describe('SettingsForm', () => {
-  it('defaults to Profile and uses a URL-driven section selector', async () => {
+  beforeEach(() => {
     query.value = ''
+    replace.mockClear()
+  })
+
+  it('defaults to Profile and uses a URL-driven section selector', async () => {
     const userEventInstance = userEvent.setup()
     render(<SettingsForm {...props} />)
 
@@ -36,7 +40,6 @@ describe('SettingsForm', () => {
   })
 
   it('replaces the desktop section navigation with the selector below lg', () => {
-    query.value = ''
     const { container } = render(<SettingsForm {...props} />)
 
     expect(container.querySelector('nav[aria-label="Settings sections"]')).toHaveClass('hidden', 'lg:flex')
@@ -66,7 +69,6 @@ describe('SettingsForm', () => {
   })
 
   it('opens Usage from the URL-driven section selector', async () => {
-    query.value = ''
     const userEventInstance = userEvent.setup()
     render(<SettingsForm {...props} />)
 
@@ -84,8 +86,7 @@ describe('SettingsForm', () => {
 
   it('does not expose retired Integrations and sends old integration URLs to Profile', () => {
     query.value = 'tab=integrations'
-    const legacyStaffProps = { ...props, socialConnections: [], isStaff: true }
-    render(<SettingsForm {...legacyStaffProps} />)
+    render(<SettingsForm {...props} />)
 
     expect(screen.getByRole('heading', { name: 'Profile' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'Integrations' })).not.toBeInTheDocument()

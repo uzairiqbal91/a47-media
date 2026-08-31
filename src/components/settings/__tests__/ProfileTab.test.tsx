@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { User } from '@supabase/supabase-js'
+import type { Publisher } from '@/types/database'
 
 const { update, eq } = vi.hoisted(() => ({ update: vi.fn(), eq: vi.fn() }))
 vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ from: () => ({ update }) }) }))
@@ -11,14 +12,22 @@ import { ProfileTab } from '../ProfileTab'
 const user = { id: 'publisher-1', email: 'creator@example.com' } as unknown as User
 const publisher = {
   id: 'publisher-1',
+  publisher_id: 'publisher-1',
   name: 'Initial name',
+  display_name: null,
   bio: 'Initial bio',
   phone: '+601234',
   timezone: 'Asia/Kuala_Lumpur',
   avatar_url: null,
   avatar_color_index: 0,
+  default_lens_id: null,
+  default_format: null,
   interests: ['Technology'],
-} as any
+  full_platform_access: false,
+  is_staff: false,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
+} satisfies Publisher
 
 beforeEach(() => {
   vi.clearAllMocks()

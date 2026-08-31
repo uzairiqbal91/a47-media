@@ -55,7 +55,7 @@ describe('BillingTab', () => {
     expect(screen.getByRole('dialog', { name: 'Review purchase' })).toBeInTheDocument()
   })
 
-  it('does not open packages that would exceed the credit ceiling', async () => {
+  it('does not open packages that would exceed the credit ceiling', () => {
     balance.value = 99_000
     render(<BillingTab />)
     expect(screen.getAllByRole('button', { name: 'Exceeds limit' })).not.toHaveLength(0)
@@ -76,7 +76,6 @@ describe('BillingTab', () => {
   it('does not show credits added without a valid pre-checkout balance', async () => {
     search.value = 'success=true'
     balance.value = 900
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [] })))
     render(<BillingTab />)
     await waitFor(() => expect(refresh).toHaveBeenCalled())
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
