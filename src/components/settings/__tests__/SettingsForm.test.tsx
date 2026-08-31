@@ -35,6 +35,20 @@ describe('SettingsForm', () => {
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=credits', { scroll: false })
   })
 
+  it('replaces the desktop section navigation with the selector below lg', () => {
+    query.value = ''
+    const { container } = render(<SettingsForm {...props} />)
+
+    expect(container.querySelector('nav[aria-label="Settings sections"]')).toHaveClass('hidden', 'lg:flex')
+  })
+
+  it('uses accessible foreground contrast for the selected desktop section', () => {
+    query.value = 'tab=usage'
+    const { container } = render(<SettingsForm {...props} />)
+
+    expect(container.querySelector('button[aria-current="page"]')).toHaveClass('bg-accent', 'text-foreground')
+  })
+
   it('does not expose retired Preferences and sends old preference URLs to Profile', () => {
     query.value = 'tab=preferences'
     render(<SettingsForm {...props} />)

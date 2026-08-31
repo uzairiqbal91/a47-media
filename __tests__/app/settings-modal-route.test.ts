@@ -38,4 +38,10 @@ describe('dashboard settings modal route', () => {
     expect(modalAt).toBeGreaterThan(mainCloseAt)
     expect(providerCloseAt).toBeGreaterThan(modalAt)
   })
+
+  it('uses a theme-independent dark dialog backdrop', () => {
+    const dialog = readSource('src/components/ui/dialog.tsx')
+
+    expect(dialog).toContain('bg-black/60')
+  })
 })
