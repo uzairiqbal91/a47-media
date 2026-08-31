@@ -2695,6 +2695,35 @@ Transform this storyboard into publish-ready content that matches the creator's 
       contentHash: hashPromptBlock(recordedLanguage),
     })
   }
+  // ENG-459 — the six sections THIS surface does not read, stated rather than left to silence.
+  //
+  // The manifest declares ten sections; the article writer's prompt is built from four. Before
+  // this, the other six were recorded neither present nor absent, so a reader of a pipeline
+  // record could not tell "this surface does not use that input" from "nobody has measured it
+  // yet" — the two answers the collector's own docblock says must never render the same. ENG-408
+  // had to re-derive all six verdicts by hand from the source to finish its trace; that is the
+  // cost this pays off.
+  //
+  // These are ABSENT FOR A DIFFERENT REASON than `confirmed_facts` above, and the labels carry
+  // the difference because the entry shape cannot: `confirmed_facts` is read on every run and was
+  // empty, while these are never read here at all. `get_writer_inputs` hands these entries to a
+  // model that answers "did my edit reach that piece?", so a bare "Brand kit / not set" would
+  // have it tell an operator to go and fill in a field that would change nothing.
+  //
+  // Chat reads several of these for real (`workspace-context.ts`), so do NOT copy its labels here
+  // and do NOT delete a line because the chat path records the same section.
+  writerInputs.absent('brand_kit', 'Brand kit (not read by the article writer)')
+  writerInputs.absent('visual_identity', 'Visual identity (not read by the article writer)')
+  writerInputs.absent('learned_rules', 'Learned rules (not read by the article writer)')
+  writerInputs.absent(
+    'recent_production',
+    'Recent production and feedback (not read by the article writer)',
+  )
+  writerInputs.absent(
+    'custom_instructions',
+    'Operator custom instructions (not read by the article writer)',
+  )
+  writerInputs.absent('desk_habits', 'How this desk likes to work (not read by the article writer)')
 
   // Insert content output.
   //
