@@ -1,0 +1,59 @@
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { User } from '@supabase/supabase-js'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SettingsDialog } from '../SettingsDialog'
+
+const back = vi.fn()
+const replace = vi.fn()
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ back, replace }),
+  useSearchParams: () => new URLSearchParams(),
+}))
+
+vi.mock('../SettingsForm', () => ({
+  SettingsForm: () => <div>Settings form</div>,
+}))
+
+const user = {
+  id: '4ae1cba8-3b99-4cca-a8b6-11de2e2026ad',
+  email: 'creator@example.com',
+  identities: [],
+} as User
+
+describe('SettingsDialog', () => {
+  beforeEach(() => {
+    back.mockClear()
+    replace.mockClear()
+  })
+
+  it('presents an accessible Settings dialog with a full-screen safe-area shell below lg', () => {
+    render(<SettingsDialog user={user} publisher={null} closeMode="dashboard" />)
+
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+    expect(dialog).toHaveClass('inset-0', 'min-h-dvh', 'lg:inset-auto')
+    expect(dialog).toHaveClass('pt-[var(--safe-top)]', 'pb-[var(--safe-bottom)]')
+  })
+
+  it('uses the dashboard destination for Escape and the shared Close control', async () => {
+    const userEventApi = userEvent.setup()
+    render(<SettingsDialog user={user} publisher={null} closeMode="dashboard" />)
+
+    await userEventApi.keyboard('{Escape}')
+    expect(replace).toHaveBeenCalledWith('/dashboard')
+
+    replace.mockClear()
+    await userEventApi.click(screen.getByRole('button', { name: 'Close' }))
+    expect(replace).toHaveBeenCalledWith('/dashboard')
+  })
+
+  it('returns through browser history when the intercepted route is closed', async () => {
+    const userEventApi = userEvent.setup()
+    render(<SettingsDialog user={user} publisher={null} closeMode="back" />)
+
+    await userEventApi.click(screen.getByRole('button', { name: 'Close' }))
+    expect(back).toHaveBeenCalledOnce()
+    expect(replace).not.toHaveBeenCalled()
+  })
+})

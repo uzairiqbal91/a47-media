@@ -11,8 +11,10 @@ import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default async function DashboardLayout({
   children,
+  modal,
 }: {
   children: React.ReactNode
+  modal: React.ReactNode
 }) {
   const supabase = await createClient()
   const {
@@ -86,6 +88,8 @@ export default async function DashboardLayout({
               {children}
             </main>
           </div>
+
+          {modal}
         </CreditBalanceProvider>
       </CreditBalanceErrorBoundary>
 
