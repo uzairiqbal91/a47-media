@@ -11,7 +11,7 @@ Agentic newsroom for digital publishers (a47media.com): workspace chat, House Le
 ## Read first
 
 1. [CLAUDE.md](./CLAUDE.md) — critical gotchas (DB, publish gates, sources, media, credits)
-2. [DESIGN.md](./DESIGN.md) — visual system when touching UI
+2. [Consumer UI redesign spec](./docs/product/consumer-ui-redesign-spec.md) — visual authority for the self-serve creator UI
 3. Repo pick: [.cursor/skills/a47-ecosystem/SKILL.md](./.cursor/skills/a47-ecosystem/SKILL.md) (mirrored in `.claude/skills/`)
 4. [`docs/solutions/`](./docs/solutions/) — writeups of past problems (bugs, conventions, workflow patterns) by category, with YAML frontmatter (`module`, `tags`, `problem_type`); relevant when implementing or debugging in a documented area
 5. [CONCEPTS.md](./CONCEPTS.md) — shared domain vocabulary; relevant when orienting to the codebase or discussing domain concepts

@@ -133,10 +133,8 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
           aria-label="Video model families"
           className="absolute z-50 mt-1 max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-lg border border-border bg-card"
         >
-          {/* Rows are distinguished by the primary (rust) active marker, not by a per-family
-              hue: DESIGN.md keeps rust as the only saturated accent, so a blue/violet/green
-              family palette would be the first SaaS colour in the UI — and the neutral family
-              would have collided with the row hover tint anyway. */}
+          {/* A single primary marker distinguishes the active model without assigning
+              arbitrary colours to provider families. */}
           {MODEL_GROUPS.map(group => {
             const isActive = selectedPresentation.family === group.family
             return (

@@ -6,7 +6,7 @@ The **agentic newsroom for digital publishers**. A47 runs a publisher's content 
 
 **Stack**: Next.js 16 (App Router) + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **New here?** Read **[CLAUDE.md](CLAUDE.md)** first — it carries the critical gotchas and patterns. For the domain glossary see **[CONCEPTS.md](CONCEPTS.md)**, for product/voice see **[PRODUCT.md](PRODUCT.md)**, and for the design system see **[DESIGN.md](DESIGN.md)**.
+> **New here?** Read **[CLAUDE.md](CLAUDE.md)** first — it carries the critical gotchas and patterns. For the domain glossary see **[CONCEPTS.md](CONCEPTS.md)**, for product/voice see **[PRODUCT.md](PRODUCT.md)**, and for the creator UI see **[the redesign spec](docs/product/consumer-ui-redesign-spec.md)**.
 
 ---
 
@@ -27,7 +27,7 @@ Node 24.x. Deployed on Vercel (team `a47-media`, project `a47-newsroom-platform-
 
 ## 🧭 Product Shape
 
-A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PRODUCT.md) / [DESIGN.md](DESIGN.md)):
+A47 has **distinct marketing and product visual registers** (see [PRODUCT.md](PRODUCT.md) and the [creator UI redesign spec](docs/product/consumer-ui-redesign-spec.md)):
 
 - **Marketing site** (`src/app/(marketing)/**`) — serves `a47media.com`: homepage, how-it-works, solutions, customers, company, investors, legal.
 - **Product** — gated behind auth, split into two tiers by the `publishers.is_staff` flag (dashboard-consolidation refactor, Jul 2026 — the old `full_platform_access` flag is dormant):
@@ -109,7 +109,7 @@ docs/
 CLAUDE.md    # AI assistant context + critical gotchas (authoritative, actively maintained)
 CONCEPTS.md  # domain glossary
 PRODUCT.md   # product/brand/voice brief
-DESIGN.md    # master design system (single source of truth for UI)
+docs/product/consumer-ui-redesign-spec.md  # creator UI visual and interaction authority
 README.md    # this file
 ```
 
@@ -286,7 +286,7 @@ This project uses [Every's Compound Engineering](https://every.to/guides/compoun
 1. **[CLAUDE.md](CLAUDE.md)** — AI assistant context, critical gotchas, project patterns (authoritative).
 2. **[CONCEPTS.md](CONCEPTS.md)** — domain glossary (entities, processes, status concepts).
 3. **[PRODUCT.md](PRODUCT.md)** — product/brand/voice brief.
-4. **[DESIGN.md](DESIGN.md)** — master design system (single source of truth for UI).
+4. **[Creator UI redesign spec](docs/product/consumer-ui-redesign-spec.md)** — self-serve creator visual and interaction authority.
 5. **[docs/solutions/](docs/solutions/)** — searchable problem writeups by category.
 6. **[docs/plans/](docs/plans/)** — dated implementation plans. Current direction: the [operator-platform backlog](docs/plans/2026-07-24-001-feat-operator-platform-backlog-plan.md) (Linear ENG-35 + ENG-136–141: publish/scheduling spine → AI reviewer trust ladder → operator console → client links + analytics → autopilot).
 

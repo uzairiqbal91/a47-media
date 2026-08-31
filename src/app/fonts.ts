@@ -1,7 +1,7 @@
 import { Fraunces, Inter } from 'next/font/google'
 
-// Unified type system (both surfaces) — see DESIGN.md §4.
-// Fraunces = headlines/display; Inter = body/UI + kicker (600).
+// Fraunces remains available to marketing and selected display moments;
+// Inter is the default product and body/UI face.
 // Saira Semi Condensed and Montserrat were retired from the UI in May 2026.
 // The self-hosted carousel faces ('Saira SemiCondensed Carousel' /
 // 'Montserrat Carousel' in globals.css) are a separate ComfyUI render-parity

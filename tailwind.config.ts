@@ -72,8 +72,8 @@ const config: Config = {
   				teal: 'var(--editorial-teal)',
   				callout: 'var(--editorial-callout)',
   			},
-  			/* Legacy brand family — repointed to the aliased CSS vars (now editorial).
-  			   Do NOT use `a47-*` classes in new code; see DESIGN.md §15. */
+			/* Legacy brand family — repointed to aliased CSS variables.
+			   Do not use `a47-*` classes in new code. */
   			a47: {
   				red: 'var(--a47-red)',
   				'red-hover': 'var(--a47-red-hover)',

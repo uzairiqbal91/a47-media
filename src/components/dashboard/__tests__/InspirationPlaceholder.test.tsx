@@ -3,30 +3,42 @@ import { describe, expect, it } from 'vitest'
 import { InspirationPlaceholder } from '../InspirationPlaceholder'
 
 describe('InspirationPlaceholder', () => {
-  it.each([
-    ['image', 'Jungle gateway'],
-    ['video', 'Ocean current'],
-  ] as const)('labels the %s inspiration treatment without loading media', (type, title) => {
-    const { container } = render(<InspirationPlaceholder type={type} title={title} />)
-
-    expect(screen.getByLabelText(`${type} inspiration: ${title}`)).toBeInTheDocument()
-    expect(container.querySelector('img, video')).toBeNull()
-    const remoteAttributes = Array.from(container.querySelectorAll('*')).flatMap((element) =>
-      Array.from(element.attributes).filter(
-        (attribute) => attribute.name !== 'xmlns' && /https?:\/\//i.test(attribute.value)
-      )
+  it('renders a local image when the catalog supplies one', () => {
+    render(
+      <InspirationPlaceholder
+        type="image"
+        title="Jungle gateway"
+        alt="A jungle gateway"
+        previewSrc="/inspiration/images/jungle-gateway.webp"
+        width={1200}
+        height={900}
+      />,
     )
-    expect(remoteAttributes).toEqual([])
+
+    expect(screen.getByRole('img', { name: 'A jungle gateway' })).toHaveAttribute(
+      'src',
+      '/inspiration/images/jungle-gateway.webp',
+    )
   })
 
-  it('renders a poster-style treatment for video inspiration', () => {
-    const { container } = render(<InspirationPlaceholder type="video" title="Ocean current" />)
+  it('renders a muted looping video with its local poster', () => {
+    const { container } = render(
+      <InspirationPlaceholder
+        type="video"
+        title="Ocean current"
+        alt="A turtle swimming through a reef"
+        previewSrc="/inspiration/videos/ocean-current.mp4"
+        posterSrc="/inspiration/posters/ocean-current.webp"
+        width={1280}
+        height={720}
+      />,
+    )
 
-    // The approved placeholder is an editorial card, not a fake playable video.
-    // Its optional dimensions carry the aspect ratio when a placement needs one.
-    expect(screen.getByLabelText('video inspiration: Ocean current')).not.toHaveClass('aspect-video')
-    expect(screen.getByText('Preview unavailable')).toBeInTheDocument()
-    expect(container.firstElementChild).toHaveClass('border-sidebar-border', 'bg-sidebar-accent')
-    expect(screen.getByText('Ocean current')).toHaveClass('text-secondary-foreground')
+    const video = container.querySelector('video')
+    expect(video).toHaveAttribute('src', '/inspiration/videos/ocean-current.mp4')
+    expect(video).toHaveAttribute('poster', '/inspiration/posters/ocean-current.webp')
+    expect(video).toHaveAttribute('loop')
+    expect(video).toHaveAttribute('playsinline')
+    expect(video).toHaveProperty('muted', true)
   })
 })

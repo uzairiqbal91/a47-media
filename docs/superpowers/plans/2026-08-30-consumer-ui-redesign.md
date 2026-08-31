@@ -12,14 +12,14 @@
 
 ## Global Constraints
 
-- Desktop and mobile mockups govern the consumer information architecture, layout, and interactions; `DESIGN.md` governs semantic colours, Fraunces/Inter, motion, focus, status colours, and responsive behavior.
+- Desktop and mobile mockups govern the creator product's visual language, information architecture, layout, and interactions. Product truth, accessibility, and existing behavioral contracts override generated-image artifacts.
 - Mobile composition targets 390 × 844 and must reflow at 320 and 768 pixels. Home/Create/Library/top-level Settings show the four-item bottom navigation; onboarding, Activity, media detail, and an open purchase-review sheet hide it.
 - Generated-image artifacts never override production truth: use canonical copy, current pricing constants, real credits/status/refund data, and exactly one Notification preferences destination.
-- Light mode only. Use product semantic tokens; do not introduce raw Tailwind colours, shadows, gradients, glass blur, `rounded-xl`, or arbitrary z-index values.
+- Light mode only. Use creator-scoped semantic tokens for the mockups' neutral surfaces, warm orange accent, compact spacing, rounded utility controls, and restrained elevation.
 - Desktop creator rail has Home, Create, Library. Below `lg`, retain the existing bottom tab bar and safe-area utilities.
 - Preserve all generation provider, deduct-first credit, model-specific refund, signed voice URL, workspace authorization, and publish-gate behavior.
 - Existing `/dashboard/ai-images`, `/dashboard/ai-videos`, `/dashboard/ai-voice`, and `/dashboard/library` URLs remain valid.
-- The inspiration gallery starts with local swappable placeholders from catalog metadata. Never crop flattened mockup screenshots, use remote stock URLs, or show another publisher’s private media. A later asset-pack task replaces placeholders by catalog ID.
+- The inspiration gallery uses production-owned local media with truthful alt text. Never crop flattened mockup screenshots, use remote stock URLs, or show another publisher’s private media.
 - No new runtime dependency.
 - Every interaction must work with keyboard, visible focus, Escape-to-close, focus return, and 44px touch targets.
 
@@ -30,11 +30,11 @@
 - **Library metadata:** add one small polymorphic metadata table instead of adding title/favourite columns and duplicate mutation logic to all three generation tables. Generation rows remain authoritative and ownership is checked before metadata writes.
 - **Creation handoff:** use expiring, one-use `sessionStorage` rather than prompt-bearing query strings or draft database rows. This avoids URL leakage and unnecessary persistence while preserving route compatibility.
 - **Voice detail:** use real script and whole-track progress. Sentence timing remains out of scope until the provider returns alignment data.
-- **Design assets:** phase one uses local semantic placeholders for the inspiration/auth mosaic slice. Flat mockup screenshots are review references, not production media; a separate follow-up supplies production-owned assets.
+- **Design assets:** visible inspiration cards use production-owned local assets sized for their slots. Flat mockup screenshots remain review references, not production media.
 
 ## Approved Visual References
 
-Desktop references live in `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-revamp/ui-redesign-mockups`. The selected mobile direction lives in its `mobile/` child directory:
+Desktop references live in `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-redesign/ui-redesign-mockups`. The selected mobile direction lives in its `mobile/` child directory:
 
 - `01-home-gallery-led.png` — Home hierarchy, sticky composer, bottom navigation.
 - `02-onboarding-mode.png` — standalone onboarding shell and mode selection.
@@ -80,7 +80,7 @@ Desktop references live in `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/u
 ### Task 1: Lock the consumer shell contract
 
 **Files:**
-- Modify: `DESIGN.md`
+- Delete: `DESIGN.md` (superseded by the approved mockups and redesign spec)
 - Modify: `src/lib/dashboard/nav-items.ts`
 - Modify: `src/lib/dashboard/routes.ts`
 - Modify: `src/components/dashboard/DashboardNav.tsx`
@@ -137,7 +137,7 @@ Use a labelled `w-36 xl:w-40` light rail on desktop, remove hover expansion, ret
 
 Match `mobile/01-home-gallery-led.png`: create links to Home, the default Image studio for Create, and Library. Put Settings, Help, and staff Mission Control in More. Mark Create active for all three studio routes with `aria-current="page"` and the rust rule. Onboarding remains outside the dashboard shell. Activity, media detail, and purchase review use modal/full-screen primitives that cover the bar and make the underlying shell inert; test this behavior in their owning tasks rather than adding global overlay state to navigation.
 
-- [x] **Step 5: Update `DESIGN.md` product shell sections**
+- [x] **Step 5: Supersede the legacy product design guidance with the approved mockups and redesign spec**
 
 Document the consumer light rail as the self-serve exception and retain the existing dark rail for Mission Control/client workspaces. Update the mobile pinned-destination paragraph so code and design guidance agree.
 
@@ -148,7 +148,7 @@ Run: `npx vitest run src/components/dashboard/__tests__/MobileTabBar.test.tsx sr
 Expected: PASS.
 
 ```bash
-git add DESIGN.md src/app/dashboard/layout.tsx src/components/dashboard src/lib/dashboard src/lib/constants/feature-gating.ts
+git add AGENTS.md CLAUDE.md PRODUCT.md README.md docs/product/consumer-ui-redesign-spec.md src/app/dashboard/layout.tsx src/components/dashboard src/lib/dashboard src/lib/constants/feature-gating.ts
 git commit -m "feat: establish consumer dashboard shell"
 ```
 
@@ -184,7 +184,7 @@ expect(screen.getByText(`Start creating with ${DEFAULT_CREDIT_BALANCE} free cred
 
 - [x] **Step 3: Implement `InspirationPlaceholder`, `AuthMosaic`, and recompose `AuthLayout`**
 
-Render placeholder catalog entries with a local semantic media-type treatment, title, and `aria-label`; do not use remote images or crop mockup screenshots. `AuthMosaic` composes those placeholders as decorative content only. Hide the mosaic below `lg`; keep the form as the only mobile column.
+Render catalog entries with production-owned local media, truthful alt text, and stable dimensions; do not use remote images or crop mockup screenshots. `AuthMosaic` composes those assets as decorative content only. Hide the mosaic below `lg`; keep the form as the only mobile column.
 
 - [x] **Step 4: Align form copy and controls without changing auth behavior**
 
@@ -337,7 +337,7 @@ git commit -m "feat: connect creator entry points to studios"
 
 **Interfaces:**
 - Consumes: `saveCreationPrefill`.
-- Produces: searchable For you/Trending/New catalog and variation handoff to Image or Video.
+- Produces: searchable For you/Trending/New catalog, Image/Video variation handoff, and Image/Video/Voice quick creation.
 
 - [x] **Step 1: Define and validate catalog entries**
 
@@ -348,22 +348,21 @@ export interface InspirationItem {
   alt: string
   prompt: string
   type: 'image' | 'video'
-  previewSrc?: string
+  previewSrc: string
   posterSrc?: string
   width: number
   height: number
   publishedAt: string
   rank: number
   featured?: boolean
-  placeholder?: boolean
 }
 ```
 
-Tests assert unique IDs, valid ISO dates, non-empty prompts/alt text, `previewSrc || placeholder === true`, and no user-owned or remote URLs. Placeholder videos render a non-playable poster treatment until the deferred production asset pack is supplied.
+Tests assert unique IDs, valid ISO dates, non-empty prompts/alt text, production-owned local preview paths, and no user-owned or remote URLs. Video cards ship with local lightweight loops and matching local posters.
 
 - [x] **Step 2: Write Home interaction tests**
 
-Test tab filtering, case-insensitive search, empty search results, quick-composer mode changes, opening the variation sheet, shape/count selection, and studio routing after save.
+Test tab filtering, case-insensitive search, empty search results, Image/Video/Voice quick-composer mode changes, opening the variation sheet, shape/count selection, and studio routing after save.
 
 - [x] **Step 3: Implement the masonry and composer**
 

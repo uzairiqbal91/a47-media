@@ -6,7 +6,7 @@ The **agentic newsroom for digital publishers**: six AI agents run a publisher's
 
 **Stack**: Next.js 16 (App Router) · React 19 · TypeScript · Supabase · OpenRouter (Claude Sonnet 4.5)
 
-> **Docs**: [Design](DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Story Studio](docs/STORY-STUDIO.md) · [Reels](docs/UGC-REELS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md)
+> **Docs**: [Creator UI](docs/product/consumer-ui-redesign-spec.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Story Studio](docs/STORY-STUDIO.md) · [Reels](docs/UGC-REELS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md)
 > **[`docs/solutions/`](docs/solutions/)** — past problem writeups; **grep before debugging**. Vocabulary: [`CONCEPTS.md`](CONCEPTS.md).
 
 ## How to talk to Andre (ALWAYS ON — every response)
@@ -85,9 +85,9 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Design System
+## Design direction
 
-All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.md](PRODUCT.md). Benchmark: `a47media.com`.
+The self-serve creator UI follows the approved local mockups and [consumer UI redesign spec](docs/product/consumer-ui-redesign-spec.md). Marketing keeps its dedicated editorial implementation under `src/app/(marketing)/**`. Voice and strategy live in [PRODUCT.md](PRODUCT.md).
 
 ## Deployment
 

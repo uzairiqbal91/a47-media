@@ -26,7 +26,7 @@ function SceneChip({ opt, active, onClick }: { opt: SceneOption; active: boolean
     <button
       type="button"
       onClick={onClick}
-      // 44px minimum on touch (DESIGN.md §12); the chip keeps its cursor-sized
+      // 44px minimum on touch; the chip keeps its cursor-sized
       // padding from `lg` up, where the whole panel is tuned for a mouse.
       className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition lg:min-h-0 ${
         active

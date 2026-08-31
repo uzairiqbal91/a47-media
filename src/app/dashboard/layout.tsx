@@ -70,19 +70,19 @@ export default async function DashboardLayout({
   }
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background">
-      <DashboardNav isStaff={isStaff} />
+    <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
+      <DashboardNav />
 
-      <div className="flex h-screen flex-1 flex-col overflow-hidden lg:pl-36 xl:pl-40">
+      <div className="flex h-screen flex-1 flex-col overflow-hidden lg:pl-40">
         <CreditBalanceErrorBoundary>
           <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
-            <DashboardHeader user={user} />
+            <DashboardHeader user={user} isStaff={isStaff} />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
                 below `lg` (globals.css). Necessary but not sufficient: a child that
                 pins its own viewport-height box has to clear the bar itself — padding
                 here cannot move that box's bottom edge. */}
-            <main className="flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance">
+            <main className="flex-1 overflow-y-auto px-3 py-4 mobile-nav-clearance sm:px-4 lg:px-6 lg:py-5">
               {children}
             </main>
           </CreditBalanceProvider>

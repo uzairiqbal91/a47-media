@@ -11,8 +11,8 @@ export interface AssetPlaceholderProps {
 }
 
 /**
- * Tasteful on-brand stand-in for a not-yet-supplied asset (DESIGN.md editorial
- * tokens — flat, hairline, restrained). Renders at the slot's dimensions and is
+ * Tasteful on-brand stand-in for a not-yet-supplied marketing asset. It uses a
+ * flat, restrained treatment, renders at the slot's dimensions, and is
  * clearly labeled, so a missing asset never shows a broken image. Tracked in
  * docs/marketing-revamp-asset-punchlist.md.
  */

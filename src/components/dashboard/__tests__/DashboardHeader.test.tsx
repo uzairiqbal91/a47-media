@@ -12,7 +12,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { DashboardHeader, getPageTitle } from '../DashboardHeader'
+import { DashboardHeader } from '../DashboardHeader'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 const push = vi.fn()
@@ -146,15 +146,13 @@ describe('DashboardHeader — account menu', () => {
     expect(push).toHaveBeenCalledWith('/dashboard/help')
     expect(screen.queryByRole('menuitem', { name: 'Profile' })).not.toBeInTheDocument()
   })
-})
 
-describe('getPageTitle', () => {
-  it.each([
-    ['/dashboard', 'Home'],
-    ['/dashboard/ai-voice', 'Create'],
-    ['/dashboard/ai-videos/run-1', 'Create'],
-    ['/dashboard/library', 'Library'],
-  ])('returns %s title for %s', (pathname, expectedTitle) => {
-    expect(getPageTitle(pathname)).toBe(expectedTitle)
+  it('keeps staff Mission Control in the account menu instead of the creator rail', async () => {
+    render(<DashboardHeader user={user} isStaff />)
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Open account menu' })[0])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Mission Control' }))
+
+    expect(push).toHaveBeenCalledWith('/mission-control')
   })
 })

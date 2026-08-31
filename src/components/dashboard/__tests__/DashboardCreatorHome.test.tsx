@@ -43,6 +43,18 @@ describe('DashboardCreatorHome', () => {
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'A night train through rain' })
   })
 
+  it('saves a voice script before routing to the voice studio', async () => {
+    const user = userEvent.setup()
+    render(<DashboardCreatorHome />)
+
+    await user.click(screen.getByRole('button', { name: 'Voice' }))
+    await user.type(screen.getByLabelText('What do you want to make?'), 'A calm morning news briefing')
+    await user.click(screen.getByRole('button', { name: 'Create voice' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-voice')
+    expect(consumeCreationPrefill('voice')).toEqual({ mode: 'voice', script: 'A calm morning news briefing' })
+  })
+
   it('opens a variation sheet and routes its selected video mode', async () => {
     const user = userEvent.setup()
     render(<DashboardCreatorHome />)
@@ -54,16 +66,18 @@ describe('DashboardCreatorHome', () => {
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: expect.any(String) })
   })
 
-  it('uses a two-column gallery and mobile-safe sticky composer', () => {
+  it('uses the mockup-led mobile heading, dense gallery, and safe sticky composer', () => {
     render(<DashboardCreatorHome />)
     expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2')
     expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]')
-    expect(screen.getByRole('heading', { name: 'Find a starting point' })).toHaveClass('font-display')
+    expect(screen.getByRole('heading', { name: 'What will you create?' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Find a starting point' })).not.toBeInTheDocument()
   })
 
-  it('keeps desktop gallery content clear of the fixed composer', () => {
+  it('loads a visually useful For you feed instead of a single placeholder', () => {
     render(<DashboardCreatorHome />)
 
-    expect(screen.getByRole('heading', { name: 'Find a starting point' }).closest('div')).toHaveClass('lg:pb-32')
+    expect(screen.getAllByRole('img').length).toBeGreaterThanOrEqual(8)
+    expect(screen.getByLabelText('Inspiration gallery').querySelector('[aria-label^="Placeholder"]')).toBeNull()
   })
 })

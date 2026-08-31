@@ -1,6 +1,6 @@
 'use client'
 
-import { useRouter, usePathname } from 'next/navigation'
+import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
   DropdownMenu,
@@ -11,15 +11,16 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { LogOut, Zap } from 'lucide-react'
+import { LayoutDashboard, LogOut, Zap } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
+import { A47Logo } from '@/components/brand/A47Logo'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { accountMenuItems } from '@/lib/dashboard/nav-items'
-import { isCreateRoute } from '@/lib/dashboard/routes'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
+  isStaff?: boolean
 }
 
 const creditFormatter = new Intl.NumberFormat(
@@ -31,36 +32,8 @@ function formatCredits(balance: number | null): string {
   return creditFormatter.format(Math.max(0, balance))
 }
 
-const PAGE_TITLES: Record<string, string> = {
-  '/dashboard': 'Home',
-  '/dashboard/settings': 'Settings',
-  '/dashboard/articles': 'Sources',
-  '/dashboard/history': 'Content Detail',
-  '/dashboard/ai-videos': 'AI Videos',
-  '/dashboard/ai-avatars': 'AI Avatars',
-  '/dashboard/story-studio': 'Story Studio',
-  '/dashboard/reels': 'Reels',
-  '/dashboard/handbook': 'Template Handbook',
-  '/dashboard/help': 'Help & Docs',
-  '/dashboard/ai-images': 'AI Images',
-  '/dashboard/ai-voice': 'AI Voice',
-  '/dashboard/library': 'Library',
-}
-
-export function getPageTitle(pathname: string | null): string {
-  if (!pathname) return 'Dashboard'
-  if (isCreateRoute(pathname)) return 'Create'
-  if (PAGE_TITLES[pathname]) return PAGE_TITLES[pathname]
-  const match = Object.entries(PAGE_TITLES).find(
-    ([key]) => key !== '/dashboard' && pathname.startsWith(key)
-  )
-  return match ? match[1] : 'Dashboard'
-}
-
-export function DashboardHeader({ user }: DashboardHeaderProps) {
+export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps) {
   const router = useRouter()
-  const pathname = usePathname()
-  const pageTitle = getPageTitle(pathname)
   const { balance: creditBalance } = useCreditBalance()
 
   const displayName = user.user_metadata?.display_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'User'
@@ -103,6 +76,12 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
             </DropdownMenuItem>
           )
         })}
+        {isStaff && (
+          <DropdownMenuItem onClick={() => router.push('/mission-control')}>
+            <LayoutDashboard className="mr-2 h-4 w-4" />
+            Mission Control
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={handleSignOut}
@@ -117,13 +96,9 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
 
   return (
     <>
-      {/* Mobile navigation lives in the bottom tab bar; keep this header focused on
-          page context and account actions. */}
       <header className="sticky top-0 z-30 border-b border-border bg-card px-4 py-3 lg:hidden">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="min-w-0 flex-1 truncate font-display text-base font-medium text-foreground">
-            {pageTitle}
-          </h2>
+          <A47Logo size="sm" className="min-w-0 flex-1" />
 
           <div className="flex items-center gap-1 flex-shrink-0">
             <button
@@ -146,21 +121,12 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
         </div>
       </header>
 
-      {/* Desktop Header — white bar with title + metrics + actions */}
-      <header className="hidden lg:block sticky top-0 z-30 bg-card border-b border-border px-4 lg:px-8 py-4">
-        <div className="flex items-center justify-between">
-          {/* Page Title */}
-          <h2 className="text-xl font-display font-bold text-foreground">
-            {pageTitle}
-          </h2>
-
-          {/* Right Section */}
+      <header className="sticky top-0 z-30 hidden border-b border-border bg-card px-6 py-3 lg:block">
+        <div className="flex min-h-10 items-center justify-end">
           <div className="flex items-center gap-3">
-            {/* Header Metrics — Credits is the only one; the metrics wrapper collapsed with
-                the lens pill (ENG-123) since a lone child made its gap inert. */}
             <button
               onClick={() => router.push('/dashboard/settings?tab=billing')}
-              className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-primary"
             >
               <Zap className="h-3.5 w-3.5" />
               <span
@@ -169,16 +135,11 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
               >
                 {formatCredits(creditBalance)}
               </span>
-              <span className="text-[11px] text-gray-400 font-medium">Credits</span>
+              <span className="text-[11px] font-medium text-muted-foreground">Credits</span>
             </button>
 
-            {/* Separator */}
             <div className="h-5 w-px bg-border" />
-
-            {/* Notification Bell */}
             <NotificationBell />
-
-            {/* Avatar Dropdown */}
             {avatarDropdown}
           </div>
         </div>

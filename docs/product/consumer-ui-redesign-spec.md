@@ -1,23 +1,23 @@
 # Consumer UI Redesign Specification
 
-**Desktop source mockups:** `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-revamp/ui-redesign-mockups`
+**Desktop source mockups:** `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-redesign/ui-redesign-mockups`
 
-**Approved mobile direction:** `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-revamp/ui-redesign-mockups/mobile`
+**Approved mobile direction:** `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-redesign/ui-redesign-mockups/mobile`
 
 **Scope:** The self-serve creator experience: authentication, first-run onboarding, Home, Create, Library, account settings, credits, activity, and help. Mission Control, client workspaces, Story Studio, Reels, and publishing workflows retain their current information architecture.
 
 ## Design authority
 
-The mockups are authoritative for information architecture, spatial hierarchy, interaction patterns, and visible product copy. `DESIGN.md` remains authoritative for the editorial palette, semantic product tokens, Fraunces/Inter typography, accessibility, motion timing, status colours, focus treatment, and responsive behavior.
+The mockups are authoritative for the creator product's information architecture, spatial hierarchy, interaction patterns, visual language, and visible product copy. They replace the former editorial product styling. Product truth, accessibility, and existing behavioral contracts override image-generation artifacts when necessary.
 
 Where the two conflict:
 
 - The mockups intentionally replace the self-serve desktop dark hover rail with a light, labelled three-item rail: Home, Create, Library.
 - The approved gallery-led mobile direction is authoritative at a 390 × 844 reference viewport. It uses Home, Create, Library, and More as the four persistent destinations.
 - Generated mobile mockups govern composition and interaction hierarchy, but image-generation artifacts do not override product truth. Exact copy, prices, credit balances, status/refund data, accessibility, and the single `Notification preferences` destination come from this spec and production constants.
-- Product headings continue to use `font-display` and body/UI copy uses `font-sans` unless a later approved design explicitly changes the canonical type system.
-- Use flat semantic surfaces and hairline borders. Do not copy screenshot shadows, gradients, raw colours, or enlarged radii into production.
-- Update `DESIGN.md` in the shell task so the code and canonical design guidance cannot disagree.
+- Creator product UI uses Inter by default. Fraunces is reserved for isolated display moments that are visibly present in the approved mockups.
+- Implement the mockups' light neutral surfaces, orange accent, compact spacing, soft radii, hairline borders, and restrained elevation through product-scoped semantic tokens.
+- Marketing retains its existing editorial implementation. Mission Control and workspace surfaces remain outside this initial visual cutover.
 
 ## Mockup inventory
 
@@ -82,9 +82,9 @@ New publishers have `creator_onboarding_completed_at = NULL`. Existing publisher
 
 ### Inspiration source
 
-The inspiration feed is a curated, versioned product catalog, not another publisher’s private generations. Each entry has a type, prompt, title, publication state, ranking metadata, and either a local preview asset or an explicit local placeholder state. Phase one uses swappable local placeholders while the larger production asset pack is deferred. Flattened screenshots must not be cropped into production assets.
+The inspiration feed is a curated, versioned product catalog, not another publisher’s private generations. Each entry has a type, prompt, title, publication state, ranking metadata, and a production-owned local preview asset. Visible placeholder blocks are not acceptable for the finished Home experience. Flattened mockup screenshots must not be cropped into production assets.
 
-Phase-one placeholders are rendered locally from catalog metadata and a semantic media-type treatment; they have no remote source URL and no video playback. The later asset-pack task replaces each placeholder with a production-owned image or video/poster at the same catalog ID without changing the gallery UI.
+Local image assets and video posters should match each card's intended subject, crop, palette, and density. The catalog IDs remain stable so richer or animated media can be substituted without changing the gallery UI.
 
 ## Data contracts
 

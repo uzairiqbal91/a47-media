@@ -55,8 +55,7 @@
 
 @layer base {
   :root {
-    /* Editorial palette — the ONLY palette (DESIGN.md v3.0, single-system unification).
-       Warm cream + near-black ink + a single rust accent. Governs every surface. */
+    /* Legacy editorial palette retained by the marketing implementation. */
     --editorial-bg: #F9FAFB;
     --editorial-ink: #1A1A1A;
     --editorial-muted: #7A7A7A;
@@ -68,7 +67,7 @@
 
     /* Legacy brand tokens — ALIASED to editorial values (do NOT use in new code).
        Retired coral/navy. Kept only so any remaining consumer renders editorial
-       until the sweep removes the references. See DESIGN.md §15. */
+       until the sweep removes the references. */
     --a47-red: var(--editorial-rust);
     --a47-red-hover: var(--editorial-rust-hover);
     --a47-navy: var(--editorial-ink);
@@ -91,7 +90,7 @@
     --marketing-text-tertiary: var(--editorial-muted);
     --marketing-border: var(--editorial-rule);
 
-    /* shadcn semantic tokens — all resolve to editorial values (DESIGN.md §3.2). */
+    /* Default semantic tokens. Product routes override these in `.theme-creator`. */
     --background: 210 20% 98%;          /* #F9FAFB editorial bg */
     --foreground: 0 0% 10%;             /* #1A1A1A ink */
     --card: 0 0% 100%;                  /* #FFFFFF */
@@ -120,7 +119,7 @@
        below `lg`, so every scroll region and every fixed sibling has to reserve
        its height plus whatever the device reserves for its own home indicator.
        These are the single definition; the utilities at the bottom of this file
-       are the only intended consumers. See DESIGN.md §7.3/§14. */
+       are the only intended consumers. */
     --mobile-tab-bar-h: 4rem;                     /* the bar itself, safe area excluded */
     --mobile-header-h: 3.75rem;                   /* the mobile dashboard header */
     --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -209,6 +208,49 @@
   body {
     @apply bg-background text-foreground;
     font-feature-settings: "rlig" 1, "calt" 1;
+  }
+
+  .theme-creator {
+    --background: 240 8% 97%;
+    --foreground: 0 0% 9%;
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 9%;
+    --primary: 18 82% 48%;
+    --primary-foreground: 0 0% 100%;
+    --primary-dark: 18 84% 40%;
+    --secondary: 0 0% 13%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 240 5% 94%;
+    --muted-foreground: 240 3% 45%;
+    --accent: 18 100% 96%;
+    --accent-foreground: 18 82% 40%;
+    --border: 240 6% 88%;
+    --input: 240 6% 88%;
+    --input-background: 240 8% 97%;
+    --ring: 18 82% 48%;
+    --radius: 0.875rem;
+    --sidebar-background: 0 0% 100%;
+    --sidebar-foreground: 0 0% 13%;
+    --sidebar-primary: 18 82% 48%;
+    --sidebar-accent: 240 5% 94%;
+    --sidebar-border: 240 6% 88%;
+    --sidebar-ring: 18 82% 48%;
+    color: hsl(var(--foreground));
+    font-family: var(--font-inter), system-ui, sans-serif;
+    font-feature-settings: "ss01", "cv11", "calt";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .theme-creator h1,
+  .theme-creator h2,
+  .theme-creator h3,
+  .theme-creator h4,
+  .theme-creator h5,
+  .theme-creator h6 {
+    font-family: var(--font-inter), system-ui, sans-serif;
+    letter-spacing: -0.02em;
   }
 
   h1, h2, h3, h4, h5, h6 {

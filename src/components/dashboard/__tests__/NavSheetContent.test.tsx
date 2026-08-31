@@ -22,7 +22,7 @@ describe('NavSheetContent — simplified navigation', () => {
   })
 
   it('shows the public tools in the exact order without deprecated sidebar entries', () => {
-    render(<NavSheetContent isStaff={false} />)
+    render(<NavSheetContent />)
 
     const links = screen.getAllByRole('link')
       .map((link) => link.textContent?.trim())
@@ -44,23 +44,9 @@ describe('NavSheetContent — simplified navigation', () => {
 
   it('marks Create active instead of Home on every creator route', () => {
     pathname = '/dashboard/ai-images'
-    render(<NavSheetContent isStaff={false} />)
+    render(<NavSheetContent />)
 
     expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
-  })
-
-  it('adds Mission Control for a staff user — keyed on isStaff alone', () => {
-    render(<NavSheetContent isStaff />)
-    for (const label of PRIMARY_NAV) {
-      expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
-    }
-    const missionControl = screen.getByRole('link', { name: 'Mission Control' })
-    expect(missionControl).toBeInTheDocument()
-    expect(missionControl).toHaveAttribute('href', '/mission-control')
-    // Still no legacy ops entries — Clients was dropped, not moved.
-    for (const label of RETIRED_OPS) {
-      expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
-    }
   })
 })
