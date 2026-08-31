@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
@@ -36,6 +36,7 @@ const TAB_CLASS =
 export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
   const pathname = usePathname()
   const [moreOpen, setMoreOpen] = useState(false)
+  const moreTriggerRef = useRef<HTMLButtonElement>(null)
   const { pinned, overflow } = partitionNavItems(isStaff)
 
   // Close More when the route changes — a tap inside the sheet navigates, and a
@@ -68,6 +69,7 @@ export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
 
           {overflow.length > 0 && (
             <button
+              ref={moreTriggerRef}
               type="button"
               onClick={() => setMoreOpen(true)}
               aria-haspopup="dialog"
@@ -100,7 +102,15 @@ export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
               <li key={item.href}>
                 <Link
                   href={item.href}
-                  onClick={() => setMoreOpen(false)}
+                  onClick={() => {
+                    if (item.href.startsWith('/dashboard/settings')) {
+                      document.querySelectorAll('[data-settings-return-focus]').forEach((element) => {
+                        element.removeAttribute('data-settings-return-focus')
+                      })
+                      moreTriggerRef.current?.setAttribute('data-settings-return-focus', '')
+                    }
+                    setMoreOpen(false)
+                  }}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
                     'flex min-h-[44px] items-center gap-3 rounded-sm px-3 py-3 text-sm font-medium transition-colors',
