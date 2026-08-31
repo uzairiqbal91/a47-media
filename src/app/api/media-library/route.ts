@@ -19,7 +19,10 @@ export async function GET(request: NextRequest) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const active = filters.type === 'all' ? [...(['image', 'video', 'voice'] as const)] : [filters.type]
   const sources = await Promise.all(active.map(async type => {
-    let query = (supabase.from(tableFor[type] as never) as any).select(rowSelect[type]).eq('publisher_id', user.id)
+    let query = (supabase.from(tableFor[type] as never) as any)
+      .select(rowSelect[type])
+      .eq('publisher_id', user.id)
+      .neq('status', 'failed')
     // Voice rows have no `source` column; image/video galleries expose only
     // personal studio output, never Story Studio-owned generations.
     if (type === 'image') query = query.is('deleted_at', null).is('source', null)

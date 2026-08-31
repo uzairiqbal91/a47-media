@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import { Download, Trash2 } from 'lucide-react'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
-import { GenerationStatePanel } from '@/components/shared/GenerationStatePanel'
 
 interface VoiceHistoryListProps {
   generations: AiVoiceGeneration[]
@@ -16,7 +15,9 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
   // Declared above the empty-list early return — hooks cannot live after it.
   const [expired, setExpired] = useState<Record<string, boolean>>({})
 
-  if (generations.length === 0) {
+  const visibleGenerations = generations.filter(generation => generation.status !== 'failed')
+
+  if (visibleGenerations.length === 0) {
     return (
       <section className="border-t border-editorial-rule pt-6">
         {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Library</div>}
@@ -31,7 +32,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
     <section className="border-t border-editorial-rule pt-6">
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
       <ul className="space-y-4">
-        {generations.map((g) => (
+        {visibleGenerations.map((g) => (
           <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
@@ -83,13 +84,6 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                 This playback link has expired. Refresh the page to get a fresh one.
               </p>
             )}
-            {/*
-              The refund line is driven by the COLUMN, never asserted.
-              This used to read "Credits were refunded." unconditionally, which is
-              wrong in exactly the case the user most needs to know about — the
-              refund itself failing.
-            */}
-            {g.status === 'failed' && <div className="mt-3"><GenerationStatePanel status="failed" errorMessage={g.error_message} creditsCharged={g.credits_charged} creditsRefunded={g.credits_refunded} chargeKnown={g.error_code !== 'validation'} /></div>}
             {(g.status === 'pending' || g.status === 'processing') && (
               <p className="mt-2 text-xs text-muted-foreground">Generating…</p>
             )}

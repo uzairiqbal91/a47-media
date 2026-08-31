@@ -46,14 +46,11 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByText('Create your first image')).toBeInTheDocument()
   })
 
-  it('prefills prompt and references when retrying a persisted failure', async () => {
-    const user = userEvent.setup()
+  it('does not render persisted failed creations in image history', () => {
     render(<AiImageStudio initialImages={[failedImage]} />)
 
-    await user.click(screen.getByRole('button', { name: 'Retry' }))
-
-    expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue('A reconstructed newsroom desk')
-    expect(screen.getByAltText('Reference 1')).toHaveAttribute('src', 'https://example.test/reference.png')
+    expect(screen.queryByText('A reconstructed newsroom desk')).not.toBeInTheDocument()
+    expect(screen.getByText('Create your first image')).toBeInTheDocument()
   })
 
   it('derives one submitted GPT image after switching from a four-image Seedream batch', async () => {

@@ -10,28 +10,15 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 describe('DashboardCreatorHome', () => {
   beforeEach(() => { push.mockClear(); sessionStorage.clear() })
 
-  it('filters the curated gallery by tab and a case-insensitive search', async () => {
-    const user = userEvent.setup()
+  it('shows one curated gallery without ranked feed controls', () => {
     render(<DashboardCreatorHome />)
-    await user.click(screen.getByRole('tab', { name: 'Trending' }))
-    expect(screen.getByText('After-hours edition')).toBeInTheDocument()
-    await user.type(screen.getByRole('searchbox', { name: 'Search inspiration' }), 'AFTER-HOURS')
-    expect(screen.getByText('After-hours edition')).toBeInTheDocument()
-    await user.clear(screen.getByRole('searchbox', { name: 'Search inspiration' }))
-    await user.type(screen.getByRole('searchbox', { name: 'Search inspiration' }), 'no match')
-    expect(screen.getByText('No inspiration matches that search.')).toBeInTheDocument()
-  })
-
-  it('lists the newest catalog entries on the New tab instead of older ranked entries', async () => {
-    const user = userEvent.setup()
-    render(<DashboardCreatorHome />)
-
-    await user.click(screen.getByRole('tab', { name: 'New' }))
-
+    expect(screen.getByRole('heading', { name: 'Inspiration' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Inspiration gallery')).toBeInTheDocument()
     expect(screen.getByText('Coastal dispatch')).toBeInTheDocument()
-    expect(screen.getByText('After-hours edition')).toBeInTheDocument()
     expect(screen.getByText('Three olives')).toBeInTheDocument()
-    expect(screen.queryByText('Field notes')).not.toBeInTheDocument()
+    expect(screen.getByText('Field notes')).toBeInTheDocument()
+    expect(screen.queryByRole('tablist', { name: 'Inspiration filters' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('searchbox', { name: 'Search inspiration' })).not.toBeInTheDocument()
   })
 
   it('saves a prompt-only video prefill before studio routing', async () => {

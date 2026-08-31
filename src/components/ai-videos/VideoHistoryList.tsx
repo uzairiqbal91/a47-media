@@ -21,15 +21,16 @@ interface VideoHistoryListProps {
 
 export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore, onCreate }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const visibleVideos = videos.filter(video => video.status !== 'failed')
 
-  if (videos.length === 0) {
+  if (visibleVideos.length === 0) {
     return <CreatorEmptyState kind="empty" onAction={onCreate} />
   }
 
   return (
     <>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-        {videos.map((video, i) => (
+        {visibleVideos.map((video, i) => (
           <div
             key={video.id}
             {...(['pending', 'processing', 'downloading'].includes(video.status) ? { 'data-processing': '' } : {})}
@@ -63,7 +64,7 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
 
       {lightboxIndex !== null && (
         <VideoLightbox
-          videos={videos}
+          videos={visibleVideos}
           currentIndex={lightboxIndex}
           onClose={() => setLightboxIndex(null)}
           onDelete={async (id) => {

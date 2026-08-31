@@ -352,6 +352,7 @@ export async function GET() {
       .from('ai_image_generations')
       .select('*')
       .eq('publisher_id', user.id)
+      .neq('status', 'failed')
       .is('deleted_at', null)
       // Exclude Story Studio keyframes/references (own project view). Keep NULL
       // legacy rows AND any future non-story-studio source — IS DISTINCT FROM.

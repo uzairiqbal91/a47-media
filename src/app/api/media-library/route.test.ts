@@ -10,7 +10,7 @@ import { GET } from './route'
 
 function request(path = ''): NextRequest { return new NextRequest(`http://localhost/api/media-library${path}`) }
 function chain(data: unknown[]) {
-  const api: any = { select: vi.fn(() => api), eq: vi.fn(() => api), is: vi.fn(() => api), or: vi.fn(() => api), order: vi.fn(() => api), limit: vi.fn(async () => ({ data, error: null })), in: vi.fn(async () => ({ data: [], error: null })) }
+  const api: any = { select: vi.fn(() => api), eq: vi.fn(() => api), neq: vi.fn(() => api), is: vi.fn(() => api), or: vi.fn(() => api), order: vi.fn(() => api), limit: vi.fn(async () => ({ data, error: null })), in: vi.fn(async () => ({ data: [], error: null })) }
   return api
 }
 beforeEach(() => { vi.clearAllMocks(); getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null }); createSignedUrls.mockResolvedValue({ data: [{ path: 'publisher-1/voice.mp3', signedUrl: 'https://signed.example/voice.mp3' }] }) })
@@ -23,6 +23,16 @@ describe('GET /api/media-library', () => {
     const body = await (await GET(request())).json()
     expect(image.is).toHaveBeenCalledWith('source', null); expect(video.is).toHaveBeenCalledWith('source', null); expect(voice.is).not.toHaveBeenCalledWith('source', null)
     expect(createSignedUrls).toHaveBeenCalledWith(['publisher-1/voice.mp3'], 3600); expect(body.items[0].mediaUrl).toBe('https://signed.example/voice.mp3')
+  })
+  it('excludes failed creations from every media source before pagination', async () => {
+    const image = chain([]), video = chain([]), voice = chain([]), metadata = chain([])
+    from.mockImplementation((table: string) => ({ ai_image_generations: image, ai_video_generations: video, ai_voice_generations: voice, media_asset_metadata: metadata }[table]))
+
+    await GET(request())
+
+    expect(image.neq).toHaveBeenCalledWith('status', 'failed')
+    expect(video.neq).toHaveBeenCalledWith('status', 'failed')
+    expect(voice.neq).toHaveBeenCalledWith('status', 'failed')
   })
   it('continues all interleaved media with source-local cursor positions and no omissions', async () => {
     const row = (id: string, created_at: string) => ({ id, prompt: id, created_at, status: 'completed', image_url: `${id}.png`, model: 'm' })

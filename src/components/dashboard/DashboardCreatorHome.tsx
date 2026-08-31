@@ -1,7 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
-import { ArrowUp, ImageIcon, Mic2, Search, Video } from 'lucide-react'
+import { useState } from 'react'
+import { ArrowUp, ImageIcon, Mic2, Video } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { InspirationGallery } from '@/components/dashboard/InspirationGallery'
 import {
@@ -17,8 +17,6 @@ import {
 import { cn } from '@/lib/utils'
 
 type CreatorMode = 'image' | 'video' | 'voice'
-type Tab = 'For you' | 'Trending' | 'New'
-
 const STUDIO_ROUTES: Record<CreatorMode, string> = {
   image: '/dashboard/ai-images',
   video: '/dashboard/ai-videos',
@@ -31,30 +29,12 @@ const MODE_OPTIONS = [
   { mode: 'voice' as const, label: 'Voice', icon: Mic2 },
 ]
 
-function itemsFor(tab: Tab, query: string): InspirationItem[] {
-  const search = query.trim().toLowerCase()
-  const tabItems = tab === 'For you'
-    ? inspirationCatalog.filter((item) => item.featured)
-    : tab === 'Trending'
-      ? inspirationCatalog.filter((item) => item.rank <= 3)
-      : [...inspirationCatalog]
-        .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
-        .slice(0, 8)
-
-  return tabItems.filter((item) => (
-    !search || `${item.title} ${item.prompt}`.toLowerCase().includes(search)
-  ))
-}
-
 export function DashboardCreatorHome() {
   const router = useRouter()
-  const [tab, setTab] = useState<Tab>('For you')
-  const [query, setQuery] = useState('')
   const [mode, setMode] = useState<CreatorMode>('image')
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
-  const items = useMemo(() => itemsFor(tab, query), [tab, query])
   const selectedMode = MODE_OPTIONS.find((option) => option.mode === mode) ?? MODE_OPTIONS[0]
   const SelectedModeIcon = selectedMode.icon
 
@@ -80,44 +60,11 @@ export function DashboardCreatorHome() {
         </h1>
       </header>
 
-      <div className="mt-5 flex h-12 items-center gap-3 rounded-full border border-border bg-card px-4 shadow-[0_1px_2px_rgba(20,20,20,0.04)] lg:mt-0 lg:max-w-2xl">
-        <Search className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-        <input
-          type="search"
-          aria-label="Search inspiration"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search inspiration"
-          className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-        />
-      </div>
-
-      <div
-        role="tablist"
-        aria-label="Inspiration filters"
-        className="mt-4 flex gap-6 border-b border-border lg:mt-5"
-      >
-        {(['For you', 'Trending', 'New'] as const).map((option) => (
-          <button
-            key={option}
-            role="tab"
-            aria-selected={tab === option}
-            type="button"
-            onClick={() => setTab(option)}
-            className={cn(
-              'min-h-11 border-b-2 px-0.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              tab === option
-                ? 'border-primary text-foreground'
-                : 'border-transparent text-muted-foreground hover:text-foreground',
-            )}
-          >
-            {option}
-          </button>
-        ))}
-      </div>
-
-      <section className="mt-4 lg:mt-5" aria-label="Curated inspiration">
-        <InspirationGallery items={items} onSelect={setSelectedItem} />
+      <section className="mt-5 lg:mt-0" aria-label="Inspiration">
+        <h2 className="text-lg font-semibold text-foreground">Inspiration</h2>
+        <div className="mt-4">
+          <InspirationGallery items={inspirationCatalog} onSelect={setSelectedItem} />
+        </div>
       </section>
 
       <section

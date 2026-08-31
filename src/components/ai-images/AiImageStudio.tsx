@@ -50,7 +50,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   )
 
   const visibleImages = useMemo(() => (
-    [...images].sort((a, b) => {
+    images.filter(image => image.status !== 'failed').sort((a, b) => {
       const direction = resultSort === 'newest' ? -1 : 1
       return direction * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
     })
@@ -58,7 +58,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
   // Memoize lightbox-eligible images (P2 #283: prevent -1 index)
   const lightboxImages = useMemo(
-    () => images.filter(img => img.status === 'completed' || img.status === 'failed'),
+    () => images.filter(img => img.status === 'completed'),
     [images]
   )
 
@@ -242,7 +242,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
   const resultsToolbar = (compact = false) => (
     <ImageResultsToolbar
-      resultCount={images.length}
+      resultCount={visibleImages.length}
       sort={resultSort}
       view={resultView}
       onSortChange={setResultSort}

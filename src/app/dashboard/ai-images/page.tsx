@@ -18,6 +18,7 @@ export default async function AiImagesPage() {
     .from('ai_image_generations')
     .select('*')
     .eq('publisher_id', user.id)
+    .neq('status', 'failed')
     .is('deleted_at', null)
     .is('source', null) // Story Studio keyframes/references live in their own project view
     .order('created_at', { ascending: false })
