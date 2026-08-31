@@ -20,7 +20,7 @@ const user = {
   id: '4ae1cba8-3b99-4cca-a8b6-11de2e2026ad',
   email: 'creator@example.com',
   identities: [],
-} as User
+} as unknown as User
 
 describe('SettingsDialog', () => {
   beforeEach(() => {
