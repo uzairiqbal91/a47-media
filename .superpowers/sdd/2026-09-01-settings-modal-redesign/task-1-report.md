@@ -73,3 +73,41 @@ Both completed with exit code 0 and no output.
 ## Concerns
 
 - Desktop geometry and browser interaction checks are intentionally deferred to the browser-verification task, as required by the Task 1 brief. The component-level and source-level contracts are covered by the six focused tests above.
+
+## Fix round — creator theme scope
+
+Review found that `DialogContent` portals to `document.body`, outside the dashboard's `.theme-creator` wrapper. The Settings dialog now applies `theme-creator` directly to its portalled surface, so creator-scoped CSS variables and Inter typography inherit there.
+
+### RED — 2026-09-01
+
+Command:
+
+```sh
+npx vitest run src/components/settings/__tests__/SettingsDialog.test.tsx
+```
+
+Result:
+
+```text
+Test Files  1 failed (1)
+Tests  1 failed | 2 passed (3)
+```
+
+The focused assertion failed as expected: `expect(element).toHaveClass("theme-creator")` received a dialog surface without that class.
+
+### GREEN — 2026-09-01
+
+Command:
+
+```sh
+npx vitest run src/components/settings/__tests__/SettingsDialog.test.tsx __tests__/app/settings-modal-route.test.ts && git diff --check
+```
+
+Output:
+
+```text
+Test Files  2 passed (2)
+Tests  6 passed (6)
+```
+
+`git diff --check` completed with exit code 0 and no output.

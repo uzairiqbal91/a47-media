@@ -34,6 +34,7 @@ describe('SettingsDialog', () => {
     const dialog = screen.getByRole('dialog', { name: 'Settings' })
     expect(dialog).toHaveClass('inset-0', 'min-h-dvh', 'lg:inset-auto')
     expect(dialog).toHaveClass('pt-[var(--safe-top)]', 'pb-[var(--safe-bottom)]')
+    expect(dialog).toHaveClass('theme-creator')
   })
 
   it('uses the dashboard destination for Escape and the shared Close control', async () => {
