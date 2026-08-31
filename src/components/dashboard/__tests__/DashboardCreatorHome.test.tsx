@@ -30,6 +30,7 @@ describe('DashboardCreatorHome', () => {
 
     expect(screen.getByText('Coastal dispatch')).toBeInTheDocument()
     expect(screen.getByText('After-hours edition')).toBeInTheDocument()
+    expect(screen.getByText('Three olives')).toBeInTheDocument()
     expect(screen.queryByText('Field notes')).not.toBeInTheDocument()
   })
 
@@ -69,7 +70,8 @@ describe('DashboardCreatorHome', () => {
   it('uses the mockup-led mobile heading, dense gallery, and safe sticky composer', () => {
     render(<DashboardCreatorHome />)
     expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2')
-    expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]')
+    expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]', 'rounded-full')
+    expect(screen.getByRole('button', { name: 'Choose creation type' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'What will you create?' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Find a starting point' })).not.toBeInTheDocument()
   })

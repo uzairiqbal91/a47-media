@@ -24,12 +24,12 @@ export function LibraryToolbar({ filters, onChange }: { filters: LibraryFilters;
       <input aria-label="Search creations" type="search" value={filters.query} onChange={(event) => onChange({ ...filters, query: event.target.value })} placeholder="Search your creations" className="h-12 w-full rounded-full border border-border bg-card pl-12 pr-4 text-base text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
     </label>
     <div className="-mx-1 overflow-x-auto pb-1" role="tablist" aria-label="Media type">
-      <div className="flex min-w-max gap-1 px-1">
-        {tabs.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={filters.type === tab.value} onClick={() => onChange({ ...filters, type: tab.value })} className={cn('min-h-11 border-b-2 px-4 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', filters.type === tab.value ? 'border-primary text-primary' : 'border-transparent text-foreground hover:text-primary')}>
+      <div className="flex min-w-max gap-0.5 px-1">
+        {tabs.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={filters.type === tab.value} onClick={() => onChange({ ...filters, type: tab.value })} className={cn('min-h-11 border-b-2 px-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-4 sm:text-base', filters.type === tab.value ? 'border-primary text-primary' : 'border-transparent text-foreground hover:text-primary')}>
           {tab.label}
         </button>)}
-        <button type="button" aria-pressed={filters.favorite} onClick={() => onChange({ ...filters, favorite: !filters.favorite })} className={cn('inline-flex min-h-11 items-center gap-2 border-b-2 px-4 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', filters.favorite ? 'border-primary text-primary' : 'border-transparent text-foreground hover:text-primary')}>
-          <Heart className="h-5 w-5" aria-hidden="true" /> Favourites
+        <button type="button" aria-pressed={filters.favorite} onClick={() => onChange({ ...filters, favorite: !filters.favorite })} className={cn('inline-flex min-h-11 items-center gap-1.5 border-b-2 px-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-2 sm:px-4 sm:text-base', filters.favorite ? 'border-primary text-primary' : 'border-transparent text-foreground hover:text-primary')}>
+          <Heart className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" /> Favourites
         </button>
       </div>
     </div>

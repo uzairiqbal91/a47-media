@@ -15,4 +15,12 @@ describe('InspirationGallery', () => {
 
     expect(onSelect).toHaveBeenCalledWith(item)
   })
+
+  it('leads with a featured desktop hero while retaining mobile masonry', () => {
+    render(<InspirationGallery items={inspirationCatalog.slice(0, 4)} onSelect={vi.fn()} />)
+
+    expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2', 'lg:grid')
+    expect(screen.getByRole('article', { name: 'Featured inspiration' })).toHaveTextContent('Make something like this')
+    expect(screen.getAllByRole('article')).toHaveLength(4)
+  })
 })

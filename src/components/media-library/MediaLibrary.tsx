@@ -8,6 +8,7 @@ import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
 import { MediaDetailDialog } from './MediaDetailDialog'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
+import { cn } from '@/lib/utils'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
 type LibraryResponse = { items: MediaLibraryItem[]; nextCursor: string | null }
@@ -91,8 +92,8 @@ export function MediaLibrary() {
   }
   const openItem = items.find(item => item.key === openKey) ?? null
 
-  return <div className="mx-auto w-full max-w-7xl pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
-    <div className="mb-6 flex items-start justify-between gap-4"><div><p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Creative archive</p><h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Library</h1></div><button type="button" onClick={() => { setSelecting(value => !value); setSelectedKeys(new Set()) }} className="min-h-11 text-base font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{selecting ? 'Done' : 'Select'}</button></div>
+  return <div className="mx-auto w-full max-w-[1600px] pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
+    <div className="mb-5 flex items-center justify-between gap-4"><h1 className="text-3xl font-semibold tracking-[-0.025em] text-foreground lg:text-4xl">Library</h1><button type="button" onClick={() => { setSelecting(value => !value); setSelectedKeys(new Set()) }} className="min-h-11 rounded-full px-3 text-sm font-semibold text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{selecting ? 'Done' : 'Select'}</button></div>
     <LibraryToolbar filters={filters} onChange={changeFilters} />
     {selecting && <p className="mt-4 text-sm font-medium text-muted-foreground">{selectedKeys.size} selected</p>}
     {state !== 'error' && error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
@@ -106,4 +107,4 @@ export function MediaLibrary() {
   </div>
 }
 
-function LoadingMasonry() { return <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 6 }, (_, index) => <div key={index} className="aspect-[4/5] animate-pulse rounded-lg border border-border bg-muted" />)}</div> }
+function LoadingMasonry() { return <div role="status" aria-live="polite" aria-label="Loading library" className="columns-2 gap-3 sm:columns-3 lg:columns-5">{Array.from({ length: 10 }, (_, index) => <div key={index} className={cn('mb-3 break-inside-avoid animate-pulse rounded-[14px] bg-muted', index % 3 === 0 ? 'aspect-square' : index % 3 === 1 ? 'aspect-[4/5]' : 'aspect-[3/2]')} />)}</div> }

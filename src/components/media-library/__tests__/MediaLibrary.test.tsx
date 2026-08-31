@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
@@ -8,9 +8,11 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 const push = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 
-const IMAGE: MediaLibraryItem = { key: 'image:11111111-1111-4111-8111-111111111111', id: '11111111-1111-4111-8111-111111111111', type: 'image', title: 'Stone arch at dusk', prompt: 'A monumental stone arch at dusk', createdAt: '2026-08-30T08:00:00.000Z', status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/image.png', durationSeconds: null, model: 'gpt-image-2' }
-const VIDEO: MediaLibraryItem = { key: 'video:22222222-2222-4222-8222-222222222222', id: '22222222-2222-4222-8222-222222222222', type: 'video', title: 'Ocean passage', prompt: 'A sea turtle swimming through a reef', createdAt: '2026-08-30T07:00:00.000Z', status: 'completed', refunded: false, isFavorite: true, mediaUrl: 'https://media.example/video.mp4', durationSeconds: 8, model: 'seedance-2-0', negativePrompt: 'text overlays', videoOptions: { ratio: '9:16', duration: 8, resolution: '1080p', firstFrameUrl: 'https://unsafe.example/frame.png' } }
-const VOICE: MediaLibraryItem = { key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', prompt: 'This is the morning briefing.', createdAt: '2026-08-29T08:00:00.000Z', status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/voice.mp3?signature=fresh', durationSeconds: 42, model: 'ilmu-tts-v2' }
+const today = new Date()
+const earlier = new Date(today.getTime() - 86_400_000)
+const IMAGE: MediaLibraryItem = { key: 'image:11111111-1111-4111-8111-111111111111', id: '11111111-1111-4111-8111-111111111111', type: 'image', title: 'Stone arch at dusk', prompt: 'A monumental stone arch at dusk', createdAt: today.toISOString(), status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/image.png', durationSeconds: null, model: 'gpt-image-2' }
+const VIDEO: MediaLibraryItem = { key: 'video:22222222-2222-4222-8222-222222222222', id: '22222222-2222-4222-8222-222222222222', type: 'video', title: 'Ocean passage', prompt: 'A sea turtle swimming through a reef', createdAt: today.toISOString(), status: 'completed', refunded: false, isFavorite: true, mediaUrl: 'https://media.example/video.mp4', durationSeconds: 8, model: 'seedance-2-0', negativePrompt: 'text overlays', videoOptions: { ratio: '9:16', duration: 8, resolution: '1080p', firstFrameUrl: 'https://unsafe.example/frame.png' } }
+const VOICE: MediaLibraryItem = { key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', prompt: 'This is the morning briefing.', createdAt: earlier.toISOString(), status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/voice.mp3?signature=fresh', durationSeconds: 42, model: 'ilmu-tts-v2' }
 
 function response(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }) }
 function fetchMock() { return global.fetch as unknown as ReturnType<typeof vi.fn> }
@@ -69,7 +71,17 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toBeInTheDocument()
     expect(screen.getByText('0:42')).toBeInTheDocument()
-    for (const masonry of screen.getAllByLabelText('Library masonry')) expect(masonry).toHaveClass('grid-cols-2')
+    for (const masonry of screen.getAllByLabelText('Library masonry')) expect(masonry).toHaveClass('columns-2', 'lg:columns-5')
+
+    const imageCard = screen.getByRole('button', { name: 'Open image: Stone arch at dusk' }).closest('article')
+    const videoCard = screen.getByRole('button', { name: 'Open video: Ocean passage' }).closest('article')
+    const voiceCard = screen.getByRole('button', { name: 'Open voice: Morning briefing' }).closest('article')
+    expect(imageCard).toHaveAttribute('data-presentation', 'visual-tile')
+    expect(videoCard).toHaveAttribute('data-presentation', 'visual-tile')
+    expect(voiceCard).toHaveAttribute('data-presentation', 'voice-tile')
+    expect(within(imageCard!).getByText(IMAGE.title)).toHaveClass('sr-only')
+    expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toHaveClass('aspect-square')
+    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toHaveClass('aspect-[9/16]')
   })
 
   it('keeps selection checkboxes separate from opening a card', async () => {

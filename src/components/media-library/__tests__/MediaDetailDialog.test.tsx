@@ -15,6 +15,15 @@ const video: MediaLibraryItem = { ...image, key: 'video:22222222-2222-4222-8222-
 const voice: MediaLibraryItem = { ...image, key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', mediaUrl: 'https://media.example/voice.mp3', prompt: 'This is the actual voice script.', model: 'ilmu-tts-v2', durationSeconds: 42 }
 
 describe('MediaDetailDialog', () => {
+  it('presents a light viewer with a distinct creation action rail', () => {
+    render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+
+    expect(screen.getByRole('region', { name: 'Media viewer' })).toHaveClass('bg-background')
+    expect(screen.getByRole('complementary', { name: 'Creation details' })).toHaveClass('bg-card')
+    expect(screen.getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary', 'rounded-full')
+    for (const title of screen.getAllByRole('heading', { name: image.title })) expect(title).toHaveClass('!font-sans')
+  })
+
   it('returns focus to its originating card after Escape', async () => {
     const user = userEvent.setup()
     function Controlled() { const [open, setOpen] = useState(false); return <><button data-media-key={image.key} type="button" onClick={() => setOpen(true)}>Origin</button><MediaDetailDialog open={open} item={image} items={[image]} onOpenChange={setOpen} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} /></> }

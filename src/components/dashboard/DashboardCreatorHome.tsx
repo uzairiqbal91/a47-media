@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { ImageIcon, Mic2, Search, Video } from 'lucide-react'
+import { ArrowUp, ImageIcon, Mic2, Search, Video } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { InspirationGallery } from '@/components/dashboard/InspirationGallery'
 import {
@@ -39,7 +39,7 @@ function itemsFor(tab: Tab, query: string): InspirationItem[] {
       ? inspirationCatalog.filter((item) => item.rank <= 3)
       : [...inspirationCatalog]
         .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
-        .slice(0, 3)
+        .slice(0, 8)
 
   return tabItems.filter((item) => (
     !search || `${item.title} ${item.prompt}`.toLowerCase().includes(search)
@@ -51,9 +51,12 @@ export function DashboardCreatorHome() {
   const [tab, setTab] = useState<Tab>('For you')
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<CreatorMode>('image')
+  const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
   const items = useMemo(() => itemsFor(tab, query), [tab, query])
+  const selectedMode = MODE_OPTIONS.find((option) => option.mode === mode) ?? MODE_OPTIONS[0]
+  const SelectedModeIcon = selectedMode.icon
 
   const createVariation = (variation: InspirationVariation) => {
     saveCreationPrefill({ mode: variation.mode, prompt: variation.prompt })
@@ -70,14 +73,14 @@ export function DashboardCreatorHome() {
   }
 
   return (
-    <div className="mx-auto max-w-[1500px] pb-48 lg:pb-36">
+    <div className="mx-auto max-w-[1600px] pb-48 lg:pb-36">
       <header className="pt-2 lg:hidden">
         <h1 className="max-w-[18rem] !font-editorial-serif text-[2rem] font-semibold leading-[1.05] tracking-[-0.03em] text-foreground">
           What will you create?
         </h1>
       </header>
 
-      <div className="mt-5 flex h-12 items-center gap-3 rounded-full border border-border bg-card px-4 shadow-[0_1px_2px_rgba(20,20,20,0.04)] lg:mt-0 lg:max-w-xl">
+      <div className="mt-5 flex h-12 items-center gap-3 rounded-full border border-border bg-card px-4 shadow-[0_1px_2px_rgba(20,20,20,0.04)] lg:mt-0 lg:max-w-2xl">
         <Search className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
         <input
           type="search"
@@ -92,7 +95,7 @@ export function DashboardCreatorHome() {
       <div
         role="tablist"
         aria-label="Inspiration filters"
-        className="mt-4 flex gap-5 border-b border-border"
+        className="mt-4 flex gap-6 border-b border-border lg:mt-5"
       >
         {(['For you', 'Trending', 'New'] as const).map((option) => (
           <button
@@ -113,16 +116,16 @@ export function DashboardCreatorHome() {
         ))}
       </div>
 
-      <section className="mt-4" aria-label="Curated inspiration">
+      <section className="mt-4 lg:mt-5" aria-label="Curated inspiration">
         <InspirationGallery items={items} onSelect={setSelectedItem} />
       </section>
 
       <section
         aria-label="Quick creator"
-        className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 rounded-[22px] border border-border/80 bg-card/95 p-2 shadow-[0_12px_40px_rgba(20,20,20,0.14)] backdrop-blur-md lg:bottom-5 lg:left-40 lg:right-5 lg:mx-auto lg:max-w-4xl lg:rounded-full"
+        className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 rounded-full border border-border/80 bg-card/95 p-1.5 shadow-[0_12px_40px_rgba(20,20,20,0.14)] backdrop-blur-md lg:bottom-5 lg:left-40 lg:right-5 lg:mx-auto lg:max-w-4xl"
       >
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="flex shrink-0 rounded-full bg-muted p-1">
+        <div className="flex items-center gap-1.5">
+          <div className="hidden shrink-0 rounded-full bg-muted p-1 sm:flex">
             {MODE_OPTIONS.map(({ mode: option, label, icon: Icon }) => (
               <button
                 key={option}
@@ -142,22 +145,40 @@ export function DashboardCreatorHome() {
             ))}
           </div>
 
+          <div className="relative sm:hidden">
+            <button
+              type="button"
+              aria-label="Choose creation type"
+              aria-expanded={modeMenuOpen}
+              onClick={() => setModeMenuOpen((open) => !open)}
+              className="inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-full bg-muted px-3 text-xs font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <SelectedModeIcon className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden min-[360px]:inline">{selectedMode.label}</span>
+            </button>
+            {modeMenuOpen && <div className="absolute bottom-full left-0 mb-2 grid min-w-32 gap-1 rounded-[16px] border border-border bg-card p-1.5 shadow-lg">
+              {MODE_OPTIONS.map(({ mode: option, label, icon: Icon }) => <button key={option} type="button" aria-pressed={mode === option} onClick={() => { setMode(option); setModeMenuOpen(false) }} className={cn('flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', mode === option ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted')}><Icon className="h-4 w-4" aria-hidden="true" />{label}</button>)}
+            </div>}
+          </div>
+
           <label className="sr-only" htmlFor="quick-creator-prompt">
             What do you want to make?
           </label>
-          <div className="flex min-w-0 flex-1 gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <input
               id="quick-creator-prompt"
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
               placeholder={mode === 'voice' ? 'What should the voice say?' : `Describe a ${mode}...`}
-              className="h-11 min-w-0 flex-1 rounded-full border border-transparent bg-background px-4 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 lg:bg-transparent"
+              className="h-11 min-w-0 flex-1 rounded-full border border-transparent bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 sm:px-4"
             />
             <Button
-              className="min-h-11 shrink-0 rounded-full px-5"
+              className="h-11 w-11 shrink-0 rounded-full p-0 sm:w-auto sm:px-5"
               onClick={createQuick}
+              aria-label={`Create ${mode}`}
             >
-              Create {mode}
+              <ArrowUp className="h-5 w-5 sm:hidden" aria-hidden="true" />
+              <span className="hidden sm:inline">Create {mode}</span>
             </Button>
           </div>
         </div>
