@@ -32,9 +32,7 @@ export default async function MissionControlPage() {
 
   const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
 
-  if (!isStaff) {
-    return <MissionControlDashboard workspaces={[]} />
-  }
+  if (isStaff !== true) redirect('/dashboard')
 
   const service = await createServiceClient()
 

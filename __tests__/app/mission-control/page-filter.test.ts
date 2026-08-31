@@ -256,14 +256,12 @@ describe('/mission-control page filter (U2)', () => {
     expect(ids).toContain('w-by-b')
   })
 
-  it('non-staff user gets an empty workspaces list — no service-client lookup, no leak', async () => {
+  it('redirects non-staff users away from Mission Control before any privileged lookup', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: false, error: null })
 
-    const result = await MissionControlPage()
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/dashboard')
 
-    expect(workspacesFromElement(result as ReactElement)).toEqual([])
-    // Critical: never construct the service client for non-staff
     expect(createServiceClient).not.toHaveBeenCalled()
     expect(workspacesTerminal).not.toHaveBeenCalled()
     expect(lensVersionsTerminal).not.toHaveBeenCalled()
