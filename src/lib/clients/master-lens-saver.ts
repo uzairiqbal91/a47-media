@@ -55,7 +55,15 @@ export interface SaveMasterParams {
   lensId: string
   expectedVersion: number
   masterLensMd: string
-  changedByUserId: string
+  /**
+   * The human this version is attributed to, or NULL when there is no human to attribute it to.
+   *
+   * `lens_versions.created_by` is nullable and null is a value it genuinely holds — a maintenance
+   * script correcting a lens has no session user, and naming one would put a person's id against a
+   * change they did not make. The type said `string` only because every caller so far was a request
+   * handler that had one.
+   */
+  changedByUserId: string | null
 }
 
 /** One row of `save_master_lens_version`'s RETURNS TABLE (ENG-388). */
