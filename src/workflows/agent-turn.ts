@@ -37,8 +37,16 @@ import {
   appendTaskEvent,
   type AppendTaskEventInput,
 } from '@/lib/agent/durable/task-event-store'
-import type { AgentApprovalWakeResult } from './agent-turn-hooks'
-import { createApprovalWaitHook } from './agent-turn-hooks'
+import type { AgentApprovalWakeResult, AgentTaskInputWakeResult } from './agent-turn-hooks'
+import { createApprovalWaitHook, createTaskInputWaitHook } from './agent-turn-hooks'
+import {
+  CLARIFYING_QUESTION_EXPIRY_HOURS,
+  clarifyingAnswerSetSchema,
+  formatAnswersForModel,
+  hasSkippedAnswer,
+  type ClarifyingQuestion,
+} from '@/lib/agent/clarifying-questions'
+import type { CreateQuestionSetInput } from '@/lib/agent/durable/approval-store'
 import {
   assistantTextFromModelMessages,
   historyToModelMessages,
@@ -68,6 +76,7 @@ import { countConversationUserMessages } from '@/lib/chat-preferences/store'
 import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
 import {
   createWorkflowToolAdapters,
+  type AskWorkflowOperator,
   type ExecuteLocalWorkflowTool,
   type PrepareWorkflowApproval,
   type RequestWorkflowApproval,
@@ -104,6 +113,14 @@ export interface ProductionTaskRow {
   workspaceId: string
   actorUserId: string
   conversationId: string | null
+  /**
+   * 'chat' | 'automation' | 'cron'. Loaded for ONE reason: it is the second, independent
+   * unattended guard for `ask_operator` (ENG-478 D7). The first guard — `headless: 'forbidden'`
+   * plus the task's `forbiddenTools` — keeps the tool out of the model's definitions, but
+   * tool-policy.ts's own docblock says a model can emit a call for a name it was never offered.
+   * Deriving the second check from the same strip list would make it the same check twice.
+   */
+  triggerType: string
   input: {
     message?: unknown
     attachments?: unknown
@@ -179,6 +196,17 @@ export interface ProductionAgentRuntime {
     taskId: string
     waitSequence: number
   }) => Promise<AgentApprovalWakeResult>
+  createQuestionSet: (input: CreateQuestionSetInput) => Promise<Record<string, unknown>>
+  closeQuestionSet: (input: {
+    taskId: string
+    waitSequence: number
+    status: 'answered' | 'expired'
+  }) => Promise<unknown>
+  loadTaskInput: (inputId: string) => Promise<{ content: unknown; wait_sequence: number } | null>
+  waitForOperatorAnswers: (input: {
+    taskId: string
+    waitSequence: number
+  }) => Promise<AgentTaskInputWakeResult | { outcome: 'expired' }>
   acquireComputeSlot: (taskId: string, claimOwner: string, leaseSeconds?: number) => Promise<boolean>
   releaseComputeSlot: (taskId: string, claimOwner: string) => Promise<boolean>
   executeLocalTool: ExecuteLocalWorkflowTool
@@ -190,6 +218,7 @@ export interface ProductionAgentRuntime {
       onStepEnd?: WorkflowAgentStepEnd
       waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
       requestApproval?: RequestWorkflowApproval
+      askOperator?: AskWorkflowOperator
     },
   ) => Promise<{ messages: ModelMessage[]; inputMessageCount: number }>
   now: () => Date
@@ -387,7 +416,7 @@ async function loadTaskFromDatabase(taskId: string): Promise<ProductionTaskRow |
   const service = await createServiceClient()
   const { data, error } = await service
     .from('agent_tasks')
-    .select('id, workspace_id, conversation_id, triggered_by, status, input')
+    .select('id, workspace_id, conversation_id, triggered_by, trigger_type, status, input')
     .eq('id', taskId)
     .maybeSingle()
   if (error) throw new Error(`Failed to load agent task: ${error.message}`)
@@ -397,6 +426,7 @@ async function loadTaskFromDatabase(taskId: string): Promise<ProductionTaskRow |
     workspaceId: data.workspace_id,
     actorUserId: data.triggered_by,
     conversationId: data.conversation_id,
+    triggerType: typeof data.trigger_type === 'string' ? data.trigger_type : 'chat',
     input: data.input as { message?: unknown } | null,
     status: data.status,
   }
@@ -558,6 +588,7 @@ async function runWorkflowAgentStream(
     onStepEnd?: WorkflowAgentStepEnd
     waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
     requestApproval?: RequestWorkflowApproval
+    askOperator?: AskWorkflowOperator
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
   const forbiddenTools = Array.isArray(loaded.task.input?.forbiddenTools)
@@ -583,6 +614,7 @@ async function runWorkflowAgentStream(
       prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
+      askOperator: loaded.askOperator,
     }) as any,
     stopWhen: isStepCount(15),
     temperature: 0.7,
@@ -630,6 +662,81 @@ async function waitForApprovalDecisionFromHook(input: {
 }): Promise<AgentApprovalWakeResult> {
   const token = await deriveApprovalWaitTokenFromStep(input)
   return await createApprovalWaitHook(token)
+}
+
+async function deriveInputWaitTokenFromStep(input: {
+  taskId: string
+  waitSequence: number
+}): Promise<string> {
+  'use step'
+  const { deriveWaitToken } = await import('@/lib/agent/durable/wait-tokens')
+  return deriveWaitToken({
+    taskId: input.taskId,
+    waitType: 'user_input',
+    waitSequence: input.waitSequence,
+  })
+}
+
+/**
+ * Wait for the operator's answers, or give up after 24 hours.
+ *
+ * The race is the whole point. `agent_approval_requests` has carried an `expires_at` since July and
+ * NOTHING races it — an approval nobody decides waits forever, and Mission Control surfaces it
+ * without resolving it. Copying that shape here would have made every unanswered question a
+ * permanently parked task. `Promise.race([hook, sleep()])` is the documented timeout pattern in
+ * Workflow 4.7.0 (docs/foundations/common-patterns), and `sleep` is durable, so the deadline
+ * survives a redeploy.
+ */
+async function waitForOperatorAnswersFromHook(input: {
+  taskId: string
+  waitSequence: number
+}): Promise<AgentTaskInputWakeResult | { outcome: 'expired' }> {
+  const token = await deriveInputWaitTokenFromStep(input)
+  return await Promise.race([
+    createTaskInputWaitHook(token),
+    sleep(`${CLARIFYING_QUESTION_EXPIRY_HOURS}h`).then(() => ({ outcome: 'expired' as const })),
+  ])
+}
+
+async function createQuestionSetFromStep(
+  input: CreateQuestionSetInput,
+): Promise<Record<string, unknown>> {
+  'use step'
+  return await createApprovalStore().createQuestionSet(input)
+}
+
+async function closeQuestionSetFromStep(input: {
+  taskId: string
+  waitSequence: number
+  status: 'answered' | 'expired'
+}): Promise<unknown> {
+  'use step'
+  return await createApprovalStore().closeQuestionSet(
+    input.taskId,
+    input.waitSequence,
+    input.status,
+  )
+}
+
+/**
+ * Re-read the committed answers rather than trusting the wake payload.
+ *
+ * Same reasoning as `loadApprovalRequest`: the hook payload says an input landed, the database says
+ * what it was. The row is the authority.
+ */
+async function loadTaskInputFromStep(inputId: string): Promise<{
+  content: unknown
+  wait_sequence: number
+} | null> {
+  'use step'
+  const service = await createServiceClient()
+  const { data, error } = await service
+    .from('agent_task_inputs')
+    .select('content, wait_sequence')
+    .eq('id', inputId)
+    .maybeSingle()
+  if (error) throw new Error(`Failed to load task input: ${error.message}`)
+  return data as { content: unknown; wait_sequence: number } | null
 }
 
 async function upsertTaskMessageFromStep(
@@ -1024,6 +1131,10 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     loadApprovalRequest: (approvalId) =>
       loadApprovalRequestFromDatabase(approvalId),
     waitForApprovalDecision: waitForApprovalDecisionFromHook,
+    createQuestionSet: (input) => createQuestionSetFromStep(input),
+    closeQuestionSet: (input) => closeQuestionSetFromStep(input),
+    loadTaskInput: (inputId) => loadTaskInputFromStep(inputId),
+    waitForOperatorAnswers: waitForOperatorAnswersFromHook,
     acquireComputeSlot: (taskId, claimOwner, leaseSeconds) =>
       acquireComputeSlotFromStep(taskId, claimOwner, leaseSeconds),
     releaseComputeSlot: (taskId, claimOwner) =>
@@ -1150,6 +1261,17 @@ export async function runProductionAgent(input: {
   let activeWindowStartedAt = runtime.now().getTime()
   let activeExecutionMs = 0
   let computeSlotHeld = false
+  /**
+   * ENG-478 D6. Set when a clarifying ask must END the turn, and read AFTER the stream returns.
+   *
+   * A tool executor CANNOT abort this turn by throwing. `@ai-sdk/workflow`'s `executeTool` wraps
+   * every `execute` in try/catch and turns any throw into a tool RESULT with `isError: true`
+   * (node_modules/@ai-sdk/workflow/dist/index.js:1951) — the model reads the message and keeps
+   * going. So a `throw` inside `requestOperatorAnswers` would have quietly become "carry on and
+   * guess", which is the exact behaviour Andre ruled out. The throw has to happen out here, in the
+   * generator, where the outer catch can mark the task terminal.
+   */
+  let operatorAskFailure: string | null = null
 
   function accountActiveExecution(): void {
     const now = runtime.now().getTime()
@@ -1222,6 +1344,149 @@ export async function runProductionAgent(input: {
     return { outcome: 'approved' }
   }
 
+  /**
+   * ENG-478. The twin of `requestApproval` above, and it must keep that shape:
+   * `beginWait` → release the compute slot → create the row → wait → `reacquireAfterWait()`.
+   *
+   * The slot release is not optional. A task waiting on a human holds a workspace concurrency slot
+   * for as long as the human takes, and a question can legitimately sit for hours.
+   *
+   * ONE wait for the WHOLE set of questions, never one per question. The operator walks the steps
+   * client-side with no round trip; a wait per question would cost a slot release and re-acquire on
+   * every tap. See docs/CLARIFYING-QUESTIONS.md D2a.
+   */
+  async function requestOperatorAnswers(
+    loaded: LoadedProductionAgentTurn,
+    ask: { toolCallId: string; questions: readonly ClarifyingQuestion[] },
+  ): Promise<
+    { success: true; data: { answers: string; skipped: boolean } }
+    | { success: false; error: string }
+  > {
+    // GUARD 2 of 2, and the only one that is a boundary (D7).
+    //
+    // Guard 1 is `headless: 'forbidden'`, which keeps `ask_operator` out of an unattended run's
+    // tool definitions. That is a HINT: tool-policy.ts's own docblock records that a model can emit
+    // a call for a name it was never offered. If one arrives here, `beginWait` would park the task
+    // for 24 hours waiting on a human who does not exist — a production hang, and precisely the
+    // #733 failure shape (nine consecutive hourly runs, zero drafts) that this ticket must not
+    // reintroduce at scale.
+    //
+    // It REFUSES rather than throws on purpose. A cron that asks should still finish its draft on
+    // a stated assumption; killing the run would trade a hang for an outage.
+    if (loaded.task.triggerType !== 'chat') {
+      return {
+        success: false,
+        error: 'No human is watching this run, so questions cannot be answered. Proceed on your '
+          + 'best assumption and state clearly in the draft what you assumed.',
+      }
+    }
+
+    accountActiveExecution()
+    const waitSequence = await runtime.beginWait({
+      taskId: input.taskId,
+      expectedStatus: 'running',
+      reason: 'user_input',
+      currentStage: 'ask_operator',
+    })
+    computeSlotHeld = false
+    const expiresAt = new Date(
+      runtime.now().getTime() + CLARIFYING_QUESTION_EXPIRY_HOURS * 60 * 60 * 1_000,
+    ).toISOString()
+    await runtime.createQuestionSet({
+      workspaceId: loaded.task.workspaceId,
+      taskId: loaded.task.id,
+      waitSequence,
+      toolCallId: ask.toolCallId,
+      questions: ask.questions,
+      requestedBy: loaded.task.actorUserId,
+      expiresAt,
+    })
+    const wake = await runtime.waitForOperatorAnswers({
+      taskId: loaded.task.id,
+      waitSequence,
+    })
+    await reacquireAfterWait()
+
+    if (wake.outcome !== 'received') {
+      await runtime.closeQuestionSet({
+        taskId: loaded.task.id,
+        waitSequence,
+        status: 'expired',
+      })
+      // Andre's decision (D6): stop and flag, never guess on a client's behalf 24 hours later.
+      // The flag is what actually stops the turn — see its declaration for why a throw here would
+      // have been read by the model as prose and ignored. The returned error is belt-and-braces so
+      // a model that gets one more step does not spend it writing the piece anyway.
+      operatorAskFailure =
+        `No answer to the agent's questions after ${CLARIFYING_QUESTION_EXPIRY_HOURS} hours`
+      return {
+        success: false,
+        error: 'The operator never answered and this task is ending. Do not write anything, do '
+          + 'not guess, and do not call another tool.',
+      }
+    }
+
+    const committed = await runtime.loadTaskInput(wake.inputId)
+    if (!committed || committed.wait_sequence !== waitSequence) {
+      // Same reasoning as the expiry arm: end the turn from the generator, not from here. Closing
+      // the set matters too — this was the one path that left a `pending` row behind forever.
+      await runtime.closeQuestionSet({
+        taskId: loaded.task.id,
+        waitSequence,
+        status: 'expired',
+      })
+      operatorAskFailure = 'Operator answers no longer match the question that was asked'
+      return {
+        success: false,
+        error: 'That answer did not match the question that was asked, and this task is ending. '
+          + 'Do not write anything and do not call another tool.',
+      }
+    }
+    await runtime.closeQuestionSet({
+      taskId: loaded.task.id,
+      waitSequence,
+      status: 'answered',
+    })
+
+    // The row is the authority, not the wake payload — same reasoning as the approval re-read.
+    const content = committed.content as { message?: unknown; answers?: unknown } | null
+    const parsed = clarifyingAnswerSetSchema.safeParse(content?.answers)
+    if (!parsed.success) {
+      // A bare reply through the pre-ENG-478 textarea path carries prose and no answer set. That is
+      // a legitimate way to answer — treat the prose as the answer to everything.
+      const message = typeof content?.message === 'string' ? content.message.trim() : ''
+      if (!message) return { success: false, error: 'The reply carried no answer.' }
+      return { success: true, data: { answers: message, skipped: false } }
+    }
+    // D9. Counts only — the operator's own words never reach this table, which is
+    // browser-readable through RLS.
+    await runtime.appendEvent({
+      taskId: loaded.task.id,
+      workspaceId: loaded.task.workspaceId,
+      eventKey: `clarifying_answered:${waitSequence}`,
+      eventType: 'clarifying_answered',
+      toolCallId: ask.toolCallId,
+      metadata: {
+        waitReason: 'user_input',
+        waitSequence,
+        clarifyingAsk: {
+          questionCount: ask.questions.length,
+          optionAnswers: parsed.data.filter((answer) => answer.source === 'option').length,
+          freeTextAnswers: parsed.data.filter((answer) => answer.source === 'free_text').length,
+          skippedAnswers: parsed.data.filter((answer) => answer.source === 'skipped').length,
+        },
+      },
+    })
+
+    return {
+      success: true,
+      data: {
+        answers: formatAnswersForModel(ask.questions, parsed.data),
+        skipped: hasSkippedAnswer(parsed.data),
+      },
+    }
+  }
+
   try {
     const loaded = await loadProductionAgentTurn(input.taskId, runtime)
     const acquired = await runtime.acquireComputeSlot(
@@ -1267,8 +1532,12 @@ export async function runProductionAgent(input: {
         await reacquireAfterWait()
       },
       requestApproval: async (approval) => await requestApproval(loaded, approval),
+      askOperator: async (ask) => await requestOperatorAnswers(loaded, ask),
     })
     accountActiveExecution()
+    // BEFORE any message is persisted: whatever the model said after a failed ask is a guess the
+    // operator never sanctioned, and it must not reach the conversation or the feed.
+    if (operatorAskFailure) throw new FatalError(operatorAskFailure)
     const assistantTexts = assistantTextFromModelMessages(
       result.messages,
       result.inputMessageCount,

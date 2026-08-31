@@ -3,6 +3,7 @@ import type { UIMessage } from 'ai'
 
 import type { AgentTaskStatus, AgentWaitReason } from '@/lib/agent/durable/contracts'
 import type { ChatAttachmentRef } from '@/lib/agent/chat-attachments'
+import type { ClarifyingQuestion } from '@/lib/agent/clarifying-questions'
 
 export const A47_AGENT_TASK_STORAGE_PREFIX = 'a47-agent-task:v1'
 
@@ -24,6 +25,21 @@ export interface ActiveAgentTaskSnapshot {
   streamTailIndex: number | null
   approvals: readonly SafeApprovalSummary[]
   inputWaitSequence?: number | null
+  /**
+   * ENG-478. Present only when the task is waiting on `user_input` AND the set's wait sequence
+   * matches the task's — the route will not hand back a set from an earlier wait, because posting
+   * answers against a superseded sequence 409s and leaves a dead card on screen.
+   */
+  pendingQuestions?: PendingClarifyingQuestions | null
+}
+
+export interface PendingClarifyingQuestions {
+  id: string
+  waitSequence: number
+  questions: readonly ClarifyingQuestion[]
+  expiresAt: string
+  /** False when someone other than the task's originator is looking at it. */
+  canAnswer: boolean
 }
 
 export interface A47WorkflowChatTransportOptions {

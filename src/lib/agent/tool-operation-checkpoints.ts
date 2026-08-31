@@ -236,5 +236,7 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
     analyze_video: z.object({ completed: z.literal(true) }).strict(),
   },
   remember_desk_habit: {},
+  // No operation keys: the wait is durable in the workflow, not in the effect ledger.
+  ask_operator: {},
   complete_task: {},
 }

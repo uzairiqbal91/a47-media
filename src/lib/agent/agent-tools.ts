@@ -1018,11 +1018,25 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
   if (toolName === 'generate_avatar' && args.avatar_source !== 'preset' && args.avatar_source !== 'generated') {
     return 'avatar_source must be "preset" or "generated". Uploading a real person\'s photo is not available to the agent (it requires human consent).'
   }
+  // ENG-478 D8 — these two confirm-gates are how the product asked questions BEFORE `ask_operator`
+  // existed: refuse, and tell the model to ask in prose. That prose paragraph is exactly the blank
+  // box ENG-478 removes, so both now point at the one tool instead. The GATE is unchanged — a
+  // human's explicit choice is still required; only the instruction for how to obtain it moved.
+  //
+  // "If you have ask_operator" is deliberate and must stay. `resolve_partial_video` is NOT in
+  // HEADLESS_FORBIDDEN_TOOLS, so it runs on unattended turns where `ask_operator` has been
+  // stripped. An unconditional "call ask_operator" would order a cron to call a tool it was never
+  // given — a prompt promising what the runtime cannot do.
   if (toolName === 'resolve_partial_video' && args.confirm !== true) {
-    return 'Not executed. This action needs the human\'s explicit choice in this conversation. Ask them which action they want, then call again with confirm=true.'
+    return 'Not executed. This action needs the human\'s explicit choice in this conversation. '
+      + 'If you have ask_operator, use it to offer the choices; otherwise ask in plain words. '
+      + 'Then call again with confirm=true.'
   }
   if (toolName === 'reframe_as_opinion' && args.confirm !== true) {
-    return "Not executed. Reframing as opinion is the operator's choice. Explain that no sources could be verified and ask whether to reframe as clearly labelled opinion with no sources. Never reframe merely because research is unavailable or experiencing an outage."
+    return 'Not executed. Reframing as opinion is the operator\'s choice. Explain that no sources '
+      + 'could be verified, then use ask_operator to offer the choice — reframe as clearly '
+      + 'labelled opinion carrying no sources, or stop here. Never reframe merely because research '
+      + 'is unavailable or experiencing an outage.'
   }
   return `Invalid input for ${toolName}: ${issue ?? 'arguments did not match the registered schema'}`
 }

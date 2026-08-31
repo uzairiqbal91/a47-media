@@ -116,6 +116,24 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       approvalId: '55555555-5555-4555-8555-555555555555',
       actionHash: 'sha256:approved',
     })),
+    createQuestionSet: vi.fn(async () => ({ id: '66666666-6666-4666-8666-666666666666' })),
+    closeQuestionSet: vi.fn(async () => ({})),
+    loadTaskInput: vi.fn(async () => ({
+      wait_sequence: 1,
+      content: {
+        message: 'The regulatory angle',
+        answers: [{
+          questionIndex: 0,
+          source: 'option' as const,
+          optionIndex: 0,
+          answer: 'The regulatory angle',
+        }],
+      },
+    })),
+    waitForOperatorAnswers: vi.fn(async () => ({
+      outcome: 'received' as const,
+      inputId: '77777777-7777-4777-8777-777777777777',
+    })),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
     executeLocalTool: vi.fn(async () => ({ success: true, data: {} })),

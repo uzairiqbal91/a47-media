@@ -322,6 +322,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     drop_reason: z.string(),
     operator_note: z.string(),
   })),
+  // ENG-478. `answers` is the prose the model acts on; `skipped` tells it to say what it assumed
+  // rather than quietly inventing an answer the operator never gave.
+  ask_operator: outputSchema(z.object({
+    answers: z.string(),
+    skipped: z.boolean(),
+  })),
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
 }
 
@@ -868,6 +874,10 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     signature: safeString(64),
     drop_reason: safeString(120),
     operator_note: safeString(400),
+  })),
+  ask_operator: safeOutputContract(safeObject({
+    answers: safeString(8_000),
+    skipped: safeValue(z.boolean()),
   })),
   complete_task: safeOutputContract(
     safeObject({ summary: safeString(4_000) }),

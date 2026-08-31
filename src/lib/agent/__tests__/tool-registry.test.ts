@@ -239,6 +239,10 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     drop_reason: '',
     operator_note: 'Saved. Confirm you will follow this on future turns.',
   },
+  ask_operator: {
+    answers: 'The operator answered your questions:\n- Which angle? — The regulatory angle',
+    skipped: false,
+  },
   complete_task: { summary: 'done' },
 }
 
@@ -268,10 +272,14 @@ describe('production agent tool registry', () => {
     expect(offeredAgentTools()).not.toContain('generate_avatar')
     expect(offeredAgentTools()).toContain('research_topic')
     expect(offeredAgentTools()).toContain('complete_task')
+    // ENG-478 — `ask_operator` MUST be here. This list is half the unattended guard: a stripped
+    // tool is one a cron's model never sees. The other half is the executor's independent refusal,
+    // asserted in tool-policy's own suite, because this strip is a hint and not a boundary.
     expect(HEADLESS_FORBIDDEN_TOOLS).toEqual([
       'publish_content',
       'reframe_as_opinion',
       'remember_desk_habit',
+      'ask_operator',
     ])
   })
 

@@ -57,6 +57,24 @@ export const agentTaskEventMetadataSchema = z.strictObject({
    * browser-readable through `agent_task_events` RLS, per this block's own heading, so nothing
    * secret may ride along: counts, tool names and field paths only.
    */
+  /**
+   * ENG-478 D9 — the ask-quality measurement, declared HERE first per the warning above.
+   *
+   * Counts only, no operator text: this schema is browser-readable through `agent_task_events`
+   * RLS, and a free-text answer is the operator's own words about their client's work.
+   *
+   * What it is actually for: "did the question change the output" is a study, not a counter, and
+   * pretending a field measures it would be a hardcoded-zero metric. These are the cheap honest
+   * proxies available on day one — an ask answered in free text every time has badly written
+   * options, and one skipped every time is pure friction. Either finding says fix the questions,
+   * not that the feature is working.
+   */
+  clarifyingAsk: z.strictObject({
+    questionCount: z.number().int().min(1).max(3),
+    optionAnswers: z.number().int().min(0).max(3),
+    freeTextAnswers: z.number().int().min(0).max(3),
+    skippedAnswers: z.number().int().min(0).max(3),
+  }).optional(),
   toolActivityCount: z.number().int().min(0).max(100).optional(),
   toolSourceCounts: z.strictObject({
     content: z.number().int().min(0).max(1000),

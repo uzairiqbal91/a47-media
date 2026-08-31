@@ -28,6 +28,8 @@ type TaskRow = {
   status_reason: string | null
   current_stage: string | null
   wait_sequence: number
+  /** ENG-478 — only this person may answer the task's questions (`input/route.ts` 403s otherwise). */
+  triggered_by: string | null
   created_at: string | null
   updated_at: string | null
 }
@@ -45,6 +47,13 @@ type ApprovalRow = {
   action_type: string
   safe_summary: string
   quoted_max_credits: number
+  expires_at: string
+}
+
+type QuestionSetRow = {
+  id: string
+  wait_sequence: number
+  questions: unknown
   expires_at: string
 }
 
@@ -67,7 +76,7 @@ export async function GET(
 
   const { data: task, error } = await service
     .from('agent_tasks')
-    .select('id, conversation_id, status, status_reason, current_stage, wait_sequence, created_at, updated_at')
+    .select('id, conversation_id, status, status_reason, current_stage, wait_sequence, triggered_by, created_at, updated_at')
     .eq('workspace_id', workspaceId)
     .eq('conversation_id', conversationId)
     .eq('runtime', AGENT_RUNTIME)
@@ -119,6 +128,20 @@ export async function GET(
     .limit(20)
   if (approvalsError) return Response.json({ error: 'Approval lookup failed' }, { status: 500 })
 
+  // ENG-478. Beside `pendingApprovals` on purpose — same wait machinery, same shape of read. At
+  // most one set is pending per task (one row per `wait_sequence`, and a task waits on one thing).
+  const { data: questionSet, error: questionsError } = await service
+    .from('agent_task_questions')
+    .select('id, wait_sequence, questions, expires_at')
+    .eq('workspace_id', workspaceId)
+    .eq('task_id', activeTask.id)
+    .eq('status', 'pending')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (questionsError) return Response.json({ error: 'Question lookup failed' }, { status: 500 })
+  const pendingSet = questionSet as QuestionSetRow | null
+
   return Response.json({
     task: {
       id: activeTask.id,
@@ -129,6 +152,23 @@ export async function GET(
       waitSequence: activeTask.wait_sequence,
       inputWaitSequence: activeTask.status === 'waiting' && activeTask.status_reason === 'user_input'
         ? activeTask.wait_sequence
+        : null,
+      // Only when the wait sequences agree. A set from an EARLIER wait on the same task would
+      // otherwise render over the reply box and post answers against a sequence the server has
+      // moved past — the input route 409s on that, so the operator would see a dead card.
+      pendingQuestions: pendingSet
+        && activeTask.status === 'waiting'
+        && activeTask.status_reason === 'user_input'
+        && pendingSet.wait_sequence === activeTask.wait_sequence
+        ? {
+            id: pendingSet.id,
+            waitSequence: pendingSet.wait_sequence,
+            questions: pendingSet.questions,
+            expiresAt: pendingSet.expires_at,
+            // Told to the client so a colleague sees a disabled card with a reason, instead of
+            // clicking through every question and only THEN meeting the input route's 403.
+            canAnswer: activeTask.triggered_by === user.id,
+          }
         : null,
       createdAt: activeTask.created_at,
       updatedAt: activeTask.updated_at,
