@@ -13,7 +13,6 @@ vi.mock('next/navigation', () => ({
 vi.mock('../ProfileTab', () => ({ ProfileTab: () => <div>Profile content</div> }))
 vi.mock('../AccountSecurityTab', () => ({ AccountSecurityTab: () => <div>Security content</div> }))
 vi.mock('../BillingTab', () => ({ BillingTab: () => <div>Credits content</div> }))
-vi.mock('../IntegrationsTab', () => ({ IntegrationsTab: () => <div>Integrations content</div> }))
 
 import { SettingsForm } from '../SettingsForm'
 
@@ -21,8 +20,6 @@ const user = { id: 'publisher-1', email: 'creator@example.com', identities: [{ p
 const props = {
   user,
   publisher: null,
-  socialConnections: [],
-  isStaff: false,
 }
 
 describe('SettingsForm', () => {
@@ -53,11 +50,12 @@ describe('SettingsForm', () => {
     expect(screen.getByText('Credits content')).toBeInTheDocument()
   })
 
-  it('only exposes Integrations to staff', () => {
-    query.value = ''
-    const { rerender } = render(<SettingsForm {...props} />)
+  it('does not expose retired Integrations and sends old integration URLs to Profile', () => {
+    query.value = 'tab=integrations'
+    const legacyStaffProps = { ...props, socialConnections: [], isStaff: true }
+    render(<SettingsForm {...legacyStaffProps} />)
+
+    expect(screen.getByRole('heading', { name: 'Profile' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'Integrations' })).not.toBeInTheDocument()
-    rerender(<SettingsForm {...props} isStaff />)
-    expect(screen.getByRole('option', { name: 'Integrations' })).toBeInTheDocument()
   })
 })

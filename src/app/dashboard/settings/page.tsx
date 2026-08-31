@@ -13,19 +13,11 @@ export default async function SettingsPage() {
     redirect('/auth/login')
   }
 
-  const [
-    publisherResult,
-    socialResult,
-  ] = await Promise.all([
-    supabase.from('publishers').select('*').eq('id', user.id).single(),
-    // Personal scope only — per-client (ENG-89) bindings carry a non-NULL
-    // client_workspace_id and belong to the workspace Connectors tab, not here.
-    supabase
-      .from('social_connections')
-      .select('id, platform, connected, connected_at, platform_username, platform_user_id')
-      .eq('publisher_id', user.id)
-      .is('client_workspace_id', null),
-  ])
+  const { data: publisher } = await supabase
+    .from('publishers')
+    .select('*')
+    .eq('id', user.id)
+    .single()
 
   return (
     <div className="max-w-4xl mx-auto">
@@ -40,9 +32,7 @@ export default async function SettingsPage() {
 
       <SettingsForm
         user={user}
-        publisher={publisherResult.data}
-        socialConnections={socialResult.data || []}
-        isStaff={publisherResult.data?.is_staff ?? false}
+        publisher={publisher}
       />
     </div>
   )

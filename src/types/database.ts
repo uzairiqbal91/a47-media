@@ -32,7 +32,7 @@ export interface UserPreferences {
  * A `social_connections` row.
  *
  * Client surfaces select only the public columns (see use-social-connections.ts
- * and IntegrationsTab.tsx), so the server-only fields are optional here rather
+ * and WorkspaceConnectors.tsx), so the server-only fields are optional here rather
  * than forcing every browser query to over-select. `postforme_account_id` in
  * particular is a provider identifier that must not reach the browser.
  */
