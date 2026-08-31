@@ -5,6 +5,7 @@ import { AlertTriangle, Check, Loader2, Pencil, RefreshCw, X } from 'lucide-reac
 import { Button } from '@/components/ui/button'
 import type { LensReviewRunRow, LensReviewFindingRow } from '@/lib/clients/lens-review-reader'
 import type { FindingOutcome } from '@/lib/clients/lens-review-decisions'
+import type { LensReviewCategory, LensReviewSource } from '@/lib/clients/lens-review-engine'
 
 /**
  * ENG-404 U13 (R22, R23, R24, R25; KD13, KD14) — the review walk-through.
@@ -37,18 +38,29 @@ export interface LensReviewCardProps {
   onApplied?: (versionNumber: number) => void
 }
 
-const CATEGORY_LABEL: Record<string, string> = {
+/**
+ * Typed to the category union, not `Record<string, string>` (ENG-391).
+ *
+ * The call site falls back to the raw id, so a missing label degrades to `guideline_conflict` on an
+ * operator's screen rather than crashing — which is exactly why it needs the compiler's help: a
+ * silent degradation is the kind nobody reports. Keying on the union makes adding a category to
+ * `LENS_REVIEW_CATEGORIES` without a human sentence here a BUILD failure. The fallback stays as the
+ * runtime backstop for a row written by an older deploy.
+ */
+const CATEGORY_LABEL: Record<LensReviewCategory, string> = {
   self_contradiction: 'Contradicts itself',
   sample_disproves: 'Their own writing disagrees',
   interview_dropped: 'Something they said was lost',
   too_vague: 'Too vague to follow',
+  guideline_conflict: 'Fights their editorial guideline',
 }
 
-const SOURCE_LABEL: Record<string, string> = {
+const SOURCE_LABEL: Record<LensReviewSource, string> = {
   master_lens: 'Master Lens',
   sample_lens: 'From their published writing',
   qa_lens: 'From the interview summary',
   interview_answers: 'What they said in the interview',
+  editorial_guideline: 'From their editorial guideline',
 }
 
 /**

@@ -28,6 +28,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter } from '@/lib/ai'
 import { LENS_REVIEW_PROMPT } from '@/lib/ai/lens-prompts'
+import { classifyEditorialGuidelineApproval } from '@/lib/brand/brand-identity'
 import { getCurrentLensVersion } from './lens-persistence'
 
 /**
@@ -77,15 +78,38 @@ export const LENS_REVIEW_CATEGORIES = [
   'sample_disproves',
   'interview_dropped',
   'too_vague',
+  // ENG-391 — the Lens contradicting the client's EDITORIAL GUIDELINE, which is a different
+  // document with a different author. See `editorial_guideline` in LENS_REVIEW_SOURCES below.
+  'guideline_conflict',
 ] as const
 export type LensReviewCategory = (typeof LENS_REVIEW_CATEGORIES)[number]
 
-/** The four labelled blocks the model is given, and the only values `evidence.source` may take. */
+/**
+ * The labelled blocks the model is given, and the only values `evidence.source` may take.
+ *
+ * ─── Why `editorial_guideline` is here (ENG-391) ───
+ *
+ * The other four are all descriptions of the client's VOICE, and a reviewer holding only those can
+ * find a Lens that argues with itself. It cannot find a Lens that argues with the client's
+ * operational RULES, because until now it was never shown them — and the writer prompt carries
+ * BOTH documents on every run.
+ *
+ * Daman Markets is the live case. Their editorial guideline §15 says *"Do not use overly technical
+ * language or jargon… explain what it means, such that it makes sense to a beginner-level reader"*.
+ * Their Master Lens says the opposite five times, once by naming the exact five terms to leave
+ * undefined. A writer handed a general rule and a specific counter-rule follows the specific one.
+ * Nothing could see that, because the two halves were never read by the same reader.
+ *
+ * The conflict is not exotic: the "terms used without definition" line is written by our own lens
+ * extractor from the client's samples, while the plain-language rule is typed by an operator into
+ * a different form. Two authors, two documents, and — before this — no reader of both.
+ */
 export const LENS_REVIEW_SOURCES = [
   'master_lens',
   'sample_lens',
   'qa_lens',
   'interview_answers',
+  'editorial_guideline',
 ] as const
 export type LensReviewSource = (typeof LENS_REVIEW_SOURCES)[number]
 
@@ -114,21 +138,34 @@ export type LensReviewResult =
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * The four blocks the reviewer reads.
+ * The five blocks the reviewer reads.
  *
  * `master_lens` is the version under review — passed in by id rather than re-derived, because the
  * on-demand path reviews the version the WRITER reads (KTD10) and the auto path reviews the version
  * just generated, and those are not always the same row.
  *
- * The other three are the current ones. A missing block is supplied as an empty string rather than
+ * The other four are the current ones. A missing block is supplied as an empty string rather than
  * omitted: the model must still see the label, or "the interview said nothing about X" and "there
  * is no interview" become the same input, and it will report the second as `interview_dropped`.
+ *
+ * ─── The guideline is read through the resolver the WRITER uses (ENG-391, ENG-170) ───
+ *
+ * `classifyEditorialGuidelineApproval` is the same read as `loadApprovedEditorialGuideline` — the
+ * one `prepareRun` calls to build `brand_context_cache` — differing only in that it never raises
+ * the never-approved alert, which is right here: rendering a review is not a generation run
+ * (ENG-316 · KTD1). Going through it rather than querying the table means the reviewer judges the
+ * EXACT string the writer is handed. ENG-170 is the recorded case of a gate and a writer reading
+ * two derivations of one document and silently disagreeing; a second query here would rebuild that.
+ *
+ * Note it deliberately returns the CURRENT SAVED guideline, not the last approved one (ENG-404):
+ * an operator's unapproved edit is live to the writer, so it must be live to the reviewer too, or
+ * the review would clear a conflict that is presently reaching the model.
  */
 export async function loadLensReviewSources(
   client: SupabaseClient,
   params: { workspaceId: string; masterLensMarkdown: string },
 ): Promise<LensReviewSourceTexts> {
-  const [sample, qa, interview] = await Promise.all([
+  const [sample, qa, interview, guideline] = await Promise.all([
     getCurrentLensVersion(client, { workspaceId: params.workspaceId, lensType: 'sample' }),
     getCurrentLensVersion(client, { workspaceId: params.workspaceId, lensType: 'qa' }),
     client
@@ -139,6 +176,7 @@ export async function loadLensReviewSources(
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle(),
+    classifyEditorialGuidelineApproval(params.workspaceId, client),
   ])
 
   return {
@@ -148,6 +186,7 @@ export async function loadLensReviewSources(
     interview_answers: renderInterviewAnswers(
       (interview.data as { captured_answers: unknown } | null)?.captured_answers,
     ),
+    editorial_guideline: guideline.guideline?.markdown ?? '',
   }
 }
 

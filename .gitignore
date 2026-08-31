@@ -109,3 +109,7 @@ cat-dog-seedream.png
 
 # ENG-270 claim-check re-measurement output (a measurement artifact, not source)
 .eng270-remeasure/
+
+# ENG-391 — A/B result files hold generated CLIENT article bodies; measurements belong in the
+# ticket, the prose does not belong in the repo.
+scripts/test-output/*.json
