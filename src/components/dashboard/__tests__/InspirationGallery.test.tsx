@@ -16,10 +16,12 @@ describe('InspirationGallery', () => {
     expect(onSelect).toHaveBeenCalledWith(item)
   })
 
-  it('leads with a featured desktop hero while retaining mobile masonry', () => {
+  it('uses masonry columns at every screen size to avoid empty desktop grid cells', () => {
     render(<InspirationGallery items={inspirationCatalog.slice(0, 4)} onSelect={vi.fn()} />)
 
-    expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2', 'lg:grid')
+    const gallery = screen.getByLabelText('Inspiration gallery')
+    expect(gallery).toHaveClass('columns-2', 'sm:columns-3', 'xl:columns-4')
+    expect(gallery).not.toHaveClass('lg:grid')
     expect(screen.getByRole('article', { name: 'Featured inspiration' })).toHaveTextContent('Make something like this')
     expect(screen.getAllByRole('article')).toHaveLength(4)
   })

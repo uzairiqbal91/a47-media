@@ -1,7 +1,8 @@
 'use client'
 
+import Image from 'next/image'
 import { useState } from 'react'
-import { ImageIcon, Mic, Video } from 'lucide-react'
+import { Check, ImageIcon, Mic, Video, Zap } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -14,10 +15,34 @@ import {
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
-const MODES: Array<{ mode: CreatorMode; label: string; description: string; icon: typeof ImageIcon }> = [
-  { mode: 'image', label: 'Image', description: 'Turn an idea into an original visual.', icon: ImageIcon },
-  { mode: 'video', label: 'Video', description: 'Create a short, shareable video.', icon: Video },
-  { mode: 'voice', label: 'Voice', description: 'Produce a natural voiceover.', icon: Mic },
+const MODES: Array<{
+  mode: CreatorMode
+  label: string
+  description: string
+  icon: typeof ImageIcon
+  previewSrc: string
+}> = [
+  {
+    mode: 'image',
+    label: 'Image',
+    description: 'Turn an idea into a visual.',
+    icon: ImageIcon,
+    previewSrc: '/inspiration/images/monumental-gateway.webp',
+  },
+  {
+    mode: 'video',
+    label: 'Video',
+    description: 'Bring a scene or image to life.',
+    icon: Video,
+    previewSrc: '/inspiration/images/sea-turtle.webp',
+  },
+  {
+    mode: 'voice',
+    label: 'Voice',
+    description: 'Create natural speech from a script.',
+    icon: Mic,
+    previewSrc: '/inspiration/images/floral-portrait.webp',
+  },
 ]
 
 const STUDIO_ROUTES: Record<CreatorMode, string> = {
@@ -68,52 +93,111 @@ export function CreatorOnboarding() {
   const promptLabel = mode === 'voice' ? 'Write your voiceover script' : `Describe your ${mode}`
 
   return (
-    <main className="min-h-screen bg-background px-6 py-10 sm:px-8 lg:flex lg:items-center lg:justify-center">
-      <section className="mx-auto w-full max-w-2xl" aria-labelledby="onboarding-title">
-        <div className="mb-16 flex items-center justify-between">
-          <span className="font-sans text-4xl font-bold tracking-tight text-primary">A47</span>
+    <main className="theme-creator min-h-screen bg-background px-5 py-5 sm:px-8 lg:flex lg:items-center lg:justify-center lg:px-12 lg:py-10">
+      <section
+        className={cn('mx-auto w-full', step === 1 ? 'max-w-7xl' : 'max-w-2xl')}
+        aria-labelledby="onboarding-title"
+      >
+        <div className="mb-10 flex items-center justify-between md:mb-12 lg:fixed lg:inset-x-8 lg:top-8">
+          <span className="font-sans text-4xl font-black tracking-[-0.08em] text-primary">A47</span>
           <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border px-4 text-base font-medium text-foreground">
-            <span className="text-primary" aria-hidden="true">ϟ</span>
+            <Zap className="h-5 w-5 text-primary" aria-hidden="true" />
             {DEFAULT_CREDIT_BALANCE} credits
           </span>
         </div>
 
-        <div className="mb-10">
-          <p className="text-base font-semibold text-primary">Step {step} of 2</p>
-          <div className="mt-4 h-px bg-border" aria-hidden="true">
-            <div className={cn('h-px bg-primary transition-all', step === 1 ? 'w-1/2' : 'w-full')} />
+        <div className={cn('mb-6 md:mb-9', step === 1 && 'md:text-center')}>
+          <p className="text-base font-semibold text-primary md:text-sm">Step {step} of 2</p>
+          <div className="mt-4 h-px bg-border md:hidden" aria-hidden="true">
+            <div className={cn('h-1 bg-primary transition-all', step === 1 ? 'w-1/2' : 'w-full')} />
           </div>
-          <h1 id="onboarding-title" className="mt-10 font-display text-3xl font-medium text-foreground sm:text-5xl">
+          {step === 1 && (
+            <p className="mt-6 hidden text-5xl font-semibold tracking-[-0.04em] text-foreground md:block">
+              Welcome to A47
+            </p>
+          )}
+          <h1
+            id="onboarding-title"
+            className="mt-8 !font-display text-[2.5rem] font-medium leading-[1.05] tracking-[-0.035em] text-foreground sm:text-5xl md:mt-3 md:!font-sans md:text-4xl md:font-medium"
+          >
             {step === 1 ? 'What would you like to create?' : `Start with ${mode}`}
           </h1>
-          <p className="mt-5 text-base text-muted-foreground sm:text-lg">
-            {step === 1 ? 'Choose a starting point. You can switch anytime.' : 'Add a starting point. You can refine it in the studio.'}
+          <p className="mt-4 text-base leading-relaxed text-foreground sm:text-lg md:text-muted-foreground">
+            {step === 1
+              ? 'Choose a starting point. You can switch anytime.'
+              : 'Add a starting point. You can refine it in the studio.'}
           </p>
         </div>
 
         {step === 1 ? (
-          <div className="space-y-3">
-            {MODES.map(({ mode: option, label, description, icon: Icon }) => (
-              <button
-                key={option}
-                type="button"
-                onClick={() => setMode(option)}
-                aria-label={label}
-                aria-pressed={mode === option}
-                className={cn(
-                  'flex min-h-11 w-full items-center gap-4 border p-5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  mode === option ? 'border-primary' : 'border-border',
-                )}
-              >
-                <Icon className={cn('h-8 w-8', mode === option ? 'text-primary' : 'text-foreground')} aria-hidden="true" />
-                <span className="flex-1">
-                  <span className="block font-display text-2xl font-medium text-foreground">{label}</span>
-                  <span className="mt-1 block text-sm text-muted-foreground">{description}</span>
-                </span>
-                <span className={cn('h-6 w-6 rounded-full border-2', mode === option ? 'border-primary bg-primary ring-4 ring-primary/15' : 'border-border')} aria-hidden="true" />
-              </button>
-            ))}
-            <Button className="mt-8 min-h-14 w-full text-lg" disabled={!mode} onClick={() => setStep(2)}>
+          <div>
+            <div className="grid gap-3 md:grid-cols-3 md:gap-5">
+              {MODES.map(
+                ({ mode: option, label, description, icon: Icon, previewSrc }) => (
+                  <button
+                    key={option}
+                    type="button"
+                    onClick={() => setMode(option)}
+                    aria-label={label}
+                    aria-pressed={mode === option}
+                    className={cn(
+                      'group relative flex min-h-11 w-full items-center gap-4 overflow-hidden rounded-xl border p-4 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:flex-col md:items-stretch md:gap-0 md:p-0',
+                      mode === option ? 'border-primary ring-1 ring-primary' : 'border-border',
+                    )}
+                  >
+                    <span className="relative hidden aspect-[4/3] w-full overflow-hidden bg-muted md:block">
+                      <Image
+                        src={previewSrc}
+                        alt=""
+                        fill
+                        sizes="(min-width: 768px) 30vw, 0px"
+                        className="object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                      />
+                    </span>
+                    <Icon
+                      className={cn(
+                        'h-9 w-9 shrink-0 md:hidden',
+                        mode === option ? 'text-primary' : 'text-foreground',
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="flex flex-1 items-center gap-4 md:p-5">
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2 text-2xl font-semibold text-foreground">
+                          <Icon
+                            className={cn(
+                              'hidden h-6 w-6 md:block',
+                              mode === option ? 'text-primary' : 'text-muted-foreground',
+                            )}
+                            aria-hidden="true"
+                          />
+                          {label}
+                        </span>
+                        <span className="mt-1 block text-sm text-muted-foreground">
+                          {description}
+                        </span>
+                      </span>
+                      <span
+                        className={cn(
+                          'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2',
+                          mode === option
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border',
+                        )}
+                        aria-hidden="true"
+                      >
+                        {mode === option && <Check className="h-4 w-4" />}
+                      </span>
+                    </span>
+                  </button>
+                ),
+              )}
+            </div>
+            <Button
+              className="mx-auto mt-6 min-h-14 w-full text-lg md:mt-8 md:block md:max-w-sm"
+              disabled={!mode}
+              onClick={() => setStep(2)}
+            >
               Continue
             </Button>
           </div>
@@ -129,7 +213,12 @@ export function CreatorOnboarding() {
               />
             </div>
             <div className="flex gap-3">
-              <Button variant="outline" className="min-h-11 flex-1" onClick={() => setStep(1)} disabled={isSubmitting}>
+              <Button
+                variant="outline"
+                className="min-h-11 flex-1"
+                onClick={() => setStep(1)}
+                disabled={isSubmitting}
+              >
                 Back
               </Button>
               <Button className="min-h-11 flex-1" onClick={startCreating} disabled={isSubmitting}>
@@ -141,7 +230,12 @@ export function CreatorOnboarding() {
 
         {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
 
-        <Button variant="ghost" className="mt-6 min-h-11 w-full" onClick={skip} disabled={isSubmitting}>
+        <Button
+          variant="ghost"
+          className="mx-auto mt-2 flex min-h-11 w-full md:mt-5 md:max-w-sm"
+          onClick={skip}
+          disabled={isSubmitting}
+        >
           Skip for now
         </Button>
       </section>

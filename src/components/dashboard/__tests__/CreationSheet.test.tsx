@@ -60,6 +60,14 @@ describe('CreationSheet', () => {
     expect(trigger.className).not.toContain('shadow-')
   })
 
+  it('uses the full-width sticky mobile action from the approved studio mockup', () => {
+    render(<Harness result={submitAccepted} />)
+
+    const trigger = screen.getByRole('button', { name: 'Create video' })
+    expect(trigger).toHaveClass('inset-x-4', 'justify-center', 'rounded-xl')
+    expect(trigger).not.toHaveClass('right-4', 'rounded-full')
+  })
+
   it('renders its children when open', async () => {
     render(<Harness result={submitAccepted} />)
 

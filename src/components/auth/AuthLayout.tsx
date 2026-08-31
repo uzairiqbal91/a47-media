@@ -13,7 +13,7 @@ export function AuthLayout({
   tagline,
 }: AuthLayoutProps) {
   return (
-    <div className="flex min-h-screen bg-background">
+    <div className="theme-creator flex min-h-screen bg-background">
       <AuthMosaic />
 
       {/* Right form panel */}

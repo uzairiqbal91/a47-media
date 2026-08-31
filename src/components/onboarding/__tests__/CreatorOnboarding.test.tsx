@@ -18,6 +18,25 @@ beforeEach(() => {
 })
 
 describe('CreatorOnboarding', () => {
+  it('uses responsive visual mode cards without changing their button semantics', () => {
+    render(<CreatorOnboarding />)
+
+    const modeButtons = ['Image', 'Video', 'Voice'].map((name) =>
+      screen.getByRole('button', { name }),
+    )
+    expect(modeButtons[0].parentElement).toHaveClass('md:grid-cols-3')
+    expect(modeButtons.every((button) => button.querySelector('img'))).toBe(true)
+    expect(modeButtons[0]).toHaveClass('md:flex-col')
+  })
+
+  it('uses the canonical credit icon rather than a text glyph', () => {
+    const { container } = render(<CreatorOnboarding />)
+
+    const credits = screen.getByText(`${DEFAULT_CREDIT_BALANCE} credits`)
+    expect(credits.querySelector('svg')).not.toBeNull()
+    expect(container.textContent).not.toContain('ϟ')
+  })
+
   it('moves from mode selection to image draft fields', async () => {
     const user = userEvent.setup()
     render(<CreatorOnboarding />)
