@@ -263,9 +263,11 @@ const SECTION_4: SectionDescriptor = {
 }
 
 /**
- * §9 — Sourcing & verification standards. The three surviving fields are standards the agent is
- * told to hold itself to. Attribution rules, named-source requirements and the region-specific
- * tier-1 list were never consulted by the verification module they were written for.
+ * §9 — Sourcing & verification standards. These are standards the agent is told to hold itself to.
+ *
+ * Attribution rules and named-source requirements remain deleted: nothing reads them. The
+ * region-specific tier-1 list was deleted alongside them by ENG-241 and is RESTORED below, because
+ * the condition that justified deleting it no longer holds — see its own docblock.
  */
 const SECTION_9: SectionDescriptor = {
   id: 'section_9',
@@ -279,6 +281,39 @@ const SECTION_9: SectionDescriptor = {
       control: 'number',
       helperText: 'Recommend 2',
       defaultMarker: 'DEFAULT_APPLIED',
+    },
+    /**
+     * ENG-339 — RESTORED 2026-08-31, having been removed by ENG-241.
+     *
+     * ENG-241's rule was "delete every field no prompt or gate reads", and this one qualified: it
+     * "was never consulted by the verification module [it was] written for". That deletion was
+     * correct at the time. **ENG-339 is the reader that did not exist then** — `authorityScore`
+     * now raises a source's ranking when the client's own confirmed list names its outlet.
+     *
+     * Restoring it is therefore not a reversal of that judgement, it is the same judgement applied
+     * to changed facts. The field must be back in the SCHEMA specifically, because
+     * `EditorialGuidelineEditor` renders `section.fields` — the schema's list, not the payload's
+     * keys. While it was absent, 12 clients carried a seeder-written value that no human could
+     * see, edit or confirm, and ENG-339's marker gate therefore refused all twelve. It was
+     * unreachable, not merely unconfirmed.
+     *
+     * ── WHY THE HELPER TEXT IS PHRASED AS A WARNING ──
+     *
+     * Those 12 drafted lists are dense with Reuters, Bloomberg, AP, WSJ and the NYT. Saving one
+     * unread stamps `confirmed by AM` on a Western wire list and produces exactly the outcome
+     * ENG-335 R8/KD3 forbids — global mastheads quietly outranking the Gulf, Malaysian and
+     * Pakistani outlets that actually own our clients' stories. The draft is a starting point to
+     * cut down, never a suggestion to accept, and the control has to say so at the point of use.
+     */
+    {
+      key: 'section_9.region_specific_tier1_sources',
+      label: 'Tier-1 sources for this client’s region',
+      control: 'free_text',
+      helperText:
+        'Outlets this publication treats as authoritative, by region. These RAISE a source’s '
+        + 'ranking in research, so list only what the client actually trusts. If a draft is '
+        + 'pre-filled, CUT what does not belong before saving — saving it confirms it.',
+      defaultMarker: 'INFERRED',
     },
     {
       key: 'section_9.anonymous_source_policy',
@@ -587,8 +622,14 @@ export interface WiredFieldEvidence {
    * reads. It is a real reader and it is listed here for exactly the reason this table exists: a
    * field whose only justification is "an operator might look at it one day" is the shape of the
    * unread §16, and naming the render site is what makes the difference checkable.
+   *
+   * ENG-339 added `research_ranking` — a field that reaches no prompt and no document, but changes
+   * which sources get CITED. `authorityScore` raises a source whose outlet the client's confirmed
+   * list names. It is the first consumer here that acts on a field rather than displaying it, and
+   * it is also the first whose read is gated on the field's own marker: an `INFERRED` value is not
+   * read at all, so "wired" and "in effect" are different states for this one.
    */
-  readonly via: 'generation_view' | 'confirmed_facts' | 'human_review'
+  readonly via: 'generation_view' | 'confirmed_facts' | 'human_review' | 'research_ranking'
   /** `file:symbol` of the code that performs the read. */
   readonly readBy: string
 }
@@ -601,6 +642,8 @@ export const WIRED_FIELD_EVIDENCE: Readonly<Record<string, WiredFieldEvidence>> 
   'section_9.min_independent_sources': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_9.anonymous_source_policy': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_9.correction_policy': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  // ENG-339 — read by the RANKER, not by a prompt, and only when a human confirmed the value.
+  'section_9.region_specific_tier1_sources': { via: 'research_ranking', readBy: 'client-tier1-outlets.ts:confirmedTier1TokensFromPayload' },
   'section_10.sponsor_sensitive_topics': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_10.political_alignment': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_10.coi_disclosures': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },

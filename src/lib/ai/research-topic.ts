@@ -32,6 +32,7 @@ import {
 } from '@/lib/ai/recency-window'
 // Type-only in the other direction — `research-ranking.ts` imports `SearchedSource` from here with
 // `import type`, which is erased, so this pair has no runtime cycle.
+import { readConfirmedTier1Outlets } from '@/lib/ai/client-tier1-outlets'
 import {
   rankSearchedSurvivors,
   researchRecencySourceRecords,
@@ -2042,10 +2043,20 @@ export async function researchTopicToArticle(params: {
     // ENG-335 R7/R9/R11 — the ONE re-ordering, on the searched array only, BEFORE the cut below.
     // Nothing after `selectCitedSurvivors` may reorder, re-filter or re-cap: array position is how
     // the writer's `[n]` and the reader's `n.` line up (#601), so a later reorder desynchronises them.
+    // ENG-339 — the client's own CONFIRMED tier-1 outlets, if they have any. Read here rather than
+    // inside the ranker so `rankSearchedSurvivors` stays a pure function of its inputs and a clock,
+    // which is the property ENG-338's study depends on to import the exact production scorer.
+    //
+    // Empty for every workspace in production as of 2026-08-31 (all 12 populated lists carry
+    // `INFERRED`, none confirmed), and empty for a run with no workspace at all — so this line
+    // changes no ordering today, by design. It is what makes the feature live the moment an AM
+    // confirms a list, instead of needing a deploy then.
+    const declaredOutlets = await readConfirmedTier1Outlets(params.workspaceId, params.serviceClient)
     const rankingOptions = {
       posture,
       effectiveDays: searchResult.window.effectiveDays,
       now,
+      declaredOutlets,
     }
     rankedSearched = rankSearchedSurvivors(searchResult.verified, rankingOptions)
     // ENG-276 KTD8 — R9's undated drop has always been silent. It removes a survivor INSIDE the
