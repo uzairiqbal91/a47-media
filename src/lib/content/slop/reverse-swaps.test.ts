@@ -26,7 +26,8 @@ const noRewrite = (async () => {
 describe('reverseDeterministicSwaps — round trip against the real filter', () => {
   it.each([
     ['a lone appositive dash', 'The regulator moved first — a rare step.'],
-    ['a banned word', 'The team utilized a robust framework to deliver on time.'],
+    // ENG-457 withheld the word swaps, so this fixture now exercises a PUNCTUATION swap.
+    ['curly quotes', 'The bank\u2019s \u201cpause\u201d held \u2014 rates were unchanged.'],
     ['an emoji and its trailing space', '🚀 Big news: the fund closed its second round today.'],
     ['a numeric range', 'Revenue rose over 2019—2021 across the group.'],
     ['a settleable Title Case heading', '## Why This Transmission Channel Matters\n\nRates move, and this transmission channel matters because it works.'],
@@ -204,7 +205,7 @@ describe('ENG-448 — why the record carries the writer’s text rather than rel
 
     // A SHORT piece (both stages) stores nothing either: its repairer is the sentence rewrite, it is
     // not an article, and the voice test does not pair it.
-    const short = await filterText({ ...base, text: 'The team utilized a tool.', stages: 'both' })
+    const short = await filterText({ ...base, text: 'It arrived \u2014 finally.', stages: 'both' })
     expect(short.changed).toBe(true)
     expect(short.record.preSwapText).toBeUndefined()
   })

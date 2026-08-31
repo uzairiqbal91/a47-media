@@ -114,9 +114,42 @@ interface SpendEntry {
   outTokens: number
   costUsd: number
 }
-function readSpend(): { total: number; entries: SpendEntry[] } {
-  if (!existsSync(SPEND)) return { total: 0, entries: [] }
-  return JSON.parse(readFileSync(SPEND, 'utf8'))
+/**
+ * The budget ledger, SCOPED TO ONE MEASUREMENT (ENG-448, 2026-08-31).
+ *
+ * `BUDGET_USD` is a per-measurement ceiling from the prereg — "abort and report rather than exceed
+ * it". The ledger it read was never scoped to anything, so it accumulated across every run the
+ * instrument had ever made: by the third measurement it held 302 entries from three separate runs,
+ * and round 2 aborted at $24.85 having spent **$7.28 of its own**. The other $17.58 was history.
+ *
+ * A per-run ceiling charged against a lifetime total means the instrument works about twice and
+ * then never again — and the failure arrives HALF WAY THROUGH a run, after the money for round 1 is
+ * already spent and before there is anything scoreable.
+ *
+ * Scoped by the sealed corpus fingerprint: one corpus is one measurement. A new measurement starts
+ * at zero; a runaway *within* a measurement still aborts exactly as before, which is what the
+ * ceiling is actually for. The previous ledger is archived beside it rather than discarded — it is
+ * the spend record for measurements that have been reported.
+ */
+function currentCorpusFingerprint(): string {
+  if (!existsSync(SCREEN_MARKER)) return 'unsealed'
+  try {
+    return (JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { corpusFingerprint?: string }).corpusFingerprint ?? 'unsealed'
+  } catch {
+    return 'unsealed'
+  }
+}
+
+function readSpend(): { corpus?: string; total: number; entries: SpendEntry[] } {
+  const fp = currentCorpusFingerprint()
+  if (!existsSync(SPEND)) return { corpus: fp, total: 0, entries: [] }
+  const stored = JSON.parse(readFileSync(SPEND, 'utf8')) as { corpus?: string; total: number; entries: SpendEntry[] }
+  if (stored.corpus === fp) return stored
+  // A different measurement's ledger. Archive it, then start this one at zero.
+  const archive = `${SPEND.replace(/\.json$/, '')}-${stored.corpus ?? 'legacy'}.json`
+  if (!existsSync(archive)) writeFileSync(archive, JSON.stringify(stored, null, 2))
+  console.log(`  [spend] previous ledger ($${stored.total.toFixed(2)}, ${stored.entries.length} calls) archived → ${archive}`)
+  return { corpus: fp, total: 0, entries: [] }
 }
 function chargeOrAbort(phase: string, label: string, model: string, inChars: number, expectedOutTokens: number): void {
   const ledger = readSpend()
@@ -136,6 +169,7 @@ function recordSpend(phase: string, label: string, model: string, inChars: numbe
   const costUsd = (inTokens / 1e6) * price.inPerM + (outTokens / 1e6) * price.outPerM
   ledger.entries.push({ phase, label, model, inTokens, outTokens, costUsd })
   ledger.total += costUsd
+  ledger.corpus = currentCorpusFingerprint()
   writeFileSync(SPEND, JSON.stringify(ledger, null, 2))
   console.log(`  [spend] ${label}: ~${inTokens} in / ~${outTokens} out ≈ $${costUsd.toFixed(3)} (total ~$${ledger.total.toFixed(2)})`)
 }

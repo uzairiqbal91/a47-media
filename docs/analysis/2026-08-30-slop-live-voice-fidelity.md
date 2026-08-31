@@ -145,3 +145,74 @@ All swaps stay on, including the ones that substitute words (`utilized` → `use
 `is a`, `truly ` → nothing) — about half of what fired on real articles. The narrower
 punctuation-only variant was offered and declined: word substitutions are closer to voice than
 punctuation is, which makes them the more informative half of what the next measurement is testing.
+
+
+---
+
+# Second measurement (2026-08-31): swaps only, 30 pairs
+
+**PASSED the no-harm bar, and the pass is not reassuring.**
+
+| | |
+|---|---|
+| Verdict | NO-DIRECTION · bar `no-harm` · **passed** |
+| q pooled | **0.641** over 39 decisive reads (25 preferred the writer's own text, 14 the filtered) |
+| Round 1 / round 2 | 0.619 (21 decisive) / 0.667 (18 decisive) |
+| Instrument | anchor caught 4/4 · kappa 0.745 · not void · not low-power |
+| Cost | $9.79 |
+
+## The hypothesis did not replicate
+
+| | q |
+|---|---|
+| Predicted for swaps-only, from the ENG-447 split (18 pairs) | 0.500 |
+| ENG-447, swaps **plus** model rewriting (30 pairs) | 0.566 |
+| **This run, swaps only (30 pairs)** | **0.641** |
+
+Removing the mechanism identified as harmful made the figure **worse**. The split that motivated the
+narrowing was flagged at the time as suggestive rather than established (z ≈ 1.2); it did not hold.
+
+**And the pass is thin.** With 39 decisive reads the 95% interval on q is roughly **0.49 to 0.79** —
+it contains the 0.70 failure line *and* the 0.50 neutral point. The best estimate is below the bar;
+the evidence does not establish that the true value is.
+
+Two readings this data cannot separate:
+
+1. The swaps do cost a little voice — substituting `utilized` for `used` overrides a word choice.
+2. The judge mildly prefers unedited prose whatever is done to it, and neither run is about swaps
+   specifically.
+
+Note also the low decisive rate: 39 of a possible 60 reads expressed a preference at all, against 53
+of 60 in the ENG-447 run. Subtler edits produce more "cannot tell", which is expected and which also
+means less signal per pair.
+
+## What changed as a result (Andre's call, 2026-08-31)
+
+Kept on, with the **word-changing swaps withheld** — isolating the only remaining mechanism by which
+a deterministic swap could plausibly cost voice.
+
+| | |
+|---|---|
+| **Still edits** | `em-dash`, `curly-quotes`, `emoji-in-heading`, `emoji-anywhere`, `title-case-heading`, `mid-sentence-bold` |
+| **Withheld** | `banned-vocabulary`, `copula-avoidance`, `filler-phrases`, `often-empty-adverbs`, `excessive-hedging`, `sycophantic-tone`, `false-ranges`, `chatbot-artifacts` |
+
+The line is drawn on the **repair**, not on how objectionable the pattern is: does the shipped text
+end up with a different word in it? `chatbot-artifacts` is withheld under that rule even though no
+masthead wants "As an AI language model" in its copy — this round isolates word-level change as a
+variable rather than relitigating which tells are worst. It is a one-line move back if the next
+measurement clears.
+
+**Withheld means unrepaired and visible, not unmeasured.** These ids stay in `patternIds`, so they
+are still scanned and still counted on the Mission Control tile. A test pins that, because the one
+way this could mislead is the tile's number falling because we stopped looking.
+
+## Two instrument defects found on the way, both caught before spending
+
+- **The pinned anchor control had gone missing.** Its workspace was renamed to `THR (test)` and the
+  query's test-workspace exclusion began filtering it out. `pair` refused to run — correctly, and
+  before any judge call. Pinning a control by run id while a workspace rename can remove it is a
+  coupling nobody would look for.
+- **The budget ledger was never scoped to a measurement.** It had accumulated 302 calls across three
+  runs since August, so round 2 aborted at the $25 ceiling having spent **$7.28 of its own**; the
+  other $17.58 was history. The ceiling was **not raised** — the ledger is now keyed to the sealed
+  corpus, so one measurement is one budget and a runaway within a run still aborts.

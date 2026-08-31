@@ -28,7 +28,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { PATTERN_IDS } from './catalogue'
+import { PATTERN_IDS, patternById } from './catalogue'
 import {
   CONSTRAINT_ENFORCEMENT_VERSION,
   type EnforcementOutcome,
@@ -327,10 +327,23 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
    *
    * This test pins the SIZE of the exposure so that widening it later is a reviewed act.
    */
-  it('pins the live config’s exposure: 28 patterns edit, the four measuring rules do not', () => {
+  it('pins the live config’s exposure: only SIX patterns can move a character', () => {
+    // Was 28 under ENG-447. ENG-457 removed the model rewriter (structuralStage: false), so the 14
+    // structural ids can no longer edit whatever `detectOnly` says, and then withheld the 8
+    // word-changing swaps after the voice measurement came back at q = 0.641 with an interval
+    // containing the failure line. What is left can only change punctuation, casing or markers.
     const editingLive = PATTERN_IDS.filter((id) => !LIVE_SLOP_CONFIG.detectOnly.includes(id))
-    expect(editingLive.length).toBe(28)
-    expect([...LIVE_SLOP_CONFIG.detectOnly].sort()).toEqual([...LENS_CONSTRAINT_PATTERN_IDS].sort())
+    const canActuallyEdit = editingLive.filter((id) => patternById(id).repair === 'mechanical')
+    expect([...canActuallyEdit].sort()).toEqual([
+      'curly-quotes',
+      'em-dash',
+      'emoji-anywhere',
+      'emoji-in-heading',
+      'mid-sentence-bold',
+      'title-case-heading',
+    ])
+    expect(LIVE_SLOP_CONFIG.structuralStage).toBe(false)
+    for (const id of LENS_CONSTRAINT_PATTERN_IDS) expect(LIVE_SLOP_CONFIG.detectOnly).toContain(id)
     // And the switch that selects it is OFF unless an operator sets both halves.
     delete process.env.SLOP_FILTER_LIVE_ENABLED
     delete process.env.SLOP_FILTER_LIVE_WORKSPACES

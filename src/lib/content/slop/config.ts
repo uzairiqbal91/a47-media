@@ -154,10 +154,48 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
  * contain `lens-paragraph-too-long` in one sentence span at all. They are exempted here for exactly
  * that reason, not because they are trusted less.
  */
+/**
+ * ENG-457 — the swaps that change WORDS, withheld from the live configuration (2026-08-31).
+ *
+ * The first swaps-only voice measurement passed its no-harm bar and did so uncomfortably: q = 0.641
+ * with a 95% interval of roughly 0.49–0.79, which contains the 0.70 failure line. It also came out
+ * WORSE than the combined run it was meant to improve on (0.566), so the split that motivated
+ * narrowing to swaps — swaps 0.500, model rewrites 0.667, over 18 pairs — did not replicate.
+ *
+ * Three of four measurements now lean the same way: the judge mildly prefers the writer's own text.
+ * The only remaining mechanism by which a deterministic swap could cost voice is the one that
+ * substitutes a WORD, so that half is withheld and the punctuation/formatting half stays.
+ *
+ *     withheld (changes vocabulary)   banned-vocabulary, copula-avoidance, filler-phrases,
+ *                                     often-empty-adverbs, excessive-hedging, sycophantic-tone,
+ *                                     false-ranges, chatbot-artifacts
+ *     kept (punctuation, casing,      em-dash, curly-quotes, emoji-in-heading, emoji-anywhere,
+ *      emoji, formatting markers)     title-case-heading, mid-sentence-bold
+ *
+ * The line is drawn on the REPAIR, not on how much anyone dislikes the pattern: does the shipped
+ * text end up with a different word in it? `chatbot-artifacts` is withheld under that rule even
+ * though no masthead wants "As an AI language model" in its copy — it is deleted prose, and the
+ * point of this round is to isolate word-level change as a variable rather than to relitigate which
+ * tells are worst. It is a one-line move if the next measurement clears.
+ *
+ * These ids remain in `detectOnly`, so they are still SCANNED and still counted on the Mission
+ * Control tile. Withheld means unrepaired and visible, not unmeasured.
+ */
+export const WORD_CHANGING_PATTERN_IDS = [
+  'banned-vocabulary',
+  'copula-avoidance',
+  'filler-phrases',
+  'often-empty-adverbs',
+  'excessive-hedging',
+  'sycophantic-tone',
+  'false-ranges',
+  'chatbot-artifacts',
+] as const satisfies readonly PatternId[]
+
 export const LIVE_SLOP_CONFIG: SlopFilterConfig = {
   name: 'live',
   patternIds: PATTERN_IDS,
-  detectOnly: LENS_CONSTRAINT_PATTERN_IDS,
+  detectOnly: [...LENS_CONSTRAINT_PATTERN_IDS, ...WORD_CHANGING_PATTERN_IDS],
   /**
    * ENG-457 — NO MODEL REWRITING. The swaps act; nothing else does.
    *

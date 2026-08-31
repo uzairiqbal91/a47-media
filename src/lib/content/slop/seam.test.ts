@@ -668,13 +668,13 @@ describe('ENG-447 U6 (KTD3, KTD5) — stages, and one clock for the seam', () =>
       const rewrite = vi.fn(async () => {
         throw new Error('the sentence rewriter must not run on an article')
       })
-      const text = 'The team utilized a tool. Talks collapsed — the company withdrew.'
+      const text = 'It arrived \u2014 finally. Talks collapsed \u2014 the company withdrew.'
       const result = await filterAtSeam(
         text,
         context({ workspaceId: 'ws-1', declaration: {}, stages: 'deterministic' }),
       )
       // The free swap landed…
-      expect(result.text).toContain('used')
+      expect(result.text).toContain('It arrived, finally.')
       // …and the structural dash is still there, recorded, waiting for the loop.
       expect(result.text).toContain('—')
       expect(rewrite).not.toHaveBeenCalled()
@@ -693,7 +693,7 @@ describe('ENG-447 U6 (KTD3, KTD5) — stages, and one clock for the seam', () =>
       const rewrite = vi.fn(async () => {
         throw new Error('the live config must not reach a model')
       })
-      const text = 'The team utilized a tool. Talks collapsed — the company withdrew.'
+      const text = 'It arrived \u2014 finally. Talks collapsed \u2014 the company withdrew.'
       const result = await filterAtSeam(
         text,
         context({ workspaceId: 'ws-1', declaration: {}, filter: undefined, stages: 'both' }),
@@ -702,7 +702,7 @@ describe('ENG-447 U6 (KTD3, KTD5) — stages, and one clock for the seam', () =>
       expect(record?.rewrites.attempted).toBe(0)
       expect(rewrite).not.toHaveBeenCalled()
       // …and the swap still landed, so this is not "nothing happens".
-      expect(result.text).toContain('used')
+      expect(result.text).toContain('It arrived, finally.')
     })
   })
 
