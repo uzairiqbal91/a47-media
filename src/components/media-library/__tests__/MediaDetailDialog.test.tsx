@@ -18,10 +18,15 @@ describe('MediaDetailDialog', () => {
   it('presents a light viewer with a distinct creation action rail', () => {
     render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
 
-    expect(screen.getByRole('region', { name: 'Media viewer' })).toHaveClass('bg-muted/25')
-    expect(screen.getByRole('complementary', { name: 'Creation details' })).toHaveClass('bg-card')
+    expect(screen.getByRole('region', { name: 'Image viewer' })).toHaveClass('bg-muted/25')
+    expect(screen.getByRole('complementary', { name: 'Image details' })).toHaveClass('bg-card')
     expect(screen.getByRole('dialog')).toHaveClass('lg:rounded-[28px]')
-    expect(screen.getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary', 'rounded-full')
+    expect(screen.getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary', 'rounded-[14px]')
+    expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Animate in Video' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Use as reference' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Favourite Stone arch' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
     for (const title of screen.getAllByRole('heading', { name: image.title })) expect(title).toHaveClass('!font-sans')
   })
 
@@ -47,7 +52,7 @@ describe('MediaDetailDialog', () => {
     const user = userEvent.setup()
     function Controlled() { const [current, setCurrent] = useState<MediaLibraryItem>(image); return <MediaDetailDialog open item={current} items={[image, video, voice]} onOpenChange={vi.fn()} onOpenItem={setCurrent} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} /> }
     render(<Controlled />)
-    expect(screen.getByRole('button', { name: 'Previous creation' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Previous creation' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Next creation' }))
     expect(document.querySelector(`video[src="${video.mediaUrl}"]`)).toHaveAttribute('autoplay')
   })
@@ -81,17 +86,29 @@ describe('MediaDetailDialog', () => {
   it('downloads through the existing blob helper instead of a signed-url anchor', async () => {
     const user = userEvent.setup()
     render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
-    await user.click(screen.getByRole('button', { name: 'Download creation' }))
+    await user.click(screen.getByRole('button', { name: 'Download' }))
     expect(downloadFile).toHaveBeenCalledWith(image.mediaUrl, 'image-11111111.png')
   })
 
-  it('requires an explicit delete confirmation', async () => {
+  it('supports delete cancellation and explicit confirmation', async () => {
     const user = userEvent.setup(); const onDelete = vi.fn().mockResolvedValue(undefined)
     render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={onDelete} onCreate={vi.fn()} />)
-    await user.click(screen.getByRole('button', { name: 'Delete creation' }))
+    await user.click(screen.getByRole('button', { name: 'Delete image' }))
     expect(onDelete).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Cancel delete' }))
+    expect(screen.queryByText('Delete image?')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Delete image' }))
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
     expect(onDelete).toHaveBeenCalledWith(image)
+  })
+
+  it('restores the delete row and reports a failed deletion', async () => {
+    const user = userEvent.setup(); const onDelete = vi.fn().mockRejectedValue(new Error('Delete failed'))
+    render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={onDelete} onCreate={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Delete image' }))
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Delete failed')
+    expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
   })
 
   it('covers and inerts the underlying mobile navigation', () => {

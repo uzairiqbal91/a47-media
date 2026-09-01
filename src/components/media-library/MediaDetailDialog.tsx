@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, Download, Heart, Pencil, Trash2, X } from 'l
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 import { ImageDetailView } from './ImageDetailView'
+import { LibraryImagePreview } from './LibraryImagePreview'
 import { VideoDetailView } from './VideoDetailView'
 import { VoiceDetailView } from './VoiceDetailView'
 import { downloadFile } from '@/components/ai-videos/utils'
@@ -14,7 +15,12 @@ type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
 type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void }
 function filename(item: MediaLibraryItem) { return `${item.type}-${item.id.slice(0, 8)}.${item.type === 'image' ? 'png' : item.type === 'video' ? 'mp4' : 'mp3'}` }
 
-export function MediaDetailDialog({ open, item, items, onOpenChange, onOpenItem, onUpdate, onDelete, onCreate }: Props) {
+export function MediaDetailDialog(props: Props) {
+  if (props.item?.type === 'image') return <LibraryImagePreview {...props} item={props.item} />
+  return <LegacyMediaDetailDialog {...props} />
+}
+
+function LegacyMediaDetailDialog({ open, item, items, onOpenChange, onOpenItem, onUpdate, onDelete, onCreate }: Props) {
   const [editing, setEditing] = useState(false), [title, setTitle] = useState(''), [titleError, setTitleError] = useState<string | null>(null), [favorite, setFavorite] = useState(false), [error, setError] = useState<string | null>(null), [confirmDelete, setConfirmDelete] = useState(false), [deleting, setDeleting] = useState(false)
   useEffect(() => { if (item) { setTitle(item.title); setFavorite(item.isFavorite); setEditing(false); setTitleError(null); setError(null); setConfirmDelete(false) } }, [item?.key])
   const index = useMemo(() => item ? items.findIndex(candidate => candidate.key === item.key) : -1, [item, items]); const previous = index > 0 ? items[index - 1] : null; const next = index >= 0 && index < items.length - 1 ? items[index + 1] : null

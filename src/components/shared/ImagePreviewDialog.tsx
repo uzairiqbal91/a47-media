@@ -38,6 +38,8 @@ export type ImagePreviewDialogProps = {
   onOpenChange: (open: boolean) => void
   onPrevious?: () => void
   onNext?: () => void
+  previousLabel?: string
+  nextLabel?: string
   primaryAction: ImagePreviewAction
   secondaryActions: [ImagePreviewAction, ImagePreviewAction]
   moreActions?: ImagePreviewAction[]
@@ -74,6 +76,8 @@ export function ImagePreviewDialog({
   onOpenChange,
   onPrevious,
   onNext,
+  previousLabel = 'Previous image',
+  nextLabel = 'Next image',
   primaryAction,
   secondaryActions,
   moreActions = [],
@@ -98,6 +102,14 @@ export function ImagePreviewDialog({
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onNext, onPrevious])
+
+  const deleteImage = async () => {
+    try {
+      await onDelete()
+    } catch {
+      setConfirmDelete(false)
+    }
+  }
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -127,7 +139,7 @@ export function ImagePreviewDialog({
             {onPrevious && (
               <button
                 type="button"
-                aria-label="Previous image"
+                aria-label={previousLabel}
                 onClick={onPrevious}
                 className="absolute left-3 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -137,7 +149,7 @@ export function ImagePreviewDialog({
             {onNext && (
               <button
                 type="button"
-                aria-label="Next image"
+                aria-label={nextLabel}
                 onClick={onNext}
                 className="absolute right-3 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -157,7 +169,6 @@ export function ImagePreviewDialog({
                     {image.title}
                   </DialogPrimitive.Title>
                 )}
-                {titleEditor && <DialogPrimitive.Title className="sr-only">{image.title}</DialogPrimitive.Title>}
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                   <span>{new Date(image.createdAt).toLocaleDateString()}</span>
                   {position && <span>{position.current} / {position.total}</span>}
@@ -243,7 +254,7 @@ export function ImagePreviewDialog({
                   <p className="text-sm font-medium text-destructive">Delete image?</p>
                   <div className="flex items-center gap-2">
                     <Button type="button" variant="ghost" disabled={deleting} onClick={() => setConfirmDelete(false)} className="min-h-11 rounded-[14px]" aria-label="Cancel delete">Cancel</Button>
-                    <Button type="button" variant="destructive" disabled={deleting} onClick={() => void onDelete()} className="min-h-11 rounded-[14px]" aria-label="Confirm delete">{deleting ? 'Deleting…' : 'Delete'}</Button>
+                    <Button type="button" variant="destructive" disabled={deleting} onClick={() => void deleteImage()} className="min-h-11 rounded-[14px]" aria-label="Confirm delete">{deleting ? 'Deleting…' : 'Delete'}</Button>
                   </div>
                 </div>
               ) : (
