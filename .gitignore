@@ -69,8 +69,6 @@ figmatic_handover.md
 .claude/worktrees/
 .gstack/
 
-# Infra usage dumps (saved dashboard HTML, billing CSVs) — keep out of git
-docs/Infra-usage/
 
 # Agent tool scratch (per-machine, not project code)
 .compound-engineering/*.local.yaml
@@ -104,4 +102,9 @@ cat-dog-seedream.png
 /.swc
 .cursor/
 
-.superpowers/ is a local-only directory for the Superpowers tool, which is not part of the project codebase. It may contain temporary files, logs, or other artifacts that should not be committed to version control.
+# Local-only directory for the Superpowers tool, which is not part of the project codebase. 
+# It may contain temporary files, logs, or other artifacts that should not be committed to version control.
+.superpowers/
+
+# Local temp files
+.tmp.local/
