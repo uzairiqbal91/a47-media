@@ -6,8 +6,6 @@ import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
@@ -24,7 +22,6 @@ import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
-import { getVideoPromptGuideUrl } from '@/lib/ai/video-prompt-guides'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 interface VideoGeneratorFormProps {
@@ -674,8 +671,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
       )
   const totalCreditCost = perVideoCost * quantity
-  const seedancePromptGuideUrl = getVideoPromptGuideUrl(selectedModelId)
-
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
   const hasRatio = 'ratio' in modelOptions
   const hasDuration = 'duration' in modelOptions
@@ -699,7 +694,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         <ModelTabSelector
           selectedModel={selectedModelId}
           onSelect={handleModelChange}
-          showDetails={showAdvanced}
         />
       </div>
 
@@ -731,58 +725,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
-            {/* Camera-move picker — inserts a validated CAMERA_VOCAB move into the prompt.
-                Hidden for Motion Control in "Follow video" orientation: Kling ignores prompt
-                camera language there (the camera follows the motion video), so an inserted
-                move is pure wasted budget. In "Follow image" orientation camera IS promptable. */}
-            {!(klingMotion && (options.characterOrientation ?? 'video') === 'video') && (
-            <Select value="" onValueChange={(key) => {
-              const phrase = cameraPhrase(key)
-              if (phrase) setPrompt(p => `${p.trim()}${p.trim() ? ' ' : ''}Camera: ${phrase}.`)
-            }}>
-              <SelectTrigger
-                aria-label="Insert a camera move"
-                className="h-6 w-auto gap-1 border-none px-1.5 text-[10px] text-muted-foreground/60 hover:text-primary focus:ring-0"
-              >
-                <SelectValue placeholder="+ Camera move" />
-              </SelectTrigger>
-              <SelectContent>
-                {CAMERA_VOCAB.map(m => (
-                  <SelectItem key={m.key} value={m.key} className="text-xs">{m.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            )}
-            {isKlingProvider && (
-              <a
-                href="https://kling.ai/quickstart/klingai-video-3-model-user-guide"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
-              >
-                Prompt guide ↗
-              </a>
-            )}
-            {isSeedance2Model && (
-              <a
-                href={seedancePromptGuideUrl ?? undefined}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
-              >
-                Prompt guide ↗
-              </a>
-            )}
-            {isGoogleModel && (
-              <a
-                href="https://ai.google.dev/gemini-api/docs/omni"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
-              >
-                Prompt guide ↗
-              </a>
-            )}
             {promptLength > 0 && (
               <span className={cn(
                 'text-xs tabular-nums',
