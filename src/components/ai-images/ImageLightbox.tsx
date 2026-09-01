@@ -92,7 +92,6 @@ export function ImageLightbox({
         quality: image.quality,
         references: parseReferenceImageUrls(image.reference_image_url),
       }}
-      position={{ current: index + 1, total: images.length }}
       onOpenChange={(open) => {
         if (!open) onClose()
       }}

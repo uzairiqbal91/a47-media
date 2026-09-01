@@ -21,7 +21,6 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof ImagePrevie
     open: true,
     identityKey: 'image-1',
     image,
-    position: { current: 1, total: 2 },
     onOpenChange: vi.fn(),
     onNext: vi.fn(),
     primaryAction: { label: 'Primary action', icon: Download, onSelect: vi.fn() },
@@ -51,6 +50,7 @@ describe('ImagePreviewDialog', () => {
     expect(screen.getByTestId('image-preview-mobile-header')).toHaveClass('lg:hidden')
     expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Close image preview' })).toBeInTheDocument()
+    expect(screen.queryByText('1 / 2')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Prompt' })).toHaveClass('!font-sans')
     expect(screen.getByRole('heading', { name: 'References' })).toHaveClass('!font-sans')
     expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).toHaveClass('grid-cols-1')

@@ -35,7 +35,6 @@ export type ImagePreviewDialogProps = {
   open: boolean
   identityKey: string
   image: ImagePreviewData
-  position?: { current: number; total: number }
   onOpenChange: (open: boolean) => void
   onPrevious?: () => void
   onNext?: () => void
@@ -73,7 +72,6 @@ export function ImagePreviewDialog({
   open,
   identityKey,
   image,
-  position,
   onOpenChange,
   onPrevious,
   onNext,
@@ -205,10 +203,7 @@ export function ImagePreviewDialog({
                     {image.title}
                   </DialogPrimitive.Title>
                 )}
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-                  <span>{new Date(image.createdAt).toLocaleDateString()}</span>
-                  {position && <span>{position.current} / {position.total}</span>}
-                </div>
+                <div className="mt-1 text-sm text-muted-foreground">{new Date(image.createdAt).toLocaleDateString()}</div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 {headerActions}

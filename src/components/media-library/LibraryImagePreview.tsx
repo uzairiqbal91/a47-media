@@ -164,7 +164,6 @@ export function LibraryImagePreview({
         createdAt: item.createdAt,
         model: item.model,
       }}
-      position={index >= 0 ? { current: index + 1, total: items.length } : undefined}
       onOpenChange={onOpenChange}
       onPrevious={previous && onOpenItem ? () => onOpenItem(previous) : undefined}
       onNext={next && onOpenItem ? () => onOpenItem(next) : undefined}
