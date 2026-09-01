@@ -347,58 +347,6 @@ describe('ContentDetailPanel carousel review', () => {
     expect(desktopSlideImages('Slide 1')).toHaveLength(1)
   })
 
-  it('renders both methods on request and lets the operator select the AI-reference output', async () => {
-    const detail = carouselDetailResponse()
-    const htmlVariant: CarouselRenderVariant = {
-      id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'html_css', status: 'pass', attemptNumber: 1, isSelected: true,
-      imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: null, promptVersion: null, createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }
-    const aiVariant: CarouselRenderVariant = {
-      ...htmlVariant,
-      id: 'variant-ai', method: 'ai_reference', status: 'needs_review', isSelected: false,
-      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'],
-      model: 'gpt-image-2', promptVersion: 'carousel-ai-reference-v1',
-    }
-    detail.renderVariants = [htmlVariant, aiVariant]
-    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
-      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
-      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
-      if (url.endsWith('/render-carousel')) return new Response(JSON.stringify({
-        success: true, method: 'compare', imageUrls: detail.generatedImageUrls, variants: [htmlVariant, aiVariant],
-      }), { status: 200 })
-      if (url.endsWith('/select') && options?.method === 'POST') {
-        return new Response(JSON.stringify({ success: true, selectedVariantId: 'variant-ai' }), { status: 200 })
-      }
-      return new Response(null, { status: 404 })
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
-
-    fireEvent.change(screen.getByLabelText('Carousel render method'), { target: { value: 'compare' } })
-    fireEvent.change(screen.getByLabelText('Carousel image model'), { target: { value: 'gpt-image-2' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Render both' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/content-feed/co-1/render-carousel', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({
-        method: 'compare',
-        imageModel: 'gpt-image-2',
-        typographyMode: 'adapt_brand_to_reference',
-        referenceMode: 'raw',
-      }),
-    })))
-
-    fireEvent.click(screen.getByRole('button', { name: 'Use this output' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      '/api/content-feed/co-1/render-variants/variant-ai/select',
-      { method: 'POST' },
-    ))
-    await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
-  })
-
   it('starts a Canva-ready PPTX download from the signed storage URL', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{

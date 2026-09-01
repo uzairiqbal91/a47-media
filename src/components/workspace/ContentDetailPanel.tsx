@@ -993,9 +993,8 @@ function CarouselDetail({
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
           setQa(data.qaSnapshot as CarouselQaSnapshot)
         }
-        toast.success(method === 'compare'
-          ? 'Both carousel versions rendered for comparison'
-          : `${data.imageUrls.length} ${method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} slides rendered`)
+        toast.success(
+          `${data.imageUrls.length} ${method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} slides rendered`)
       } else {
         toast.error(data.error || 'Carousel render failed')
       }
@@ -1084,7 +1083,6 @@ function CarouselDetail({
           >
             <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
             <option value="html_css">Layered — GPT Image 2 + editable text</option>
-            <option value="compare">Compare both</option>
           </select>
           {method !== 'html_css' && (
             <>
@@ -1126,7 +1124,7 @@ function CarouselDetail({
           )}
           <Button size="sm" variant="outline" disabled={renderingAll} onClick={renderAll}>
             {renderingAll ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
-            {method === 'compare' ? 'Render both' : 'Render'}
+            Render
           </Button>
         </div>
       </div>

@@ -7,7 +7,9 @@ import {
 
 export { isCarouselRenderMethod }
 export type { CarouselRenderMethod }
-export type StoredCarouselRenderMethod = Exclude<CarouselRenderMethod, 'compare'>
+/** Retained as a distinct name because it states an intent the alias alone does not: every render
+ *  method is now also a stored one. It stopped being an `Exclude` when `compare` was removed. */
+export type StoredCarouselRenderMethod = CarouselRenderMethod
 export type CarouselRenderVariantStatus = 'queued' | 'rendering' | 'pass' | 'needs_review' | 'failed'
 
 export interface CarouselRenderVariant {
