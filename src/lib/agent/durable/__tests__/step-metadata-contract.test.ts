@@ -120,6 +120,17 @@ describe('assistant-message metadata', () => {
     ).toThrow()
   })
 
+  it('ACCEPTS the tool_call chip persistWorkflowStep writes for history', () => {
+    expect(() =>
+      agentMessageMetadataSchema.parse({
+        taskId: '2bc7009a-cc65-49ec-8f16-f4ea9649c0ce',
+        toolName: 'research_topic',
+        toolCallId: 'toolu_bdrk_01HmkLr8fpTmS52s2Keavy4f',
+        done: true,
+      }),
+    ).not.toThrow()
+  })
+
   it('and the event schema accepts exactly what the message schema refuses', () => {
     // The two are deliberately different sets. Asserting both directions is what makes the split
     // legible rather than looking like an oversight in one of them.

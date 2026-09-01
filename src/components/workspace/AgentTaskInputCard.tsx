@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Send } from 'lucide-react'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 
@@ -9,6 +9,30 @@ interface AgentTaskInputCardProps {
   taskId: string
   waitSequence: number
   onSubmitted?: () => void
+}
+
+/**
+ * ENG-491 — do not flash "Agent needs input" while the question set is still landing.
+ *
+ * `beginWait` flips the task to `user_input` before `createQuestionSet` writes the questions, so a
+ * poll in that window used to paint the July textarea for a beat and then swap it for the card.
+ * Hold a quiet line first; if no questions arrive, the textarea is still the real fallback.
+ */
+export function DelayedTaskInputCard(props: AgentTaskInputCardProps) {
+  const [showFallback, setShowFallback] = useState(false)
+  useEffect(() => {
+    setShowFallback(false)
+    const timer = window.setTimeout(() => setShowFallback(true), 1_200)
+    return () => window.clearTimeout(timer)
+  }, [props.taskId, props.waitSequence])
+  if (!showFallback) {
+    return (
+      <p className="mx-4 mt-3 text-[12px] leading-snug text-muted-foreground">
+        Getting the questions ready…
+      </p>
+    )
+  }
+  return <AgentTaskInputCard {...props} />
 }
 
 export function AgentTaskInputCard({
@@ -45,7 +69,7 @@ export function AgentTaskInputCard({
   return (
     <div className="mx-4 mt-3 rounded-lg border border-black/10 bg-background px-3 py-3">
       <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-        Agent needs input
+        Reply to continue
       </div>
       <div className="flex items-end gap-2">
         <GrowingTextarea
