@@ -39,3 +39,26 @@ export function firstPieceHref(workspaceId: string): string {
 export function isFirstPieceRequest(value: string | string[] | undefined): boolean {
   return value === FIRST_PIECE_VALUE
 }
+
+/** The chosen story rides alongside the intent, so the workspace knows what to write about. */
+export const FIRST_PIECE_TOPIC_PARAM = 'topic'
+
+/** The workspace, asked to write the first article about one specific story. */
+export function firstPieceTopicHref(workspaceId: string, topic: string): string {
+  return (
+    `${firstPieceHref(workspaceId)}` +
+    `&${FIRST_PIECE_TOPIC_PARAM}=${encodeURIComponent(topic)}`
+  )
+}
+
+/**
+ * The topic carried by a resolved search param, or null.
+ *
+ * Fails closed on an array exactly as `isFirstPieceRequest` does: a repeated param yields no topic
+ * rather than an arbitrary one of them.
+ */
+export function readFirstPieceTopic(value: string | string[] | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}

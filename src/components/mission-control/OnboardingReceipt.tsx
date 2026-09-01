@@ -9,6 +9,7 @@ import { AlertTriangle, CheckCircle2, Loader2, PenLine, RotateCw } from 'lucide-
 import { Button } from '@/components/ui/button'
 import { ChapterHeader, FactRow } from '@/components/mission-control/journey-chrome'
 import { firstPieceHref } from '@/components/workspace/first-piece-param'
+import { FirstTopicPicker } from '@/components/mission-control/FirstTopicPicker'
 
 /**
  * ENG-421 U7 (R18, R19, R20; KTD6) — the receipt.
@@ -175,6 +176,16 @@ export function OnboardingReceipt({
           ))}
         </ul>
       )}
+
+      {/*
+        ENG-477 U6 — the topic pick sits on the verdict screen, BEFORE the apply click (Andre,
+        2026-09-01). Its source check runs while the operator reads the summary above, so the
+        article starts the instant the workspace goes live rather than a minute after it.
+
+        Rendered only while there is still a decision to make: once live, the picker's job is done
+        and the workspace itself is where the writing happens.
+      */}
+      {!isLive && <FirstTopicPicker workspaceId={workspaceId} />}
 
       <footer className="flex flex-wrap items-center gap-4 border-t border-editorial-rule pt-6">
         {!isLive || outstanding.length > 0 ? (

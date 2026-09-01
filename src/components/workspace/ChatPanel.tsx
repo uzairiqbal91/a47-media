@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
 import { useWorkspace } from './WorkspaceProvider'
+import { useFirstPiece } from './useFirstPiece'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
@@ -1098,8 +1099,17 @@ export function ChatPanel() {
     }
   }, [workspace.id])
 
-  const handleSend = useCallback(async () => {
-    const text = input.trim()
+  /**
+   * `overrideText` (ENG-477 U7) lets the first-article turn be sent without going through the
+   * composer's state. It is a parameter rather than a second send function on purpose: a parallel
+   * path would have to re-implement the clarifying-answer intercept, the attachment handling and
+   * the per-turn refs below, and would drift from them.
+   *
+   * Every call site passes it explicitly. `onClick={handleSend}` is NOT safe here — see the send
+   * button, which wraps rather than passing by reference.
+   */
+  const handleSend = useCallback(async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim()
     const readyAttachments = attachments.filter((attachment) => (
       attachment.path && !attachment.uploading
     ))
@@ -1164,6 +1174,21 @@ export function ChatPanel() {
     deadTurnHandledRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
   }, [activeTask?.pendingQuestions, attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
+
+  /**
+   * ENG-477 U7 — the first article, arriving from onboarding.
+   *
+   * This is the consumer of `?prompt=first-piece`, which had emitted from the onboarding receipt
+   * since ENG-421 and been read by nothing at all. It fires once, only into a genuinely empty
+   * chat, and disarms the URL before it sends — see `useFirstPiece` for why each of those three
+   * guards is load-bearing.
+   */
+  useFirstPiece({
+    workspaceName: workspace.name,
+    ready: !loadingMessages && canReply && !loadedArchived && !streaming,
+    isEmptyConversation: conversationId === null && dbMessages.length === 0,
+    onSend: handleSend,
+  })
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
@@ -1615,7 +1640,10 @@ export function ChatPanel() {
             </button>
           ) : (
             <button
-              onClick={handleSend}
+              // Wrapped, not passed by reference: `handleSend` now takes an optional text
+              // override (ENG-477 U7), and `onClick={handleSend}` would hand it a MouseEvent as
+              // that override.
+              onClick={() => void handleSend()}
               disabled={
                 (!input.trim() && !attachments.some((attachment) => (
                   attachment.path && !attachment.uploading
