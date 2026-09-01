@@ -66,6 +66,19 @@ class GeminiNonRetryableError extends Error {
   readonly nonRetryable = true
 }
 
+const GEMINI_FLASH_ASPECT_RATIOS = {
+  '1:1': 'ASPECT_RATIO_ONE_BY_ONE',
+  '9:16': 'ASPECT_RATIO_NINE_BY_SIXTEEN',
+  '16:9': 'ASPECT_RATIO_SIXTEEN_BY_NINE',
+} as const
+
+function geminiFlashAspectRatio(aspectRatio: string | undefined): string {
+  const selected = aspectRatio ?? '1:1'
+  const providerValue = GEMINI_FLASH_ASPECT_RATIOS[selected as keyof typeof GEMINI_FLASH_ASPECT_RATIOS]
+  if (!providerValue) throw new GeminiNonRetryableError(`Unsupported Gemini Flash aspect ratio: ${selected}`)
+  return providerValue
+}
+
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500
 }
@@ -132,7 +145,7 @@ export async function callGeminiImageGen(
         : GEMINI_NANO_BANANA_PRO_API_MODEL
       const generationConfig = model === 'nano-banana-flash'
         ? {
-            responseFormat: { image: { aspectRatio: options.aspectRatio ?? '1:1' } },
+            responseFormat: { image: { aspectRatio: geminiFlashAspectRatio(options.aspectRatio) } },
           }
         : {
             responseModalities: ['IMAGE'],

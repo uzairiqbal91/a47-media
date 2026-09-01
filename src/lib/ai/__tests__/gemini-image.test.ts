@@ -58,7 +58,7 @@ describe('callGeminiImageGen', () => {
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe(`https://generativelanguage.googleapis.com/v1/models/${GEMINI_NANO_BANANA_FLASH_API_MODEL}:generateContent`)
     expect(JSON.parse(String(init?.body)).generationConfig).toEqual({
-      responseFormat: { image: { aspectRatio: '16:9' } },
+      responseFormat: { image: { aspectRatio: 'ASPECT_RATIO_SIXTEEN_BY_NINE' } },
     })
   })
 
