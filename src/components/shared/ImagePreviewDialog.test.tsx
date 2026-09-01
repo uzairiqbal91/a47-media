@@ -1,136 +1,199 @@
-import { render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { Copy, Download, ImagePlus } from 'lucide-react'
-import { describe, expect, it, vi } from 'vitest'
-import { ImagePreviewDialog } from './ImagePreviewDialog'
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Copy, Download, ImagePlus } from "lucide-react";
+import { describe, expect, it, vi } from "vitest";
+import { ImagePreviewDialog } from "./ImagePreviewDialog";
 
 const image = {
-  src: 'https://media.example/preview.png',
-  alt: 'Blue editorial poster',
-  title: 'Blue editorial poster',
-  prompt: 'A blue editorial poster with geometric shapes',
-  createdAt: '2026-09-01T08:00:00.000Z',
-  model: { label: 'Seedream 5.0', provider: 'BytePlus' },
-  size: '2K',
-  quality: 'High',
-}
+  src: "https://media.example/preview.png",
+  alt: "Blue editorial poster",
+  title: "Blue editorial poster",
+  prompt: "A blue editorial poster with geometric shapes",
+  createdAt: "2026-09-01T08:00:00.000Z",
+  model: { label: "Seedream 5.0", provider: "BytePlus" },
+  size: "2K",
+  quality: "High",
+};
 
-function renderDialog(overrides: Partial<React.ComponentProps<typeof ImagePreviewDialog>> = {}) {
-  const onDelete = vi.fn().mockResolvedValue(undefined)
+function renderDialog(
+  overrides: Partial<React.ComponentProps<typeof ImagePreviewDialog>> = {},
+) {
+  const onDelete = vi.fn().mockResolvedValue(undefined);
   const props: React.ComponentProps<typeof ImagePreviewDialog> = {
     open: true,
-    identityKey: 'image-1',
+    identityKey: "image-1",
     image,
     onOpenChange: vi.fn(),
     onNext: vi.fn(),
-    primaryAction: { label: 'Primary action', icon: Download, onSelect: vi.fn() },
+    primaryAction: {
+      label: "Primary action",
+      icon: Download,
+      onSelect: vi.fn(),
+    },
     secondaryActions: [
-      { label: 'First secondary', icon: ImagePlus, onSelect: vi.fn() },
-      { label: 'Second secondary', icon: Copy, onSelect: vi.fn() },
-      { label: 'Regenerate', icon: Copy, onSelect: vi.fn() },
+      { label: "First secondary", icon: ImagePlus, onSelect: vi.fn() },
+      { label: "Second secondary", icon: Copy, onSelect: vi.fn() },
+      { label: "Regenerate", icon: Copy, onSelect: vi.fn() },
     ],
-    moreActions: [{ label: 'Copy URL', icon: Copy, onSelect: vi.fn() }],
+    moreActions: [{ label: "Copy URL", icon: Copy, onSelect: vi.fn() }],
     onDelete,
     ...overrides,
-  }
+  };
 
-  return { ...render(<ImagePreviewDialog {...props} />), onDelete }
+  return { ...render(<ImagePreviewDialog {...props} />), onDelete };
 }
 
-describe('ImagePreviewDialog', () => {
-  it('uses the shared soft layout and hides unavailable navigation', () => {
-    renderDialog({ image: { ...image, references: ['https://media.example/reference.png'] } })
+describe("ImagePreviewDialog", () => {
+  it("uses the shared soft layout and hides unavailable navigation", () => {
+    renderDialog({
+      image: { ...image, references: ["https://media.example/reference.png"] },
+    });
 
-    expect(screen.getByRole('dialog', { name: image.title })).toHaveClass('lg:rounded-[28px]')
-    expect(screen.getByTestId('image-preview-media')).toHaveClass('rounded-[20px]')
-    expect(screen.getByRole('button', { name: 'Primary action' })).toHaveClass('rounded-[14px]')
-    expect(screen.getByRole('button', { name: 'First secondary' })).toHaveClass('rounded-[14px]')
-    expect(screen.queryByRole('button', { name: 'Previous image' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Next image' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'More actions' })).toHaveClass('rounded-full')
-    expect(screen.getByTestId('image-preview-mobile-header')).toHaveClass('lg:hidden')
-    expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Close image preview' })).toBeInTheDocument()
-    expect(screen.queryByText('1 / 2')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Prompt' })).toHaveClass('!font-sans')
-    expect(screen.getByRole('heading', { name: 'References' })).toHaveClass('!font-sans')
-    expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).toHaveClass('grid-cols-1')
-    expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).not.toHaveClass('sm:grid-cols-2')
-    const providerMark = screen.getByText('Seedream 5.0').closest('dd')?.querySelector('img')?.parentElement
-    expect(providerMark?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
-    expect(providerMark).toHaveClass('rounded-[10px]')
-    expect(screen.getByRole('button', { name: 'Delete image' })).toHaveClass('justify-center')
-  })
+    expect(screen.getByRole("dialog", { name: image.title })).toHaveClass(
+      "lg:rounded-[28px]",
+    );
+    expect(screen.getByTestId("image-preview-media")).toHaveClass(
+      "rounded-[20px]",
+    );
+    expect(screen.getByRole("button", { name: "Primary action" })).toHaveClass(
+      "rounded-[14px]",
+    );
+    expect(screen.getByRole("button", { name: "First secondary" })).toHaveClass(
+      "rounded-[14px]",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Previous image" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Next image" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveClass(
+      "rounded-full",
+    );
+    expect(screen.getByTestId("preview-dialog-mobile-header")).toHaveClass(
+      "lg:hidden",
+    );
+    expect(
+      screen.getByRole("button", { name: "Close image viewer" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close image preview" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("1 / 2")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Prompt" })).toHaveClass(
+      "!font-sans",
+    );
+    expect(screen.getByRole("heading", { name: "References" })).toHaveClass(
+      "!font-sans",
+    );
+    expect(
+      screen.getByRole("button", { name: "First secondary" }).parentElement,
+    ).toHaveClass("grid-cols-1");
+    expect(
+      screen.getByRole("button", { name: "First secondary" }).parentElement,
+    ).not.toHaveClass("sm:grid-cols-2");
+    const providerMark = screen
+      .getByText("Seedream 5.0")
+      .closest("dd")
+      ?.querySelector("img")?.parentElement;
+    expect(providerMark?.querySelector("img")).toHaveAttribute(
+      "src",
+      "/provider-marks/byteplus.svg",
+    );
+    expect(providerMark).toHaveClass("rounded-[10px]");
+    expect(screen.getByRole("button", { name: "Delete image" })).toHaveClass(
+      "justify-center",
+    );
+  });
 
-  it('places infrequent actions in the More menu', async () => {
-    const user = userEvent.setup()
-    renderDialog()
+  it("places infrequent actions in the More menu", async () => {
+    const user = userEvent.setup();
+    renderDialog();
 
-    expect(screen.queryByRole('menuitem', { name: 'Copy URL' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'More actions' }))
-    expect(screen.getByRole('menuitem', { name: 'Copy URL' })).toBeInTheDocument()
-  })
+    expect(
+      screen.queryByRole("menuitem", { name: "Copy URL" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    expect(
+      screen.getByRole("menuitem", { name: "Copy URL" }),
+    ).toBeInTheDocument();
+  });
 
-  it('requires inline confirmation, supports cancellation, and resets for another image', async () => {
-    const user = userEvent.setup()
-    const { onDelete, rerender } = renderDialog()
+  it("requires inline confirmation, supports cancellation, and resets for another image", async () => {
+    const user = userEvent.setup();
+    const { onDelete, rerender } = renderDialog();
 
-    await user.click(screen.getByRole('button', { name: 'Delete image' }))
-    expect(onDelete).not.toHaveBeenCalled()
-    expect(screen.getByText('Delete image?')).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Delete image" }));
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(screen.getByText("Delete image?")).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Cancel delete' }))
-    expect(screen.queryByText('Delete image?')).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Cancel delete" }));
+    expect(screen.queryByText("Delete image?")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Delete image' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect(onDelete).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole("button", { name: "Delete image" }));
+    await user.click(screen.getByRole("button", { name: "Confirm delete" }));
+    expect(onDelete).toHaveBeenCalledTimes(1);
 
     rerender(
       <ImagePreviewDialog
         open
         identityKey="image-2"
-        image={{ ...image, src: 'https://media.example/next.png', title: 'Next image' }}
+        image={{
+          ...image,
+          src: "https://media.example/next.png",
+          title: "Next image",
+        }}
         onOpenChange={vi.fn()}
-        primaryAction={{ label: 'Primary action', icon: Download, onSelect: vi.fn() }}
+        primaryAction={{
+          label: "Primary action",
+          icon: Download,
+          onSelect: vi.fn(),
+        }}
         secondaryActions={[
-          { label: 'First secondary', icon: ImagePlus, onSelect: vi.fn() },
-          { label: 'Second secondary', icon: Copy, onSelect: vi.fn() },
-          { label: 'Regenerate', icon: Copy, onSelect: vi.fn() },
+          { label: "First secondary", icon: ImagePlus, onSelect: vi.fn() },
+          { label: "Second secondary", icon: Copy, onSelect: vi.fn() },
+          { label: "Regenerate", icon: Copy, onSelect: vi.fn() },
         ]}
         onDelete={onDelete}
       />,
-    )
+    );
 
-    expect(screen.queryByText('Delete image?')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
-  })
+    expect(screen.queryByText("Delete image?")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Delete image" }),
+    ).toBeInTheDocument();
+  });
 
-  it('navigates with the arrow keys', async () => {
-    const user = userEvent.setup()
-    const onPrevious = vi.fn()
-    const onNext = vi.fn()
-    renderDialog({ onPrevious, onNext })
+  it("navigates with the arrow keys", async () => {
+    const user = userEvent.setup();
+    const onPrevious = vi.fn();
+    const onNext = vi.fn();
+    renderDialog({ onPrevious, onNext });
 
-    await user.keyboard('{ArrowLeft}{ArrowRight}')
-    expect(onPrevious).toHaveBeenCalledTimes(1)
-    expect(onNext).toHaveBeenCalledTimes(1)
-  })
+    await user.keyboard("{ArrowLeft}{ArrowRight}");
+    expect(onPrevious).toHaveBeenCalledTimes(1);
+    expect(onNext).toHaveBeenCalledTimes(1);
+  });
 
-  it('does not navigate from a title input or while closed', async () => {
-    const user = userEvent.setup()
-    const onPrevious = vi.fn()
-    const onNext = vi.fn()
+  it("does not navigate from a title input or while closed", async () => {
+    const user = userEvent.setup();
+    const onPrevious = vi.fn();
+    const onNext = vi.fn();
     const { rerender } = renderDialog({
       onPrevious,
       onNext,
-      titleContent: <input aria-label="Editable title" defaultValue="Blue editorial poster" />,
-    })
+      titleContent: (
+        <input
+          aria-label="Editable title"
+          defaultValue="Blue editorial poster"
+        />
+      ),
+    });
 
-    await user.click(screen.getByRole('textbox', { name: 'Editable title' }))
-    await user.keyboard('{ArrowLeft}{ArrowRight}')
-    expect(onPrevious).not.toHaveBeenCalled()
-    expect(onNext).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("textbox", { name: "Editable title" }));
+    await user.keyboard("{ArrowLeft}{ArrowRight}");
+    expect(onPrevious).not.toHaveBeenCalled();
+    expect(onNext).not.toHaveBeenCalled();
 
     rerender(
       <ImagePreviewDialog
@@ -140,35 +203,46 @@ describe('ImagePreviewDialog', () => {
         onOpenChange={vi.fn()}
         onPrevious={onPrevious}
         onNext={onNext}
-        primaryAction={{ label: 'Primary action', icon: Download, onSelect: vi.fn() }}
+        primaryAction={{
+          label: "Primary action",
+          icon: Download,
+          onSelect: vi.fn(),
+        }}
         secondaryActions={[
-          { label: 'First secondary', icon: ImagePlus, onSelect: vi.fn() },
-          { label: 'Second secondary', icon: Copy, onSelect: vi.fn() },
-          { label: 'Regenerate', icon: Copy, onSelect: vi.fn() },
+          { label: "First secondary", icon: ImagePlus, onSelect: vi.fn() },
+          { label: "Second secondary", icon: Copy, onSelect: vi.fn() },
+          { label: "Regenerate", icon: Copy, onSelect: vi.fn() },
         ]}
         onDelete={vi.fn().mockResolvedValue(undefined)}
       />,
-    )
-    await user.keyboard('{ArrowLeft}{ArrowRight}')
-    expect(onPrevious).not.toHaveBeenCalled()
-    expect(onNext).not.toHaveBeenCalled()
-  })
+    );
+    await user.keyboard("{ArrowLeft}{ArrowRight}");
+    expect(onPrevious).not.toHaveBeenCalled();
+    expect(onNext).not.toHaveBeenCalled();
+  });
 
-  it('reports delete failures, resets confirmation, and blocks duplicate requests', async () => {
-    const user = userEvent.setup()
-    let rejectDelete: ((reason: Error) => void) | undefined
-    const onDelete = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectDelete = reject }))
-    renderDialog({ onDelete })
+  it("reports delete failures, resets confirmation, and blocks duplicate requests", async () => {
+    const user = userEvent.setup();
+    let rejectDelete: ((reason: Error) => void) | undefined;
+    const onDelete = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectDelete = reject;
+        }),
+    );
+    renderDialog({ onDelete });
 
-    await user.click(screen.getByRole('button', { name: 'Delete image' }))
-    const confirm = screen.getByRole('button', { name: 'Confirm delete' })
-    await user.click(confirm)
-    await user.click(confirm)
-    expect(onDelete).toHaveBeenCalledTimes(1)
-    expect(confirm).toBeDisabled()
+    await user.click(screen.getByRole("button", { name: "Delete image" }));
+    const confirm = screen.getByRole("button", { name: "Confirm delete" });
+    await user.click(confirm);
+    await user.click(confirm);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(confirm).toBeDisabled();
 
-    rejectDelete?.(new Error('Delete failed'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Delete failed')
-    expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
-  })
-})
+    rejectDelete?.(new Error("Delete failed"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Delete failed");
+    expect(
+      screen.getByRole("button", { name: "Delete image" }),
+    ).toBeInTheDocument();
+  });
+});
