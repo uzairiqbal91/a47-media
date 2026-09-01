@@ -155,7 +155,7 @@ Remove the feature completely rather than leaving dormant entry points:
 - `useRefinementChat` and the lightbox refinement panel.
 - Refinement-only state, props, and handlers in `AiVideoStudio`, `VideoHistoryList`, and the old lightbox.
 - The refinement-only client frame-capture helper.
-- The `analyze-video`, `refine-prompt`, and `swap-frame` API routes.
+- The `analyze-video`, `refine-prompt`, `swap-frame`, and refinement-only `proxy-video` API routes.
 - Refinement-only CDN allowances, comments, and request branches that are no longer required after the routes are removed.
 - Tests and mocks whose only purpose was the removed chat workflow.
 
@@ -163,7 +163,7 @@ Historical documents under `docs/solutions/` remain untouched. They are retained
 
 ## Errors and Accessibility
 
-- Metadata, download, deletion, clipboard, and prefill errors appear inside the details panel without closing the dialog.
+- Metadata, deletion, clipboard, and prefill errors appear inside the details panel without closing the dialog. Download keeps the existing new-tab fallback when blob download is unavailable.
 - Generation failures use the existing video error categorization where it produces a user-safe reason and suggestion.
 - Icon-only controls have explicit accessible names; decorative icons are hidden from assistive technology.
 - The dialog has a single accessible title, labelled media and details regions, visible focus indicators, and predictable focus restoration.
@@ -182,12 +182,12 @@ Automated tests will cover:
 - Favourite optimistic update and rollback.
 - Copy-prompt feedback and clipboard failure.
 - Delete confirmation, duplicate-click protection, success, and failure.
-- Full supported prompt, model, negative-prompt, option, and reference-media prefill.
+- Full supported prompt, model, negative-prompt, and scalar option prefill, with unsafe media URLs still omitted by the existing sanitizer.
 - Failed generations appearing in AI Videos results.
 - Previous/next navigation, keyboard behaviour, Escape behaviour, and focus restoration.
 - Mobile action stacking and 44px target contracts.
 - AI-image preview regressions after extracting the shared shell.
-- Absence of imports and route handlers belonging to the removed refinement chat.
+- A source scan confirming that no imports, fetches, or route handlers belonging to the removed refinement chat remain.
 
 Implementation completion requires the relevant focused test suites, `npm run docs:check`, and `git diff --check` to pass.
 
