@@ -411,6 +411,12 @@ export async function generateInfographicImage(
         aspectRatio: ratio,
         seedreamSize: `${dims.width}x${dims.height}`,
         referenceImageUrls: brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
+        // These are the workspace's brand look, nothing more — the SAME assets the carousel routes
+        // as `style`. Labelling them says so, and face masking keys on it (ENG-422). Unlabelled,
+        // a brand graphic carrying a real person reached the model untouched.
+        referenceLabels: brand.referenceImageUrls.length
+          ? brand.referenceImageUrls.map(() => 'style')
+          : undefined,
         // The ladder's budget IS this deadline. Two independent numbers is how the 2026-07-26 hang
         // happened: `withDeadline` said 210s while GPT Image 2 quietly allowed itself 270s twice
         // over, so the race was lost before it started and the function died holding the image.

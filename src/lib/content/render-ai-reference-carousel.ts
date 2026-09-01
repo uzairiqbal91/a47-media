@@ -248,12 +248,30 @@ export async function renderAiReferenceCarouselForRun(params: {
               'ai_generated_whole_slide',
               'exact_copy_ocr_pending',
               ...carouselBrandIsolationReasonCodes(manifest),
+              // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
+              // see at a glance that a likeness was removed from this slide's references.
+              ...(result.referenceTrace.some((entry) => (entry.facesMasked ?? 0) > 0)
+                ? ['reference_faces_masked']
+                : []),
+              ...(result.referenceTrace.some((entry) => entry.faceScanFailed)
+                ? ['reference_face_scan_failed']
+                : []),
             ],
             model: result.model,
             requested_model: requestedModel,
             fell_back_from: result.fellBackFrom,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
             reference_trace: result.referenceTrace,
+            // ENG-422. Two different code paths produce a slide's CONTENT image — a generated one
+            // (`ai_fallback`) and a researched photograph (`real_photo`) — and both arrive here as a
+            // data URI materialized to the same storage path. Without this the record cannot say
+            // which ran, and the question "where did that face come from?" is unanswerable after
+            // the fact. It was unanswerable for run 86c897a4, which is why it is recorded now.
+            content_asset: {
+              asset_type: slide.asset?.assetType,
+              reason_code: slide.asset?.reasonCode,
+              ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
+            },
             ...(guidance ? { guidance_contract: guidance } : {}),
             ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
             reference_mode: referenceMode,
