@@ -280,29 +280,82 @@ export function OnboardingBoard({
 
       <RulesReviewNotice state={board.rulesReview} />
 
-      {/* No gap between rows: they are separated by their own hairline rules now, and a gap as well
-          would re-introduce the stack-of-cards reading the rules exist to replace. */}
-      <ol aria-live="polite" aria-label="Build progress">
-        {rows.map((row) => (
-          <li key={row.id}>
-            <BoardRowCard
-              row={row}
-              onRetry={retry}
-              onSkip={skip}
-              onRefresh={handleManualRefresh}
-              slot={slotFor(row, {
-                transcriptSlot,
-                sampleLensSlot,
-                questionsSlot,
-                masterLensSlot,
-                rulebookSlot,
-              })}
-            />
-          </li>
-        ))}
-      </ol>
+      {/*
+        ENG-477 U5 — THE DECISION COMES FIRST once there is one to make.
 
+        Measured on prod 2026-09-01: the gap between the chain finishing and the operator clicking
+        apply was 26 minutes on the cleaner of the two real onboardings — the single largest block
+        in the whole flow, and three times what this plan had budgeted for it. Part of that is
+        simply that the receipt used to render BELOW all seven rows and their mounted editors, so
+        reaching the decision meant scrolling past every artifact that fed it.
+
+        So when the board is complete the receipt leads, and the rows become the detail underneath
+        it. Nothing is removed and nothing is hidden from anyone who wants it — `<details>` is open
+        to keyboard and screen readers, and the summary says how many rows are in there. What
+        changes is the default: read the conclusion, and open the working only if you doubt it.
+
+        While the board is NOT complete the old order stands, because then the rows are the whole
+        story and there is no conclusion yet to put above them.
+      */}
       {complete && receiptSlot}
+
+      {complete ? (
+        <details className="group border-t border-editorial-rule pt-4">
+          <summary className="cursor-pointer list-none font-sans text-sm font-medium text-editorial-rust marker:content-none hover:text-editorial-rust-hover">
+            <span className="group-open:hidden">
+              Show how we got here — all {rows.length} steps, and the editors
+            </span>
+            <span className="hidden group-open:inline">Hide the detail</span>
+          </summary>
+          {/*
+            `aria-live` stays on this branch too. A complete board is not a frozen one — a retry
+            or a skip still changes a row, and dropping the live region here would silence exactly
+            those changes for a screen reader while leaving them visible on screen. Caught by
+            `OnboardingBoard.test.tsx`'s R30 case when this branch first shipped without it.
+          */}
+          <ol className="mt-4" aria-live="polite" aria-label="Build progress">
+            {rows.map((row) => (
+              <li key={row.id}>
+                <BoardRowCard
+                  row={row}
+                  onRetry={retry}
+                  onSkip={skip}
+                  onRefresh={handleManualRefresh}
+                  slot={slotFor(row, {
+                    transcriptSlot,
+                    sampleLensSlot,
+                    questionsSlot,
+                    masterLensSlot,
+                    rulebookSlot,
+                  })}
+                />
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : (
+        // No gap between rows: they are separated by their own hairline rules now, and a gap as
+        // well would re-introduce the stack-of-cards reading the rules exist to replace.
+        <ol aria-live="polite" aria-label="Build progress">
+          {rows.map((row) => (
+            <li key={row.id}>
+              <BoardRowCard
+                row={row}
+                onRetry={retry}
+                onSkip={skip}
+                onRefresh={handleManualRefresh}
+                slot={slotFor(row, {
+                  transcriptSlot,
+                  sampleLensSlot,
+                  questionsSlot,
+                  masterLensSlot,
+                  rulebookSlot,
+                })}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   )
 }

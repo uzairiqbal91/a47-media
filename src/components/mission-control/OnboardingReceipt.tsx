@@ -7,6 +7,8 @@ import { toast } from 'sonner'
 import { AlertTriangle, CheckCircle2, Loader2, PenLine, RotateCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { ChapterHeader, FactRow } from '@/components/mission-control/journey-chrome'
+import { firstPieceHref } from '@/components/workspace/first-piece-param'
 
 /**
  * ENG-421 U7 (R18, R19, R20; KTD6) — the receipt.
@@ -119,30 +121,32 @@ export function OnboardingReceipt({
     : []
 
   return (
-    <section
-      data-testid="onboarding-receipt"
-      className="space-y-5 rounded-xl border border-border bg-card p-6"
-    >
-      <header className="space-y-1">
-        <h2 className="font-display text-lg font-semibold text-foreground">
-          {isLive ? `${workspaceName} is live` : `Here is what we know about ${workspaceName}`}
-        </h2>
-        <p className="font-sans text-sm text-muted-foreground">
-          {isLive
+    // ENG-477 U5 — the verdict chapter, in the editorial register (KD11). This is the surface the
+    // measurements pointed at: 26 minutes between the chain finishing and apply being clicked, on
+    // the cleaner of the two real onboardings. It is now the FIRST thing on the screen rather than
+    // the last, and it is set to be read rather than scanned — a real measure, real type, and the
+    // summary carrying the weight instead of a bordered card competing with seven others.
+    <section data-testid="onboarding-receipt" className="space-y-8">
+      <ChapterHeader
+        kicker={isLive ? 'Live' : 'The verdict'}
+        title={
+          isLive
+            ? `${workspaceName} is live.`
+            : `Here is what we know about ${workspaceName}.`
+        }
+        lede={
+          isLive
             ? 'Everything below is in force. You can change any of it in the Brand Book.'
-            : 'Read it over. One click records that you have, and opens the workspace.'}
-        </p>
-      </header>
+            : 'Read it over. One click records that you have, and opens the workspace.'
+        }
+      />
 
       {/* R18/R20 — what the writer will read, without opening a tool. */}
-      <dl className="divide-y divide-border rounded-lg border border-border" data-testid="receipt-summary">
+      <dl data-testid="receipt-summary" className="border-t border-editorial-rule">
         {summary.map((item) => (
-          <div key={item.label} className="grid gap-1 px-4 py-3 sm:grid-cols-[10rem_1fr]">
-            <dt className="font-sans text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              {item.label}
-            </dt>
-            <dd className="font-sans text-sm text-foreground">{item.value}</dd>
-          </div>
+          <FactRow key={item.label} label={item.label}>
+            {item.value}
+          </FactRow>
         ))}
       </dl>
 
@@ -172,9 +176,9 @@ export function OnboardingReceipt({
         </ul>
       )}
 
-      <footer className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+      <footer className="flex flex-wrap items-center gap-4 border-t border-editorial-rule pt-6">
         {!isLive || outstanding.length > 0 ? (
-          <Button onClick={handleApply} disabled={applying} className="gap-2">
+          <Button onClick={handleApply} disabled={applying} size="lg" className="gap-2">
             {applying ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : outstanding.length > 0 ? (
@@ -190,13 +194,29 @@ export function OnboardingReceipt({
           </Button>
         ) : null}
 
+        {/*
+          ENG-477 U5 — once live, the next screen is the first article, and the page routes there
+          on its own: `deriveChapters` turns the proof chapter active the moment `live` flips, and
+          `router.refresh()` above re-runs that derivation. So this is a fallback for an operator
+          who navigated away and came back, not the main path.
+
+          The href goes through FIRST_PIECE_PARAM rather than a literal. The literal is what broke:
+          `?prompt=first-piece` was written here and read nowhere, so the button had never once
+          done anything. One module owns the spelling now, and a test asserts a reader exists.
+        */}
         {isLive && (
-          <Button asChild variant={outstanding.length > 0 ? 'outline' : 'default'} className="gap-2">
-            <Link href={`/w/${workspaceId}?prompt=first-piece`}>
+          <Button asChild variant="outline" className="gap-2">
+            <Link href={firstPieceHref(workspaceId)}>
               <PenLine className="h-4 w-4" aria-hidden="true" />
               Write my first piece
             </Link>
           </Button>
+        )}
+
+        {!isLive && (
+          <p className="font-sans text-sm text-editorial-muted">
+            This opens the workspace and writes their first article.
+          </p>
         )}
       </footer>
     </section>
