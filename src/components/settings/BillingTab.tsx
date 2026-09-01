@@ -95,7 +95,10 @@ export function BillingTab() {
 
   return (
     <div className="space-y-8">
-      <section aria-labelledby="credit-balance-heading" className="border-b border-border pb-8">
+      <section
+        aria-labelledby="credit-balance-heading"
+        className="rounded-xl border border-primary/15 bg-primary/5 p-5 sm:p-6"
+      >
         <p id="credit-balance-heading" className="text-sm font-medium text-muted-foreground">
           Pay as you go
         </p>
@@ -110,7 +113,7 @@ export function BillingTab() {
         {creditsAdded && (
           <p
             role="status"
-            className="mt-4 border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-medium text-foreground"
+            className="mt-4 rounded-lg border border-primary/20 bg-background/70 px-4 py-3 text-sm font-medium text-foreground"
           >
             <Zap className="mr-2 inline h-4 w-4 text-primary" aria-hidden="true" />
             Credits added: +{formatter.format(creditsAdded)}. Your balance is up to date.
@@ -127,15 +130,15 @@ export function BillingTab() {
             One-time purchases. Choose a package, then review it before checkout.
           </p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <div role="list" aria-label="Credit packages" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {PRICING_TIERS.map((tier) => {
             const popular = 'isPopular' in tier && tier.isPopular
             const overLimit = balance + tier.credits > 100000
 
             return (
-              <article key={tier.name} className="relative border border-border bg-card p-4">
+              <article role="listitem" key={tier.name} className="relative flex min-h-full flex-col rounded-xl border border-border bg-card p-5">
                 {popular && (
-                  <Badge className="absolute -top-3 left-4 rounded-sm">Most popular</Badge>
+                  <Badge className="absolute -top-3 left-4 rounded-full">Most popular</Badge>
                 )}
                 <p className="font-medium text-foreground">{tier.name}</p>
                 <p className="mt-4 font-display text-3xl font-medium text-foreground">
@@ -149,7 +152,7 @@ export function BillingTab() {
                 <Button
                   type="button"
                   variant={popular ? 'default' : 'outline'}
-                  className="mt-5 min-h-11 w-full"
+                  className="mt-auto min-h-11 w-full"
                   disabled={overLimit}
                   onClick={() => {
                     setCheckoutError(null)

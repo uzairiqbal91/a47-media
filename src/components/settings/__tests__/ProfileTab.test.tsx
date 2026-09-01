@@ -39,6 +39,11 @@ describe('ProfileTab', () => {
   it('exposes only display name, disabled email, and bio profile fields', () => {
     render(<ProfileTab user={user} publisher={publisher} />)
 
+    expect(screen.getByLabelText('Display name').closest('section')).toHaveClass(
+      'rounded-xl',
+      'border',
+      'bg-card',
+    )
     expect(screen.getByLabelText('Display name')).toHaveValue('Initial name')
     expect(screen.getByLabelText('Email')).toBeDisabled()
     expect(screen.getByLabelText('Email')).toHaveValue('creator@example.com')

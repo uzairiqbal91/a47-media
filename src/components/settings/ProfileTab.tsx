@@ -46,8 +46,8 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
           role="alert"
           aria-live="polite"
           className={message.type === 'success'
-            ? 'mb-6 flex gap-3 border border-emerald-200 bg-emerald-50 p-4 text-emerald-700'
-            : 'mb-6 flex gap-3 border border-destructive/20 bg-destructive/5 p-4 text-destructive'}
+            ? 'mb-6 flex gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-700'
+            : 'mb-6 flex gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-destructive'}
         >
           {message.type === 'success'
             ? <CheckCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -57,7 +57,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
       )}
 
       <form onSubmit={saveProfile} className="space-y-8">
-        <section className="space-y-5">
+        <section className="space-y-5 rounded-xl border border-border bg-card p-5 sm:p-6">
           <div className="space-y-2">
             <Label htmlFor="settings-name">Display name</Label>
             <Input

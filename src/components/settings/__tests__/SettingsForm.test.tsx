@@ -45,11 +45,17 @@ describe('SettingsForm', () => {
     expect(container.querySelector('nav[aria-label="Settings sections"]')).toHaveClass('hidden', 'lg:flex')
   })
 
-  it('uses accessible foreground contrast for the selected desktop section', () => {
+  it('uses the creator tonal treatment for the selected desktop section', () => {
     query.value = 'tab=usage'
     const { container } = render(<SettingsForm {...props} />)
 
-    expect(container.querySelector('button[aria-current="page"]')).toHaveClass('bg-accent', 'text-foreground')
+    expect(container.querySelector('button[aria-current="page"]')).toHaveClass(
+      'rounded-xl',
+      'bg-primary/10',
+      'text-foreground',
+      'focus-visible:ring-foreground',
+    )
+    expect(container.querySelector('button[aria-current="page"] svg')).toHaveClass('text-primary')
   })
 
   it('does not expose retired Preferences and sends old preference URLs to Profile', () => {

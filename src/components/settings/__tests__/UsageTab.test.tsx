@@ -45,4 +45,28 @@ describe('UsageTab', () => {
     expect(screen.getByText('+30')).toHaveClass('text-primary')
     expect(screen.getByText('-4')).toHaveClass('text-destructive')
   })
+
+  it('groups activity as a list and removes internal model identifiers from visible copy', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [
+      { id: 'voice-1', publisher_id: 'publisher-1', type: 'deduction', amount: -1, description: 'AI Voice — 58 characters (qwen3-tts-vc-2026-01-22/3de4e2c7-e56c-486d-b029-3c2b45771748) — 1 credits', related_run_id: 'run-1', stripe_payment_id: null, balance_after: 29, created_at: '2026-09-01T07:00:00.000Z' },
+      { id: 'refund-1', publisher_id: 'publisher-1', type: 'refund', amount: 1, description: 'AI Voice refund — provider failed — 1 credit — gen 3de4e2c7-e56c-486d-b029-3c2b45771748', related_run_id: null, stripe_payment_id: null, balance_after: 30, created_at: '2026-09-01T06:00:00.000Z' },
+      { id: 'agent-video-1', publisher_id: 'publisher-1', type: 'deduction', amount: -4, description: 'Agent video — single scene (5s)', related_run_id: 'run-2', stripe_payment_id: null, balance_after: 26, created_at: '2026-09-01T05:00:00.000Z' },
+      { id: 'portrait-1', publisher_id: 'publisher-1', type: 'deduction', amount: -2, description: 'AI Avatar portrait (GPT Image 2) — 2 credits', related_run_id: 'run-3', stripe_payment_id: null, balance_after: 24, created_at: '2026-09-01T04:00:00.000Z' },
+    ] })))
+    render(<UsageTab />)
+
+    expect(await screen.findByRole('list', { name: 'Credit activity' })).toHaveClass(
+      'rounded-xl',
+      'border',
+      'bg-card',
+    )
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('AI Voice')
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('58 characters')
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('29 balance')
+    expect(screen.getAllByRole('listitem')[2]).toHaveTextContent('single scene (5s)')
+    expect(screen.getAllByRole('listitem')[3]).toHaveTextContent('AI Avatar portrait')
+    expect(screen.getByRole('list', { name: 'Credit activity' })).not.toHaveTextContent('qwen3-tts-vc')
+    expect(screen.getByRole('list', { name: 'Credit activity' })).not.toHaveTextContent('3de4e2c7')
+    expect(screen.getByRole('list', { name: 'Credit activity' })).not.toHaveTextContent('GPT Image 2')
+  })
 })

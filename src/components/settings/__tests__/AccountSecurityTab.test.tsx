@@ -12,6 +12,11 @@ describe('AccountSecurityTab', () => {
     const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }, { provider: 'google' }] } as unknown as User
     const user = userEvent.setup()
     const { rerender } = render(<AccountSecurityTab user={emailUser} />)
+    expect(screen.getByRole('heading', { name: 'Sign-in methods' }).closest('section')).toHaveClass(
+      'rounded-xl',
+      'border',
+      'bg-card',
+    )
     expect(screen.getByText('creator@example.com')).toBeInTheDocument()
     expect(screen.getByText('Email and password')).toBeInTheDocument()
     expect(screen.getByText('Google')).toBeInTheDocument()

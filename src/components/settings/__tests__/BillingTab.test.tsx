@@ -26,6 +26,10 @@ describe('BillingTab', () => {
     render(<BillingTab />)
     for (const tier of PRICING_TIERS) expect(screen.getByText(tier.name)).toBeInTheDocument()
     expect(screen.getByText('Most popular')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Pay as you go' })).toHaveClass('rounded-xl', 'bg-primary/5')
+    expect(screen.getByText('Starter').closest('article')).toHaveClass('rounded-xl')
+    expect(screen.getByRole('list', { name: 'Credit packages' })).toHaveClass('lg:grid-cols-3')
+    expect(screen.getByRole('list', { name: 'Credit packages' })).not.toHaveClass('xl:grid-cols-5')
   })
 
   it('does not request credit transactions on mount', async () => {

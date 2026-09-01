@@ -102,13 +102,13 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                 onClick={() => chooseSection(item.value)}
                 aria-current={selected ? 'page' : undefined}
                 className={cn(
-                  'flex min-h-11 shrink-0 items-center gap-3 rounded-sm px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex min-h-11 shrink-0 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground',
                   selected
-                    ? 'bg-accent text-foreground'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                    ? 'bg-primary/10 text-foreground'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                 )}
               >
-                <Icon className="h-4 w-4" aria-hidden="true" />
+                <Icon className={cn('h-4 w-4', selected && 'text-primary')} aria-hidden="true" />
                 {item.label}
               </button>
             )
@@ -117,7 +117,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
       </aside>
 
       <section aria-labelledby="settings-section-heading" className="min-w-0">
-        <header className="mb-6 border-b border-border pb-5">
+        <header className="mb-7">
           <h2
             id="settings-section-heading"
             className="font-display text-2xl font-medium text-foreground"
