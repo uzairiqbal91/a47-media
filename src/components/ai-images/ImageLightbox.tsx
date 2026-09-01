@@ -1,35 +1,18 @@
 'use client'
 
-import { useEffect, useCallback, useState } from 'react'
-import { downloadFile } from '@/components/ai-videos/utils'
-import {
-  X,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Copy,
-  Trash2,
-  RotateCcw,
-  ImageIcon,
-  AlertCircle,
-} from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Check, ChevronLeft, ChevronRight, Copy, Download, ImagePlus, RotateCcw, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { downloadFile } from '@/components/ai-videos/utils'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import { IMAGE_SIZE_LABELS, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
-
-function ExpandablePrompt({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false)
-  const isLong = text.length > 120
-  return (
-    <p
-      className={`text-sm text-white/80 ${isLong ? 'cursor-pointer' : ''} ${expanded ? 'max-h-32 overflow-y-auto' : 'line-clamp-2'}`}
-      onClick={isLong ? () => setExpanded(e => !e) : undefined}
-      title={isLong ? (expanded ? 'Click to collapse' : 'Click to expand') : undefined}
-    >
-      {text}
-    </p>
-  )
-}
+import {
+  IMAGE_SIZE_LABELS,
+  NANO_BANANA_PRO_MODEL,
+  parseReferenceImageUrls,
+  SEEDREAM_MODEL,
+  SEEDREAM_PRO_MODEL,
+} from '@/lib/ai/ai-image-models'
 
 interface Props {
   images: AiImageGeneration[]
@@ -38,6 +21,14 @@ interface Props {
   onDelete: (id: string) => void
   onRetry: (image: AiImageGeneration) => void
   onUseAsReference: (image: AiImageGeneration) => void
+}
+
+function modelLabel(model: string | null | undefined) {
+  if (model === 'gpt-image-2') return 'GPT Image 2'
+  if (model === NANO_BANANA_PRO_MODEL) return 'Nano Banana Pro'
+  if (model === SEEDREAM_PRO_MODEL) return 'Seedream 5.0 Pro'
+  if (model === SEEDREAM_MODEL) return 'Seedream 5.0'
+  return model || 'Image model'
 }
 
 export function ImageLightbox({
@@ -51,216 +42,186 @@ export function ImageLightbox({
   const [index, setIndex] = useState(currentIndex)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [copied, setCopied] = useState(false)
-
   const image = images[index]
   const hasPrev = index > 0
   const hasNext = index < images.length - 1
 
   const goPrev = useCallback(() => {
-    if (index > 0) {
-      setIndex(i => i - 1)
-      setConfirmDelete(false)
-    }
-  }, [index])
+    if (!hasPrev) return
+    setIndex(current => current - 1)
+    setConfirmDelete(false)
+  }, [hasPrev])
 
   const goNext = useCallback(() => {
-    if (index < images.length - 1) {
-      setIndex(i => i + 1)
-      setConfirmDelete(false)
-    }
-  }, [index, images.length])
+    if (!hasNext) return
+    setIndex(current => current + 1)
+    setConfirmDelete(false)
+  }, [hasNext])
 
   useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-      if (e.key === 'ArrowLeft') goPrev()
-      if (e.key === 'ArrowRight') goNext()
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowLeft') goPrev()
+      if (event.key === 'ArrowRight') goNext()
     }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)
-  }, [onClose, goPrev, goNext])
+  }, [goNext, goPrev])
 
-  // Prevent body scroll
-  useEffect(() => {
-    document.body.style.overflow = 'hidden'
-    return () => { document.body.style.overflow = '' }
-  }, [])
+  if (!image?.image_url) return null
 
-  // Early return AFTER all hooks (React rules of hooks)
-  if (!image) return null
+  const references = parseReferenceImageUrls(image.reference_image_url)
 
-  const handleCopyUrl = async () => {
-    if (image.image_url) {
-      await navigator.clipboard.writeText(image.image_url)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
+  const copyUrl = async () => {
+    await navigator.clipboard.writeText(image.image_url!)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 2_000)
   }
 
-  const handleDownload = () => {
-    if (image.image_url) {
-      downloadFile(image.image_url, `ai-image-${image.id.slice(0, 8)}.png`)
-    }
-  }
-
-  const handleDelete = () => {
-    if (confirmDelete) {
-      onDelete(image.id)
-      setConfirmDelete(false)
-    } else {
+  const deleteImage = () => {
+    if (!confirmDelete) {
       setConfirmDelete(true)
-      setTimeout(() => setConfirmDelete(false), 3000)
+      return
     }
+    onDelete(image.id)
+    setConfirmDelete(false)
   }
-
-  const timestamp = new Date(image.created_at).toLocaleString()
 
   return (
-    // R11 — on a phone the viewer scrolls rather than pushing its actions off-screen,
-    // and every control keeps a 44px hit area. `dvh`, not `vh`: a collapsing URL bar
-    // makes `70vh` taller than the screen actually is.
-    <div
-      className="fixed inset-0 z-50 bg-black/80 flex flex-col items-center justify-center overflow-y-auto py-4 lg:py-0"
-      onClick={onClose}
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
     >
-      {/* Close button */}
-      <button
-        onClick={onClose}
-        aria-label="Close image viewer"
-        className="fixed top-4 right-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:h-auto lg:w-auto lg:p-2"
+      <DialogContent
+        overlayClassName="bg-foreground/30 backdrop-blur-[2px]"
+        className="h-[calc(100dvh-1rem)] max-h-[52rem] w-[calc(100vw-1rem)] max-w-[76rem] gap-0 overflow-hidden rounded-2xl border-border bg-card p-0 shadow-2xl sm:h-[calc(100dvh-3rem)] sm:w-[calc(100vw-3rem)] [&>button:last-child]:hidden"
       >
-        <X className="h-5 w-5" aria-hidden="true" />
-      </button>
+        <DialogClose asChild>
+          <button
+            type="button"
+            aria-label="Close image viewer"
+            className="absolute right-3 top-3 z-20 inline-flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </DialogClose>
 
-      {/* Navigation arrows */}
-      {hasPrev && (
-        <button
-          onClick={(e) => { e.stopPropagation(); goPrev() }}
-          aria-label="Previous image"
-          className="fixed left-2 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:left-4 lg:h-auto lg:w-auto lg:p-2"
-        >
-          <ChevronLeft className="h-6 w-6" aria-hidden="true" />
-        </button>
-      )}
-      {hasNext && (
-        <button
-          onClick={(e) => { e.stopPropagation(); goNext() }}
-          aria-label="Next image"
-          className="fixed right-2 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:right-4 lg:h-auto lg:w-auto lg:p-2"
-        >
-          <ChevronRight className="h-6 w-6" aria-hidden="true" />
-        </button>
-      )}
+        <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-1">
+          <div className="relative flex min-h-0 items-center justify-center overflow-hidden bg-muted/45 p-4 sm:p-8">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={image.image_url}
+              alt={image.prompt.slice(0, 80)}
+              className="max-h-full max-w-full rounded-xl object-contain shadow-[0_14px_40px_rgba(20,20,20,0.12)]"
+            />
 
-      {/* Image or failed state */}
-      <div
-        className="flex max-h-[50dvh] w-full max-w-[92vw] flex-shrink-0 items-center justify-center lg:max-h-[70vh] lg:max-w-[90vw]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {image.status === 'failed' ? (
-          <div className="aspect-square w-full max-w-80 bg-destructive/10 border border-destructive/20 rounded-[4px] flex flex-col items-center justify-center gap-3 text-center p-6">
-            <AlertCircle className="h-10 w-10 text-destructive" aria-hidden="true" />
-            <p className="text-sm text-destructive">{image.error_message || 'Generation failed'}</p>
+            {hasPrev && (
+              <button
+                type="button"
+                aria-label="Previous image"
+                onClick={goPrev}
+                className="absolute left-3 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+              </button>
+            )}
+            {hasNext && (
+              <button
+                type="button"
+                aria-label="Next image"
+                onClick={goNext}
+                className="absolute right-3 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ChevronRight className="h-5 w-5" aria-hidden="true" />
+              </button>
+            )}
           </div>
-        ) : image.image_url ? (
-          /* eslint-disable-next-line @next/next/no-img-element */
-          <img
-            src={image.image_url}
-            alt={image.prompt.slice(0, 80)}
-            className="max-h-[50dvh] max-w-[92vw] object-contain rounded-[4px] lg:max-h-[70vh] lg:max-w-[90vw]"
-          />
-        ) : null}
-      </div>
 
-      {/* Info bar */}
-      <div
-        className="mt-4 max-w-2xl w-full px-4 space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Prompt (click to expand) */}
-        <ExpandablePrompt text={image.prompt} />
-
-        {/* Reference image(s) */}
-        {(() => {
-          const urls = parseReferenceImageUrls(image.reference_image_url)
-          return urls.length > 0 ? (
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-white/50">Reference{urls.length > 1 ? 's' : ''}:</span>
-              {urls.map((url, i) => (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  key={i}
-                  src={url}
-                  alt={`Reference ${i + 1}`}
-                  className="h-10 w-10 rounded object-cover border border-white/20"
-                />
-              ))}
+          <aside className="max-h-[42dvh] overflow-y-auto border-t border-border bg-card p-5 lg:max-h-none lg:border-l lg:border-t-0 lg:p-6">
+            <div className="pr-10">
+              <div className="flex items-center justify-between gap-3">
+                <DialogTitle className="text-base">Image preview</DialogTitle>
+                <span className="shrink-0 rounded-full bg-accent px-2.5 py-1 text-[11px] font-medium text-accent-foreground">
+                  {index + 1} / {images.length}
+                </span>
+              </div>
+              <DialogDescription className="mt-3 text-sm leading-6 text-foreground">
+                {image.prompt}
+              </DialogDescription>
             </div>
-          ) : null
-        })()}
 
-        {/* Meta */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/50">
-          <span>{IMAGE_SIZE_LABELS[image.size] || image.size}</span>
-          <span>&middot;</span>
-          <span>{timestamp}</span>
-          <span>&middot;</span>
-          <span>{index + 1} / {images.length}</span>
-        </div>
+            <dl className="mt-5 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-border pt-5 text-xs">
+              <div>
+                <dt className="text-muted-foreground">Model</dt>
+                <dd className="mt-1 font-medium text-foreground">{modelLabel(image.model)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Size</dt>
+                <dd className="mt-1 font-medium text-foreground">{IMAGE_SIZE_LABELS[image.size] || image.size}</dd>
+              </div>
+              {image.quality && (
+                <div>
+                  <dt className="text-muted-foreground">Quality</dt>
+                  <dd className="mt-1 font-medium capitalize text-foreground">{image.quality}</dd>
+                </div>
+              )}
+              <div>
+                <dt className="text-muted-foreground">Created</dt>
+                <dd className="mt-1 font-medium text-foreground">{new Date(image.created_at).toLocaleDateString()}</dd>
+              </div>
+            </dl>
 
-        {/* Actions */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {image.status === 'completed' && (
-            <>
+            {references.length > 0 && (
+              <div className="mt-5 border-t border-border pt-5">
+                <p className="text-xs text-muted-foreground">References</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {references.map((url, referenceIndex) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={url}
+                      src={url}
+                      alt={`Source reference ${referenceIndex + 1}`}
+                      className="h-10 w-10 rounded-lg border border-border object-cover"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 grid gap-2 border-t border-border pt-5">
               <Button
-                size="sm"
-                variant="secondary"
-                onClick={handleDownload}
-                className="min-h-[44px] text-xs lg:min-h-0"
+                type="button"
+                onClick={() => downloadFile(image.image_url!, `ai-image-${image.id.slice(0, 8)}.png`)}
+                className="rounded-xl"
               >
-                <Download className="h-3.5 w-3.5 mr-1.5" />
-                Download
+                <Download className="h-4 w-4" aria-hidden="true" /> Download
+              </Button>
+              <Button type="button" variant="outline" onClick={() => void copyUrl()} className="rounded-xl">
+                {copied
+                  ? <Check className="h-4 w-4" aria-hidden="true" />
+                  : <Copy className="h-4 w-4" aria-hidden="true" />}
+                {copied ? 'Copied' : 'Copy URL'}
+              </Button>
+              <Button type="button" variant="outline" onClick={() => onUseAsReference(image)} className="rounded-xl">
+                <ImagePlus className="h-4 w-4" aria-hidden="true" /> Use as reference
+              </Button>
+              <Button type="button" variant="outline" onClick={() => onRetry(image)} className="rounded-xl">
+                <RotateCcw className="h-4 w-4" aria-hidden="true" /> Reuse settings
               </Button>
               <Button
-                size="sm"
-                variant="secondary"
-                onClick={handleCopyUrl}
-                className="min-h-[44px] text-xs lg:min-h-0"
+                type="button"
+                variant={confirmDelete ? 'destructive' : 'ghost'}
+                onClick={deleteImage}
+                className="rounded-xl text-destructive hover:bg-destructive/5 hover:text-destructive"
               >
-                <Copy className="h-3.5 w-3.5 mr-1.5" />
-                {copied ? 'Copied!' : 'Copy URL'}
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                {confirmDelete ? 'Confirm delete' : 'Delete'}
               </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onUseAsReference(image)}
-                className="min-h-[44px] text-xs lg:min-h-0"
-              >
-                <ImageIcon className="h-3.5 w-3.5 mr-1.5" />
-                Use as Reference
-              </Button>
-            </>
-          )}
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => onRetry(image)}
-            className="min-h-[44px] text-xs lg:min-h-0"
-          >
-            <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
-            Retry
-          </Button>
-          <Button
-            size="sm"
-            variant={confirmDelete ? 'destructive' : 'secondary'}
-            onClick={handleDelete}
-            className="min-h-[44px] text-xs lg:min-h-0"
-          >
-            <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-            {confirmDelete ? 'Confirm Delete' : 'Delete'}
-          </Button>
+            </div>
+          </aside>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

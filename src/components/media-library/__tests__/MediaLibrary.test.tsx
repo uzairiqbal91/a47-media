@@ -18,7 +18,15 @@ function response(body: unknown, status = 200) { return new Response(JSON.string
 function fetchMock() { return global.fetch as unknown as ReturnType<typeof vi.fn> }
 function libraryResponse(items = [IMAGE, VIDEO, VOICE], nextCursor: string | null = null) { return { items, nextCursor } }
 
-beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); push.mockReset(); sessionStorage.clear() })
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn())
+  push.mockReset()
+  sessionStorage.clear()
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  Object.defineProperty(Element.prototype, 'hasPointerCapture', { configurable: true, value: vi.fn(() => false) })
+  Object.defineProperty(Element.prototype, 'setPointerCapture', { configurable: true, value: vi.fn() })
+  Object.defineProperty(Element.prototype, 'releasePointerCapture', { configurable: true, value: vi.fn() })
+})
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('MediaLibrary', () => {
@@ -62,7 +70,8 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('tab', { name: 'Favourites' })).toHaveAttribute('aria-selected', 'true')
     await user.click(screen.getByRole('tab', { name: 'Images' }))
     expect(fetchMock().mock.calls[4][0]).toBe('/api/media-library?type=image&favorite=false&query=arch&sort=newest')
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort library' }), 'oldest')
+    await user.click(screen.getByRole('combobox', { name: 'Sort library' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Oldest' }))
     expect(fetchMock().mock.calls[5][0]).toBe('/api/media-library?type=image&favorite=false&query=arch&sort=oldest')
   })
 
@@ -79,7 +88,7 @@ describe('MediaLibrary', () => {
     expect(screen.queryByText('Stale image')).not.toBeInTheDocument()
   })
 
-  it('renders date groups in a uniform mixed-media grid without cropping visual assets', async () => {
+  it('renders date groups in a uniform mixed-media grid with visual assets filling their tiles', async () => {
     fetchMock().mockResolvedValueOnce(response(libraryResponse()))
     render(<MediaLibrary />)
     expect(await screen.findByRole('heading', { name: 'Today' })).toBeInTheDocument()
@@ -104,9 +113,9 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toHaveClass('aspect-[4/3]')
     expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toHaveClass('aspect-[4/3]')
     expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toHaveClass('aspect-[4/3]')
-    expect(within(imageCard!).getByRole('img')).toHaveClass('object-contain')
+    expect(within(imageCard!).getByRole('img')).toHaveClass('object-cover')
     const video = screen.getByRole('button', { name: 'Open video: Ocean passage' }).querySelector('video')
-    expect(video).toHaveClass('object-contain')
+    expect(video).toHaveClass('object-cover')
     expect(video).toHaveAttribute('preload', 'auto')
   })
 
@@ -214,7 +223,7 @@ describe('MediaLibrary', () => {
     expect(await screen.findByText('Try changing your search or filters.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('combobox', { name: 'Sort library' })).toHaveValue('newest')
+    expect(screen.getByRole('combobox', { name: 'Sort library' })).toHaveTextContent('Newest')
     expect(screen.getByRole('searchbox', { name: 'Search creations' })).toHaveValue('')
     expect(await screen.findByText(VIDEO.title)).toBeInTheDocument()
     expect(fetchMock().mock.calls.at(-1)?.[0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest')

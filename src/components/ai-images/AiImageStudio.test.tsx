@@ -35,37 +35,38 @@ const completedImage = (
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AiImageStudio desktop generation', () => {
-  it('previews the newest completed creation inline and changes selection without a dialog', async () => {
+  it('keeps creations in the library until a thumbnail is clicked', async () => {
     const user = userEvent.setup()
     const older = completedImage('older', 'Older city study', '2026-08-29T10:00:00.000Z')
     const newest = completedImage('newest', 'Newest product portrait', '2026-08-30T10:00:00.000Z')
 
     render(<AiImageStudio initialImages={[older, newest]} />)
 
-    const workspace = screen.getByRole('region', { name: 'Selected creation' })
-    expect(within(workspace).getByRole('img', { name: newest.prompt })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Selected creation' })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: `Open image: ${older.prompt}` }))
 
-    expect(within(screen.getByRole('region', { name: 'Selected creation' })).getByRole('img', { name: older.prompt })).toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: 'Image preview' })
+    expect(within(dialog).getByRole('img', { name: older.prompt })).toBeInTheDocument()
   })
 
-  it('offers only supported actions in the selected creation workspace', () => {
+  it('offers only supported actions in the image preview modal', async () => {
+    const user = userEvent.setup()
     const image = completedImage('selected', 'A selected image', '2026-08-30T10:00:00.000Z')
 
     render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
 
-    const workspace = screen.getByRole('region', { name: 'Selected creation' })
-    expect(within(workspace).getByRole('button', { name: 'Download' })).toBeInTheDocument()
-    expect(within(workspace).getByRole('button', { name: 'Copy URL' })).toBeInTheDocument()
-    expect(within(workspace).getByRole('button', { name: 'Use as reference' })).toBeInTheDocument()
-    expect(within(workspace).getByRole('button', { name: 'Reuse settings' })).toBeInTheDocument()
-    expect(within(workspace).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
-    expect(within(workspace).queryByRole('button', { name: /upscale/i })).not.toBeInTheDocument()
-    expect(within(workspace).queryByRole('button', { name: /animate/i })).not.toBeInTheDocument()
-    expect(within(workspace).queryByRole('button', { name: /variation/i })).not.toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: 'Image preview' })
+    expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Copy URL' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Use as reference' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Reuse settings' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /upscale/i })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /animate/i })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /variation/i })).not.toBeInTheDocument()
   })
 
   it('reuses the selected creation prompt, references, model, quality, and aspect ratio', async () => {
@@ -79,6 +80,7 @@ describe('AiImageStudio desktop generation', () => {
     }
 
     render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Reuse settings' }))
 
     expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2')
@@ -90,7 +92,7 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('selects the newly completed creation after generation', async () => {
+  it('keeps a newly completed creation in the library without opening the modal', async () => {
     const user = userEvent.setup()
     const existing = completedImage('existing', 'Existing image', '2026-08-29T10:00:00.000Z')
     const generated = completedImage('generated', 'Freshly generated image', '2026-08-30T10:00:00.000Z')
@@ -102,8 +104,8 @@ describe('AiImageStudio desktop generation', () => {
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
-    const workspace = screen.getByRole('region', { name: 'Selected creation' })
-    expect(await within(workspace).findByRole('img', { name: generated.prompt })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `Open image: ${generated.prompt}` })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('sends the selected capped batch request and removes optimistic rows after a refusal', async () => {

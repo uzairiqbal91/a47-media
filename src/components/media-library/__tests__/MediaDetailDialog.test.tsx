@@ -18,10 +18,20 @@ describe('MediaDetailDialog', () => {
   it('presents a light viewer with a distinct creation action rail', () => {
     render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
 
-    expect(screen.getByRole('region', { name: 'Media viewer' })).toHaveClass('bg-background')
+    expect(screen.getByRole('region', { name: 'Media viewer' })).toHaveClass('bg-muted/25')
     expect(screen.getByRole('complementary', { name: 'Creation details' })).toHaveClass('bg-card')
+    expect(screen.getByRole('dialog')).toHaveClass('lg:rounded-[28px]')
     expect(screen.getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary', 'rounded-full')
     for (const title of screen.getAllByRole('heading', { name: image.title })) expect(title).toHaveClass('!font-sans')
+  })
+
+  it('uses rounded media surfaces without horizontal divider lines', () => {
+    render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+
+    expect(screen.getByTestId('voice-preview')).toHaveClass('rounded-[22px]')
+    expect(screen.getByTestId('voice-preview')).not.toHaveClass('border')
+    expect(screen.getByTestId('voice-script')).not.toHaveClass('border-t')
+    expect(screen.getByTestId('creation-prompt')).not.toHaveClass('border-t')
   })
 
   it('returns focus to its originating card after Escape', async () => {

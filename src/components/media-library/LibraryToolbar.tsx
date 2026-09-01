@@ -1,6 +1,7 @@
 'use client'
 
 import { Heart, Search } from 'lucide-react'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { MediaSort, MediaType } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 
@@ -34,10 +35,15 @@ export function LibraryToolbar({ filters, onChange }: { filters: LibraryFilters;
       </div>
     </div>
     <div className="flex items-center justify-between gap-3">
-      <label className="sr-only" htmlFor="library-sort">Sort library</label>
-      <select id="library-sort" aria-label="Sort library" value={filters.sort} onChange={(event) => onChange({ ...filters, sort: event.target.value as MediaSort })} className="h-11 rounded-full border border-border bg-card px-4 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <option value="newest">Newest</option><option value="oldest">Oldest</option>
-      </select>
+      <Select value={filters.sort} onValueChange={(value) => onChange({ ...filters, sort: value as MediaSort })}>
+        <SelectTrigger aria-label="Sort library" className="h-9 w-[7.25rem] rounded-lg border-border bg-card px-3 text-xs text-foreground shadow-none">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="start" className="rounded-lg border-border bg-popover shadow-lg">
+          <SelectItem value="newest" className="rounded-md text-xs">Newest</SelectItem>
+          <SelectItem value="oldest" className="rounded-md text-xs">Oldest</SelectItem>
+        </SelectContent>
+      </Select>
     </div>
   </div>
 }

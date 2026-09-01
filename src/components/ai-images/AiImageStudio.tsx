@@ -10,7 +10,6 @@ import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
 import { ImageLightbox } from './ImageLightbox'
-import { ImagePreviewWorkspace } from './ImagePreviewWorkspace'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
@@ -29,12 +28,6 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
-  const [selectedImageId, setSelectedImageId] = useState<string | null>(() => {
-    const newest = initialImages
-      .filter(image => image.status === 'completed' && image.image_url)
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0]
-    return newest?.id ?? null
-  })
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
@@ -69,20 +62,6 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     () => images.filter(img => img.status === 'completed'),
     [images]
   )
-
-  const completedImages = useMemo(
-    () => visibleImages.filter(image => image.status === 'completed' && image.image_url),
-    [visibleImages]
-  )
-
-  const selectedImage = useMemo(
-    () => completedImages.find(image => image.id === selectedImageId) ?? completedImages[0] ?? null,
-    [completedImages, selectedImageId]
-  )
-
-  useEffect(() => {
-    if (selectedImage?.id !== selectedImageId) setSelectedImageId(selectedImage?.id ?? null)
-  }, [selectedImage, selectedImageId])
 
   // Returns the submit-result contract (KTD12) and does NOT toast: on a phone the reason
   // has to render inside the creation sheet, where the on-screen keyboard cannot cover it.
@@ -153,10 +132,6 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
         const refreshData = await refreshRes.json()
         const refreshedImages = refreshData.images as AiImageGeneration[]
         setImages(refreshedImages)
-        const newestCompleted = refreshedImages
-          .filter(image => image.status === 'completed' && image.image_url)
-          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0]
-        if (newestCompleted) setSelectedImageId(newestCompleted.id)
       } else {
         // Fallback: just remove placeholders
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
@@ -186,7 +161,6 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     if (res.ok) {
       setImages(prev => prev.filter(img => img.id !== id))
       setLightboxIndex(null)
-      setSelectedImageId(current => current === id ? null : current)
     }
   }, [])
 
@@ -274,15 +248,10 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const resultsGrid = (
     <ImageGrid
       images={visibleImages}
-      selectedImageId={isPhone ? undefined : selectedImage?.id}
       onImageClick={(index) => {
         const clicked = visibleImages[index]
         if (!clicked || clicked.status !== 'completed') return
-        if (isPhone) {
-          setLightboxIndex(images.findIndex(image => image.id === clicked.id))
-          return
-        }
-        setSelectedImageId(clicked.id)
+        setLightboxIndex(images.findIndex(image => image.id === clicked.id))
       }}
       onDelete={handleDelete}
       onRetry={handleRetry}
@@ -344,14 +313,14 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     )
   }
 
-  // ── DESKTOP: creation controls + persistent light preview workspace ──
-  // `hidden lg:flex` — see AiVideoStudio: the hook reports desktop for the first render,
+  // ── DESKTOP: creation controls + library-first results ──
+  // `hidden lg:block` — see AiVideoStudio: the hook reports desktop for the first render,
   // and a phone must not paint the split-pane while waiting for it.
   return (
-    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 py-3 text-foreground lg:block xl:px-5 xl:py-5">
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
+    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
         {/* ── LEFT PANEL ── */}
-        <div className="flex w-[320px] flex-shrink-0 flex-col border-r border-border bg-card xl:w-[360px]">
+        <section aria-label="Image creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
           <div className="border-b border-border px-6 pb-3 pt-5">
             <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Create</p>
             <h2 className="mt-1 text-lg font-semibold text-foreground">Create image</h2>
@@ -360,25 +329,13 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
           <div className="px-6 pb-0 pt-4">{modelSelector}</div>
 
           {promptBar(generateAndToast)}
-        </div>
+        </section>
 
-        {/* ── RIGHT PREVIEW + CREATIONS ── */}
-        <div className="relative flex min-w-0 flex-1 flex-col bg-background">
-          <ImagePreviewWorkspace
-            key={selectedImage?.id ?? 'empty-preview'}
-            image={selectedImage}
-            images={completedImages}
-            onSelect={setSelectedImageId}
-            onDelete={handleDelete}
-            onReuse={handleRetry}
-            onUseAsReference={handleUseAsReference}
-          />
-
-          <div className="flex h-[15rem] shrink-0 flex-col border-t border-border bg-card">
-            {resultsToolbar()}
-            <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 xl:px-6">
-              {resultsGrid}
-            </div>
+        {/* ── RIGHT CREATIONS LIBRARY ── */}
+        <section aria-label="Image creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
+          {resultsToolbar()}
+          <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
+            {resultsGrid}
           </div>
 
           <FloatingProcessingIndicator
@@ -386,8 +343,9 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
             galleryRef={galleryRef}
             processingSelector="[data-processing]"
           />
-        </div>
+        </section>
       </div>
+      {lightbox}
     </div>
   )
 }

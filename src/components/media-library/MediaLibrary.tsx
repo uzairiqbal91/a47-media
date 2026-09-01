@@ -35,8 +35,6 @@ export function MediaLibrary() {
   const [error, setError] = useState<string | null>(null)
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [selecting, setSelecting] = useState(false)
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
   const [openKey, setOpenKey] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const sequenceRef = useRef(0)
@@ -47,7 +45,7 @@ export function MediaLibrary() {
     controllerRef.current?.abort()
     const controller = new AbortController(); controllerRef.current = controller
     const sequence = ++sequenceRef.current
-    if (cursor) { setLoadingMore(true); setLoadMoreError(null) } else { setState('loading'); setError(null); setLoadMoreError(null); setSelectedKeys(new Set()) }
+    if (cursor) { setLoadingMore(true); setLoadMoreError(null) } else { setState('loading'); setError(null); setLoadMoreError(null) }
     try {
       const result = await readResponse(await fetch(requestUrl(activeFilters, cursor), { signal: controller.signal }))
       if (sequence !== sequenceRef.current) return
@@ -63,7 +61,6 @@ export function MediaLibrary() {
   useEffect(() => { void load(requestFilters); return () => controllerRef.current?.abort() }, [load, requestFilters])
   const changeFilters = (next: LibraryFilters) => { setFilters(next); if (next.query === filters.query) setDebouncedQuery(next.query) }
   const retry = () => void load(requestFilters)
-  const toggleSelected = (item: MediaLibraryItem) => setSelectedKeys(previous => { const next = new Set(previous); next.has(item.key) ? next.delete(item.key) : next.add(item.key); return next })
   const toggleFavorite = async (item: MediaLibraryItem) => {
     const original = item.isFavorite; setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, isFavorite: !original } : candidate)); setError(null)
     try {
@@ -93,33 +90,18 @@ export function MediaLibrary() {
   const openItem = items.find(item => item.key === openKey) ?? null
 
   return <div className="mx-auto w-full max-w-[1600px] pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
-    <CreatorPageHeader
-      title="Library"
-      action={
-        <button
-          type="button"
-          onClick={() => {
-            setSelecting(value => !value)
-            setSelectedKeys(new Set())
-          }}
-          className="min-h-11 rounded-full px-3 text-sm font-semibold text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {selecting ? 'Done' : 'Select'}
-        </button>
-      }
-    >
+    <CreatorPageHeader title="Library">
       <LibraryToolbar filters={filters} onChange={changeFilters} />
     </CreatorPageHeader>
-    {selecting && <p className="mt-4 text-sm font-medium text-muted-foreground">{selectedKeys.size} selected</p>}
     {state !== 'error' && error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
     <div className="mt-1">
       {state === 'loading' && <LoadingGrid />}
       {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
       {state === 'ready' && items.length === 0 && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
-      {state === 'ready' && items.length > 0 && <><LibraryGrid items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
+      {state === 'ready' && items.length > 0 && <><LibraryGrid items={items} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
     <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCreate={createWith} />
   </div>
 }
 
-function LoadingGrid() { return <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">{Array.from({ length: 10 }, (_, index) => <div key={index} className="aspect-[4/3] animate-pulse rounded-[14px] bg-muted" />)}</div> }
+function LoadingGrid() { return <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 8 }, (_, index) => <div key={index} className="aspect-[4/3] animate-pulse rounded-[18px] bg-muted" />)}</div> }
