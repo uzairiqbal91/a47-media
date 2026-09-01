@@ -241,3 +241,37 @@ describe('the voice line, against a real generated lens', () => {
     expect(voiceOf(wall)).toBeNull()
   })
 })
+
+
+/**
+ * ENG-477 — an Instagram read that finished PARTIALLY still counts as read.
+ *
+ * From the end-to-end run: the findings panel said "Read 30 posts from restofworld" while the
+ * summary's own source line omitted Instagram. Two lines on one screen disagreeing about whether we
+ * had read it, because this read accepted only `completed` and `deriveFindings` accepts `partial`
+ * too — as does the board, which renders `partial` as done.
+ */
+describe('a partial read still counts', () => {
+  function sourcesFor(status: string) {
+    return buildLearnedSummary({
+      sampleLensMarkdown: null,
+      typicalWords: null,
+      ingestRuns: [{ source_type: 'instagram', status, item_count: 30 }],
+      sampleCount: 0,
+    }).sources
+  }
+
+  it('counts a partial Instagram read', () => {
+    expect(sourcesFor('partial')).toEqual([{ label: 'Their Instagram', detail: '30 posts read' }])
+  })
+
+  it('still counts a completed one', () => {
+    expect(sourcesFor('completed')).toEqual([{ label: 'Their Instagram', detail: '30 posts read' }])
+  })
+
+  it('does NOT count a failed or running one', () => {
+    // A read that has not finished is not a read. `partial` is terminal; these are not.
+    expect(sourcesFor('failed')).toEqual([])
+    expect(sourcesFor('running')).toEqual([])
+  })
+})

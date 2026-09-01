@@ -261,9 +261,21 @@ function sourceLines(
     ['website', 'Their website', 'page'],
     ['instagram', 'Their Instagram', 'post'],
   ] as const) {
-    // The LATEST completed run for this source. Summing every run would double-count a re-ingest,
-    // which is the reading an operator would spot instantly and never trust again.
-    const run = runs.filter((r) => r.source_type === type && r.status === 'completed').at(-1)
+    /**
+     * The LATEST run for this source that finished with something.
+     *
+     * `partial` counts, and must: the Instagram path writes it whenever some images were skipped or
+     * truncated, and `deriveFindings` and the board both treat it as terminal-and-successful. This
+     * read accepted only `completed`, so on the end-to-end run the findings panel said "Read 30
+     * posts from restofworld" while the summary's own source line omitted Instagram entirely — two
+     * lines on one screen disagreeing about whether we had read it.
+     *
+     * Summing every run instead of taking the last would double-count a re-ingest, which is the
+     * reading an operator spots instantly and never trusts again.
+     */
+    const run = runs
+      .filter((r) => r.source_type === type && (r.status === 'completed' || r.status === 'partial'))
+      .at(-1)
     const count = run?.item_count ?? 0
     if (count > 0) {
       lines.push({ label, detail: `${count} ${count === 1 ? noun : `${noun}s`} read` })

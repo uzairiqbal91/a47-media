@@ -9,6 +9,7 @@ import {
 } from '@/components/mission-control/journey-chrome'
 import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { chapterHref } from '@/lib/clients/onboarding-step-param'
+import { splitFirstSection } from '@/lib/clients/voice-guide-split'
 import type { ReceiptSummaryItem } from '@/components/mission-control/OnboardingReceipt'
 
 /**
@@ -255,37 +256,6 @@ function VerdictSection({
       </div>
     </details>
   )
-}
-
-/**
- * A document split at its second top-level heading: the first section, and everything after it.
- *
- * The lens documents are written as `# Section` blocks, and the first is the one that reads as a
- * summary of how the client sounds. Splitting on the SECOND heading rather than taking N lines
- * keeps the split on a real boundary — a line count would cut a section in half on any client whose
- * first section runs long.
- *
- * A document with only one section returns no rest, and the inner disclosure is not rendered at all
- * rather than opening onto nothing.
- */
-function splitFirstSection(markdown: string | null): { first: string; rest: string | null } | null {
-  if (!markdown) return null
-  const trimmed = markdown.trim()
-  if (!trimmed) return null
-
-  const lines = trimmed.split('\n')
-  // Skip index 0: the document's own first heading is not a boundary within it.
-  const secondHeading = lines.findIndex(
-    (line, index) => index > 0 && /^#\s/.test(line.trim()),
-  )
-  if (secondHeading < 0) return { first: trimmed, rest: null }
-
-  const first = lines.slice(0, secondHeading).join('\n').trim()
-  const rest = lines.slice(secondHeading).join('\n').trim()
-  // A leading heading with nothing under it is not a summary — fall back to the whole document
-  // rather than opening on a bare title.
-  if (!first) return { first: trimmed, rest: null }
-  return { first, rest: rest || null }
 }
 
 /** A one-line description of a document, for the collapsed heading. */

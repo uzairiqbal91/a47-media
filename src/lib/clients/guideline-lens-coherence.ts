@@ -101,16 +101,51 @@ export async function checkGuidelineAgainstLens(input: {
         wrapUserContent('master_lens', voice, MAX_DOC_CHARS),
         wrapUserContent('current_payload', guideline, MAX_DOC_CHARS),
       ].join('\n\n'),
-      { model: MODEL, temperature: TEMPERATURE, maxTokens: MAX_TOKENS, timeout: TIMEOUT_MS, maxRetries: 0 },
+      {
+        model: MODEL,
+        temperature: TEMPERATURE,
+        maxTokens: MAX_TOKENS,
+        timeout: TIMEOUT_MS,
+        /**
+         * ENG-477 — ONE retry, and JSON asked for explicitly.
+         *
+         * Observed on the end-to-end run (2026-09-02): a real onboarding saved its rules with
+         * "We could not run the check just now, so these rules were saved unchecked." The check
+         * fails open by design, so nothing broke — which is exactly why a check that quietly stops
+         * working is worth guarding twice.
+         *
+         * `responseFormat` was missing, alone among this codebase's JSON calls (the competitor
+         * sweep, the company-facts sweep and the lens review all pass it). Without it the model is
+         * free to wrap its object in prose, and `parseAIResponse` then answers null — which lands
+         * in the same `unavailable` as a provider outage.
+         *
+         * `maxRetries` was 0, so a single transient blip disabled the check for that save. One
+         * retry, because this is an advisory gate an operator is waiting on: two would push a bad
+         * minute past the 60s timeout twice over.
+         */
+        maxRetries: 1,
+        responseFormat: { type: 'json_object' },
+      },
     )
-  } catch {
+  } catch (err) {
     // A provider outage must not make the guideline unsaveable. See the docblock: this check blocks
     // on a VERDICT, never on its own inability to reach one.
+    //
+    // The REASON is logged; the verdict and the documents are not. Both failure paths used to be
+    // the same silent `unavailable`, so a check that had stopped working entirely was
+    // indistinguishable from one bad minute — and the screen says the same sentence either way.
+    console.warn('[guideline-coherence] check could not run', {
+      cause: 'provider',
+      error: err instanceof Error ? err.message : String(err),
+    })
     return { status: 'unavailable' }
   }
 
   const parsed = parseAIResponse<{ contradictions?: unknown }>(raw)
-  if (!parsed || !Array.isArray(parsed.contradictions)) return { status: 'unavailable' }
+  if (!parsed || !Array.isArray(parsed.contradictions)) {
+    console.warn('[guideline-coherence] check could not run', { cause: 'unparsable_response' })
+    return { status: 'unavailable' }
+  }
 
   const contradictions = parsed.contradictions.flatMap((entry) => {
     const row = entry as Partial<GuidelineContradiction>
