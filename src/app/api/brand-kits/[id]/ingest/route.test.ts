@@ -174,8 +174,14 @@ describe('POST brand-kit ingest', () => {
       table: 'brand_kits',
       payload: {
         visual_identity: {
+          // The existing palette WINS — a vision pass looked at the brand's pictures; a stylesheet
+          // did not. The website fills gaps only, and never overwrites.
           palette: ['#111111'],
           operator_note: 'keep me',
+          // ENG-477 — and the gap it DOES fill. This kit had no typography, so the site's declared
+          // typefaces supply it. Before this, a website scrape stored the raw signal and derived
+          // nothing, which left four production kits having read a site and learned nothing from it.
+          typography: 'Declared on their site: Sora.',
           website_signal: websiteSignal,
         },
         updated_at: expect.any(String),

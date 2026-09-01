@@ -5,6 +5,10 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 import { isApifyConfigured, normalizeInstagramUsername, startIngest } from '@/lib/ingest/apify'
 import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
+import {
+  mergeWebsiteIntoIdentity,
+  visualIdentityFromWebsite,
+} from '@/lib/ingest/visual-identity-from-website'
 import { publicBaseUrl } from '@/lib/net/public-base-url'
 
 /**
@@ -230,11 +234,33 @@ async function completeWebsiteIngest(
       .maybeSingle()
 
     const currentIdentity = asRecord((kit as { visual_identity?: unknown } | null)?.visual_identity)
+
+    /**
+     * ENG-477 — DERIVE a visual identity here, not just stash the raw signal.
+     *
+     * This used to store `website_signal` and stop. The vision pass that produces `palette` and
+     * `typography` runs only over MIRRORED IMAGES (`store-visual-identity.ts` returns early on
+     * `assets.length === 0`), so a client with a website and no Instagram ended up with a brand kit
+     * that had read their site and learned nothing from it.
+     *
+     * Measured on prod 2026-09-01: four of fourteen kits were in exactly that state — and they are
+     * the same four whose missing `palette` crashed the editorial guideline.
+     *
+     * `mergeWebsiteIntoIdentity` fills gaps only, so a client who also has Instagram keeps the
+     * richer reading. And the derivation supplies only what a stylesheet honestly knows — colours
+     * and typefaces. Composition, mood, photography and subjects stay empty rather than being
+     * guessed at from CSS.
+     */
+    const derived = mergeWebsiteIntoIdentity(
+      currentIdentity as Parameters<typeof mergeWebsiteIntoIdentity>[0],
+      visualIdentityFromWebsite(websiteSignal),
+    )
+
     const { error: identityUpdateError } = await service
       .from('brand_kits')
       .update({
         visual_identity: {
-          ...currentIdentity,
+          ...derived,
           website_signal: websiteSignal,
         },
         updated_at: new Date().toISOString(),
