@@ -79,7 +79,7 @@ export function InspirationPlaceholder({
       )}
 
       {showDetails && (
-        <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-4 pb-4 pt-14 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 ${featured ? 'lg:opacity-100' : 'opacity-0'}`}>
+        <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-4 pb-4 pt-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100`}>
           <p className={featured ? 'text-base font-semibold leading-tight text-white lg:text-xl' : 'text-sm font-medium leading-tight text-white'}>{title}</p>
           {featured && <span className="mt-3 hidden w-fit rounded-full bg-white px-4 py-2 text-xs font-semibold text-neutral-950 shadow-sm lg:inline-flex">Make something like this</span>}
         </div>
