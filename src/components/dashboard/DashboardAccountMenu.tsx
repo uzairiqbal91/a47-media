@@ -11,25 +11,29 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { accountMenuItems } from '@/lib/dashboard/nav-items'
+import { initials } from '@/lib/format/initials'
 import { cn } from '@/lib/utils'
 
 interface DashboardAccountMenuProps {
   user: SupabaseUser
+  avatarUrl?: string | null
+  publisherName?: string | null
   side?: 'top' | 'right' | 'bottom' | 'left'
   showLabel?: boolean
 }
 
 export function DashboardAccountMenu({
   user,
+  avatarUrl,
+  publisherName,
   side = 'bottom',
   showLabel = false,
 }: DashboardAccountMenuProps) {
   const router = useRouter()
-  const displayName = user.user_metadata?.display_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'User'
-  const initials = displayName.slice(0, 2).toUpperCase()
+  const displayName = publisherName || user.user_metadata?.display_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'User'
 
   const handleSignOut = async () => {
     const supabase = createClient()
@@ -51,9 +55,14 @@ export function DashboardAccountMenu({
           )}
           aria-label={showLabel ? `Open account menu for ${displayName}` : 'Open account menu'}
         >
-          <Avatar className="h-9 w-9 cursor-pointer border border-border">
+          <Avatar
+            data-testid="account-avatar"
+            data-avatar-url={avatarUrl || ''}
+            className="h-9 w-9 cursor-pointer border border-border"
+          >
+            <AvatarImage src={avatarUrl || undefined} alt={`Profile photo for ${displayName}`} />
             <AvatarFallback className="bg-secondary text-xs font-bold text-white">
-              {initials}
+              {initials(displayName)}
             </AvatarFallback>
           </Avatar>
           {showLabel && <span className="min-w-0 truncate text-sm font-medium">{displayName}</span>}

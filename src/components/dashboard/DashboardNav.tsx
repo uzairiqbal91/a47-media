@@ -12,6 +12,8 @@ import { cn } from '@/lib/utils'
 
 interface DashboardNavProps {
   user: SupabaseUser
+  avatarUrl?: string | null
+  publisherName?: string | null
   isStaff?: boolean
 }
 
@@ -25,7 +27,7 @@ function formatCredits(balance: number | null): string {
   return creditFormatter.format(Math.max(0, balance))
 }
 
-export function DashboardNav({ user, isStaff = false }: DashboardNavProps) {
+export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false }: DashboardNavProps) {
   const router = useRouter()
   const { balance } = useCreditBalance()
   const [collapsed, setCollapsed] = useState(false)
@@ -75,7 +77,7 @@ export function DashboardNav({ user, isStaff = false }: DashboardNavProps) {
       />
 
       <div className={cn('flex', collapsed ? 'justify-center' : 'justify-start')}>
-        <DashboardAccountMenu user={user} side="top" showLabel={!collapsed} />
+        <DashboardAccountMenu user={user} avatarUrl={avatarUrl} publisherName={publisherName} side="top" showLabel={!collapsed} />
       </div>
     </div>
   )

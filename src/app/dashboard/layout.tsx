@@ -29,7 +29,7 @@ export default async function DashboardLayout({
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
     supabase
       .from('publishers')
-      .select('full_platform_access, is_staff, creator_onboarding_completed_at')
+      .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
       .eq('id', user.id)
       .single(),
   ])
@@ -51,6 +51,10 @@ export default async function DashboardLayout({
   // route to Home now that the ops pages are gone.
   const isUnlocked = publisherResult.data.full_platform_access
   const isStaff = publisherResult.data.is_staff
+  const publisherName = publisherResult.data.name || publisherResult.data.display_name
+  const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
+    ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
+    : publisherResult.data.avatar_url
 
   // Auto-initialize credits for new users who don't have a row yet
   let creditBalance = creditsResult.data?.balance ?? null
@@ -75,10 +79,10 @@ export default async function DashboardLayout({
     <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
       <CreditBalanceErrorBoundary>
         <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
-          <DashboardNav user={user} isStaff={isStaff} />
+          <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
 
           <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:peer-data-[collapsed=true]:pl-20">
-            <DashboardHeader user={user} isStaff={isStaff} />
+            <DashboardHeader user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
                 below `lg` (globals.css). Necessary but not sufficient: a child that

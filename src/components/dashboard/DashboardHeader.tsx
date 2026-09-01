@@ -9,6 +9,8 @@ import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
+  avatarUrl?: string | null
+  publisherName?: string | null
   isStaff?: boolean
 }
 
@@ -21,7 +23,7 @@ function formatCredits(balance: number | null): string {
   return creditFormatter.format(Math.max(0, balance))
 }
 
-export function DashboardHeader({ user }: DashboardHeaderProps) {
+export function DashboardHeader({ user, avatarUrl, publisherName }: DashboardHeaderProps) {
   const router = useRouter()
   const { balance: creditBalance } = useCreditBalance()
 
@@ -43,7 +45,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
               {formatCredits(creditBalance)}
             </span>
           </button>
-          <DashboardAccountMenu user={user} />
+          <DashboardAccountMenu user={user} avatarUrl={avatarUrl} publisherName={publisherName} />
         </div>
       </div>
     </header>

@@ -94,4 +94,13 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
     expect(screen.queryByRole('menuitem', { name: 'Mission Control' })).not.toBeInTheDocument()
     expect(screen.getByRole('separator')).toBeInTheDocument()
   })
+
+  it('uses the publisher profile photo in the sidebar account control', () => {
+    render(<DashboardNav user={user} avatarUrl="https://cdn.example/publisher.png" />)
+
+    expect(screen.getByTestId('account-avatar')).toHaveAttribute(
+      'data-avatar-url',
+      'https://cdn.example/publisher.png',
+    )
+  })
 })
