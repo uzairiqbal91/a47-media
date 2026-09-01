@@ -3,123 +3,162 @@ import { describe, expect, it } from 'vitest'
 import type { ChapterView, OnboardingChapterId } from '../onboarding-chapter'
 import {
   defaultChapter,
+  nextBlockedReason,
   nextChapter,
   previousChapter,
   resolveCurrentChapter,
 } from '../onboarding-step-param'
 
 /**
- * ENG-477 — one step per screen, and the navigation that must never block.
+ * ENG-477 — routing between the seven screens, and the gate Next obeys.
  *
- * The rule underneath every case here: `nextChapter` skips anything still `pending`, which is what
- * lets an operator leave the read running and move straight to the interview — the behaviour Andre
- * chose ("its own screen, but you can move on early"). A Next that waited for a machine nobody is
- * waiting on would re-impose exactly the dependency the chapter derivation exists to avoid.
+ * The gate lives on the chapter, not here. These cases exist to prove this module ROUTES and never
+ * second-guesses: two places deciding whether a screen may be left is how they end up disagreeing,
+ * and the disagreement shows up as a Next that works on one render and not the next.
  */
 
-function chapters(states: Partial<Record<OnboardingChapterId, ChapterView['state']>>): ChapterView[] {
-  const ids: OnboardingChapterId[] = ['brief', 'read', 'interview', 'verdict', 'proof']
-  return ids.map((id) => ({
+const ORDER: OnboardingChapterId[] = [
+  'brief',
+  'learned',
+  'interview',
+  'voice',
+  'guideline',
+  'verdict',
+  'article',
+]
+
+function chapters(
+  spec: Partial<Record<OnboardingChapterId, Partial<ChapterView>>>,
+): ChapterView[] {
+  return ORDER.map((id) => ({
     id,
-    label: id[0].toUpperCase() + id.slice(1),
-    state: states[id] ?? 'pending',
+    label: id,
+    state: 'pending' as const,
+    canAdvance: false,
+    blockedReason: null,
+    ...spec[id],
   }))
 }
 
-describe('moving on early', () => {
-  it('offers the interview while the read is still running', () => {
-    // THE case. The read is active (a machine is working); the interview is reachable because the
-    // transcript waits on nothing else.
-    const view = chapters({ brief: 'done', read: 'active', interview: 'active' })
-
-    expect(nextChapter(view, 'read')).toBe('interview')
-  })
-
-  it('skips over a chapter whose inputs do not exist yet', () => {
-    // Verdict is pending — its lens and rulebook have not been built. Next must not land there.
-    const view = chapters({ brief: 'done', read: 'active', interview: 'active', verdict: 'pending' })
-
-    expect(nextChapter(view, 'interview')).toBeNull()
-  })
-
-  it('reaches the proof once the workspace is live', () => {
+describe('Next obeys the current screen’s gate', () => {
+  it('points at the next screen when this one is finished', () => {
     const view = chapters({
-      brief: 'done',
-      read: 'done',
-      interview: 'done',
-      verdict: 'done',
-      proof: 'active',
+      brief: { state: 'done', canAdvance: true },
+      learned: { state: 'active', canAdvance: true },
+      interview: { state: 'active', canAdvance: false },
     })
 
-    expect(nextChapter(view, 'verdict')).toBe('proof')
+    expect(nextChapter(view, 'learned')).toBe('interview')
   })
 
-  it('has nowhere to go from the last reachable chapter', () => {
-    expect(nextChapter(chapters({ brief: 'active' }), 'brief')).toBeNull()
+  it('points NOWHERE when this screen’s work is unfinished', () => {
+    // Not merely disabled-looking — there is no destination, so there is no path forward to find
+    // by other means. This is the read still running, the voice guide still compiling, the review
+    // still open.
+    const view = chapters({
+      learned: { state: 'active', canAdvance: false, blockedReason: 'Still reading their writing.' },
+      interview: { state: 'active', canAdvance: true },
+    })
+
+    expect(nextChapter(view, 'learned')).toBeNull()
+  })
+
+  it('surfaces the reason straight off the chapter rather than inventing one', () => {
+    const view = chapters({
+      voice: {
+        state: 'active',
+        canAdvance: false,
+        blockedReason: 'Clear the review findings on their voice guide first.',
+      },
+    })
+
+    expect(nextBlockedReason(view, 'voice')).toBe(
+      'Clear the review findings on their voice guide first.',
+    )
+  })
+
+  it('does NOT skip a screen whose inputs do not exist yet', () => {
+    // The flow is strictly sequential now. If the next screen is not open, the answer is "not yet",
+    // never "skip it" — skipping is what let an operator reach a verdict for documents that had
+    // not been built.
+    const view = chapters({
+      learned: { state: 'active', canAdvance: true },
+      interview: { state: 'pending' },
+    })
+
+    expect(nextChapter(view, 'learned')).toBeNull()
+  })
+
+  it('has nowhere to go from the last screen', () => {
+    const view = chapters({ article: { state: 'active', canAdvance: true } })
+
+    expect(nextChapter(view, 'article')).toBeNull()
   })
 })
 
-describe('going back', () => {
-  it('returns to the previous reachable chapter', () => {
-    const view = chapters({ brief: 'done', read: 'active', interview: 'active' })
+describe('going back is never gated', () => {
+  it('returns to the previous open screen even when this one is blocked', () => {
+    const view = chapters({
+      learned: { state: 'done', canAdvance: true },
+      interview: { state: 'active', canAdvance: false },
+    })
 
-    expect(previousChapter(view, 'interview')).toBe('read')
+    expect(previousChapter(view, 'interview')).toBe('learned')
   })
 
-  it('skips a pending chapter on the way back too', () => {
-    const view = chapters({ brief: 'done', read: 'pending', interview: 'active' })
+  it('skips a screen that never opened', () => {
+    const view = chapters({
+      brief: { state: 'done', canAdvance: true },
+      learned: { state: 'pending' },
+      interview: { state: 'active' },
+    })
 
     expect(previousChapter(view, 'interview')).toBe('brief')
   })
 
-  it('has nowhere to go from the first chapter', () => {
-    expect(previousChapter(chapters({ brief: 'active' }), 'brief')).toBeNull()
+  it('has nowhere to go from the first screen', () => {
+    expect(previousChapter(chapters({ brief: { state: 'active' } }), 'brief')).toBeNull()
   })
 })
 
-describe('which chapter is on screen', () => {
-  it('honours a requested chapter that is reachable', () => {
-    const view = chapters({ brief: 'done', read: 'active', interview: 'active' })
+describe('which screen is on show', () => {
+  it('honours a requested screen that can be opened', () => {
+    const view = chapters({
+      brief: { state: 'done' },
+      learned: { state: 'done' },
+      interview: { state: 'active' },
+    })
 
-    expect(resolveCurrentChapter(view, 'read')).toBe('read')
+    expect(resolveCurrentChapter(view, 'learned')).toBe('learned')
   })
 
-  it('REFUSES a requested chapter that is still pending', () => {
-    // A stale link must not drop someone onto a screen whose inputs do not exist — it would render
-    // an empty state that reads as a fault.
-    const view = chapters({ brief: 'done', read: 'active', verdict: 'pending' })
+  it('REFUSES a screen whose inputs do not exist', () => {
+    const view = chapters({ brief: { state: 'done' }, verdict: { state: 'pending' } })
 
     expect(resolveCurrentChapter(view, 'verdict')).not.toBe('verdict')
   })
 
-  it('ignores an unknown chapter name', () => {
-    const view = chapters({ brief: 'done', read: 'active' })
+  it('ignores an unknown name and a repeated param alike', () => {
+    const view = chapters({ brief: { state: 'done' }, learned: { state: 'active' } })
 
-    expect(resolveCurrentChapter(view, 'not-a-chapter')).toBe('read')
+    expect(resolveCurrentChapter(view, 'not-a-screen')).toBe('learned')
+    expect(resolveCurrentChapter(view, ['learned', 'brief'])).toBe('learned')
   })
 
-  it('ignores a repeated param rather than picking one arbitrarily', () => {
-    const view = chapters({ brief: 'done', read: 'active' })
+  it('lands on the FURTHEST open screen with no param', () => {
+    // Everything behind you is finished, so dropping back to the start after a refresh is the
+    // behaviour that made the previous version feel like it had lost your place.
+    const view = chapters({
+      brief: { state: 'done' },
+      learned: { state: 'done' },
+      interview: { state: 'done' },
+      voice: { state: 'active' },
+    })
 
-    expect(resolveCurrentChapter(view, ['read', 'brief'])).toBe('read')
-  })
-
-  it('lands on the LAST active chapter with no param', () => {
-    // Last-active, not first. Read and Interview are concurrently active for most of a session, and
-    // landing on Read each time would throw the operator back onto the machine's screen every time
-    // the board refreshes — while the work they were doing sat one screen forward.
-    const view = chapters({ brief: 'done', read: 'active', interview: 'active' })
-
-    expect(defaultChapter(view)).toBe('interview')
-  })
-
-  it('lands on the last DONE chapter when nothing is active', () => {
-    const view = chapters({ brief: 'done', read: 'done' })
-
-    expect(defaultChapter(view)).toBe('read')
+    expect(defaultChapter(view)).toBe('voice')
   })
 
   it('lands on the brief for a workspace with nothing yet', () => {
-    expect(defaultChapter(chapters({ brief: 'active' }))).toBe('brief')
+    expect(defaultChapter(chapters({ brief: { state: 'active' } }))).toBe('brief')
   })
 })

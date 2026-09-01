@@ -51,7 +51,14 @@ vi.mock('@/lib/clients/lens-writer-constraints', () => ({
   resolveWriterConstraints: () => ({ confirmationCoverage: 'none' }),
 }))
 vi.mock('@/lib/clients/interview-persistence', () => ({ getCurrentInterview: async () => null }))
-vi.mock('@/lib/clients/client-crud', () => ({ loadCurrentEditorialGuideline: async () => null }))
+// ENG-477 — a guideline VERSION has to exist for the guideline screen to be reachable at all, and
+// that screen is where the writing-limits props this file asserts on now live. Previously null,
+// which was fine when every editor rendered on one page regardless.
+vi.mock('@/lib/clients/client-crud', () => ({
+  loadCurrentEditorialGuideline: async () => ({
+    currentVersion: { id: 'gv-1', payload: { sections: {} } },
+  }),
+}))
 vi.mock('@/lib/clients/compliance-config', () => ({
   loadComplianceConfig: async () => ({ jurisdiction: null, regulator: null, approvers: [] }),
 }))
@@ -91,6 +98,26 @@ vi.mock('@/lib/clients/onboarding-receipt-summary', () => ({
 }))
 vi.mock('@/components/mission-control/OnboardingBoard', () => ({
   OnboardingBoard: () => null,
+}))
+// ENG-477 — the seven screens. Each is its own unit with its own suite; this file is about the
+// page's READS, so they are stubbed to keep it that way. `OnboardingGuidelineScreen` returns its
+// props because the writing-limits assertions below read them.
+vi.mock('@/components/mission-control/OnboardingLearned', () => ({ OnboardingLearned: () => null }))
+vi.mock('@/components/mission-control/OnboardingInterview', () => ({
+  OnboardingInterview: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingVoiceGuide', () => ({
+  OnboardingVoiceGuide: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingVerdict', () => ({ OnboardingVerdict: () => null }))
+vi.mock('@/components/mission-control/OnboardingFirstArticle', () => ({
+  OnboardingFirstArticle: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingGuidelineScreen', () => ({
+  OnboardingGuidelineScreen: (props: Record<string, unknown>) => props as never,
+}))
+vi.mock('@/lib/clients/lens-review-open-findings', () => ({
+  hasOpenLensReviewFindings: async () => false,
 }))
 vi.mock('@/components/mission-control/OnboardingReceipt', () => ({
   OnboardingReceipt: () => null,
@@ -173,19 +200,24 @@ import OnboardClientPage from '../[workspaceId]/page'
  * assertion below would read `undefined` and pass or fail for the wrong reason.
  */
 async function renderPageProps(): Promise<Record<string, unknown>> {
+  // ENG-477 — the seven screens render ONE at a time, so the props this file asserts on only exist
+  // when the guideline screen is the one on show. `?step=guideline` asks for it by name; the page
+  // refuses a screen whose inputs are missing, and this fixture has them.
   const element = (await OnboardClientPage({
     params: Promise.resolve({ workspaceId: WS }),
-    searchParams: Promise.resolve({}),
+    searchParams: Promise.resolve({ step: 'guideline' }),
   })) as ReactElement
 
-  const board = findByName(element, 'OnboardingBoard')
-  if (!board) throw new Error('OnboardingBoard was not rendered')
-  const boardProps = board.props as Record<string, unknown>
+  // The writing limits moved onto the guideline screen, which is the whole point of that change:
+  // they were the last thing on a long page, and the writer obeys them on every article.
+  const screen = findByName(element, 'OnboardingGuidelineScreen')
+  if (!screen) throw new Error('OnboardingGuidelineScreen was not rendered')
+  const boardProps = screen.props as Record<string, unknown>
 
   // The page hands its reads to the board's SLOTS. The rules editors carry the ones this file
   // asserts on — the review state, the constraints, the guideline version.
-  const rulesSlot = boardProps.rulebookSlot as ReactElement | undefined
-  return { ...(rulesSlot?.props ?? {}), ...boardProps } as Record<string, unknown>
+  // The props are on the screen itself now rather than inside a slot it was handed.
+  return boardProps as Record<string, unknown>
 }
 
 function findByName(node: unknown, name: string): ReactElement | null {
@@ -250,17 +282,26 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
     // un-submitted workspace gets the intake and nothing else) is unchanged and still the point;
     // the two extra expectations below keep the rehousing from being able to weaken it.
     expect(findByName(element, 'OnboardingIntake')).not.toBeNull()
-    expect(findByName(element, 'OnboardingBoard')).toBeNull()
+    expect(findByName(element, 'OnboardingLearned')).toBeNull()
     expect((element.type as { name?: string }).name).toBe('OnboardingJourney')
   })
 
   it('shows the rail with only the brief open before the intake is submitted', () => {
     // The rail is the one thing the frame adds, and a client watches it. Before anything is
     // submitted exactly one chapter is reachable; the other four must not claim to be.
-    const chapters = deriveChapters({ intakeSubmitted: false, board: null, live: false })
+    const chapters = deriveChapters({
+      intakeSubmitted: false,
+      board: null,
+      live: false,
+      hasVoiceGuide: false,
+      hasOpenReviewFindings: false,
+      hasGuideline: false,
+      constraintsConfirmed: false,
+    })
 
     expect(chapters.filter((c) => c.state === 'active').map((c) => c.id)).toEqual(['brief'])
-    expect(chapters.filter((c) => c.state === 'pending')).toHaveLength(4)
+    // Six pending, not four: ENG-477 rebuilt the flow as seven screens on Andre's walk-through.
+    expect(chapters.filter((c) => c.state === 'pending')).toHaveLength(6)
   })
 
   it('does NOT send an operator back to the intake once samples are on file', async () => {
@@ -274,8 +315,10 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
     })) as ReactElement
 
     expect((element.type as { name?: string }).name).not.toBe('OnboardingIntake')
-    // …and it reaches the board instead.
-    expect(findByName(element, 'OnboardingBoard')).not.toBeNull()
+    expect(findByName(element, 'OnboardingIntake')).toBeNull()
+    // …and it reaches a LATER screen instead. Which one depends on how far this fixture's
+    // workspace has got; the claim is only that the intake is behind it.
+    expect(findByName(element, 'OnboardingJourney')).not.toBeNull()
   })
 })
 

@@ -51,12 +51,22 @@ export interface OnboardingTranscriptStepProps {
   interviewId: string | null
   /** Whatever is already captured — an operator returning to a half-filled interview. */
   initialAnswers?: Answers
+  /**
+   * Called the moment the transcript is accepted, BEFORE the voice guide exists.
+   *
+   * ENG-477 — this is what carries the operator to the next screen immediately. From the second
+   * run-through: *"I expect that it will advance automatically to a page where the master lens is
+   * being compiled. There were nothing."* Staying here left them on a cleared textarea with no
+   * evidence anything had happened — and free to type a second transcript and submit it again.
+   */
+  onSubmitted?: () => void
 }
 
 export function OnboardingTranscriptStep({
   workspaceId,
   interviewId,
   initialAnswers,
+  onSubmitted,
 }: OnboardingTranscriptStepProps) {
   const router = useRouter()
   /**
@@ -123,18 +133,18 @@ export function OnboardingTranscriptStep({
 
       // Only now: the server has it, so the local copy is no longer the only copy.
       clearTranscript()
-      toast.success(
-        confirmBody.chain_started === false
-          ? 'Transcript read. Start the voice guide from the board when you are ready.'
-          : 'Transcript read — building the voice guide now. You can close the tab.',
-      )
+      toast.success('Transcript read — building their voice guide now.')
+      // Move them on FIRST. The next screen shows the guide being compiled, which is the evidence
+      // that their click did something; a refresh in place would leave them here looking at an
+      // empty box wondering whether to paste it again.
+      onSubmitted?.()
       router.refresh()
     } catch {
       toast.error('Could not read that transcript.')
     } finally {
       setWorking(false)
     }
-  }, [workspaceId, interviewId, transcript, initialAnswers, clearTranscript, router])
+  }, [workspaceId, interviewId, transcript, initialAnswers, clearTranscript, onSubmitted, router])
 
   if (!interviewId) {
     return (

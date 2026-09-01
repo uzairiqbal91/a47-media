@@ -5,29 +5,25 @@ import {
 } from './onboarding-chapter'
 
 /**
- * ENG-477 — which chapter is on screen, and how it survives a refresh.
+ * ENG-477 — which screen is on show, and when Next is allowed to work.
  *
- * ─── Why the URL and not component state ───
+ * ─── Why the URL ───
  *
- * Andre asked for one step per screen. The moment a flow has screens, "which screen" becomes state
- * — and putting it in a component would mean every `router.refresh()` (the board fires one whenever
- * a step finishes) snapped the operator back to whatever the derivation thought was current. That
- * is worse than the single long page it replaces.
+ * The board fires a `router.refresh()` whenever a step finishes. Held in component state, "which
+ * screen" would be thrown away on every one of those, snapping the operator back mid-task. In the
+ * URL it survives that, plus a refresh, browser back, and a link sent to a colleague.
  *
- * In the URL it survives refresh, browser back, and a link pasted to a colleague, and it costs no
- * storage.
+ * ─── Next respects the gate, and the gate belongs to the chapter ───
  *
- * ─── Derived first, chosen second ───
- *
- * `deriveChapters` still owns what is REACHABLE — that is a fact about the workspace's data. This
- * only decides which reachable chapter is being looked at. A param naming an unreachable chapter is
- * ignored rather than honoured: a stale link must not drop someone onto a screen whose inputs do
- * not exist yet.
+ * `deriveChapters` answers both "can this be opened" (`state`) and "is its work finished"
+ * (`canAdvance`). This module only routes. It never re-derives a gate of its own — two places
+ * deciding whether a screen may be left is how they end up disagreeing, and the disagreement would
+ * show up as a Next that works on one render and not the next.
  */
 
 export const ONBOARDING_STEP_PARAM = 'step'
 
-/** The chapter to show: the requested one if it is reachable, else the furthest one that is. */
+/** The screen to show: the requested one if it can be opened, else the furthest one that can. */
 export function resolveCurrentChapter(
   chapters: ChapterView[],
   requested: string | string[] | undefined,
@@ -36,8 +32,8 @@ export function resolveCurrentChapter(
 
   if (asked && isChapterId(asked)) {
     const match = chapters.find((c) => c.id === asked)
-    // `pending` is refused. Its inputs do not exist yet, so the screen would render an empty state
-    // that looks like a fault rather than a step that has not started.
+    // `pending` is refused. Its inputs do not exist, so it would render an empty state that reads
+    // as a fault rather than as a step that has not started.
     if (match && match.state !== 'pending') return asked
   }
 
@@ -45,40 +41,51 @@ export function resolveCurrentChapter(
 }
 
 /**
- * Where to land with no param: the LAST chapter still active, else the last one done.
+ * Where to land with no param: the furthest screen that can be opened.
  *
- * Last-active rather than first-active, deliberately. Read and Interview are concurrently active
- * for most of a session (KD13), and landing on Read every time would put the operator back on the
- * machine's screen each time it finishes a step and the page refreshes — while the work they were
- * actually doing sat one screen forward.
+ * Furthest rather than first-active, because the flow is linear now — everything behind you is
+ * finished, and dropping an operator back at the start after a refresh is the behaviour that made
+ * the previous version feel like it had lost their place.
  */
 export function defaultChapter(chapters: ChapterView[]): OnboardingChapterId {
-  const active = chapters.filter((c) => c.state === 'active')
-  if (active.length > 0) return active[active.length - 1].id
-
-  const done = chapters.filter((c) => c.state === 'done')
-  if (done.length > 0) return done[done.length - 1].id
-
-  return ONBOARDING_CHAPTERS[0]
+  const openable = chapters.filter((c) => c.state !== 'pending')
+  if (openable.length === 0) return ONBOARDING_CHAPTERS[0]
+  return openable[openable.length - 1].id
 }
 
-/** The chapter after this one, or null at the end — what a Next button points at. */
+/**
+ * The screen after this one, or null — what Next points at.
+ *
+ * Returns null when the CURRENT screen's work is unfinished. That is the whole gate: Next is not
+ * merely disabled-looking, it has nowhere to point, so there is no path forward to find by other
+ * means. `blockedReason` on the same chapter says why, in the operator's language.
+ */
 export function nextChapter(
   chapters: ChapterView[],
   current: OnboardingChapterId,
 ): OnboardingChapterId | null {
+  const here = chapters.find((c) => c.id === current)
+  if (!here || !here.canAdvance) return null
+
   const index = ONBOARDING_CHAPTERS.indexOf(current)
-  for (let i = index + 1; i < ONBOARDING_CHAPTERS.length; i += 1) {
-    const candidate = chapters.find((c) => c.id === ONBOARDING_CHAPTERS[i])
-    // Skips over anything still pending, so Next never lands on a dead screen. Notably this is what
-    // lets an operator leave the READ running and move to the interview: the read stays active
-    // behind them rather than blocking the step after it.
-    if (candidate && candidate.state !== 'pending') return candidate.id
-  }
-  return null
+  const after = ONBOARDING_CHAPTERS[index + 1]
+  if (!after) return null
+
+  const candidate = chapters.find((c) => c.id === after)
+  // The flow is strictly sequential: no skipping over a screen whose inputs are missing. If the
+  // next one is not open yet, the answer is "not yet", not "skip it".
+  return candidate && candidate.state !== 'pending' ? candidate.id : null
 }
 
-/** The chapter before this one, or null at the start. */
+/** Why Next is unavailable here, or null. Read straight off the chapter — never recomputed. */
+export function nextBlockedReason(
+  chapters: ChapterView[],
+  current: OnboardingChapterId,
+): string | null {
+  return chapters.find((c) => c.id === current)?.blockedReason ?? null
+}
+
+/** The screen before this one, or null. Always available — going back is never gated. */
 export function previousChapter(
   chapters: ChapterView[],
   current: OnboardingChapterId,
@@ -91,7 +98,7 @@ export function previousChapter(
   return null
 }
 
-/** The address of one chapter on the onboarding route. */
+/** The address of one screen on the onboarding route. */
 export function chapterHref(chapter: OnboardingChapterId): string {
   return `?${ONBOARDING_STEP_PARAM}=${chapter}`
 }

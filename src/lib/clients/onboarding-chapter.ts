@@ -1,153 +1,213 @@
 import type { BoardRow, BoardRowId, OnboardingBoard } from './onboarding-board'
 
 /**
- * ENG-477 U1 (R1, R2, R23; KD13) — which chapter of onboarding a workspace is in.
+ * ENG-477 — which screen of onboarding a workspace is on, and whether it may move forward.
+ *
+ * ─── Seven screens, strictly in order ───
+ *
+ * Rewritten from Andre's own walk-through of the flow (2026-09-01, second Torchlight AI run). The
+ * previous version had five chapters and let two run at once; this one is linear, because he asked
+ * for a sequence a client can be walked through rather than a board to supervise.
+ *
+ *   brief       who they are, and three pieces of their writing
+ *   learned     what we read out of that writing, their site and their Instagram
+ *   interview   the questions, then the transcript
+ *   voice       their voice guide — read it, or edit it and clear the review
+ *   guideline   the editorial guideline AND the writing constraints, on one page
+ *   verdict     all three documents, read-only
+ *   article     pick a story, go live, and the first article appears here
+ *
+ * ─── Reachability and ADVANCEABILITY are different questions ───
+ *
+ * `state` says whether a screen can be OPENED. `canAdvance` says whether its own work is finished
+ * enough to move on. They differ constantly, and conflating them is what produced the two worst
+ * moments of the last run-through: a Next that moved on before the voice guide existed, and a
+ * screen that sat still because there was nothing to say it was working.
+ *
+ * Every gate below is a rule Andre stated:
+ *   - `learned` waits for the read. He chose the wait over moving on early ("wait until it's read
+ *     them") — the client is watching, and the result is the point of that screen.
+ *   - `voice` will not release while a lens review has open findings. Editing the voice guide is
+ *     what summons the review, and it must be cleared before anything downstream is built from it.
+ *   - `guideline` will not release until the guideline is saved, and the save itself is blocked by
+ *     the contradiction check.
  *
  * ─── Derived, never stored ───
  *
- * Same reasoning as `onboarding-board.ts`, one level up: every answer here already exists in a
- * table that owns it, so a `current_step` column would be a second copy of all of it, free to
- * disagree with the thing it describes. This is a pure function of state the page already loads —
- * it costs no extra round trip and cannot drift from the board it sits above.
- *
- * ─── It returns a SET, not an index (KD13) ───
- *
- * The single most important thing in this file. `deriveChapters` returns every chapter with its own
- * state, and **two of them can be `active` at once**.
- *
- * `transcriptRow` in `onboarding-board.ts` depends on the stored interview row and *nothing else* —
- * its own description says "Nothing else waits on you." It has no dependency on the website read,
- * the Instagram read, `sample_lens` or `interview_questions`. So the moment the brief is submitted,
- * the transcript is pasteable, and the read continues beside it.
- *
- * Return a single index instead and the frame invents a dependency the data does not have: the
- * operator's transcript work would queue behind a build it never needed to wait for. Measured
- * 2026-09-01, that build takes 1.9–2.8 minutes, so the invented wait is small — but it is still
- * a wait we would have manufactured, and the same mistake on a slower step would be expensive.
- *
- * The unlabelled trap here is the *timeout*: `BOARD_WORKING_TIMEOUT_MS` is 10 minutes and says when
- * a row is declared dead, not how long the work takes. Do not reach for it to reason about pace.
- *
- * ─── Nothing here starts work ───
- *
- * Like the board, this only reports. AE2's free resume depends on it: an operator who closes the
- * tab mid-build and returns lands on the same chapters, and nothing re-fires.
+ * Same reasoning as the board it sits above: every answer already exists in a table that owns it,
+ * so a `current_step` column would be a second copy free to disagree with the first.
  */
 
-export const ONBOARDING_CHAPTERS = ['brief', 'read', 'interview', 'verdict', 'proof'] as const
+export const ONBOARDING_CHAPTERS = [
+  'brief',
+  'learned',
+  'interview',
+  'voice',
+  'guideline',
+  'verdict',
+  'article',
+] as const
 
 export type OnboardingChapterId = (typeof ONBOARDING_CHAPTERS)[number]
 
 /**
- * Three states, and `active` is deliberately not exclusive.
+ * Three states, and none of them means "in progress" — that is `canAdvance`'s job.
  *
- *   done     nothing left to do here
- *   active   reachable now — the operator may work in it, or a machine is working in it
- *   pending  its precondition genuinely has not been met yet
- *
- * There is no `blocked`. A chapter is either reachable or its inputs do not exist; anything else
- * would be a policy invented by the frame rather than a fact read from the data.
+ *   done     finished, and behind you
+ *   active   this is where the work is
+ *   pending  its inputs do not exist yet
  */
 export type ChapterState = 'done' | 'active' | 'pending'
 
 export interface ChapterView {
   id: OnboardingChapterId
-  /** Client-readable, because a client is watching this rail over a screen-share (KD1). */
+  /** Client-readable: a client watches this rail over a screen-share. */
   label: string
   state: ChapterState
+  /**
+   * Whether the operator may move PAST this screen.
+   *
+   * False on an active screen whose work is unfinished — which is what makes Next honest rather
+   * than a way to skip past a document that does not exist yet.
+   */
+  canAdvance: boolean
+  /** Why Next is unavailable, in the operator's language. Null when it is available. */
+  blockedReason: string | null
 }
 
 const CHAPTER_LABELS: Record<OnboardingChapterId, string> = {
   brief: 'Brief',
-  read: 'Read',
+  learned: 'What we learned',
   interview: 'Interview',
+  voice: 'Voice guide',
+  guideline: 'Guideline',
   verdict: 'Verdict',
-  proof: 'Proof',
+  article: 'First article',
 }
 
-/** The rows the READ chapter reports. The transcript is deliberately not among them (KD13). */
-const READ_ROW_IDS: readonly BoardRowId[] = [
-  'website',
-  'instagram',
-  'sample_lens',
-  'interview_questions',
-]
-
-/** The rows the VERDICT chapter reports — what the operator signs off before go-live. */
-const VERDICT_ROW_IDS: readonly BoardRowId[] = ['master_lens', 'rulebook']
+/** The rows the LEARNED screen reports: their writing, their site, their Instagram. */
+const LEARNED_ROW_IDS: readonly BoardRowId[] = ['website', 'instagram', 'sample_lens']
 
 export interface DeriveChaptersInput {
-  /**
-   * Whether the intake has been submitted. Keyed on `sample_inputs`, matching the page's existing
-   * fork: a workspace with samples on file has been through the brief, whatever happened to the
-   * generation afterwards.
-   */
+  /** Keyed on `sample_inputs`, matching the page's own fork. */
   intakeSubmitted: boolean
   /**
-   * The board, or null when it could not be resolved. Null is NOT read as "nothing has started" —
-   * see `unknown` in `onboarding-board.ts`. It leaves the machine chapters `active`, because the
-   * honest answer to "is the read finished?" when we cannot check is "we do not know", and a
-   * chapter we cannot rule out is one the operator should still be able to open.
+   * The board, or null when it could not be resolved. Null is NOT read as "nothing has started":
+   * a screen we cannot rule out stays open, and its Next stays shut.
    */
   board: OnboardingBoard | null
   /** `isWorkspaceUnlocked(workspace.onboarding_status)`. The single source for go-live. */
   live: boolean
+  /** Whether a master lens version exists — what the VOICE screen renders. */
+  hasVoiceGuide: boolean
   /**
-   * Whether a first article exists for this workspace. Only the PROOF chapter reads it, and only to
-   * choose between `active` and `done` — never to gate anything, because a workspace that is live
-   * is live whether or not the draft landed (R14).
+   * Whether a lens review has findings nobody has resolved.
+   *
+   * The voice screen will not release while this is true. A review only exists because a human
+   * edited the guide and asked for one (ENG-477), so an open finding always means unfinished work.
    */
+  hasOpenReviewFindings: boolean
+  /** Whether an editorial guideline version exists — what the GUIDELINE screen renders. */
+  hasGuideline: boolean
+  /** Whether the writing constraints have been confirmed. They live on the guideline screen. */
+  constraintsConfirmed: boolean
+  /** Whether a first article exists. Only the ARTICLE screen reads it, and only to say `done`. */
   hasFirstArticle?: boolean
 }
 
-/**
- * Every chapter, each with its own state. Two may be `active`.
- */
 export function deriveChapters(input: DeriveChaptersInput): ChapterView[] {
-  const { intakeSubmitted, board, live, hasFirstArticle = false } = input
-
-  return ONBOARDING_CHAPTERS.map((id) => ({
-    id,
-    label: CHAPTER_LABELS[id],
-    state: chapterState(id, intakeSubmitted, board, live, hasFirstArticle),
-  }))
+  return ONBOARDING_CHAPTERS.map((id) => {
+    const state = chapterState(id, input)
+    const gate = advanceGate(id, input)
+    return {
+      id,
+      label: CHAPTER_LABELS[id],
+      state,
+      // Only an ACTIVE screen has anything to gate. A finished one is behind you.
+      canAdvance: state === 'done' ? true : state === 'active' && gate === null,
+      blockedReason: state === 'active' ? gate : null,
+    }
+  })
 }
 
-function chapterState(
-  id: OnboardingChapterId,
-  intakeSubmitted: boolean,
-  board: OnboardingBoard | null,
-  live: boolean,
-  hasFirstArticle: boolean,
-): ChapterState {
-  // Before the brief is in, there is genuinely nothing else to open: every later chapter reads
-  // something the intake writes.
+function chapterState(id: OnboardingChapterId, input: DeriveChaptersInput): ChapterState {
+  const { intakeSubmitted, board, live, hasVoiceGuide, hasGuideline, hasFirstArticle } = input
+
+  // Before the brief is in, nothing later has inputs: every screen reads something it writes.
   if (!intakeSubmitted) return id === 'brief' ? 'active' : 'pending'
 
   switch (id) {
     case 'brief':
       return 'done'
 
-    case 'read':
-      return allSettled(board, READ_ROW_IDS) ? 'done' : 'active'
+    case 'learned':
+      return allSettled(board, LEARNED_ROW_IDS) ? 'done' : 'active'
 
-    // KD13 / R23 — reachable on `intakeSubmitted` ALONE. It does not consult the board, because
-    // `transcriptRow` does not either. If a future edit makes this branch read a read-chapter row,
-    // the concurrency is gone and the frame has re-imposed a dependency the data never had.
     case 'interview':
-      return transcriptDone(board) ? 'done' : 'active'
+      // Reachable once the read is done; finished once the transcript has produced a voice guide.
+      if (!allSettled(board, LEARNED_ROW_IDS)) return 'pending'
+      return hasVoiceGuide ? 'done' : 'active'
 
-    // Go-live is the one true signal here: a live workspace has been signed off, whatever the rows
-    // say afterwards. Before that, the verdict is reachable once the things it signs off exist.
+    case 'voice':
+      if (!hasVoiceGuide) return 'pending'
+      return hasGuideline ? 'done' : 'active'
+
+    case 'guideline':
+      if (!hasGuideline) return 'pending'
+      // Done once the constraints beside it are confirmed — they are part of this screen, not a
+      // separate step (Andre: "writing constraints are part of the editorial guideline itself").
+      return input.constraintsConfirmed ? 'done' : 'active'
+
     case 'verdict':
-      if (live) return 'done'
-      return allSettled(board, VERDICT_ROW_IDS) ? 'active' : 'pending'
+      if (!hasGuideline || !input.constraintsConfirmed) return 'pending'
+      return live ? 'done' : 'active'
 
-    // The O6 gate makes this exact: nothing can be generated for a workspace that is not live, so
-    // the proof chapter cannot open before go-live, and opens immediately after it.
-    case 'proof':
-      if (!live) return 'pending'
+    // Go-live happens ON this screen, with the same click that writes the article. So it opens
+    // before the workspace is live — unlike every other screen, this one is where live happens.
+    case 'article':
+      if (!hasGuideline || !input.constraintsConfirmed) return 'pending'
       return hasFirstArticle ? 'done' : 'active'
+  }
+}
+
+/**
+ * Why this screen will not release, or null.
+ *
+ * Every string here is read by an operator standing in front of a client, so each one says what is
+ * missing rather than that something is missing.
+ */
+function advanceGate(id: OnboardingChapterId, input: DeriveChaptersInput): string | null {
+  switch (id) {
+    case 'brief':
+      return input.intakeSubmitted ? null : 'Add their details and three pieces of their writing.'
+
+    case 'learned':
+      // Andre chose the wait over moving on early: the client is watching, and the result of the
+      // read is the whole point of this screen.
+      return allSettled(input.board, LEARNED_ROW_IDS)
+        ? null
+        : 'Still reading their writing and their site.'
+
+    case 'interview':
+      return input.hasVoiceGuide ? null : 'Paste the interview transcript to build their voice guide.'
+
+    case 'voice':
+      if (!input.hasVoiceGuide) return 'Their voice guide is still being compiled.'
+      // The rule that makes editing safe: a review exists only because a human edited the guide,
+      // so an open finding is always unfinished work on the document everything else is built from.
+      if (input.hasOpenReviewFindings) return 'Clear the review findings on their voice guide first.'
+      return null
+
+    case 'guideline':
+      if (!input.hasGuideline) return 'Their editorial guideline is still being written.'
+      if (!input.constraintsConfirmed) return 'Confirm their writing limits before moving on.'
+      return null
+
+    case 'verdict':
+      return null // read-only; there is nothing here that can be unfinished
+
+    case 'article':
+      return null // the button on this screen is the end of the flow
   }
 }
 
@@ -155,25 +215,18 @@ function chapterState(
  * Whether every named row has reached a terminal-and-successful state.
  *
  * `not_applicable` counts — a client with no website is finished with that row. `unknown` does NOT:
- * we cannot claim a step succeeded when we could not read it, and a chapter that closed on
- * `unknown` would hide a step the operator still has to deal with.
- *
- * A null board answers false: not knowing is not the same as being finished.
+ * we cannot claim a step succeeded when we could not read it. A null board answers false, because
+ * not knowing is not the same as being finished.
  */
 function allSettled(board: OnboardingBoard | null, ids: readonly BoardRowId[]): boolean {
   if (!board) return false
   const relevant = board.rows.filter((r) => ids.includes(r.id))
-  // A board missing the rows entirely is not a finished board. Guards against a future row-id
-  // rename silently reporting every chapter complete.
+  // A board missing the rows entirely is not a finished board — guards a future row-id rename from
+  // silently reporting every screen complete.
   if (relevant.length !== ids.length) return false
   return relevant.every(isSettled)
 }
 
 function isSettled(row: BoardRow): boolean {
   return row.state === 'done' || row.state === 'not_applicable'
-}
-
-function transcriptDone(board: OnboardingBoard | null): boolean {
-  const row = board?.rows.find((r) => r.id === 'transcript')
-  return row ? isSettled(row) : false
 }

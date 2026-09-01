@@ -9,7 +9,6 @@ import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryL
 import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCard'
 import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
-import { GuidelineRefreshControl } from '@/components/clients/GuidelineRefreshControl'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import type { RulesReviewState } from '@/lib/clients/rules-review-state'
 import type { AppliedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
@@ -145,7 +144,17 @@ export function OnboardingRulesEditors({
           The Brand Book, where the card sits further down its chapter, shows both. */}
       <RulesReviewNotice state={rulesReview} includeWritingRules={false} />
 
-      <GuidelineRefreshControl workspaceId={workspaceId} onCompleted={() => router.refresh()} />
+      {/*
+        ENG-477 — the manual "Refresh these rules" control is GONE from onboarding.
+
+        Andre hit it mid-run and got "Build and apply this client's voice guide before refreshing
+        the rules" — an error for a rebuild that the flow now performs for him: reaching this screen
+        is what generates the guideline. A second way to do the same thing, which only worked in
+        states the flow no longer passes through, is a button whose whole contribution was an error
+        message.
+
+        It stays in the Brand Book, where a live client's rules are genuinely re-run by hand.
+      */}
 
       <WorkspaceBrandGuideline
         workspaceId={workspaceId}

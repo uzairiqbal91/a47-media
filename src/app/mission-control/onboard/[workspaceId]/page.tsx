@@ -6,19 +6,17 @@ import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { DesktopHandoffNote } from '@/components/workspace/DesktopHandoffNote'
 import { OnboardingIntake } from '@/components/mission-control/OnboardingIntake'
-import { OnboardingBoard } from '@/components/mission-control/OnboardingBoard'
-import { OnboardingReceipt } from '@/components/mission-control/OnboardingReceipt'
-import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
-import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQuestionsCard'
-import { SampleLensCards } from '@/components/clients/SampleLensCards'
-import {
-  OnboardingLensEditors,
-  OnboardingRulesEditors,
-} from '@/components/mission-control/OnboardingBoardEditors'
 import { OnboardingJourney } from '@/components/mission-control/OnboardingJourney'
 import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
 import { deriveChapters } from '@/lib/clients/onboarding-chapter'
 import { resolveCurrentChapter } from '@/lib/clients/onboarding-step-param'
+import { hasOpenLensReviewFindings } from '@/lib/clients/lens-review-open-findings'
+import { OnboardingLearned } from '@/components/mission-control/OnboardingLearned'
+import { OnboardingVoiceGuide } from '@/components/mission-control/OnboardingVoiceGuide'
+import { OnboardingVerdict } from '@/components/mission-control/OnboardingVerdict'
+import { OnboardingInterview } from '@/components/mission-control/OnboardingInterview'
+import { OnboardingGuidelineScreen } from '@/components/mission-control/OnboardingGuidelineScreen'
+import { OnboardingFirstArticle } from '@/components/mission-control/OnboardingFirstArticle'
 import { deriveFindings } from '@/lib/clients/onboarding-findings'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
@@ -518,7 +516,15 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     return (
       <OnboardingJourney
         workspaceName={workspace.name}
-        chapters={deriveChapters({ intakeSubmitted: false, board: null, live: false })}
+        chapters={deriveChapters({
+          intakeSubmitted: false,
+          board: null,
+          live: false,
+          hasVoiceGuide: false,
+          hasOpenReviewFindings: false,
+          hasGuideline: false,
+          constraintsConfirmed: false,
+        })}
         current="brief"
         // The brief owns its own way forward — its Submit is what starts everything. A Next beside
         // it would be a second, weaker button pointing at a screen with nothing on it yet.
@@ -557,10 +563,24 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterLens.jsonPayload })
     : null
 
-  // ENG-477 U1 — the chapters this workspace is in. A SET, not an index: Read and Interview are
-  // concurrently active for most of a session (KD13), because the transcript row waits on the
-  // interview row and nothing else. Derived, never stored — same reasoning as the board itself.
-  const chapters = deriveChapters({ intakeSubmitted: true, board, live })
+  // ENG-477 — the seven screens, and whether each one's work is finished.
+  //
+  // Rewritten from Andre's own walk-through of the flow. Every gate is derived here and nowhere
+  // else: `deriveChapters` answers both "can this be opened" and "may we move past it", so the
+  // navigation never has to decide for itself and cannot disagree with the rail.
+  const hasOpenReviewFindings = await hasOpenLensReviewFindings(service, workspaceId)
+
+  const chapters = deriveChapters({
+    intakeSubmitted: true,
+    board,
+    live,
+    hasVoiceGuide: Boolean(masterLens),
+    hasOpenReviewFindings,
+    hasGuideline: Boolean(editorialGuidelineState?.currentVersion),
+    // The writing limits live ON the guideline screen now, and that screen does not finish without
+    // them. `applied` is non-null exactly when a human has confirmed them for the current version.
+    constraintsConfirmed: Boolean(applied),
+  })
 
   // ENG-477 U3 — what the machine noticed, read back from the tables that already store it.
   //
@@ -589,83 +609,97 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // `router.refresh()` whenever a step finishes, and that would otherwise snap the operator back to
   // whatever the derivation thought was current, mid-task.
   const currentChapter = resolveCurrentChapter(chapters, step)
-  const boardChapter =
-    currentChapter === 'read' || currentChapter === 'interview' ? currentChapter : 'verdict'
+
+  /**
+   * The two documents the verdict shows alongside the voice guide.
+   *
+   * Both are rendered read-only there, so both are read as PROSE rather than as the editors' own
+   * structures — the verdict is for reading, and the screen that owns each one is a link away.
+   */
+  const guidelineProse = readGuidelineProse(editorialGuidelineState?.currentVersion ?? null)
+  const constraintLines = describeConstraints(applied)
 
   return (
     <OnboardingJourney
       workspaceName={workspace.name}
       chapters={chapters}
       current={currentChapter}
-      // The verdict's way forward is "Looks right — apply", which does far more than move a screen.
-      hideNext={currentChapter === 'verdict'}
+      // Two screens own their own way forward and must not show a second, weaker one beside it:
+      // the interview's "Build their voice guide" is what advances it, and the article screen's
+      // "Go live and write it" is the end of the flow.
+      hideNext={currentChapter === 'interview' || currentChapter === 'article'}
     >
-      {/* R21 — a note, not a wall. The board stays readable on a phone; only the editing is
+      {/* R21 — a note, not a wall. These screens stay readable on a phone; only the editing is
           better at a desk, and taking the reading away to protect the writing would be worse. */}
       <DesktopHandoffNote>
-        You can read the build board here. Filling in a brand, editing the lens or approving
-        the rules is much easier on a computer — open this same page there when you are ready.
+        You can read this here. Filling in a brand, editing the voice guide or confirming the rules
+        is much easier on a computer — open this same page there when you are ready.
       </DesktopHandoffNote>
-      <>
-        <OnboardingBoard
+
+      {currentChapter === 'learned' && (
+        <OnboardingLearned
+          workspaceName={workspace.name}
+          sampleLensMarkdown={sampleLensMarkdown}
+          findings={findings}
+          complete={chapters.find((c) => c.id === 'learned')?.canAdvance ?? false}
+        />
+      )}
+
+      {currentChapter === 'interview' && (
+        <OnboardingInterview
           workspaceId={workspaceId}
           workspaceName={workspace.name}
-          chapter={boardChapter}
-          findings={findings}
-          initial={{ ...board, rulesReview }}
-          sampleLensSlot={
-            // R9 — READ-ONLY. Voice editing happens on the Master Lens, and later in the Brand Book;
-            // an edit here never survived, because the Master Lens re-derives from it.
-            sampleLensMarkdown ? <SampleLensCards initialMd={sampleLensMarkdown} /> : undefined
-          }
-          questionsSlot={
-            <InterviewQuestionsCard sections={questionSections} clientName={workspace.name} />
-          }
-          transcriptSlot={
-            <OnboardingTranscriptStep
-              workspaceId={workspaceId}
-              interviewId={interview?.id ?? null}
-              initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
-            />
-          }
-          masterLensSlot={
-            // R12/R13 — the SAME editors the Brand Book mounts. A workspace mid-onboarding has no
-            // Book to send the operator to, so the row carries them; after go-live the Book does.
-            masterLens ? (
-              <OnboardingLensEditors
-                workspaceId={workspaceId}
-                lensId={masterLens.lensId}
-                versionId={masterLens.versionId}
-                versionNumber={masterLens.versionNumber}
-                markdown={masterLensMarkdown ?? ''}
-                isDefinitive={masterLensDefinitiveSet}
-                live={live}
-              />
-            ) : undefined
-          }
-          rulebookSlot={
-            <OnboardingRulesEditors
-              workspaceId={workspaceId}
-              rulesReview={rulesReview}
-              guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
-              currentUserDisplayName={currentUserDisplayName}
-              lensId={masterLens?.lensId ?? null}
-              currentVersionId={masterLens?.versionId ?? null}
-              currentVersionNumber={masterLens?.versionNumber ?? null}
-              writerConstraints={writerConstraints}
-              applied={applied}
-            />
-          }
-          receiptSlot={
-            <OnboardingReceipt
-              workspaceId={workspaceId}
-              workspaceName={workspace.name}
-              summary={receiptSummary}
-              live={live}
-            />
-          }
+          questionSections={questionSections}
+          interviewId={interview?.id ?? null}
+          initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
+          hasVoiceGuide={Boolean(masterLens)}
         />
-      </>
+      )}
+
+      {currentChapter === 'voice' && (
+        <OnboardingVoiceGuide
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          lensId={masterLens?.lensId ?? null}
+          versionId={masterLens?.versionId ?? null}
+          versionNumber={masterLens?.versionNumber ?? null}
+          markdown={masterLensMarkdown}
+          isDefinitive={masterLensDefinitiveSet}
+        />
+      )}
+
+      {currentChapter === 'guideline' && (
+        <OnboardingGuidelineScreen
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          rulesReview={rulesReview}
+          guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
+          currentUserDisplayName={currentUserDisplayName}
+          lensId={masterLens?.lensId ?? null}
+          currentVersionId={masterLens?.versionId ?? null}
+          currentVersionNumber={masterLens?.versionNumber ?? null}
+          writerConstraints={writerConstraints}
+          applied={applied}
+        />
+      )}
+
+      {currentChapter === 'verdict' && (
+        <OnboardingVerdict
+          workspaceName={workspace.name}
+          summary={receiptSummary}
+          voiceGuideMarkdown={masterLensMarkdown}
+          guidelineMarkdown={guidelineProse}
+          constraintLines={constraintLines}
+        />
+      )}
+
+      {currentChapter === 'article' && (
+        <OnboardingFirstArticle
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          live={live}
+        />
+      )}
     </OnboardingJourney>
   )
 }
@@ -691,4 +725,78 @@ function readQuestionSections(
       },
     ]
   })
+}
+
+/**
+ * The editorial guideline as readable prose, for the verdict's read-only rendering.
+ *
+ * Tolerant on purpose: the payload is jsonb and has held more than one shape over its life. An
+ * unreadable one yields null, which the verdict renders as "there is no editorial guideline yet" —
+ * an honest sentence rather than an empty section that reads as nothing-to-say.
+ */
+function readGuidelineProse(version: unknown): string | null {
+  const payload = (version as { payload?: unknown } | null)?.payload
+  if (!payload || typeof payload !== 'object') return null
+
+  const sections = (payload as { sections?: unknown }).sections
+  if (!sections || typeof sections !== 'object') return null
+
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(sections as Record<string, unknown>)) {
+    const fields = (value as { fields?: unknown })?.fields
+    if (!fields || typeof fields !== 'object') continue
+    for (const [fieldKey, fieldValue] of Object.entries(fields as Record<string, unknown>)) {
+      const text = readFieldText(fieldValue)
+      if (text) parts.push(`**${prettyKey(fieldKey || key)}**\n\n${text}`)
+    }
+  }
+
+  return parts.length > 0 ? parts.join('\n\n') : null
+}
+
+/** A guideline field's text, whatever wrapper it arrived in. */
+function readFieldText(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) return value.filter((v) => typeof v === 'string').join(', ')
+  if (value && typeof value === 'object') {
+    const inner = (value as { value?: unknown }).value
+    if (typeof inner === 'string') return inner.trim()
+    if (Array.isArray(inner)) return inner.filter((v) => typeof v === 'string').join(', ')
+  }
+  return ''
+}
+
+/** `section_04.tone_style` → `Tone style`. */
+function prettyKey(key: string): string {
+  const last = key.split('.').pop() ?? key
+  const words = last.replace(/_/g, ' ').trim()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/**
+ * The confirmed writing limits, as sentences.
+ *
+ * Only what is actually SET is listed. A limit rendered as "no cap" is noise on a read-only page —
+ * and worse, it reads as a rule the client agreed to, when the truth is that nobody set one.
+ */
+function describeConstraints(applied: AppliedWriterConstraints | null): string[] {
+  if (!applied) return []
+  const lines: string[] = []
+
+  const band = applied.articleBand
+  if (band && (band.min !== null || band.max !== null)) {
+    if (band.min !== null && band.max !== null) {
+      lines.push(`Articles run ${band.min}–${band.max} words.`)
+    } else if (band.max !== null) {
+      lines.push(`Articles run up to ${band.max} words.`)
+    } else {
+      lines.push(`Articles run at least ${band.min} words.`)
+    }
+  }
+
+  if (applied.confirmationCoverage) {
+    lines.push(`Their writing limits were confirmed (${applied.confirmationCoverage}).`)
+  }
+
+  return lines
 }
