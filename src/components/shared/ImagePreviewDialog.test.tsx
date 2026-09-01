@@ -56,7 +56,9 @@ describe('ImagePreviewDialog', () => {
     expect(screen.getByRole('heading', { name: 'References' })).toHaveClass('!font-sans')
     expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).toHaveClass('grid-cols-1')
     expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).not.toHaveClass('sm:grid-cols-2')
-    expect(screen.getByText('Seedream 5.0').closest('dd')?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+    const providerMark = screen.getByText('Seedream 5.0').closest('dd')?.querySelector('img')?.parentElement
+    expect(providerMark?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+    expect(providerMark).toHaveClass('rounded-[10px]')
     expect(screen.getByRole('button', { name: 'Delete image' })).toHaveClass('justify-center')
   })
 

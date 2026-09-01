@@ -230,7 +230,7 @@ export function ImagePreviewDialog({
                   <div>
                     <dt className="text-muted-foreground">Model</dt>
                     <dd className="mt-2 flex items-center gap-2 font-medium text-foreground">
-                      <ProviderMark provider={image.model.provider} />
+                      <ProviderMark provider={image.model.provider} className="rounded-[10px]" />
                       <span>{image.model.label}</span>
                     </dd>
                   </div>
