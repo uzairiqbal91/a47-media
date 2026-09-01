@@ -4,6 +4,37 @@ import React from 'react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
+
+/**
+ * What the empty picture slot SAYS — ENG-475.
+ *
+ * The slot itself is unchanged; only its label is. Before this, a carousel with no pictures showed
+ * its format name whether it was two minutes into a healthy render, twenty minutes into a slow one,
+ * or permanently dead — three states, one word, and the operator's only recourse was a reload.
+ *
+ * The format name stays the fallback for everything else on the feed, and for a carousel whose
+ * state has not been answered yet. Silence about a state we do not know is honest; the bug was
+ * silence about states we did.
+ */
+export function renderPlaceholderLabel(
+  item: Pick<FeedItem, 'hasCarousel' | 'renderState'>,
+  fallback: string,
+): { label: string; failed: boolean } {
+  const state = item.renderState
+  if (!item.hasCarousel || !state) return { label: fallback, failed: false }
+  if (state.state === 'rendering') {
+    // "3 of 5" only when the structure declared a count. A bare "Drawing" is better than an
+    // invented denominator — a wrong number is read as progress that is not happening.
+    const progress =
+      state.expectedSlides && state.expectedSlides > 0
+        ? ` ${state.renderedSlides} of ${state.expectedSlides}`
+        : ''
+    return { label: `Drawing${progress}`, failed: false }
+  }
+  if (state.state === 'failed') return { label: 'Render failed', failed: true }
+  return { label: fallback, failed: false }
+}
 
 export interface FeedItem {
   id: string
@@ -42,6 +73,18 @@ export interface FeedItem {
   graphicStatus?: string | null
   /** Why the render failed, shown on the failed card so the operator knows what to do next. */
   graphicError?: string | null
+  /**
+   * ENG-475 — what `content_render_variants` says about this CAROUSEL's pictures.
+   *
+   * The sibling of `graphicStatus`, for the format that never had one. A graphic's queue state was
+   * always readable from `runs.status`; a carousel's never was, because a carousel run flips
+   * straight to `completed` and renders afterwards. So the card inferred "still rendering" from
+   * "carousel with no images" plus a clock, and could not tell a slow render from a dead one.
+   *
+   * Undefined until the poll answers, which is NOT the same as "no render": an undefined state
+   * draws exactly the placeholder it drew before.
+   */
+  renderState?: FeedRenderStatus
   /** ENG-179 R9: the social caption. Present from the moment the copy lands, before any picture. */
   caption?: string | null
   /**
@@ -427,9 +470,19 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <img src={item.thumbnailUrl} alt="" loading="lazy" className="w-full aspect-[4/3] object-cover" />
           ) : (
             <div className="w-full aspect-[4/3] bg-muted flex items-center justify-center">
-              <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">
-                {badge.label}
-              </span>
+              {(() => {
+                const slot = renderPlaceholderLabel(item, badge.label)
+                return (
+                  <span
+                    className={cn(
+                      'text-[11px] font-medium uppercase tracking-wide',
+                      slot.failed ? 'text-destructive' : 'text-muted-foreground',
+                    )}
+                  >
+                    {slot.label}
+                  </span>
+                )
+              })()}
             </div>
           )}
           <div className="p-3">
@@ -494,10 +547,20 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
           />
         ) : (
-          <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
-            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">
-              {badge.label}
-            </span>
+          <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center p-1">
+            {(() => {
+              const slot = renderPlaceholderLabel(item, badge.label)
+              return (
+                <span
+                  className={cn(
+                    'text-[10px] font-medium uppercase tracking-wide text-center leading-tight',
+                    slot.failed ? 'text-destructive' : 'text-muted-foreground',
+                  )}
+                >
+                  {slot.label}
+                </span>
+              )
+            })()}
           </div>
         )}
 

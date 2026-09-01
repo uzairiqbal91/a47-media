@@ -6,10 +6,12 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import {
+  deriveFeedRenderState,
   IMAGE_STATUS_MAX_IDS,
   isUuid,
   resolveFeedThumbnailUrl,
   type FeedImageStatus,
+  type FeedRenderStatus,
 } from '@/lib/content/feed-image-status'
 
 export const maxDuration = 15
@@ -56,6 +58,19 @@ interface ImageStatusRow {
   rejection_reason: unknown
   reviewed_at: unknown
   reviewed_by: unknown
+  carousel_structure: unknown
+}
+
+/** The variant columns this route reads. Deliberately narrow — `image_urls` can be large. */
+interface RenderVariantRow {
+  content_output_id: unknown
+  status: unknown
+  image_urls: unknown
+}
+
+function declaredSlideCount(carouselStructure: unknown): number | null {
+  const total = (carouselStructure as { total_slides?: unknown } | null)?.total_slides
+  return typeof total === 'number' && Number.isFinite(total) && total > 0 ? total : null
 }
 
 export async function GET(req: NextRequest) {
@@ -128,7 +143,10 @@ export async function GET(req: NextRequest) {
     // render is still pending — reject is not QA-gated, only approve is — so patching the picture
     // alone would show a fresh image under a stale "Rejected" badge, which reads as more current
     // than it is (review round 3, finding 2).
-    .select('id, generated_image_urls, infographic_image, hero_image, review_status, rejection_reason, reviewed_at, reviewed_by')
+    // `carousel_structure` rides along for its `total_slides` alone, so a rendering card can say
+    // "3 of 5" instead of showing an unquantified spinner. It is a small jsonb of counts and ids,
+    // not the copy — the large payload on this table is `content`, which is not selected here.
+    .select('id, generated_image_urls, infographic_image, hero_image, review_status, rejection_reason, reviewed_at, reviewed_by, carousel_structure')
     // Scoped to the workspace as well as the ids: an id from another workspace must not be
     // answerable here, or this becomes a cheap probe for whether someone else's piece exists.
     .eq('client_workspace_id', workspaceId)
@@ -151,6 +169,38 @@ export async function GET(req: NextRequest) {
   }
 
   /**
+   * The RECORDED render state, beside the readiness answer — ENG-475.
+   *
+   * Readiness above answers "can the card draw a picture yet". This answers "and if not, is anything
+   * still working on it" — the question the feed used to guess at with a wall clock, which cannot
+   * distinguish a slow render from a dead one.
+   *
+   * Answered on the SAME rows the readiness query already authorized, by content_output_id. No
+   * second authorization is needed and none is implied: `visibleIds` is what the workspace-scoped,
+   * `is_current` query above returned, so an id the caller may not see is not in this query either.
+   *
+   * A failure here is NOT fatal. The state is an improvement on the old guess, not a precondition
+   * for it — degrading to `{}` leaves every card exactly where it is today rather than blanking a
+   * feed because one auxiliary select failed. That is also what makes this safe to ship before the
+   * hand-run migration reaches every environment: an absent table logs and yields no states.
+   */
+  const visibleIds = ((data ?? []) as ImageStatusRow[]).map((row) => row.id)
+  const variantsByOutput = new Map<string, RenderVariantRow[]>()
+  if (visibleIds.length > 0) {
+    const { data: variantRows, error: variantError } = await actor.client
+      .from('content_render_variants')
+      .select('content_output_id, status, image_urls')
+      .in('content_output_id', visibleIds)
+    if (variantError) {
+      console.error('[content-feed/image-status] render variant query failed:', variantError.message)
+    }
+    for (const row of (variantRows ?? []) as RenderVariantRow[]) {
+      const key = String(row.content_output_id)
+      variantsByOutput.set(key, [...(variantsByOutput.get(key) ?? []), row])
+    }
+  }
+
+  /**
    * The THUMBNAIL, not a boolean — review round 2, finding 1.
    *
    * The first version answered `ready: true/false` and the client patched `hasImages`. That field
@@ -164,8 +214,17 @@ export async function GET(req: NextRequest) {
    * the same value `thumbnailUrl` falls back to in the feed route.
    */
   const ready: Record<string, FeedImageStatus | null> = {}
+  const render: Record<string, FeedRenderStatus> = {}
   for (const row of (data ?? []) as ImageStatusRow[]) {
     const urls = Array.isArray(row.generated_image_urls) ? row.generated_image_urls : []
+
+    render[row.id] = deriveFeedRenderState(
+      (variantsByOutput.get(row.id) ?? []).map((variant) => ({
+        status: typeof variant.status === 'string' ? variant.status : '',
+        imageCount: Array.isArray(variant.image_urls) ? variant.image_urls.length : 0,
+      })),
+      declaredSlideCount(row.carousel_structure),
+    )
 
     /**
      * READY is `generated_image_urls.length > 0` — exactly what the feed route derives `hasImages`
@@ -205,5 +264,8 @@ export async function GET(req: NextRequest) {
         }
       : null
   }
-  return NextResponse.json({ ready })
+  // `render` is keyed by the same visible ids as `ready`. An id absent from BOTH still means "this
+  // row does not exist", which is the signal the client retires on — adding a second map must not
+  // give an absent id a new meaning.
+  return NextResponse.json({ ready, render })
 }

@@ -43,6 +43,63 @@ export interface FeedImageStatus {
 }
 
 /**
+ * What the RECORD says is happening to a carousel's pictures — ENG-475.
+ *
+ * The feed used to infer this from `hasCarousel && !hasImages` plus a wall clock, which cannot tell
+ * a slow render from a dead one: both are "a carousel with no images", so both were polled for ten
+ * minutes and then left as an identical grey card. `content_render_variants.status` has recorded the
+ * answer for this exact row all along.
+ *
+ * `unknown` is the honest fourth value and is NOT a synonym for `failed`. A row can legitimately have
+ * no variants — every carousel predating the table, and the window between the content row landing
+ * and the first variant being written. Those keep the old bounded heuristic, because "no record" is
+ * the one case where guessing is still all we have.
+ */
+export type FeedRenderState = 'rendering' | 'ready' | 'failed' | 'unknown'
+
+export interface FeedRenderStatus {
+  state: FeedRenderState
+  /** Slides with a picture so far. Drives "3 of 5" rather than an unquantified spinner. */
+  renderedSlides: number
+  /** Declared slide count when the structure carries one; null when it does not. */
+  expectedSlides: number | null
+}
+
+/** The variant fields this derivation reads. Deliberately structural, so both sides can build one. */
+export interface FeedRenderVariantFacts {
+  status: string
+  imageCount: number
+}
+
+/**
+ * Collapse a row's variants into one state.
+ *
+ * Order matters and is not arbitrary:
+ *   1. Any variant carrying images is READY. A selected variant is the piece; a later failed retry
+ *      beside it does not un-render pictures the operator can already see.
+ *   2. Otherwise an in-flight variant is RENDERING, so an attempt genuinely working outranks a
+ *      sibling that already gave up.
+ *   3. Otherwise, variants that all failed is FAILED — the state that must never read as "slow".
+ *   4. No variants at all is UNKNOWN.
+ */
+export function deriveFeedRenderState(
+  variants: readonly FeedRenderVariantFacts[],
+  expectedSlides: number | null = null,
+): FeedRenderStatus {
+  const renderedSlides = variants.reduce((most, v) => Math.max(most, v.imageCount), 0)
+  const base = { renderedSlides, expectedSlides }
+
+  if (variants.length === 0) return { ...base, state: 'unknown' }
+  if (renderedSlides > 0) return { ...base, state: 'ready' }
+  if (variants.some((v) => v.status === 'queued' || v.status === 'rendering')) {
+    return { ...base, state: 'rendering' }
+  }
+  // `pass`/`needs_review` carrying no images is still a failure to the only person who matters:
+  // there is no picture. Calling it anything softer is how 14% of carousels stayed invisible.
+  return { ...base, state: 'failed' }
+}
+
+/**
  * The ONE thumbnail priority chain, shared by the feed route and the image-status poll.
  *
  * These were two copies, and they had already diverged — the poll reproduced three arms and dropped

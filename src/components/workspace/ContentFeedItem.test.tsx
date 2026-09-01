@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
+import { ContentFeedItem, renderPlaceholderLabel, type FeedItem } from './ContentFeedItem'
 
 function item(over: Partial<FeedItem> = {}): FeedItem {
   return {
@@ -241,5 +241,71 @@ describe('the storyboard route keeps its own control (R8)', () => {
     const link = screen.getByRole('link', { name: /review storyboard/i })
     expect(link).toHaveAttribute('href', '/w/ws-1/video/co-1')
     expect(link.className).toContain('h-11')
+  })
+})
+
+/**
+ * ENG-475 — the picture slot's label.
+ *
+ * The three states a carousel with no picture can be in used to render one identical word. These
+ * assertions are as much about the fallback as about the new states: a piece whose render state has
+ * not been answered yet must look exactly as it did before, because "we have not asked yet" is not
+ * the same claim as "nothing is happening".
+ */
+describe('renderPlaceholderLabel', () => {
+  const carousel = { hasCarousel: true } as const
+
+  it('names progress while rendering, when a slide count is declared', () => {
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'rendering', renderedSlides: 3, expectedSlides: 5 } },
+        'CAROUSEL',
+      ),
+    ).toEqual({ label: 'Drawing 3 of 5', failed: false })
+  })
+
+  it('omits the denominator rather than inventing one', () => {
+    // A wrong "3 of 0" reads as progress that is not happening.
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'rendering', renderedSlides: 0, expectedSlides: null } },
+        'CAROUSEL',
+      ),
+    ).toEqual({ label: 'Drawing', failed: false })
+  })
+
+  it('says a failed render failed, and marks it', () => {
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'failed', renderedSlides: 0, expectedSlides: 5 } },
+        'CAROUSEL',
+      ),
+    ).toEqual({ label: 'Render failed', failed: true })
+  })
+
+  it('falls back to the format name when the state is unknown', () => {
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'unknown', renderedSlides: 0, expectedSlides: null } },
+        'CAROUSEL',
+      ).label,
+    ).toBe('CAROUSEL')
+  })
+
+  it('falls back to the format name before the poll has answered', () => {
+    expect(renderPlaceholderLabel({ ...carousel, renderState: undefined }, 'CAROUSEL').label).toBe(
+      'CAROUSEL',
+    )
+  })
+
+  it('never relabels a non-carousel piece', () => {
+    // The state map is keyed by content_output_id and a non-carousel row can be in it; the label
+    // belongs to carousels alone.
+    expect(
+      renderPlaceholderLabel(
+        { hasCarousel: false, renderState: { state: 'rendering', renderedSlides: 0, expectedSlides: 3 } },
+        'ARTICLE',
+      ).label,
+    ).toBe('ARTICLE')
   })
 })
