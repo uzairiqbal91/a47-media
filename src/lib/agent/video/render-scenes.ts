@@ -76,10 +76,17 @@ export interface RenderApprovedScenesResult {
   rendered?: boolean
 }
 
+/**
+ * The storyboard column. `sections` is the only key this module owns — but the object also carries
+ * `assembly_version` (stamped at build time; the review page 404s without it), so it is modelled as
+ * open and every write MUST merge rather than replace. See {@link writeSections}.
+ */
+type Storyboard = { sections?: StoryboardSection[] } & Record<string, unknown>
+
 interface RunRow {
   id: string
   publisher_id: string
-  storyboard: { sections?: StoryboardSection[] } | null
+  storyboard: Storyboard | null
 }
 
 interface ContentOutputRow {
@@ -111,9 +118,24 @@ function needsSubmit(s: StoryboardSection): boolean {
  * Persist the whole (mutated) sections array back onto the run's storyboard, under the held lock.
  * Returns the write error (if any) rather than swallowing it — a silently-failed persist of the
  * pre-claim or generation_id link would let the next tick re-submit and double-charge the scene.
+ *
+ * MERGES onto the storyboard read under this same lock — it must NEVER write a bare `{ sections }`.
+ * `storyboard` is a whole jsonb column, so replacing the object drops every sibling key, and
+ * `assembly_version` is one: the review page (`/w/[workspaceId]/video/[id]`) hard-404s a storyboard
+ * without it, so a bare write silently un-renders the review surface for the rest of the item's life
+ * — visible only once a human opens the link. The lock is what makes the merge safe: the read that
+ * produced `storyboard` and this write are inside the same critical section.
  */
-async function writeSections(serviceClient: SupabaseClient, runId: string, sections: StoryboardSection[]): Promise<{ error: unknown }> {
-  const { error } = await serviceClient.from('runs').update({ storyboard: { sections } }).eq('id', runId)
+async function writeSections(
+  serviceClient: SupabaseClient,
+  runId: string,
+  storyboard: Storyboard | null,
+  sections: StoryboardSection[],
+): Promise<{ error: unknown }> {
+  const { error } = await serviceClient
+    .from('runs')
+    .update({ storyboard: { ...(storyboard ?? {}), sections } })
+    .eq('id', runId)
   if (error) console.error('[render-scenes] writeSections failed:', (error as { message?: string })?.message ?? error)
   return { error }
 }
@@ -204,7 +226,7 @@ export async function renderApprovedScenes(params: {
               s.error = null
             }
           }
-          const requeueWrite = await writeSections(serviceClient, run.id, sections)
+          const requeueWrite = await writeSections(serviceClient, run.id, run.storyboard, sections)
           if (requeueWrite.error) {
             // The requeue never became durable — continuing on in-memory state would report a retry
             // that silently never happens (the cron never passes retryFailed, so the DB's `failed`
@@ -238,7 +260,7 @@ export async function renderApprovedScenes(params: {
         // (it stays needsSubmit and is retried next tick), so a write failure can't double-charge.
         sections[i].render_status = 'submitted'
         sections[i].error = null
-        const claim = await writeSections(serviceClient, run.id, sections)
+        const claim = await writeSections(serviceClient, run.id, run.storyboard, sections)
         if (claim.error) {
           sections[i].render_status = undefined
           continue
@@ -261,7 +283,7 @@ export async function renderApprovedScenes(params: {
           onGenerationLinked: async (generationId) => {
             sections[i].generation_id = generationId
             sections[i].linked_at = new Date().toISOString()
-            const link = await writeSections(serviceClient, run.id, sections)
+            const link = await writeSections(serviceClient, run.id, run.storyboard, sections)
             if (link.error) {
               // The claim never became durable — undo the local link so the failure patch (and the
               // next tick's re-read) see an unclaimed scene.
@@ -274,7 +296,7 @@ export async function renderApprovedScenes(params: {
         })
 
         sections[i] = { ...sections[i], ...outcome.patch }
-        await writeSections(serviceClient, run.id, sections)
+        await writeSections(serviceClient, run.id, run.storyboard, sections)
 
         if (outcome.status === 'submitted') submitted++
         else {
@@ -594,7 +616,8 @@ export async function reconcileAgentVideoScenes(params: {
         .select('storyboard, publisher_id, metadata')
         .eq('id', runId)
         .maybeSingle()
-      const sections = (runData as { storyboard?: { sections?: StoryboardSection[] } } | null)?.storyboard?.sections
+      const storyboard = (runData as { storyboard?: Storyboard | null } | null)?.storyboard ?? null
+      const sections = storyboard?.sections
       const publisherId = (runData as { publisher_id?: string } | null)?.publisher_id ?? null
       const agentVideoMeta = ((runData as { metadata?: { agent_video?: AgentVideoMeta } } | null)?.metadata?.agent_video ?? null)
       if (!Array.isArray(sections) || sections.length === 0) return { reconciled: 0, rendered: false }
@@ -693,7 +716,7 @@ export async function reconcileAgentVideoScenes(params: {
           allSettled = false // 'submitted' → still rendering
         }
       }
-      if (reconciled > 0) await writeSections(serviceClient, runId, sections)
+      if (reconciled > 0) await writeSections(serviceClient, runId, storyboard, sections)
 
       // Terminal when EVERY scene has settled (a provider-moderation/failure on one scene must not strand
       // the whole item in `rendering` forever) AND every COMPLETED clip is on a permanent URL (never flip
