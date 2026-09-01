@@ -96,7 +96,9 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toBeInTheDocument()
-    expect(screen.getByText('0:42')).toBeInTheDocument()
+    expect(screen.queryByText('0:42')).not.toBeInTheDocument()
+    const voiceCardMeta = screen.getByRole('button', { name: 'Open voice: Morning briefing' }).closest('article')
+    expect(within(voiceCardMeta!).queryByText('Voice')).not.toBeInTheDocument()
     for (const grid of screen.getAllByLabelText('Library grid')) {
       expect(grid).toHaveClass('grid', 'grid-cols-2', 'sm:grid-cols-3', 'lg:grid-cols-4')
       expect(grid).not.toHaveClass('lg:grid-cols-5')

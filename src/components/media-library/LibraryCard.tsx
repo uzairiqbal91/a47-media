@@ -2,7 +2,7 @@
 
 import Image from 'next/image'
 import { useState } from 'react'
-import { Heart, ImageIcon, Mic, Play } from 'lucide-react'
+import { Heart, ImageIcon, Play } from 'lucide-react'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 
@@ -31,5 +31,5 @@ export function LibraryCard({ item, onFavorite, onOpen }: { item: MediaLibraryIt
 }
 
 function VoiceSurface({ item }: { item: MediaLibraryItem }) {
-  return <div className="flex h-full flex-col justify-between"><div className="flex items-center gap-3"><span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary"><Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" /></span><div className="flex flex-1 items-center gap-1" aria-hidden="true">{[12, 22, 16, 30, 18, 25, 11, 20, 28, 14, 24].map((height, index) => <span key={index} className="w-0.5 rounded-full bg-muted-foreground/70" style={{ height }} />)}</div></div><div className="mt-8"><p className="line-clamp-2 text-base font-semibold text-foreground">{item.title}</p><div className="mt-3 flex items-center justify-between text-sm text-muted-foreground"><span className="inline-flex items-center gap-1"><Mic className="h-4 w-4" aria-hidden="true" /> Voice</span><span className="font-medium text-primary">{duration(item.durationSeconds) ?? '—'}</span></div></div></div>
+  return <div className="flex h-full flex-col justify-between"><div className="flex items-center gap-3"><span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary"><Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" /></span><div className="flex flex-1 items-center gap-1" aria-hidden="true">{[12, 22, 16, 30, 18, 25, 11, 20, 28, 14, 24].map((height, index) => <span key={index} className="w-0.5 rounded-full bg-muted-foreground/70" style={{ height }} />)}</div></div><div className="mt-8"><p className="line-clamp-2 text-base font-semibold text-foreground">{item.title}</p></div></div>
 }
