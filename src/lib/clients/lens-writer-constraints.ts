@@ -999,3 +999,37 @@ function pickConstraintColumns(
   }
   return out
 }
+
+/**
+ * Has a person confirmed this client's writing limits? (ENG-477)
+ *
+ * ─── Why this is a named function and not an expression at the call site ───
+ *
+ * Because the obvious expression is wrong, and it was wrong in production. The onboarding page
+ * gated on `Boolean(applied)`, reading {@link AppliedWriterConstraints} as "the limits are
+ * confirmed". It is not: `applied` is non-null whenever the approved-version READ SUCCEEDED,
+ * including for a workspace with no promoted version and no confirmation anywhere. So the gate was
+ * open from the moment the page could resolve a lens.
+ *
+ * Andre found it from the far side: *"the editorial rule has not been written, and the writing
+ * limits have not even been confirmed yet. But yet I could still go over to the next article."*
+ *
+ * The attestation is the only thing that answers this. `loadConfirmedConstraints` returns it under
+ * `status: 'confirmed'`, and {@link WriterConstraintsState} carries it as `confirmed` — non-null
+ * exactly when a person clicked. Anything else is a different question wearing this one's clothes.
+ *
+ * ─── A failed read answers FALSE ───
+ *
+ * `ok: false` means we could not find out. That resolves to "not confirmed", because the gate on
+ * the other side of this answer takes a client live, and "we could not find out" must never open
+ * it. Same fail-toward-safety discipline as {@link confirmingWouldArmRequirements}, in the opposite
+ * direction — that one asks for consent when unsure, this one withholds a release when unsure.
+ *
+ * Structurally typed so the page can call it without value-importing the card component.
+ */
+export function constraintsAreConfirmed(
+  state: { ok: false } | { ok: true; confirmed: unknown } | null | undefined,
+): boolean {
+  if (!state || !state.ok) return false
+  return state.confirmed != null
+}

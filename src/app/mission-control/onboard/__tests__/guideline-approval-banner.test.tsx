@@ -45,7 +45,12 @@ vi.mock('@/lib/clients/lens-persistence', () => ({
   getCurrentLensVersion: (...a: unknown[]) => getCurrentLensVersionMock(...(a as [never, never])),
   getMasterLensMarkdown: () => '# Master Lens',
 }))
-vi.mock('@/lib/clients/lens-writer-constraints', () => ({
+// Spread the REAL module and replace only what touches the database. `constraintsAreConfirmed` is
+// a pure predicate that decides whether a client may go live, and a hand-written stand-in for it
+// would be a mock more forgiving than the runtime — the exact shape that hid the `Boolean(applied)`
+// defect this page test is meant to guard.
+vi.mock('@/lib/clients/lens-writer-constraints', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/clients/lens-writer-constraints')>()),
   loadConfirmedConstraints: (...a: unknown[]) => loadConfirmedConstraintsMock(...(a as [])),
   prefillFromExtraction: () => ({}),
   resolveWriterConstraints: () => ({ confirmationCoverage: 'none' }),

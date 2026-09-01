@@ -56,6 +56,13 @@ export interface OnboardingGuidelineScreenProps {
   currentVersionNumber: number | null
   writerConstraints: unknown
   applied: AppliedWriterConstraints | null
+  /**
+   * Whether a person has confirmed the writing limits on the current version.
+   *
+   * Passed down rather than inferred from `applied` — see the call site — and it is the same value
+   * `deriveChapters` gates this screen on, so the card and the gate agree by construction.
+   */
+  constraintsConfirmed: boolean
 }
 
 export function OnboardingGuidelineScreen({
@@ -69,6 +76,7 @@ export function OnboardingGuidelineScreen({
   currentVersionNumber,
   writerConstraints,
   applied,
+  constraintsConfirmed,
 }: OnboardingGuidelineScreenProps) {
   const router = useRouter()
 
@@ -139,6 +147,15 @@ export function OnboardingGuidelineScreen({
             currentVersionNumber={currentVersionNumber}
             state={writerConstraints as never}
             applied={applied}
+            // ENG-477 — open and pre-filled, because confirming these IS this step. Only while
+            // nothing is confirmed yet: once it is, the card is a record to read, and reopening the
+            // form on every visit would invite an accidental re-save of a settled attestation.
+            //
+            // The flag comes from the page, which computes it once for the chapter gate as well —
+            // so the form cannot be open on a screen whose gate believes the click already
+            // happened. It is NOT `!applied`: a non-null `applied` only means the approved-version
+            // read succeeded, which is true long before anyone confirms anything.
+            startOpen={!constraintsConfirmed}
           />
         </JourneySection>
       </div>

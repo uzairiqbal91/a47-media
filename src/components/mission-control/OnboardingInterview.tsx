@@ -29,6 +29,20 @@ import { chapterHref } from '@/lib/clients/onboarding-step-param'
  * produced and a link forward, not a second chance to submit — replacing a transcript is a
  * deliberate act that belongs where the voice guide is, not an accident available to anyone who
  * presses Back.
+ *
+ * ─── The questions arrive here too, and that has to be visible ───
+ *
+ * Andre, fourth run-through: *"it says 'no questions yet' and 'still being written'... no spinners
+ * whatsoever, so I don't know if anything is even loading."* Refreshing by hand made them appear.
+ *
+ * Two faults, one cause. The questions are written by the same background chain that reads the
+ * samples, so they land AFTER this screen first renders — and this screen only polled while a
+ * transcript was being read. With no transcript in yet, nothing here ever asked the server again,
+ * so the empty state was permanent until the operator pressed F5, and it never said it was waiting
+ * for anything.
+ *
+ * Now the wait is a first-class state: it polls whenever something it renders is still being made,
+ * and it says so with the same spinner the other screens use.
  */
 
 /** How often to look for the finished voice guide. Matches the other long-run surfaces. */
@@ -64,6 +78,19 @@ export function OnboardingInterview({
 }: OnboardingInterviewProps) {
   const router = useRouter()
 
+  /**
+   * The questions are still being written.
+   *
+   * Server-derived, like `building`: it is the absence of a question set, not a flag this component
+   * sets when it starts something. Nothing here starts the generation — the chain that reads their
+   * samples does — so a local "loading" flag would be a guess about someone else's work, and would
+   * die on a refresh, which is exactly how the previous version lost the fact that it was waiting.
+   *
+   * Not shown once a voice guide exists: by then the interview is behind us, and an empty question
+   * set is history rather than something to wait for.
+   */
+  const questionsPending = questionSections.length === 0 && !hasVoiceGuide
+
   const advance = useCallback(() => {
     router.push(chapterHref('voice'))
   }, [router])
@@ -81,10 +108,13 @@ export function OnboardingInterview({
       router.push(chapterHref('voice'))
       return
     }
-    if (!building) return
+    // Poll while ANYTHING this screen renders is still being made — the questions above as well as
+    // the guide below. Keying it on `building` alone is what left the questions permanently absent
+    // for an operator who had not pasted a transcript yet.
+    if (!building && !questionsPending) return
     const id = setInterval(() => router.refresh(), POLL_MS)
     return () => clearInterval(id)
-  }, [hasVoiceGuide, building, router])
+  }, [hasVoiceGuide, building, questionsPending, router])
 
   return (
     <div className={CHAPTER_BODY_CLASS}>
@@ -100,7 +130,23 @@ export function OnboardingInterview({
         }
       />
 
-      <InterviewQuestionsCard sections={questionSections} clientName={workspaceName} />
+      {questionsPending ? (
+        <div data-testid="interview-questions-pending">
+          <p
+            className="flex items-center gap-2.5 font-sans text-sm text-editorial-ink"
+            aria-live="polite"
+          >
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>Writing the questions to ask {workspaceName}…</span>
+          </p>
+          <p className="mt-2 font-sans text-sm text-editorial-muted">
+            They come from what we read in their writing, so they arrive a few seconds after it.
+            This page picks them up on its own.
+          </p>
+        </div>
+      ) : (
+        <InterviewQuestionsCard sections={questionSections} clientName={workspaceName} />
+      )}
 
       {/*
         Three states, and the middle one is the fix.

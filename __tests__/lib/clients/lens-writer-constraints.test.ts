@@ -19,6 +19,7 @@ import {
   COLUMNS_NOT_WRITTEN_BY_CONFIRMATION,
   confirmingWouldArmArticleBand,
   confirmingWouldArmRequirements,
+  constraintsAreConfirmed,
   WRITER_CONSTRAINT_COLUMNS,
   WRITER_CONSTRAINT_SELECT,
   buildConfirmationPatch,
@@ -982,5 +983,49 @@ describe('confirmingWouldArmArticleBand', () => {
   it('is TRUE when the promoted-version read failed, on the same fail-toward-consent discipline', () => {
     expect(confirmingWouldArmArticleBand(null, BAND)).toBe(true)
     expect(confirmingWouldArmArticleBand(undefined, BAND)).toBe(true)
+  })
+})
+
+
+/**
+ * ENG-477 — "have the writing limits been confirmed?"
+ *
+ * This predicate exists because the obvious expression was wrong in production. The onboarding page
+ * gated on `Boolean(applied)` — which is true whenever the approved-version read merely SUCCEEDED —
+ * so the gate that was meant to hold a client at the guideline screen was open from the start, and
+ * an operator reached the go-live screen with no rules written and nothing confirmed.
+ *
+ * The tests below are all about which input answers which question.
+ */
+describe('constraintsAreConfirmed', () => {
+  it('is true only when the attestation is present', () => {
+    expect(
+      constraintsAreConfirmed({ ok: true, confirmed: { confirmationCoverage: 'complete' } }),
+    ).toBe(true)
+  })
+
+  it('is false when nothing has been confirmed, however healthy the read was', () => {
+    // The state an onboarding workspace sits in for most of the flow: the read worked, and the
+    // answer it returned is "nobody has confirmed anything".
+    expect(constraintsAreConfirmed({ ok: true, confirmed: null })).toBe(false)
+  })
+
+  it('counts a LEGACY confirmation as confirmed', () => {
+    // A legacy confirmation is a real one: a person looked at the values that existed then. It arms
+    // fewer checkers (see `confirmingWouldArmRequirements`), which is a different question from
+    // whether anybody agreed.
+    expect(
+      constraintsAreConfirmed({ ok: true, confirmed: { confirmationCoverage: 'legacy' } }),
+    ).toBe(true)
+  })
+
+  it('is false when the read FAILED — "we could not find out" never releases a gate', () => {
+    // The other side of this answer takes a client live. Fail closed.
+    expect(constraintsAreConfirmed({ ok: false })).toBe(false)
+  })
+
+  it('is false for a missing state', () => {
+    expect(constraintsAreConfirmed(null)).toBe(false)
+    expect(constraintsAreConfirmed(undefined)).toBe(false)
   })
 })

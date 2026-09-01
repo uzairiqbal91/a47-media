@@ -18,11 +18,13 @@ import { OnboardingInterview } from '@/components/mission-control/OnboardingInte
 import { OnboardingGuidelineScreen } from '@/components/mission-control/OnboardingGuidelineScreen'
 import { OnboardingFirstArticle } from '@/components/mission-control/OnboardingFirstArticle'
 import { deriveFindings } from '@/lib/clients/onboarding-findings'
+import { buildLearnedSummary } from '@/lib/clients/learned-summary'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 import {
+  constraintsAreConfirmed,
   loadConfirmedConstraints,
   prefillFromExtraction,
   resolveWriterConstraints,
@@ -523,6 +525,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           hasVoiceGuide: false,
           hasOpenReviewFindings: false,
           hasGuideline: false,
+          guidelineHasContent: false,
           constraintsConfirmed: false,
         })}
         current="brief"
@@ -576,6 +579,33 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       : null,
   )
 
+  /**
+   * The guideline as prose — read once, and used for two different questions.
+   *
+   * The verdict RENDERS it, and `deriveChapters` gates on whether it exists at all. Reading it here,
+   * above the derivation, is what lets the gate ask "is anything written in it" rather than "does a
+   * version row exist" — which were the same question until a blank version let an operator reach
+   * the go-live screen with no rules (ENG-477, fourth run-through).
+   *
+   * `readGuidelineProse` answers null when every field is empty, which is exactly the distinction
+   * needed. One read, one belief: the screen cannot show text the gate thinks is absent.
+   */
+  const guidelineProse = readGuidelineProse(editorialGuidelineState?.currentVersion ?? null)
+
+  /**
+   * Has a person confirmed this client's writing limits?
+   *
+   * The rule lives in `constraintsAreConfirmed` — including the trap it exists to close: this was
+   * `Boolean(applied)`, which answers a different question and left the gate permanently open.
+   *
+   * Asked about the CURRENT master version, which is the right one here: onboarding promotes it on
+   * screen 4, so it is the version this client will run on.
+   *
+   * Computed once and shared with the card below, so the gate and the form cannot hold different
+   * beliefs about whether the click has happened.
+   */
+  const constraintsConfirmed = constraintsAreConfirmed(writerConstraints)
+
   const chapters = deriveChapters({
     intakeSubmitted: true,
     board,
@@ -583,9 +613,9 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     hasVoiceGuide: Boolean(masterLens),
     hasOpenReviewFindings,
     hasGuideline: Boolean(editorialGuidelineState?.currentVersion),
-    // The writing limits live ON the guideline screen now, and that screen does not finish without
-    // them. `applied` is non-null exactly when a human has confirmed them for the current version.
-    constraintsConfirmed: Boolean(applied),
+    guidelineHasContent: guidelineProse !== null,
+    // The writing limits live ON the guideline screen, and that screen does not finish without them.
+    constraintsConfirmed,
   })
 
   // ENG-477 U3 — what the machine noticed, read back from the tables that already store it.
@@ -599,22 +629,66 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     .eq('client_workspace_id', workspaceId)
     .order('created_at', { ascending: true })
 
+  const runRows = (ingestRuns ?? []) as Array<{
+    source_type: string | null
+    status: string | null
+    source_ref: string | null
+    item_count: number | null
+  }>
+
   const findings = deriveFindings({
-    ingestRuns: (ingestRuns ?? []) as Array<{
-      source_type: string | null
-      status: string | null
-      source_ref: string | null
-      item_count: number | null
-    }>,
+    ingestRuns: runRows,
     sampleCount: (workspace.sample_inputs ?? []).length,
     questionSections,
   })
 
-  // ENG-477 — which chapter is on screen. Derived state says what is REACHABLE; the URL says what
-  // is being looked at. In the URL rather than component state because the board fires a
-  // `router.refresh()` whenever a step finishes, and that would otherwise snap the operator back to
-  // whatever the derivation thought was current, mid-task.
+  /**
+   * ENG-477 — the short read-back that leads screen 2.
+   *
+   * Built from the SAME sample-lens document the screen keeps behind its disclosure, plus the
+   * measured sample length and the ingest counts. One document, two renderings — a summary produced
+   * from anything else would be free to disagree with the full read sitting under it.
+   */
+  const learnedSummary = buildLearnedSummary({
+    sampleLensMarkdown,
+    typicalWords: sampleTargetSeed?.avgWords ?? null,
+    ingestRuns: runRows,
+    sampleCount: (workspace.sample_inputs ?? []).length,
+  })
+
+  /**
+   * ENG-477 — which chapter is on screen, PINNED INTO THE URL.
+   *
+   * Derived state says what is REACHABLE; the URL says what is being looked at. Keeping that in the
+   * URL rather than component state is what lets the polling screens refresh without snapping the
+   * operator back mid-task.
+   *
+   * ─── Why the redirect ───
+   *
+   * Andre, fourth run-through: *"the page automatically advances to the next screen, which is the
+   * interview screen. I should only advance to screen number three once I click next on screen
+   * number two."*
+   *
+   * With no `step` in the URL, every refresh re-answered "where should we be?" from scratch — and
+   * `defaultChapter` answers "the furthest screen that can be opened". So the moment screen 2's read
+   * finished, screen 3 became openable and the next poll moved the operator onto it. The screen
+   * advanced because the WORK finished, taking the decision the operator was supposed to make.
+   *
+   * Pinning it means the question is asked ONCE, on the first landing. After that the URL carries
+   * the answer and a refresh cannot change it — only Back, Next and the rail can.
+   *
+   * This also normalises a `?step=` naming a screen that is not open yet: the URL is corrected to
+   * the screen actually being rendered, so it never describes something other than what is on
+   * screen. A `redirect()` here throws, as it does everywhere in Next — nothing below it runs.
+   */
   const currentChapter = resolveCurrentChapter(chapters, step)
+  if (step !== currentChapter) {
+    const query = new URLSearchParams({ step: currentChapter })
+    // The locked notice is the only other param this page reads, and it explains why the operator
+    // was bounced here. Dropping it on the redirect would silently swallow that explanation.
+    if (typeof locked === 'string') query.set('locked', locked)
+    redirect(`/mission-control/onboard/${workspaceId}?${query.toString()}`)
+  }
 
   /**
    * The two documents the verdict shows alongside the voice guide.
@@ -654,7 +728,6 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   const transcriptBuilding =
     !masterLens && Object.keys((interview?.captured_answers ?? {}) as Record<string, unknown>).length > 0
 
-  const guidelineProse = readGuidelineProse(editorialGuidelineState?.currentVersion ?? null)
   const constraintLines = describeConstraints(applied)
 
   return (
@@ -662,10 +735,15 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       workspaceName={workspace.name}
       chapters={chapters}
       current={currentChapter}
-      // Two screens own their own way forward and must not show a second, weaker one beside it:
-      // the interview's "Build their voice guide" is what advances it, and the article screen's
-      // "Go live and write it" is the end of the flow.
-      hideNext={currentChapter === 'interview' || currentChapter === 'article'}
+      // Three screens own their own way forward and must not show a second, weaker one beside it:
+      // the interview's "Build their voice guide" is what advances it, the voice guide's button
+      // SETTLES the document before it moves on (ENG-477 — a plain link would leave it unpromoted),
+      // and the article screen's "Go live and write it" is the end of the flow.
+      hideNext={
+        currentChapter === 'interview' ||
+        currentChapter === 'voice' ||
+        currentChapter === 'article'
+      }
     >
       {/* R21 — a note, not a wall. These screens stay readable on a phone; only the editing is
           better at a desk, and taking the reading away to protect the writing would be worse. */}
@@ -678,6 +756,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         <OnboardingLearned
           workspaceName={workspace.name}
           sampleLensMarkdown={sampleLensMarkdown}
+          summary={learnedSummary}
           findings={findings}
           complete={chapters.find((c) => c.id === 'learned')?.canAdvance ?? false}
           steps={learnSteps}
@@ -705,6 +784,8 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           versionNumber={masterLens?.versionNumber ?? null}
           markdown={masterLensMarkdown}
           isDefinitive={masterLensDefinitiveSet}
+          canAdvance={chapters.find((c) => c.id === 'voice')?.canAdvance ?? false}
+          blockedReason={chapters.find((c) => c.id === 'voice')?.blockedReason ?? null}
         />
       )}
 
@@ -720,6 +801,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           currentVersionNumber={masterLens?.versionNumber ?? null}
           writerConstraints={writerConstraints}
           applied={applied}
+          constraintsConfirmed={constraintsConfirmed}
         />
       )}
 
@@ -730,6 +812,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           voiceGuideMarkdown={masterLensMarkdown}
           guidelineMarkdown={guidelineProse}
           constraintLines={constraintLines}
+          blockedReason={chapters.find((c) => c.id === 'verdict')?.blockedReason ?? null}
         />
       )}
 

@@ -1,8 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ArrowRight, Loader2 } from 'lucide-react'
+import { ArrowRight, Check, Loader2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
@@ -11,6 +11,12 @@ import {
   ChapterHeader,
   Eyebrow,
 } from '@/components/mission-control/journey-chrome'
+import { useJourneyNavLock } from '@/components/mission-control/OnboardingJourney'
+import {
+  advanceStage,
+  stageChecklist,
+  type FirstArticleStage,
+} from '@/lib/clients/first-article-stage'
 import type { FirstTopicCandidate, FirstTopicsResult } from '@/lib/clients/first-topics'
 
 /**
@@ -39,6 +45,23 @@ import type { FirstTopicCandidate, FirstTopicsResult } from '@/lib/clients/first
  * Andre: *"Don't give them the option to write down a topic. They will simply select one of those
  * topics with sources already there."* Every topic offered has been checked against a real search,
  * so the operator cannot pick something the writer will then fail to source in front of the client.
+ *
+ * ─── The wait is the hardest part of this screen, and it is now three things ───
+ *
+ * Andre, fourth run-through: *"the box says 'Writing'... I can still press back... I'm not sure if
+ * the article here is being written at all... there's no output, and it's just waiting, waiting,
+ * waiting. I didn't know: what am I waiting for?"*
+ *
+ *   1. The way out is SHUT. `useJourneyNavLock` takes Back and the rail out of reach for the
+ *      duration. The run is not resumable and not idempotent — leaving abandoned a turn that kept
+ *      going, and coming back showed no trace of it.
+ *   2. It says what it is DOING, from the turn's own stream (`first-article-stage.ts`). Every stage
+ *      is observed; none is on a timer.
+ *   3. It GIVES UP. `RUN_CEILING_MS` bounds the whole run, not just the poll, and the abort is what
+ *      makes that real — a hung stream used to hold the screen open with no end.
+ *
+ * The failure ending is never a dead end: the workspace is live from the first step, so every exit
+ * offers it.
  */
 
 export interface OnboardingFirstArticleProps {
@@ -57,8 +80,17 @@ type Phase = 'choosing' | 'working' | 'done' | 'failed'
 
 /** How often to look for the finished article once the turn has ended. */
 const POLL_MS = 4_000
-/** How long to keep looking before saying so. The turn itself is capped well below this. */
-const POLL_CEILING_MS = 180_000
+/**
+ * The whole run's budget — go live, write, and find the article.
+ *
+ * A ceiling on the POLL alone was not enough: a stream that never ends never reaches the poll, so
+ * the screen could sit locked forever on a turn that had died. This one bounds every step, and the
+ * abort signal on both fetches is what turns it from a number into a stop.
+ *
+ * Five minutes because a measured run is two to three, and cutting a live one short in front of a
+ * client is worse than waiting two more minutes on a dead one.
+ */
+const RUN_CEILING_MS = 300_000
 
 export function OnboardingFirstArticle({
   workspaceId,
@@ -68,8 +100,26 @@ export function OnboardingFirstArticle({
   const [topics, setTopics] = useState<FirstTopicsResult | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [phase, setPhase] = useState<Phase>('choosing')
+  const [stage, setStage] = useState<FirstArticleStage>('opening')
   const [article, setArticle] = useState<FirstArticle | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const { setLocked } = useJourneyNavLock()
+
+  /**
+   * Hold the way out shut for exactly as long as the run lasts.
+   *
+   * The cleanup lifts it on unmount too, so a lock can never outlive the screen that set it — that
+   * would be a page nobody can leave, held by a component no longer on it.
+   */
+  const working = phase === 'working'
+  useEffect(() => {
+    setLocked(working)
+    return () => setLocked(false)
+  }, [working, setLocked])
+
+  /** An in-flight run must not outlive the screen either. */
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   useEffect(() => {
     let cancelled = false
@@ -90,7 +140,18 @@ export function OnboardingFirstArticle({
   const run = useCallback(async () => {
     if (!selected) return
     setPhase('working')
+    setStage('opening')
     setError(null)
+
+    // One deadline for the whole run, and it aborts the requests rather than merely stopping the
+    // waiting — an abandoned fetch would leave the browser holding a stream nobody reads.
+    const abort = new AbortController()
+    abortRef.current = abort
+    const deadline = setTimeout(() => abort.abort(), RUN_CEILING_MS)
+    const until = Date.now() + RUN_CEILING_MS
+    const gaveUp =
+      `This is taking longer than the ${Math.round(RUN_CEILING_MS / 60_000)} minutes we wait. ` +
+      `${workspaceName} is live and the article may still land — open their workspace to see.`
 
     try {
       // 1 — take them live. Idempotent: a second click on an already-live workspace is fine.
@@ -98,6 +159,7 @@ export function OnboardingFirstArticle({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: selected }),
+        signal: abort.signal,
       })
       const openBody = (await openRes.json().catch(() => ({}))) as {
         ok?: boolean
@@ -110,7 +172,9 @@ export function OnboardingFirstArticle({
         return
       }
 
-      // 2 — the ordinary chat turn. Read to completion so we know when to go looking.
+      // 2 — the ordinary chat turn. Read to completion so we know when to go looking, and read the
+      // chunks rather than discarding them: the stage labels come from the tool calls in there.
+      setStage('researching')
       const chat = await fetch(`/api/agent/${workspaceId}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -118,33 +182,46 @@ export function OnboardingFirstArticle({
           message: openBody.instruction,
           clientRequestId: crypto.randomUUID(),
         }),
+        signal: abort.signal,
       })
       if (chat.body) {
         const reader = chat.body.getReader()
-        // Draining, not parsing. The article is read from the database afterwards — this loop only
-        // needs to know the turn has ended.
+        const decoder = new TextDecoder()
         while (true) {
-          const { done } = await reader.read()
+          const { done, value } = await reader.read()
           if (done) break
+          if (value) {
+            const text = decoder.decode(value, { stream: true })
+            // Forward-only, so a late `research_topic` cannot rewind the label to "researching".
+            setStage((prev) => advanceStage(prev, text))
+          }
         }
       }
 
-      // 3 — the article the turn produced.
-      const found = await pollForArticle(workspaceId)
+      // 3 — the article the turn produced, within whatever is left of the budget.
+      setStage('finding')
+      const found = await pollForArticle(workspaceId, until, abort.signal)
       if (found) {
         setArticle(found)
         setPhase('done')
       } else {
         // The workspace IS live and the turn may still be finishing. Never presented as a failed
-        // onboarding: apply has already happened, so this is a retry on a live workspace (R14).
-        setError('The article is taking longer than expected. It will appear in their workspace.')
+        // onboarding: go-live has already happened, so this is a retry on a live workspace (R14).
+        setError(gaveUp)
         setPhase('failed')
       }
-    } catch {
-      setError('Something went wrong while writing it. Their workspace is open — try again there.')
+    } catch (err) {
+      setError(
+        (err as Error)?.name === 'AbortError'
+          ? gaveUp
+          : 'Something went wrong while writing it. Their workspace is open — try again there.',
+      )
       setPhase('failed')
+    } finally {
+      clearTimeout(deadline)
+      abortRef.current = null
     }
-  }, [workspaceId, selected])
+  }, [workspaceId, workspaceName, selected])
 
   const candidates: FirstTopicCandidate[] = topics?.status === 'ok' ? topics.topics : []
 
@@ -262,9 +339,45 @@ export function OnboardingFirstArticle({
         </Button>
 
         {phase === 'working' && (
-          <p className="mt-3 font-sans text-sm text-editorial-muted" aria-live="polite">
-            {workspaceName} is open. Researching the story and writing it — about two minutes.
-          </p>
+          <div className="mt-5" data-testid="first-article-stages">
+            <ol className="space-y-2.5" aria-live="polite">
+              {stageChecklist(stage).map((entry) => (
+                <li
+                  key={entry.stage}
+                  className={`flex items-center gap-2.5 font-sans text-sm ${
+                    entry.state === 'pending' ? 'text-editorial-muted/60' : 'text-editorial-ink'
+                  }`}
+                >
+                  {entry.state === 'done' ? (
+                    <Check className="h-4 w-4 shrink-0 text-editorial-rust" aria-hidden="true" />
+                  ) : entry.state === 'working' ? (
+                    <Loader2
+                      className="h-4 w-4 shrink-0 animate-spin text-editorial-rust"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span
+                      className="h-4 w-4 shrink-0 rounded-full border border-editorial-rule"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{entry.label}</span>
+                  <span className="sr-only">
+                    {' '}
+                    — {entry.state === 'done'
+                      ? 'done'
+                      : entry.state === 'working'
+                        ? 'in progress'
+                        : 'not started'}
+                  </span>
+                </li>
+              ))}
+            </ol>
+            <p className="mt-4 max-w-prose font-sans text-sm text-editorial-muted">
+              About two to three minutes. Stay on this page — leaving now would lose the article, so
+              the steps at the top are held until it is finished.
+            </p>
+          </div>
         )}
 
         {phase === 'failed' && error && (
@@ -284,13 +397,21 @@ export function OnboardingFirstArticle({
   )
 }
 
-/** Look for the article the turn produced. Returns null once the ceiling is reached. */
-async function pollForArticle(workspaceId: string): Promise<FirstArticle | null> {
-  const until = Date.now() + POLL_CEILING_MS
-
-  while (Date.now() < until) {
+/**
+ * Look for the article the turn produced. Returns null once the run's deadline passes.
+ *
+ * The deadline is the RUN's, passed in, not a fresh one of its own: the turn has already spent part
+ * of the budget by the time this starts, and restarting the clock here is how a five-minute promise
+ * quietly becomes eight.
+ */
+async function pollForArticle(
+  workspaceId: string,
+  until: number,
+  signal: AbortSignal,
+): Promise<FirstArticle | null> {
+  while (Date.now() < until && !signal.aborted) {
     try {
-      const res = await fetch(`/api/clients/${workspaceId}/first-article`)
+      const res = await fetch(`/api/clients/${workspaceId}/first-article`, { signal })
       if (res.ok) {
         const body = (await res.json()) as { article?: FirstArticle | null }
         if (body.article?.body) return body.article

@@ -109,6 +109,18 @@ export interface DeriveChaptersInput {
   hasOpenReviewFindings: boolean
   /** Whether an editorial guideline version exists — what the GUIDELINE screen renders. */
   hasGuideline: boolean
+  /**
+   * Whether that version has anything WRITTEN in it.
+   *
+   * Separate from `hasGuideline`, and the separation is the whole point. ENG-477, fourth
+   * run-through: *"the editorial rule has not been written, and the writing limits have not even
+   * been confirmed yet. But yet I could still go over to the next article."*
+   *
+   * A guideline version row is created before the sections are filled, so "a version exists" was
+   * true for a completely blank rulebook — and every gate keyed on it opened. This asks the question
+   * the operator thought was being asked.
+   */
+  guidelineHasContent: boolean
   /** Whether the writing constraints have been confirmed. They live on the guideline screen. */
   constraintsConfirmed: boolean
   /** Whether a first article exists. Only the ARTICLE screen reads it, and only to say `done`. */
@@ -155,21 +167,34 @@ function chapterState(id: OnboardingChapterId, input: DeriveChaptersInput): Chap
     case 'guideline':
       if (!hasGuideline) return 'pending'
       // The writing limits sit on this screen (Andre: "writing constraints are part of the
-      // editorial guideline itself"), and confirming them is what marks it finished — but it no
-      // longer HOLDS anyone here. See `advanceGate`.
-      return input.constraintsConfirmed ? 'done' : 'active'
+      // editorial guideline itself"), and confirming them is what marks it finished.
+      return input.guidelineHasContent && input.constraintsConfirmed ? 'done' : 'active'
 
     case 'verdict':
-      // Keyed on the guideline alone. Gating on `constraintsConfirmed` too would have made the
-      // verdict unreachable the moment the limits stopped requiring a click — a screen nobody could
-      // open, produced by relaxing a rule somewhere else.
+      // Reachable on the guideline VERSION alone, deliberately — even a blank one. This screen is
+      // where an operator finds out what is still missing, so making it unreachable while something
+      // is missing would hide the answer behind the problem. What it does NOT do is release: see
+      // `advanceGate`.
+      //
+      // (Gating its reachability on the limits also strands it outright the moment the limits stop
+      // requiring a click — a screen nobody can open, produced by relaxing a rule somewhere else.
+      // That nearly shipped once already.)
       if (!hasGuideline) return 'pending'
       return live ? 'done' : 'active'
 
-    // Go-live happens ON this screen, with the same click that writes the article. So it opens
-    // before the workspace is live — unlike every other screen, this one is where live happens.
+    /**
+     * Go-live happens ON this screen, with the same click that writes the article. So it opens
+     * before the workspace is live — unlike every other screen, this one is where live happens.
+     *
+     * But it does not open on a half-built client. Both halves of the rulebook must be real:
+     * something written in the guideline, and the writing limits confirmed by a person. Andre chose
+     * this over a warning that lets you through — *"you could take a client live with no rules"* is
+     * the outcome a warning permits, and this screen's button is the one that takes them live.
+     */
     case 'article':
-      if (!hasGuideline) return 'pending'
+      if (!hasGuideline || !input.guidelineHasContent || !input.constraintsConfirmed) {
+        return 'pending'
+      }
       return hasFirstArticle ? 'done' : 'active'
   }
 }
@@ -203,29 +228,55 @@ function advanceGate(id: OnboardingChapterId, input: DeriveChaptersInput): strin
       return null
 
     /**
-     * ENG-477 — the writing limits no longer BLOCK.
+     * ENG-477 — the writing limits are OPEN and PRE-FILLED, and you still click once.
      *
-     * Andre, third run-through: *"the writing constraint page should be open by default, and the
-     * user shouldn't need to click on Confirm Writing Constraint."* He then chose the strongest
-     * form of that: pre-filled values count as agreed.
+     * This landed in three moves across two run-throughs, and the middle one was wrong.
      *
-     * So the screen releases on the guideline alone. The limits are visible, editable and
-     * pre-filled from the client's own writing, and the card records them without a separate act.
+     *   3rd run: *"the writing constraint page should be open by default, and the user shouldn't
+     *            need to click on Confirm Writing Constraint."*  → read as "auto-confirm", so the
+     *            gate came out entirely.
+     *   4th run: *"Didn't we agree that the writing constraints section here should already be
+     *            open and ready, have stuff filled in, ready for confirmation, for the user to
+     *            click on that?"*  → the ask was about the CARD being open and pre-filled, not
+     *            about removing the click. Asked directly, Andre chose "rules with content AND
+     *            limits explicitly confirmed".
      *
-     * ⚠ What this trades, recorded because it has bitten this codebase before (ENG-404 / KD19):
-     * the confirmation attestation is what ARMS the forbid-rules — an unconfirmed workspace gets
-     * `HOUSE_DEFAULT_CONSTRAINTS`, where `forbidBodyQuestions` and `forbidBodyExclamations` are
-     * FALSE. Auto-confirming therefore switches on rules nobody explicitly ticked. Andre was shown
-     * that consequence and chose it. The mitigation is in the card: only values DERIVED from the
-     * client's own samples are auto-confirmed, so a rule is never armed from a house default that
-     * no evidence supports.
+     * So the click is back, and it is a real gate. What changed for good is the card: open on
+     * arrival, pre-filled from the client's own writing, one button.
+     *
+     * Why the click matters, recorded because this codebase has been bitten here before (ENG-404 /
+     * KD19): the confirmation attestation is what ARMS the forbid-rules. An unconfirmed workspace
+     * gets `HOUSE_DEFAULT_CONSTRAINTS`, where `forbidBodyQuestions` and `forbidBodyExclamations`
+     * are FALSE. Auto-confirming would have switched on rules for clients who never agreed to them
+     * — a real cost that the earlier reading of Andre's words would have paid silently.
      */
     case 'guideline':
-      if (!input.hasGuideline) return 'Their editorial guideline is still being written.'
+      if (!input.hasGuideline || !input.guidelineHasContent) {
+        return 'Their editorial guideline is still being written.'
+      }
+      if (!input.constraintsConfirmed) return 'Confirm their writing limits below.'
       return null
 
+    /**
+     * The verdict is read-only, and still it can refuse to release.
+     *
+     * Nothing on this screen can be unfinished — but it is the last screen before the one that
+     * takes the client live, and it is where a half-built rulebook is visible. Andre reached the
+     * article screen with an empty guideline and unconfirmed limits; the state that let that happen
+     * was `hasGuideline` answering true for a blank version.
+     *
+     * Repeating the guideline screen's own gate here is deliberate belt-and-braces: the next
+     * chapter being `pending` already blocks the move, and this says WHY in words the operator can
+     * act on, on the screen they are actually looking at.
+     */
     case 'verdict':
-      return null // read-only; there is nothing here that can be unfinished
+      if (!input.guidelineHasContent) {
+        return 'Their editorial guideline is still empty. Go back and write it before going live.'
+      }
+      if (!input.constraintsConfirmed) {
+        return 'Their writing limits have not been confirmed. Go back to the guideline screen.'
+      }
+      return null
 
     case 'article':
       return null // the button on this screen is the end of the flow

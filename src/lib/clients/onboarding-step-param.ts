@@ -41,11 +41,24 @@ export function resolveCurrentChapter(
 }
 
 /**
- * Where to land with no param: the furthest screen that can be opened.
+ * Where to land when the URL names no screen — the FIRST landing, and only that.
  *
- * Furthest rather than first-active, because the flow is linear now — everything behind you is
- * finished, and dropping an operator back at the start after a refresh is the behaviour that made
- * the previous version feel like it had lost their place.
+ * ─── Why the page pins this into the URL immediately ───
+ *
+ * ENG-477, third run-through: *"the page automatically advances to the next screen... I should only
+ * advance to screen number three once I click next on screen number two."*
+ *
+ * The cause was this function plus polling. Screen 2 refreshes itself while the read runs; the
+ * moment the read settled, screen 2 became `done`, screen 3 became openable, and the next refresh
+ * — with no `step` in the URL — recomputed "furthest openable" and moved the operator on. The
+ * screen advanced because the WORK finished, which is exactly the decision the operator was
+ * supposed to make.
+ *
+ * So the page redirects to an explicit `?step=` on first landing, and every refresh after that
+ * preserves it. This function then answers one question, once: where does a link with no step go?
+ *
+ * Furthest openable, because everything behind it is finished and dropping someone back to the
+ * start after a reload is the opposite failure.
  */
 export function defaultChapter(chapters: ChapterView[]): OnboardingChapterId {
   const openable = chapters.filter((c) => c.state !== 'pending')

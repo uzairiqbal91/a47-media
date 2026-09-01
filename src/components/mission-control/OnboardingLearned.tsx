@@ -9,8 +9,10 @@ import {
   CHAPTER_BODY_CLASS,
   ChapterHeader,
   Eyebrow,
+  FactRow,
 } from '@/components/mission-control/journey-chrome'
 import type { OnboardingFinding } from '@/lib/clients/onboarding-findings'
+import { summaryHasContent, type LearnedSummary } from '@/lib/clients/learned-summary'
 
 /**
  * ENG-477 screen 2 — what we learned about how they write.
@@ -28,12 +30,36 @@ import type { OnboardingFinding } from '@/lib/clients/onboarding-findings'
  * So the unfinished state has to be worth looking at too, which is what the findings column is for
  * — real facts, arriving as each source lands. Every line is read back from a table that already
  * stores it; nothing here is generated to fill the wait.
+ *
+ * ─── A summary, with the document behind a click ───
+ *
+ * Andre, fourth run-through: *"Screen number two should be showing a summary about everything that
+ * it has learned from the writings and from the website links."*
+ *
+ * This screen used to print the whole sample-lens document — six prose sections that nobody reads
+ * aloud on a call, and which the operator meets again on screen 4 anyway. The summary
+ * (`learned-summary.ts`) leads instead, and the full read sits under a disclosure for the operator
+ * who wants to check a line. Every fact in the summary is lifted or measured, never generated for
+ * this screen.
+ *
+ * ─── It does not advance itself ───
+ *
+ * The read finishing is not the operator deciding to move on: *"I should only advance to screen
+ * number three once I click next on screen number two."* The polling below pulls a fresh render and
+ * nothing else — the page pins the current screen into the URL, so a refresh cannot move it.
  */
 
 export interface OnboardingLearnedProps {
   workspaceName: string
   /** The voice read from their samples. Null until the sample lens exists. */
   sampleLensMarkdown: string | null
+  /**
+   * The short read-back that leads this screen.
+   *
+   * Built server-side from the same document `sampleLensMarkdown` holds, plus the measured sample
+   * length and the ingest counts — so the summary and the full read can never disagree.
+   */
+  summary: LearnedSummary
   /** Established facts, in arrival order. Empty early on, and that is honest. */
   findings: OnboardingFinding[]
   /** Whether every source has settled. Drives the header rather than hiding anything. */
@@ -81,6 +107,7 @@ const STEP_WORD = {
 export function OnboardingLearned({
   workspaceName,
   sampleLensMarkdown,
+  summary,
   findings,
   complete,
   steps,
@@ -147,11 +174,46 @@ export function OnboardingLearned({
       )}
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-12">
-        <div>
-          {sampleLensMarkdown ? (
-            <div className="max-w-prose" data-testid="learned-voice">
-              <GuideRenderer markdown={sampleLensMarkdown} />
-            </div>
+        <div className="space-y-6">
+          {summaryHasContent(summary) ? (
+            <>
+              <dl className="border-y border-editorial-rule">
+                {summary.voice && <FactRow label="Voice">{summary.voice}</FactRow>}
+                {summary.audience && <FactRow label="Audience">{summary.audience}</FactRow>}
+                {summary.covers.length > 0 && (
+                  <FactRow label="Covers">{summary.covers.join(' · ')}</FactRow>
+                )}
+                {summary.never.length > 0 && (
+                  <FactRow label="Never">{summary.never.join(' · ')}</FactRow>
+                )}
+                {summary.typicalWords !== null && (
+                  <FactRow label="Length">
+                    About {summary.typicalWords.toLocaleString()} words a piece
+                  </FactRow>
+                )}
+              </dl>
+
+              {summary.sources.length > 0 && (
+                <ul className="flex flex-wrap gap-x-6 gap-y-1" data-testid="learned-sources">
+                  {summary.sources.map((source) => (
+                    <li key={source.label} className="font-sans text-[13px] text-editorial-muted">
+                      <span className="text-editorial-ink">{source.label}</span> — {source.detail}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {sampleLensMarkdown && (
+                <details className="border-t border-editorial-rule pt-4">
+                  <summary className="cursor-pointer font-sans text-sm font-semibold text-editorial-rust marker:text-editorial-rust hover:text-editorial-rust-hover">
+                    Read the full analysis
+                  </summary>
+                  <div className="mt-5 max-w-prose" data-testid="learned-voice">
+                    <GuideRenderer markdown={sampleLensMarkdown} />
+                  </div>
+                </details>
+              )}
+            </>
           ) : (
             <p className="font-sans text-sm text-editorial-muted">
               Their voice appears here once we have read their writing.
@@ -187,3 +249,4 @@ export function OnboardingLearned({
     </div>
   )
 }
+

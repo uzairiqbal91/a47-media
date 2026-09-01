@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+'use client'
+
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 
@@ -16,31 +18,71 @@ import { chapterHref, nextChapter, previousChapter } from '@/lib/clients/onboard
  * desk and wrong for something a customer is being shown. `DESIGN.md` §4.3 already defines the
  * editorial register for exactly this, so nothing new is invented here; it is applied.
  *
- * ─── One step per screen, and the rail can still light TWO ───
+ * ─── ONE bar, filling in sequence ───
  *
- * Andre asked for a step-by-step flow rather than one long page. That is what the Next control
- * below gives. But the rail keeps showing every chapter's own state, because progress and position
- * are different facts: the READ can be running while you work on the INTERVIEW, and a rail that
- * only showed "where you are" would hide that the machine is still busy behind you.
+ * Andre, fourth run-through: *"I want to adjust this tracker that we have at the top... All these
+ * things here need to follow in sequence, and a little red bar on the top should follow in sequence
+ * as well."*
  *
- * So a chapter can be *shown* while others are *active*, and the rail marks both — the current one
- * by weight and `aria-current`, the active ones by colour and their state word.
+ * It used to be seven separate dashes, each coloured by its own chapter's state — which read as
+ * seven independent lights rather than as one journey, and, because a later chapter can open while
+ * an earlier one is still working, they did not even light left-to-right. Now there is a single
+ * track with a single fill, and it only ever moves forward.
+ *
+ * The fill is honest about half-finished work: it reaches the END of the current screen's segment
+ * when that screen's own work is done, and the MIDDLE of it while there is still something to do
+ * there. So the bar answers both questions a glance asks — how far along, and is this one finished.
  *
  * ─── Navigation never blocks (KD13) ───
  *
- * `nextChapter` skips anything still `pending`, which is what lets an operator leave the read
- * running and move on immediately — the behaviour Andre chose. Nothing here waits for a machine
- * that the data says nobody is waiting on.
+ * `nextChapter` skips anything still `pending`. A `pending` chapter is not a link: its inputs do not
+ * exist yet, so opening it would render an empty state that reads as a fault rather than as a step
+ * that has not started.
  *
- * A `pending` chapter is not a link. Its inputs do not exist yet, so opening it would render an
- * empty state that reads as a fault rather than as a step that has not started.
+ * ─── Why this frame is a CLIENT component ───
+ *
+ * Only for the lock. Screen 7 writes the client's first article — a two-to-three minute run that
+ * cannot be resumed and is not idempotent. Andre, fourth run-through: *"I can still press back...
+ * I'm not sure if the article here is being written at all."* Leaving mid-write abandoned a run
+ * that kept going, and coming back showed no sign of it.
+ *
+ * So the screen doing the work can shut the way out, through {@link useJourneyNavLock}. The lock
+ * lives here rather than in that screen because Back and the rail live here — a screen cannot
+ * disable navigation it does not render. Everything below the lock is still ordinary server work:
+ * `children` is server-rendered and passed straight through.
  *
  * ─── Accessibility (R18, R19) ───
  *
- * Every state carries a text label, never colour alone — a visually-hidden state word on each rail
- * entry, so the rail reads the same to a screen reader as it does on screen. No animation: the rail
- * must not move while two chapters are live.
+ * The bar is decoration — `aria-hidden`, with the same facts carried in text: a visually-hidden
+ * "step N of 7" on the current chapter and a state word on every entry, so the rail reads the same
+ * to a screen reader as it does on screen. No animation on the labels; the fill's width transition
+ * is the only movement, and it is dropped under `prefers-reduced-motion`.
+ *
+ * A locked rail is `inert`, not merely dimmed: the mouse, the keyboard and a screen reader all lose
+ * the links at once, so there is no path out that the screen has not accounted for.
  */
+
+interface JourneyNavLock {
+  locked: boolean
+  setLocked: (locked: boolean) => void
+}
+
+const JourneyNavLockContext = createContext<JourneyNavLock>({
+  // Outside a journey — a screen mounted on its own, or in a test — locking is a no-op rather than
+  // a crash. The screen still renders; it simply has no navigation to shut.
+  locked: false,
+  setLocked: () => {},
+})
+
+/**
+ * Shut the way out of the current screen while it is doing something that must not be interrupted.
+ *
+ * Used by screen 7 for the duration of the first-article write. Call `setLocked(false)` in the same
+ * component's cleanup — a lock nobody lifts is a page nobody can leave.
+ */
+export function useJourneyNavLock(): JourneyNavLock {
+  return useContext(JourneyNavLockContext)
+}
 
 export interface OnboardingJourneyProps {
   chapters: ChapterView[]
@@ -72,8 +114,11 @@ export function OnboardingJourney({
 }: OnboardingJourneyProps) {
   const next = nextChapter(chapters, current)
   const back = previousChapter(chapters, current)
+  const [locked, setLocked] = useState(false)
+  const lock = useMemo(() => ({ locked, setLocked }), [locked])
 
   return (
+    <JourneyNavLockContext.Provider value={lock}>
     <div className="min-h-full bg-editorial-bg">
       {/*
         No masthead. It said "A47 Media — ONBOARDING — {CLIENT}" above the rail, and every word was
@@ -83,35 +128,44 @@ export function OnboardingJourney({
       <header className="border-t-[3px] border-editorial-rust bg-editorial-bg">
         <div className="mx-auto w-full max-w-5xl px-6">
           <nav aria-label={`Onboarding progress — ${workspaceName}`} className="py-5">
-            <ol className="flex flex-wrap gap-x-7 gap-y-3">
-              {chapters.map((chapter) => {
+            {/* The bar. One track, one fill, and it only ever moves forward. */}
+            <div
+              aria-hidden="true"
+              className="h-[3px] w-full rounded-sm bg-editorial-rule"
+              data-testid="journey-track"
+            >
+              <div
+                className="h-full rounded-sm bg-editorial-rust transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                style={{ width: `${fillPercent(chapters, current)}%` }}
+                data-testid="journey-fill"
+              />
+            </div>
+
+            <ol
+              className={`mt-3 grid grid-cols-4 gap-x-4 gap-y-2 sm:grid-cols-7 ${
+                locked ? 'opacity-50' : ''
+              }`}
+              inert={locked || undefined}
+            >
+              {chapters.map((chapter, index) => {
                 const isCurrent = chapter.id === current
                 const reachable = chapter.state !== 'pending'
                 const label = (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className={`mb-1.5 block h-[3px] w-14 rounded-sm ${
-                        chapter.state === 'pending'
-                          ? 'bg-editorial-rule'
-                          : chapter.state === 'done'
-                            ? 'bg-editorial-rust/40'
-                            : 'bg-editorial-rust'
-                      }`}
-                    />
-                    <span
-                      className={`font-sans text-[11px] uppercase tracking-[0.16em] ${
-                        isCurrent
-                          ? 'font-bold text-editorial-ink'
-                          : reachable
-                            ? 'font-semibold text-editorial-ink/70'
-                            : 'font-semibold text-editorial-muted'
-                      }`}
-                    >
-                      {chapter.label}
-                      <span className="sr-only"> — {STATE_WORD[chapter.state]}</span>
+                  <span
+                    className={`font-sans text-[11px] uppercase leading-tight tracking-[0.14em] ${
+                      isCurrent
+                        ? 'font-bold text-editorial-ink'
+                        : reachable
+                          ? 'font-semibold text-editorial-ink/70'
+                          : 'font-semibold text-editorial-muted'
+                    }`}
+                  >
+                    {chapter.label}
+                    <span className="sr-only">
+                      {' '}
+                      — step {index + 1} of {chapters.length}, {STATE_WORD[chapter.state]}
                     </span>
-                  </>
+                  </span>
                 )
 
                 return (
@@ -137,7 +191,7 @@ export function OnboardingJourney({
 
       <main className="mx-auto w-full max-w-5xl px-6 pb-16 pt-8">{children}</main>
 
-      {(back || (next && !hideNext)) && (
+      {(back || (next && !hideNext)) && !locked && (
         <footer className="mx-auto w-full max-w-5xl px-6 pb-16">
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-editorial-rule pt-6">
             {back ? (
@@ -165,7 +219,23 @@ export function OnboardingJourney({
         </footer>
       )}
     </div>
+    </JourneyNavLockContext.Provider>
   )
+}
+
+/**
+ * How far along the bar has filled, as a percentage of its width.
+ *
+ * The end of the current screen's segment once that screen's work is finished; the middle of it
+ * while something there is still owing. A chapter the derivation cannot place at all leaves the bar
+ * empty rather than guessing — an unknown position is not progress.
+ */
+function fillPercent(chapters: ChapterView[], current: OnboardingChapterId): number {
+  const index = chapters.findIndex((c) => c.id === current)
+  if (index < 0 || chapters.length === 0) return 0
+  const segment = 100 / chapters.length
+  const finished = chapters[index].canAdvance
+  return Math.round((index + (finished ? 1 : 0.5)) * segment)
 }
 
 /**

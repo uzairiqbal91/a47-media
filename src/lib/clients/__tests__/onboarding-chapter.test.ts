@@ -59,6 +59,7 @@ function fullyBuilt(overrides: Partial<DeriveChaptersInput> = {}): DeriveChapter
     hasVoiceGuide: true,
     hasOpenReviewFindings: false,
     hasGuideline: true,
+    guidelineHasContent: true,
     constraintsConfirmed: true,
     ...overrides,
   }
@@ -91,6 +92,7 @@ describe('the shape', () => {
       hasVoiceGuide: false,
       hasOpenReviewFindings: false,
       hasGuideline: false,
+      guidelineHasContent: false,
       constraintsConfirmed: false,
     }
 
@@ -174,27 +176,38 @@ describe('the voice guide — an open review holds the door', () => {
 })
 
 describe('the guideline — and the constraints that live on the same screen', () => {
-  it('does NOT hold you for the writing limits — they are pre-filled and count as agreed', () => {
-    // They were buried at the bottom of a long page, and then briefly a hard gate. Andre asked for
-    // neither: *"the writing constraint page should be open by default, and the user shouldn't need
-    // to click on Confirm Writing Constraint."* They are visible and editable on this screen, and
-    // moving on does not wait for a click.
+  it('HOLDS you until the writing limits are confirmed', () => {
+    // Reversed from the third run-through's reading. Andre's words there — *"the writing constraint
+    // page should be open by default, and the user shouldn't need to click on Confirm Writing
+    // Constraint"* — were about the CARD being open and pre-filled, not about removing the click:
+    // *"have stuff filled in, ready for confirmation, for the user to click on that."* Asked
+    // directly, he chose "rules with content AND limits explicitly confirmed".
     //
-    // The cost is recorded in `advanceGate`: the attestation is what arms the forbid-rules, so
-    // auto-confirming switches on rules nobody ticked. Andre was shown that and chose it.
+    // The click matters because the attestation is what ARMS the forbid-rules (ENG-404 / KD19).
+    // Auto-confirming switched them on for clients who never agreed to them.
     const input = fullyBuilt({ constraintsConfirmed: false })
 
-    expect(view(input, 'guideline').canAdvance).toBe(true)
-    expect(view(input, 'guideline').blockedReason).toBeNull()
+    expect(view(input, 'guideline').canAdvance).toBe(false)
+    expect(view(input, 'guideline').blockedReason).toMatch(/writing limits/i)
   })
 
-  it('releases once the guideline exists and the limits are confirmed', () => {
+  it('holds you while the guideline exists but has nothing written in it', () => {
+    // The state that let an operator reach the go-live screen with no rules: a version row is
+    // created before its sections are filled, so "a version exists" was true for a blank rulebook.
+    const input = fullyBuilt({ guidelineHasContent: false })
+
+    expect(view(input, 'guideline').canAdvance).toBe(false)
+    expect(view(input, 'guideline').blockedReason).toMatch(/still being written/i)
+  })
+
+  it('releases once the guideline has content and the limits are confirmed', () => {
     expect(view(fullyBuilt(), 'guideline').canAdvance).toBe(true)
   })
 
-  it('keeps the verdict reachable once the guideline exists', () => {
-    // Gating the verdict on the limits too would have made it unopenable the moment they stopped
-    // requiring a click — a screen nobody could reach, produced by relaxing a rule elsewhere.
+  it('keeps the verdict REACHABLE even with the limits unconfirmed', () => {
+    // The verdict is where an operator finds out what is missing, so it must open while something
+    // is missing. Gating its reachability on the limits also strands it outright the moment they
+    // stop requiring a click — a screen nobody can reach, produced by relaxing a rule elsewhere.
     expect(view(fullyBuilt({ constraintsConfirmed: false }), 'verdict').state).toBe('active')
   })
 })
@@ -204,14 +217,36 @@ describe('the verdict and the article', () => {
     expect(view(fullyBuilt(), 'verdict').state).toBe('active')
   })
 
-  it('never blocks the verdict — it is read-only', () => {
+  it('releases the verdict when everything is genuinely finished', () => {
     expect(view(fullyBuilt(), 'verdict').canAdvance).toBe(true)
+  })
+
+  it('holds the verdict when the guideline is empty, read-only though it is', () => {
+    // Read-only is not the same as always-finished. This is the last screen before the click that
+    // takes a client live, and Andre reached the one after it with no rules written at all.
+    const input = fullyBuilt({ guidelineHasContent: false })
+
+    expect(view(input, 'verdict').canAdvance).toBe(false)
+    expect(view(input, 'verdict').blockedReason).toMatch(/empty/i)
+  })
+
+  it('holds the verdict when the writing limits are unconfirmed', () => {
+    const input = fullyBuilt({ constraintsConfirmed: false })
+
+    expect(view(input, 'verdict').canAdvance).toBe(false)
+    expect(view(input, 'verdict').blockedReason).toMatch(/not been confirmed/i)
   })
 
   it('opens the article screen BEFORE the workspace is live', () => {
     // Unique to this screen: go-live happens ON it, with the same click that writes the article.
     // Every other screen precedes go-live; this one contains it.
     expect(view(fullyBuilt({ live: false }), 'article').state).toBe('active')
+  })
+
+  it('does NOT open the article screen on a half-built rulebook', () => {
+    // Both halves, because the button on that screen is the one that takes the client live.
+    expect(view(fullyBuilt({ guidelineHasContent: false }), 'article').state).toBe('pending')
+    expect(view(fullyBuilt({ constraintsConfirmed: false }), 'article').state).toBe('pending')
   })
 
   it('is done once the first article exists', () => {
@@ -226,7 +261,12 @@ describe('the verdict and the article', () => {
 
 describe('a board we could not read', () => {
   it('leaves the early screens open and their doors shut', () => {
-    const input = fullyBuilt({ board: null, hasVoiceGuide: false, hasGuideline: false })
+    const input = fullyBuilt({
+      board: null,
+      hasVoiceGuide: false,
+      hasGuideline: false,
+      guidelineHasContent: false,
+    })
 
     expect(view(input, 'learned').state).toBe('active')
     expect(view(input, 'learned').canAdvance).toBe(false)

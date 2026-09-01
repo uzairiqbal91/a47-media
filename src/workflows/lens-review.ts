@@ -34,7 +34,7 @@ async function reviewFromStep(input: LensReviewWorkflowInput): Promise<void> {
   // actually starts.
   const { data, error } = await client
     .from('lens_versions')
-    .select('lens_type, json_payload')
+    .select('lens_type, json_payload, lens_id, version_number')
     .eq('id', input.lensVersionId)
     .maybeSingle()
 
@@ -60,6 +60,12 @@ async function reviewFromStep(input: LensReviewWorkflowInput): Promise<void> {
     lensVersionId: input.lensVersionId,
     masterLensMarkdown: markdown,
     trigger: input.trigger,
+    // ENG-477 — what this version replaced, so the review can be scoped to the operator's edit.
+    // Null for a first version, which is an unscoped review of the whole document.
+    previousMasterLensMarkdown: await readPreviousMarkdown(
+      client,
+      data as { lens_id?: unknown; version_number?: unknown },
+    ),
   })
 
   if (result.status === 'failed') {
@@ -68,6 +74,39 @@ async function reviewFromStep(input: LensReviewWorkflowInput): Promise<void> {
       reason: result.reason,
     })
   }
+}
+
+/**
+ * The markdown of the version immediately before this one, or null.
+ *
+ * Read here rather than passed through the workflow input, for the same reason the current version
+ * is: a lens document is large and workflow inputs are serialised per run.
+ *
+ * Every failure answers null, which means an UNSCOPED review — the behaviour that predates scoping.
+ * A read that did not work must not be allowed to look like "nothing changed", because an empty
+ * change set would be the one input that could suppress a real finding.
+ */
+async function readPreviousMarkdown(
+  client: Awaited<ReturnType<typeof createServiceClient>>,
+  version: { lens_id?: unknown; version_number?: unknown },
+): Promise<string | null> {
+  const lensId = version.lens_id
+  const versionNumber = version.version_number
+  if (typeof lensId !== 'string' || typeof versionNumber !== 'number') return null
+
+  // The highest version number BELOW this one — not `version_number - 1`, which misses a gap left
+  // by the unique-index race the persistence layer documents.
+  const { data, error } = await client
+    .from('lens_versions')
+    .select('lens_type, json_payload')
+    .eq('lens_id', lensId)
+    .lt('version_number', versionNumber)
+    .order('version_number', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (error || !data) return null
+  return getMasterLensMarkdown(data as { lens_type?: string | null; json_payload?: unknown })
 }
 
 export async function lensReviewWorkflow(input: LensReviewWorkflowInput): Promise<void> {
