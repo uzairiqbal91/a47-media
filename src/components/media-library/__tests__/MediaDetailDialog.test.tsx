@@ -12,7 +12,7 @@ const image: MediaLibraryItem = {
   key: 'image:11111111-1111-4111-8111-111111111111', id: '11111111-1111-4111-8111-111111111111', type: 'image', title: 'Stone arch', createdAt: '2026-08-30T08:00:00.000Z', status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/image.png', durationSeconds: null, prompt: 'A stone arch at dusk', model: 'gpt-image-2',
 }
 const video: MediaLibraryItem = { ...image, key: 'video:22222222-2222-4222-8222-222222222222', id: '22222222-2222-4222-8222-222222222222', type: 'video', title: 'Ocean passage', mediaUrl: 'https://media.example/video.mp4', prompt: 'A sea turtle swims through a reef', durationSeconds: 8 }
-const voice: MediaLibraryItem = { ...image, key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', mediaUrl: 'https://media.example/voice.mp3', prompt: 'This is the actual voice script.', model: 'ilmu-tts-v2', durationSeconds: 42 }
+const voice: MediaLibraryItem = { ...image, key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', mediaUrl: 'https://media.example/voice.mp3', prompt: 'This is the actual voice script.', model: 'ilmu-tts-v2', modelLabel: 'ILMU TTS v2', voiceLabel: 'Malaysian Female', provider: 'ilmu', durationSeconds: 42 }
 
 describe('MediaDetailDialog', () => {
   it('presents a light viewer with a distinct creation action rail', () => {
@@ -38,7 +38,23 @@ describe('MediaDetailDialog', () => {
     expect(screen.getByTestId('voice-preview')).toHaveClass('rounded-[22px]')
     expect(screen.getByTestId('voice-preview')).not.toHaveClass('border')
     expect(screen.getByTestId('voice-script')).not.toHaveClass('border-t')
-    expect(screen.getByTestId('creation-prompt')).not.toHaveClass('border-t')
+  })
+
+  it('keeps long voice scripts in the viewer and removes the duplicate prompt from details', () => {
+    render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+
+    expect(screen.getByTestId('voice-script')).toHaveClass('max-h-72', 'overflow-y-auto')
+    expect(screen.queryByTestId('creation-prompt')).not.toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Creation details' })).toContainElement(screen.getByRole('button', { name: 'Download creation' }))
+  })
+
+  it('shows friendly provider, model, and voice metadata instead of raw ids', () => {
+    render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+
+    expect(screen.getAllByText('Malaysian Female').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('voice-model')).toHaveTextContent('ILMU TTS v2')
+    expect(screen.getByTestId('voice-model').querySelector('img')).toHaveAttribute('src', '/provider-marks/ilmu.svg')
+    expect(screen.queryByText('ilmu-tts-v2')).not.toBeInTheDocument()
   })
 
   it('returns focus to its originating card after Escape', async () => {
@@ -97,7 +113,7 @@ describe('MediaDetailDialog', () => {
 
   it('renders a truthful voice player and failed/refunded state without invented timestamps', () => {
     const { rerender } = render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
-    expect(screen.getAllByText(voice.prompt!).length).toBeGreaterThan(0); expect(screen.getByText('0:42')).toBeInTheDocument(); expect(screen.getAllByText('ilmu-tts-v2').length).toBeGreaterThan(0)
+    expect(screen.getAllByText(voice.prompt!).length).toBeGreaterThan(0); expect(screen.getByText('0:42')).toBeInTheDocument(); expect(screen.getAllByText('ILMU TTS v2').length).toBeGreaterThan(0)
     rerender(<MediaDetailDialog open item={{ ...voice, status: 'failed', refunded: true, mediaUrl: null }} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
     expect(screen.getByText('Generation failed')).toBeInTheDocument(); expect(screen.getByText(/Credits were refunded/)).toBeInTheDocument()
   })

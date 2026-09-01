@@ -56,7 +56,7 @@ export async function GET(request: NextRequest) {
   }
   if (active.includes('voice')) {
     add('voice', 'voice', (supabase.from('ai_voice_generations' as never) as any)
-      .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model')
+      .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,voice_id,voice_label')
       .eq('publisher_id', user.id)
       .neq('status', 'failed'))
     add('voice', 'story-voice', (supabase.from('story_scenes' as never) as any)

@@ -13,4 +13,15 @@ describe('media-library normalization', () => {
     expect(item.title).toBe(`${'a'.repeat(77)}…`)
     expect(mergeMediaItems([item, normalizeVideo({ id: 'two', prompt: 'later', created_at: '2026-08-02T00:00:00Z', status: 'completed', video_url: null, duration_sec: null, credits_refunded: false }, null)]).map(x => x.id)).toEqual(['two', 'one'])
   })
+
+  it.each([
+    ['stock', { model: 'ilmu-tts-v2', voice_id: 'voice_1', voice_label: 'Malaysian Female' }, { modelLabel: 'ILMU TTS v2', provider: 'ilmu', voiceLabel: 'Malaysian Female' }],
+    ['clone', { model: 'qwen3-tts-vc-2026-01-22', voice_id: 'clone-id', voice_label: 'Maya' }, { modelLabel: 'Qwen Voice Clone', provider: 'qwen', voiceLabel: 'Maya' }],
+    ['legacy', { model: 'unknown-provider-model', voice_id: 'private-provider-id', voice_label: null }, { modelLabel: 'Voice model', provider: null, voiceLabel: 'Legacy voice' }],
+  ])('normalizes safe %s voice display metadata without exposing provider ids', (_kind, fields, expected) => {
+    const item = normalizeVoice({ id: 'voice-1', input_text: 'Briefing', created_at: '2026-08-03T00:00:00Z', status: 'completed', ...fields }, null, 'signed.mp3')
+
+    expect(item).toMatchObject(expected)
+    expect(JSON.stringify({ modelLabel: item.modelLabel, voiceLabel: item.voiceLabel })).not.toContain('private-provider-id')
+  })
 })
