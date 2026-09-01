@@ -468,6 +468,11 @@ export function ChatPanel() {
   const clarifyingRef = useRef<ClarifyingQuestionsHandle | null>(null)
   /** ENG-491 — the last set answered here; keeps a late poll from re-opening the card. */
   const answeredWaitRef = useRef<AnsweredQuestionSet | null>(null)
+  /**
+   * Reconnect to a task whose stream has already closed (a parked ask, then an answer).
+   * Assigned once `chatRef` exists; the answer POST is declared above that.
+   */
+  const listenToTaskStreamRef = useRef<(taskId: string) => void>(() => {})
 
   /**
    * Posts a completed answer set to the SAME endpoint a typed reply uses.
@@ -513,6 +518,9 @@ export function ChatPanel() {
             pendingQuestions: null,
           }
         : current)
+      // The parked turn already closed its stream. Without this, the server keeps writing and
+      // the panel stays on the last line until a reload runs `loadActiveTask`.
+      listenToTaskStreamRef.current(taskId)
     } catch (error) {
       setQuestionError(error instanceof Error ? error.message : 'Could not send your answers')
     } finally {
@@ -750,7 +758,6 @@ export function ChatPanel() {
   const handleTurnFinish = useCallback(async (
     { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
   ) => {
-    setPendingGeneration(false)
     if (isAbort) return
     if (!finishReason) {
       // THE STREAM CLOSED BUT THE TURN DID NOT END.
@@ -784,8 +791,6 @@ export function ChatPanel() {
       return
     }
     reattachCountRef.current = 0
-    bumpFeedRefresh()
-    refreshConversationsRef.current?.()
 
     // ENG-491 — a `finish` chunk ends the STREAM, and the task behind it may have PARKED on a
     // question rather than completed. Ask before deciding, because the two need opposite handling:
@@ -794,10 +799,31 @@ export function ChatPanel() {
     const parked = await fetchParkedTaskRef.current?.()
     if (parked) {
       setActiveTask(parked)
+      // Merge strips an already-answered wait to `resuming`. That is the same stream-closed
+      // moment as a fresh answer: the server is about to write again, and nobody is listening.
+      if (parked.status !== 'waiting') listenToTaskStreamRef.current(parked.taskId)
       return
     }
 
+    const current = activeTaskRef.current
+    const answered = answeredWaitRef.current
+    if (answered && current && answered.taskId === current.taskId) {
+      listenToTaskStreamRef.current(answered.taskId)
+      return
+    }
+
+    if (
+      current?.status === 'waiting'
+      && current.statusReason === 'user_input'
+    ) {
+      // Poll already has the card; the row has not flipped on this read. Do not wipe.
+      return
+    }
+
+    setPendingGeneration(false)
     setActiveTask(null)
+    bumpFeedRefresh()
+    refreshConversationsRef.current?.()
     await refreshPersistedMessages()
 
     // One late re-check, for the narrow race where the row has not flipped to `waiting` by the time
@@ -816,6 +842,26 @@ export function ChatPanel() {
     onError: () => appendNote('Connection to agent lost. Please try again.'),
   })
   chatRef.current = chat
+
+  /**
+   * ENG-491 — listen again after a wait. Answering (or a finish that lands on an already-answered
+   * wait) is a human continuing the same task; refill the re-attach allowance the same way Send
+   * does. Skip while the original stream is still open so we do not double-read the same run.
+   */
+  const listenToTaskStream = useCallback((taskId: string) => {
+    reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
+    resumeTaskIdRef.current = taskId
+    const currentChat = chatRef.current
+    if (!currentChat) return
+    if (currentChat.status === 'streaming' || currentChat.status === 'submitted') return
+    resumeAbortRef.current?.abort()
+    resumeAbortRef.current = new AbortController()
+    void Promise.resolve(currentChat.resumeStream()).catch(() => {
+      // Same as `loadActiveTask`: a dropped reconnect is not worth wiping the panel.
+    })
+  }, [])
+  listenToTaskStreamRef.current = listenToTaskStream
 
   const streaming = chat.status === 'submitted' || chat.status === 'streaming'
 
@@ -1688,6 +1734,7 @@ export function ChatPanel() {
               setActiveTask((current) => current
                 ? { ...current, approvals: current.approvals.filter((item) => item.id !== approval.id) }
                 : current)
+              listenToTaskStreamRef.current(activeTask.taskId)
             }}
           />
         ))}
@@ -1728,6 +1775,7 @@ export function ChatPanel() {
                 setActiveTask((current) => current
                   ? { ...current, status: 'dispatching', currentStage: 'resuming', statusReason: null }
                   : current)
+                listenToTaskStreamRef.current(activeTask.taskId)
               }}
             />
           )

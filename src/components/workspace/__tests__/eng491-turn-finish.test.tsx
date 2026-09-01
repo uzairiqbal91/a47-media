@@ -17,6 +17,9 @@
  * `@ai-sdk/react` is mocked here so the test can invoke `onFinish` directly. The rest of the suite
  * (`eng491-live-view-truth`) runs the real hook; driving a genuine stream finish through it in
  * jsdom is not something this repo is set up for.
+ *
+ * R7 — answering a parked question reconnects to the same task. Without this the server keeps
+ * writing and the transcript freezes until a reload.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
@@ -34,9 +37,13 @@ vi.mock('../WorkspaceProvider', () => ({
   }),
 }))
 
+const chatSpies = vi.hoisted(() => ({
+  resumeStream: vi.fn(() => Promise.resolve()),
+  setMessages: vi.fn(),
+}))
+
 /** The panel's `onFinish`, captured so a test can end a turn on demand. */
 let capturedOnFinish: ((a: { isAbort: boolean; finishReason?: string }) => unknown) | null = null
-const setMessagesSpy = vi.fn()
 
 vi.mock('@ai-sdk/react', () => ({
   useChat: (options: { onFinish?: (a: { isAbort: boolean; finishReason?: string }) => unknown }) => {
@@ -45,9 +52,9 @@ vi.mock('@ai-sdk/react', () => ({
       messages: [],
       status: 'ready',
       sendMessage: vi.fn(),
-      setMessages: setMessagesSpy,
+      setMessages: chatSpies.setMessages,
       stop: vi.fn(),
-      resumeStream: vi.fn(),
+      resumeStream: chatSpies.resumeStream,
     }
   },
 }))
@@ -107,6 +114,9 @@ beforeEach(() => {
     if (url.includes('/messages')) {
       return new Response(JSON.stringify({ messages: [] }), { status: 200 })
     }
+    if (url.includes('/input')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
     if (url.includes('/conversations')) {
       return new Response(
         JSON.stringify({
@@ -140,7 +150,7 @@ describe('ENG-491 R5 — a stream that ends on a PARKED task', () => {
     await openConversation()
     const before = messageFetches()
     // Opening a conversation legitimately clears the SDK copy; only the FINISH is under test here.
-    setMessagesSpy.mockClear()
+    chatSpies.setMessages.mockClear()
 
     taskPayload = parkedOnQuestion()
     await act(async () => {
@@ -151,7 +161,7 @@ describe('ENG-491 R5 — a stream that ends on a PARKED task', () => {
     // The turn is NOT over, so its rows must not be swapped for database state that does not have
     // them yet — that swap is what blanked the transcript in the audit.
     expect(messageFetches()).toBe(before)
-    expect(setMessagesSpy).not.toHaveBeenCalledWith([])
+    expect(chatSpies.setMessages).not.toHaveBeenCalledWith([])
   })
 })
 
@@ -160,7 +170,7 @@ describe('ENG-491 R6 — a stream that ends on a task the server has not marked 
     taskPayload = null
     await openConversation()
     const before = messageFetches()
-    setMessagesSpy.mockClear()
+    chatSpies.setMessages.mockClear()
 
     // The endpoint answers `running` for seconds after a perfectly ordinary turn ends.
     taskPayload = stillRunning()
@@ -172,6 +182,18 @@ describe('ENG-491 R6 — a stream that ends on a task the server has not marked 
     expect(screen.queryByText(/Writing/)).not.toBeInTheDocument()
     // And the normal end-of-turn handover still happens.
     await waitFor(() => expect(messageFetches()).toBeGreaterThan(before))
-    expect(setMessagesSpy).toHaveBeenCalledWith([])
+    expect(chatSpies.setMessages).toHaveBeenCalledWith([])
+  })
+})
+
+describe('ENG-491 R7 — answering a parked question reconnects to the run', () => {
+  it('calls resumeStream after the answer POST so the next words are not stuck behind a reload', async () => {
+    taskPayload = parkedOnQuestion()
+    await openConversation()
+    chatSpies.resumeStream.mockClear()
+
+    fireEvent.click(await screen.findByText('Article'))
+    await waitFor(() => expect(chatSpies.resumeStream).toHaveBeenCalled())
+    expect(screen.queryByText('What format works best for you?')).not.toBeInTheDocument()
   })
 })
