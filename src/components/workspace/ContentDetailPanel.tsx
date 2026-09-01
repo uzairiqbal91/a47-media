@@ -79,8 +79,11 @@ function readDetailRenderState(detail: ContentDetail): FeedRenderStatus {
     (detail.renderVariants ?? []).map((variant) => ({
       status: variant.status,
       imageCount: variant.imageUrls?.length ?? 0,
+      isSelected: variant.isSelected === true,
     })),
     detail.carouselCopy?.slides?.length ?? null,
+    null,
+    detail.generatedImageUrls?.length ?? 0,
   )
 }
 
@@ -1145,8 +1148,11 @@ function CarouselDetail({
           renderVariants.map((variant) => ({
             status: variant.status,
             imageCount: variant.imageUrls?.length ?? 0,
+            isSelected: variant.isSelected === true,
           })),
           slides.length || null,
+          null,
+          fallbackUrls.length,
         )
         if (render.state === 'rendering') {
           return (

@@ -69,6 +69,7 @@ interface RenderVariantRow {
   content_output_id: unknown
   status: unknown
   image_urls: unknown
+  is_selected: unknown
 }
 
 function declaredSlideCount(carouselStructure: unknown): number | null {
@@ -209,7 +210,7 @@ export async function GET(req: NextRequest) {
     const [variantResult, runResult] = await Promise.all([
       actor.client
         .from('content_render_variants')
-        .select('content_output_id, status, image_urls')
+        .select('content_output_id, status, image_urls, is_selected')
         .in('content_output_id', visibleIds),
       runIds.length > 0
         ? actor.client.from('runs').select('id, status').in('id', runIds)
@@ -262,6 +263,7 @@ export async function GET(req: NextRequest) {
       (variantsByOutput.get(row.id) ?? []).map((variant) => ({
         status: typeof variant.status === 'string' ? variant.status : '',
         imageCount: Array.isArray(variant.image_urls) ? variant.image_urls.length : 0,
+        isSelected: variant.is_selected === true,
       })),
       declaredSlideCount(row.carousel_structure),
       {
@@ -270,6 +272,7 @@ export async function GET(req: NextRequest) {
         // must not be able to bring a failure verdict forward.
         rowAgeMs: Number.isNaN(createdAtMs) ? null : Date.now() - createdAtMs,
       },
+      urls.length,
     )
 
     /**

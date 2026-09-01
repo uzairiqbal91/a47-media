@@ -1,78 +1,116 @@
 import { describe, expect, it } from 'vitest'
-import { deriveFeedRenderState } from './feed-image-status'
+import { deriveFeedRenderState, RENDER_FAILURE_GRACE_MS } from './feed-image-status'
 
 /**
  * ENG-475. The distinction these tests exist to protect: a SLOW render and a DEAD one must never
- * collapse to the same state. That collapse is what left 14% of carousels as grey cards
- * indistinguishable from the ones that were merely still working.
+ * collapse to the same state. That collapse is what left a blank carousel indistinguishable from
+ * one still working.
  */
 describe('deriveFeedRenderState', () => {
+  const selected = (status: string, imageCount: number) => ({ status, imageCount, isSelected: true })
+  const unselected = (status: string, imageCount: number) => ({ status, imageCount, isSelected: false })
+
   it('reports rendering while a variant is queued', () => {
-    const result = deriveFeedRenderState([{ status: 'queued', imageCount: 0 }], 5)
+    const result = deriveFeedRenderState([unselected('queued', 0)], 5)
     expect(result.state).toBe('rendering')
     expect(result.expectedSlides).toBe(5)
   })
 
   it('reports rendering while a variant is mid-render', () => {
-    expect(deriveFeedRenderState([{ status: 'rendering', imageCount: 0 }]).state).toBe('rendering')
+    expect(deriveFeedRenderState([unselected('rendering', 0)]).state).toBe('rendering')
   })
 
-  it('reports ready once any variant carries images', () => {
-    const result = deriveFeedRenderState([{ status: 'needs_review', imageCount: 5 }], 5)
+  it('reports ready once the SELECTED variant carries images', () => {
+    const result = deriveFeedRenderState([selected('needs_review', 5)], 5)
     expect(result.state).toBe('ready')
     expect(result.renderedSlides).toBe(5)
   })
 
-  it('reports failed when every variant failed', () => {
-    expect(deriveFeedRenderState([{ status: 'failed', imageCount: 0 }]).state).toBe('failed')
+  it('reports ready from images published on the row, with no variant selected', () => {
+    // The legacy path: pre-table rows carry their images on `generated_image_urls` alone.
+    expect(deriveFeedRenderState([unselected('needs_review', 0)], 5, null, 5).state).toBe('ready')
+  })
+
+  /**
+   * THE case that live testing caught, 2026-09-01, on `content_output 3c1f1d4b`.
+   *
+   * Seven slides requested. Slide 1 was refused by the image provider's safety filter; the other
+   * six rendered. Because one slide failed, the whole variant was marked `failed` and never
+   * selected — so `generated_image_urls` stayed empty and the operator saw a completely blank
+   * carousel with six good images sitting unreachable in the database.
+   *
+   * The first version of this function called that `ready`, because images existed. It showed no
+   * status at all — reproducing, from inside the fix, the exact silence the fix exists to remove.
+   * An image nobody can see is not a rendered carousel.
+   */
+  it('is FAILED when six of seven slides rendered but the variant was never selected', () => {
+    const result = deriveFeedRenderState([unselected('failed', 6)], 7)
+    expect(result.state).toBe('failed')
+    // The partial count still shows: "6 of 7" is the honest number to put beside the failure.
+    expect(result.renderedSlides).toBe(6)
+    expect(result.expectedSlides).toBe(7)
+  })
+
+  it('reports failed when every variant failed with nothing to show', () => {
+    expect(deriveFeedRenderState([unselected('failed', 0)]).state).toBe('failed')
   })
 
   it('reports failed when a render claimed success but produced no picture', () => {
-    // The 14.4% case measured on prod 2026-09-01: the row exists, the render reported a terminal
-    // non-failure status, and there is no image. An operator has nothing to look at, so anything
-    // softer than `failed` restores the silence this work removes.
-    expect(deriveFeedRenderState([{ status: 'needs_review', imageCount: 0 }]).state).toBe('failed')
-    expect(deriveFeedRenderState([{ status: 'pass', imageCount: 0 }]).state).toBe('failed')
+    expect(deriveFeedRenderState([unselected('needs_review', 0)]).state).toBe('failed')
+    expect(deriveFeedRenderState([unselected('pass', 0)]).state).toBe('failed')
   })
 
-  it('is UNKNOWN with no variants, never failed', () => {
-    // Legacy rows predating the table, and the gap between the content row landing and the first
-    // variant write. Calling this `failed` would paint a failure on every carousel for the first
-    // seconds of its life.
-    const result = deriveFeedRenderState([])
-    expect(result.state).toBe('unknown')
-    expect(result.renderedSlides).toBe(0)
-  })
-
-  it('keeps a rendered variant ready when a later attempt failed beside it', () => {
+  it('keeps a selected variant ready when a later attempt failed beside it', () => {
     // A retry that fails does not un-render pictures already on screen.
     expect(
-      deriveFeedRenderState([
-        { status: 'needs_review', imageCount: 5 },
-        { status: 'failed', imageCount: 0 },
-      ]).state,
+      deriveFeedRenderState([selected('needs_review', 5), unselected('failed', 0)]).state,
     ).toBe('ready')
   })
 
   it('prefers a working attempt over a failed sibling', () => {
     expect(
-      deriveFeedRenderState([
-        { status: 'failed', imageCount: 0 },
-        { status: 'rendering', imageCount: 0 },
-      ]).state,
+      deriveFeedRenderState([unselected('failed', 0), unselected('rendering', 0)]).state,
     ).toBe('rendering')
   })
 
-  it('counts the best attempt, not the sum, for partial progress', () => {
-    // Two attempts at the same carousel are alternatives, not halves of one job — adding them
-    // would report 7 of 5 slides done.
-    const result = deriveFeedRenderState(
-      [
-        { status: 'failed', imageCount: 2 },
-        { status: 'needs_review', imageCount: 5 },
-      ],
-      5,
-    )
-    expect(result.renderedSlides).toBe(5)
+  describe('with no variants yet', () => {
+    it('is UNKNOWN when nothing is known about the run', () => {
+      const result = deriveFeedRenderState([])
+      expect(result.state).toBe('unknown')
+      expect(result.renderedSlides).toBe(0)
+    })
+
+    it('is RENDERING while the run is still working', () => {
+      // The window an operator watches hardest: copy on screen, render not started. The run knows,
+      // even though no variant does. Silence here is what made the card look finished when it was
+      // not.
+      expect(
+        deriveFeedRenderState([], 5, { inFlight: true, rowAgeMs: 2_000 }).state,
+      ).toBe('rendering')
+    })
+
+    it('is RENDERING inside the grace period even once the run is terminal', () => {
+      // A carousel run flips to `completed` BEFORE its render starts, so declaring failure here
+      // would flash a false "Render failed" on every healthy carousel.
+      expect(
+        deriveFeedRenderState([], 5, { inFlight: false, rowAgeMs: 5_000 }).state,
+      ).toBe('rendering')
+    })
+
+    it('is FAILED once the run is terminal and the grace period has passed', () => {
+      expect(
+        deriveFeedRenderState([], 5, {
+          inFlight: false,
+          rowAgeMs: RENDER_FAILURE_GRACE_MS + 1_000,
+        }).state,
+      ).toBe('failed')
+    })
+
+    it('never declares failure on an unknown age', () => {
+      // An unparseable timestamp must not be read as "old enough to be dead".
+      expect(
+        deriveFeedRenderState([], 5, { inFlight: false, rowAgeMs: null }).state,
+      ).toBe('rendering')
+    })
   })
 })

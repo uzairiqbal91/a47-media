@@ -65,10 +65,23 @@ export interface FeedRenderStatus {
   expectedSlides: number | null
 }
 
-/** The variant fields this derivation reads. Deliberately structural, so both sides can build one. */
+/**
+ * The variant fields this derivation reads. Deliberately structural, so both sides can build one.
+ *
+ * `isSelected` is load-bearing and was missing from the first version, which is how this function
+ * came to call a blank carousel `ready`. Observed live 2026-09-01 on `content_output 3c1f1d4b`:
+ * seven slides requested, slide 1 refused by the image provider's safety filter, the other six
+ * rendered — and because ONE slide failed the whole variant was marked `failed` and never selected,
+ * so `generated_image_urls` stayed empty and the operator saw nothing at all.
+ *
+ * Six real images existed in that row. None of them were reachable. An image nobody can see is not
+ * a rendered carousel, and counting it as one reproduced the exact silence this work removes.
+ */
 export interface FeedRenderVariantFacts {
   status: string
   imageCount: number
+  /** Whether this variant's images are the ones the piece actually shows. */
+  isSelected: boolean
 }
 
 /**
@@ -115,17 +128,30 @@ export function deriveFeedRenderState(
   variants: readonly FeedRenderVariantFacts[],
   expectedSlides: number | null = null,
   run: FeedRenderRunFacts | null = null,
+  /** Images published on the content row itself — the legacy path, and what the feed draws from. */
+  publishedImageCount = 0,
 ): FeedRenderStatus {
-  const renderedSlides = variants.reduce((most, v) => Math.max(most, v.imageCount), 0)
+  // Progress counts the BEST attempt, including an unselected one: "6 of 7" is true and useful
+  // while a render is working, and it is the honest number to show beside a failure too.
+  const renderedSlides = Math.max(
+    publishedImageCount,
+    variants.reduce((most, v) => Math.max(most, v.imageCount), 0),
+  )
   const base = { renderedSlides, expectedSlides }
 
   if (variants.length > 0) {
-    if (renderedSlides > 0) return { ...base, state: 'ready' }
+    // READY means the operator can SEE pictures — published on the row, or carried by the variant
+    // the piece actually shows. Not merely "images exist somewhere".
+    const visible =
+      publishedImageCount > 0 || variants.some((v) => v.isSelected && v.imageCount > 0)
+    if (visible) return { ...base, state: 'ready' }
     if (variants.some((v) => v.status === 'queued' || v.status === 'rendering')) {
       return { ...base, state: 'rendering' }
     }
-    // `pass`/`needs_review` carrying no images is still a failure to the only person who matters:
-    // there is no picture. Calling it anything softer is how 14% of carousels stayed invisible.
+    // Every attempt is over and none of them put a picture on screen. That covers the variant that
+    // reported `pass`/`needs_review` with nothing in it, AND the partial render whose six good
+    // slides were discarded because a seventh was refused — from the operator's seat those are the
+    // same event, and both were previously silent.
     return { ...base, state: 'failed' }
   }
 
