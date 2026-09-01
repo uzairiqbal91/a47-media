@@ -30,8 +30,12 @@ describe('Image results workspace', () => {
       </>,
     )
 
-    expect(screen.getByRole('combobox', { name: 'Sort images' })).toHaveValue('newest')
-    expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true')
+    const sort = screen.getByRole('combobox', { name: 'Sort images' })
+    const gridView = screen.getByRole('button', { name: 'Grid view' })
+    expect(sort.tagName).toBe('BUTTON')
+    expect(sort).toHaveTextContent('Newest')
+    expect(gridView).toHaveAttribute('aria-pressed', 'true')
+    expect(gridView.parentElement).toHaveClass('rounded-lg', 'overflow-hidden')
     expect(screen.getAllByTestId('image-result')).toHaveLength(4)
   })
 })

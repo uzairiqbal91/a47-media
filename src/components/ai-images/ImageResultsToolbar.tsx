@@ -2,6 +2,7 @@
 
 import { Grid2X2, LayoutList } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 export type ImageResultSort = 'newest' | 'oldest'
 export type ImageResultView = 'grid' | 'list'
@@ -30,18 +31,22 @@ export function ImageResultsToolbar({
         <p className="text-xs text-muted-foreground">{resultCount} {resultCount === 1 ? 'image' : 'images'}</p>
       </div>
       <div className="flex items-center gap-2">
-        <label className="sr-only" htmlFor="image-results-sort">Sort images</label>
-        <select
-          id="image-results-sort"
-          aria-label="Sort images"
+        <Select
           value={sort}
-          onChange={(event) => onSortChange?.(event.target.value as ImageResultSort)}
-          className="h-9 rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onValueChange={(value) => onSortChange?.(value as ImageResultSort)}
         >
-          <option value="newest">Newest</option>
-          <option value="oldest">Oldest</option>
-        </select>
-        <div className="flex border border-border" aria-label="Image result layout">
+          <SelectTrigger
+            aria-label="Sort images"
+            className="h-9 w-[7.25rem] rounded-lg border-border bg-card px-3 text-xs text-foreground shadow-none"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end" className="rounded-lg border-border bg-popover shadow-lg">
+            <SelectItem value="newest" className="rounded-md text-xs">Newest</SelectItem>
+            <SelectItem value="oldest" className="rounded-md text-xs">Oldest</SelectItem>
+          </SelectContent>
+        </Select>
+        <div className="flex overflow-hidden rounded-lg border border-border" aria-label="Image result layout">
           <button
             type="button"
             aria-label="Grid view"

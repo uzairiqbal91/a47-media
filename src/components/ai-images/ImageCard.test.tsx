@@ -59,11 +59,11 @@ describe('ImageCard processing state', () => {
 })
 
 describe('ImageCard completed state', () => {
-  it('uses a uniform preview frame without cropping the generated image', () => {
+  it('fills the uniform gallery frame while keeping the full image available on click', () => {
     render(<ImageCard image={completedImage} onClick={() => undefined} />)
 
     const openButton = screen.getByRole('button', { name: `Open image: ${completedImage.prompt}` })
     expect(openButton.parentElement).toHaveClass('aspect-[4/3]')
-    expect(screen.getByRole('img', { name: completedImage.prompt })).toHaveClass('h-full', 'object-contain')
+    expect(screen.getByRole('img', { name: completedImage.prompt })).toHaveClass('h-full', 'object-cover')
   })
 })
