@@ -274,7 +274,20 @@ with pair_runs as (
     )
     and (r.metadata->'constraint_enforcement'->'pipeline-text'->>'outcome')
         in ('clean', 'enforced', 'improved', 'original-kept')
-    and w.name not ilike 'xyz%' and w.name not ilike '%test%'
+    and (
+      -- ENG-448 - the pinned ANCHOR control is EXEMPT from the name filter. Its workspace was
+      -- renamed to 'THR (test)' after the 2026-08-31 run, and the '%test%' clause then removed the
+      -- single row that proves the judge can still tell two voices apart, so the pair step refused
+      -- to run at all. That refusal was correct; the fix belongs here rather than in the guard.
+      --
+      -- Exempting it CANNOT contaminate the measurement: usablePairs drops this run id from the
+      -- measured population unconditionally (see 'the pinned anchor control - never measured as a
+      -- pair'), and buildReads reads the anchor from the RAW pairs. The name filter exists to keep
+      -- test workspaces out of what is MEASURED; the anchor is never measured.
+      -- (Still no backticks in here - one would close the enclosing template literal.)
+      r.id = '${ANCHOR_FOREIGN_RUN}'
+      or (w.name not ilike 'xyz%' and w.name not ilike '%test%')
+    )
 ),
 enriched as (
   select p.id, p.ws, p.created_at, p.original,
@@ -1342,6 +1355,17 @@ function selftest(): void {
     ['seeded rng is deterministic', () => mulberry32(SEED)() === mulberry32(SEED)()],
     ['latinDominant keeps English prose', () => latinDominant('A perfectly ordinary English paragraph about markets and policy.')],
     ['looksPlatformGenerated fires on our Sources footnote', () => looksPlatformGenerated('Body text.\n\nSources:\n1. example.com')],
+    [
+      // This pin exists because the fix was RECORDED as done and was not done. 58cc021e retained the
+      // anchor through the --since cut and stopped it being a measured observation; the name filter
+      // still removed it, and `pair` refused again a run later for the identical reason. A shape
+      // test is weak evidence in general, but the thing that failed here is precisely the shape:
+      // the exemption must survive inside the SQL, where no unit test reaches without a database.
+      'PULL_SQL exempts the pinned anchor from the test-workspace name filter',
+      () =>
+        PULL_SQL.includes(`r.id = '${ANCHOR_FOREIGN_RUN}'`) &&
+        /r\.id = '[0-9a-f-]+'\s*\n\s*or \(w\.name not ilike/.test(PULL_SQL),
+    ],
   ]
   let failed = 0
   for (const [name, fn] of checks) {

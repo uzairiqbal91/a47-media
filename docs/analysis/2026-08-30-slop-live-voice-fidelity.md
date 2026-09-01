@@ -216,3 +216,54 @@ way this could mislead is the tile's number falling because we stopped looking.
   runs since August, so round 2 aborted at the $25 ceiling having spent **$7.28 of its own**; the
   other $17.58 was history. The ceiling was **not raised** — the ledger is now keyed to the sealed
   corpus, so one measurement is one budget and a runaway within a run still aborts.
+
+---
+
+# Round 3 — punctuation-only, 2026-09-01: **q = 0.510, the cleanest pass of the three**
+
+`--since 2026-08-31T13:35:00Z` · 30 field pairs · 51 decisive pair-rounds · corpus `5d4c8f583caf…` ·
+$9.95 · **NO-DIRECTION, no-harm bar PASSED**
+
+| | round 1 | round 2 | pooled |
+|---|---|---|---|
+| q (share preferring the writer's own text) | 0.519 | 0.500 | **0.510** |
+| decisive reads | 27 | 24 | 51 |
+| pre / post | 14 / 13 | 12 / 12 | 26 / 25 |
+
+Instrument: anchor **4/4 caught**, agreement 0.90, **kappa 0.839** — the highest of the three runs.
+Not low-powered, not void.
+
+## The answer to the question this round was built to ask
+
+Withholding the word-changing swaps moved q from **0.641 to 0.510**, and the 95% interval from
+**0.49–0.79** to **0.37–0.65**. Round 2's interval contained the 0.70 failure line; this one does
+not. Twenty-six reads preferred the writer's text and twenty-five preferred the filtered text — a
+coin flip, which is exactly what "these edits do not cost voice" looks like.
+
+**Read this as consistent-with, not proof.** The two rounds ran on different corpora and their
+intervals overlap, so the 0.641 → 0.510 move is not a measured effect size for word substitution.
+What can be said without hedging is narrower and still useful: *the configuration now in production
+clears the bar with room, and the configuration that changed words did not.*
+
+That also settles the competing reading round 2 could not separate. If the judge simply preferred
+unedited prose whatever was done to it, q would have stayed near 0.64 with the word swaps gone. It
+did not. The preference tracked the word changes.
+
+Decisive rate recovered too — 51 of 60 reads expressed a preference, against 39 of 60 in round 2.
+Fewer, plainer edits produced *more* decisive reads, not fewer.
+
+## The anchor defect was recorded above as fixed. It was not.
+
+The entry under "two instrument defects" describes the symptom correctly and overstates the repair.
+Commit `58cc021e` retained the anchor **through the `--since` cut** and stopped it being a measured
+observation — it never exempted it from the SQL's `w.name not ilike '%test%'` clause, which is what
+actually removes it. So `pair` refused again on 2026-09-01, for the same reason, one run later.
+
+Now fixed where it belongs: the pull predicate exempts the pinned anchor run id by id, with the
+reason stated at the point of use. Exempting it cannot contaminate anything — `usablePairs` drops
+that run id from the measured population unconditionally, and the screen confirmed it: **30 usable
+pairs before and after the change**, with the anchor moving from absent to excluded-as-control.
+
+Two guards fired before any judge call, and both would otherwise have produced a confident number
+rather than an error: the missing control, then a resume against **stale answers from the previous
+corpus** whose fingerprint no longer matched. Neither is a hypothetical — both were live.
