@@ -200,3 +200,26 @@ describe('ENG-491 R7 — answering a parked question reconnects to the run', () 
     expect(screen.getByText('Article')).toBeInTheDocument()
   })
 })
+
+describe('ENG-491 R8 — a later finish after answering still hands over', () => {
+  it('does not treat answeredWaitRef as a standing resume after the first reconnect', async () => {
+    taskPayload = parkedOnQuestion()
+    await openConversation()
+    fireEvent.click(await screen.findByText('Article'))
+    await waitFor(() => expect(chatSpies.resumeStream).toHaveBeenCalled())
+    chatSpies.resumeStream.mockClear()
+    chatSpies.setMessages.mockClear()
+    const before = messageFetches()
+
+    // Generation finished. The answered-wait ref is still set (it lasts until a switch), but this
+    // finish must hand the turn to the database — not reconnect again.
+    taskPayload = stillRunning()
+    await act(async () => {
+      await capturedOnFinish?.({ isAbort: false, finishReason: 'stop' })
+    })
+
+    await waitFor(() => expect(messageFetches()).toBeGreaterThan(before))
+    expect(chatSpies.resumeStream).not.toHaveBeenCalled()
+    expect(chatSpies.setMessages).toHaveBeenCalledWith([])
+  })
+})

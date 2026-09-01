@@ -930,6 +930,7 @@ async function persistInterviewTranscript(input: {
       conversationId: input.task.conversationId,
       eventKey: workflowInterviewEventKey(input.task.id, input.waitSequence),
       role: 'agent',
+      messageType: 'structured_choice',
       content: input.content,
       metadata: {
         taskId: input.task.id,
@@ -943,6 +944,46 @@ async function persistInterviewTranscript(input: {
       waitSequence: input.waitSequence,
       error: error instanceof Error ? error.message : String(error),
     })
+  }
+}
+
+/**
+ * ENG-491 — fail-soft chip rows for history. Sibling of `persistInterviewTranscript`: a missing
+ * chip is not worth hanging the turn, and `persistWorkflowStep` already owns telemetry + reply.
+ */
+async function persistToolCallChips(input: {
+  runtime: ProductionAgentRuntime
+  task: ProductionTaskRow
+  activity: ReturnType<typeof toolActivityForStep>
+}): Promise<void> {
+  if (!input.task.conversationId) return
+  for (const identity of input.activity) {
+    const toolName = identity.toolName?.trim() || 'tool'
+    try {
+      await input.runtime.upsertMessage({
+        taskId: input.task.id,
+        workspaceId: input.task.workspaceId,
+        conversationId: input.task.conversationId,
+        eventKey: workflowToolCallMessageEventKey(input.task.id, identity.toolCallId),
+        role: 'agent',
+        messageType: 'tool_call',
+        toolCallId: identity.toolCallId,
+        content: identity.success === false ? `${toolName}: Failed` : `${toolName}: Done`,
+        metadata: {
+          taskId: input.task.id,
+          toolName,
+          toolCallId: identity.toolCallId,
+          done: true,
+          ...(typeof identity.success === 'boolean' ? { success: identity.success } : {}),
+        },
+      })
+    } catch (error) {
+      console.error('[agent-turn] tool_call row not persisted', {
+        taskId: input.task.id,
+        toolCallId: identity.toolCallId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
 }
 
@@ -1050,37 +1091,11 @@ async function persistWorkflowStep(input: {
   // ENG-491 — the live panel paints tool chips from the SDK stream. History is `agent_messages`,
   // and until this write the only durable rows were assistant TEXT, so a reload dropped every
   // chip. Fail-soft: a chip is not worth hanging the turn (the same blast radius as telemetry).
-  // Content is the ENG-214 contract `ToolCallMessage` already parses (`"x: Done"` / `"x: Failed"`).
-  if (input.task.conversationId) {
-    for (const identity of activity) {
-      const toolName = identity.toolName?.trim() || 'tool'
-      try {
-        await input.runtime.upsertMessage({
-          taskId: input.task.id,
-          workspaceId: input.task.workspaceId,
-          conversationId: input.task.conversationId,
-          eventKey: workflowToolCallMessageEventKey(input.task.id, identity.toolCallId),
-          role: 'agent',
-          messageType: 'tool_call',
-          toolCallId: identity.toolCallId,
-          content: identity.success === false ? `${toolName}: Failed` : `${toolName}: Done`,
-          metadata: {
-            taskId: input.task.id,
-            toolName,
-            toolCallId: identity.toolCallId,
-            done: true,
-            ...(typeof identity.success === 'boolean' ? { success: identity.success } : {}),
-          },
-        })
-      } catch (error) {
-        console.error('[agent-turn] tool_call row not persisted', {
-          taskId: input.task.id,
-          toolCallId: identity.toolCallId,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
-  }
+  await persistToolCallChips({
+    runtime: input.runtime,
+    task: input.task,
+    activity,
+  })
 
   if (!input.step.text.trim()) return 0
   await persistAssistantText({

@@ -14,6 +14,7 @@ describe('historyToModelMessages', () => {
     expect(historyToModelMessages([
       { role: 'user', message_type: 'text', content: 'one' },
       { role: 'agent', message_type: 'tool_call', content: 'Calling inspect' },
+      { role: 'agent', message_type: 'structured_choice', content: 'Asked and answered:\n- format → Article' },
       { role: 'agent', message_type: 'text', content: 'two' },
     ])).toEqual([
       { role: 'user', content: 'one' },

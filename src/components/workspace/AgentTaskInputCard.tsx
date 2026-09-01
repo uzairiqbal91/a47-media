@@ -21,9 +21,10 @@ interface AgentTaskInputCardProps {
 export function DelayedTaskInputCard(props: AgentTaskInputCardProps) {
   const [showFallback, setShowFallback] = useState(false)
   useEffect(() => {
+    setShowFallback(false)
     const timer = window.setTimeout(() => setShowFallback(true), 1_200)
     return () => window.clearTimeout(timer)
-  }, [])
+  }, [props.taskId, props.waitSequence])
   if (!showFallback) {
     return (
       <p className="mx-4 mt-3 text-[12px] leading-snug text-muted-foreground">

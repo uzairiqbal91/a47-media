@@ -144,8 +144,8 @@ export function formatAnswersForModel(
  * What the transcript keeps after an interview, live and on reload.
  *
  * Distinct from `formatAnswersForModel`: that string is instructions for the next model step, and
- * must not become the bubble the operator re-reads. The prefix is the join key the panel uses to
- * drop its local summary once the persisted row has loaded, so it cannot be rephrased casually.
+ * must not become the bubble the operator re-reads. The row is `structured_choice` so history
+ * does not feed it back to the model; this prefix is display copy, not a join key.
  */
 export const INTERVIEW_TRANSCRIPT_PREFIX = 'Asked and answered:'
 

@@ -267,6 +267,7 @@ describe('ask_operator durable wait', () => {
     expect(JSON.stringify(call?.[0])).not.toContain('about 800 words')
     expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
       eventKey: `${taskId}:interview:1`,
+      messageType: 'structured_choice',
       content: 'Asked and answered:\n'
         + '- Which angle should I take? → The regulatory angle\n'
         + '- How long should it run? → about 800 words',

@@ -30,7 +30,6 @@ import {
 } from '@/lib/agent/client/a47-workflow-chat-transport'
 import {
   formatAnswersForModel,
-  INTERVIEW_TRANSCRIPT_PREFIX,
   type ClarifyingAnswer,
   type ClarifyingQuestion,
 } from '@/lib/agent/clarifying-questions'
@@ -210,6 +209,38 @@ function sameTaskSnapshot(
     && a.inputWaitSequence === b.inputWaitSequence
     && JSON.stringify(a.pendingQuestions) === JSON.stringify(b.pendingQuestions)
     && JSON.stringify(a.approvals) === JSON.stringify(b.approvals)
+}
+
+/**
+ * ENG-491 — one decision for a finish chunk with a reason: stay on the task, or hand over.
+ *
+ * The stream ending is not the turn ending. These three stays used to be adjacent early-returns in
+ * `handleTurnFinish`; one sticky arm (`answeredWaitRef` as a standing resume) looped reconnects
+ * after the operator had already continued. Keep the policy here so the callback stays a dispatch.
+ */
+type FinishStay =
+  | { kind: 'parked'; task: ActiveAgentTaskSnapshot }
+  | { kind: 'pending_resume'; taskId: string }
+  | { kind: 'hold_card' }
+  | { kind: 'handover' }
+
+function stayAfterFinish(input: {
+  parked: ActiveAgentTaskSnapshot | null
+  current: ActiveAgentTaskSnapshot | null
+  pendingResume: { taskId: string } | null
+}): FinishStay {
+  if (input.parked) return { kind: 'parked', task: input.parked }
+  if (
+    input.pendingResume
+    && input.current
+    && input.pendingResume.taskId === input.current.taskId
+  ) {
+    return { kind: 'pending_resume', taskId: input.pendingResume.taskId }
+  }
+  if (input.current?.status === 'waiting' && input.current.statusReason === 'user_input') {
+    return { kind: 'hold_card' }
+  }
+  return { kind: 'handover' }
 }
 
 function formatRelativeTime(dateStr: string): string {
@@ -474,6 +505,13 @@ export function ChatPanel() {
   /** ENG-491 — the last set answered here; keeps a late poll from re-opening the card. */
   const answeredWaitRef = useRef<AnsweredQuestionSet | null>(null)
   /**
+   * One-shot resume after a human continue. `answeredWaitRef` must NOT double as this: that ref
+   * lives until the conversation switches, so a later real finish would reconnect forever.
+   * Set on answer/approval; `listenToTaskStream` clears it when it actually starts a resume;
+   * `handleTurnFinish` consumes it only if the original stream was still open at click time.
+   */
+  const pendingResumeRef = useRef<{ taskId: string } | null>(null)
+  /**
    * Reconnect to a task whose stream has already closed (a parked ask, then an answer).
    * Assigned once `chatRef` exists; the answer POST is declared above that.
    */
@@ -526,6 +564,7 @@ export function ChatPanel() {
         : current)
       // The parked turn already closed its stream. Without this, the server keeps writing and
       // the panel stays on the last line until a reload runs `loadActiveTask`.
+      pendingResumeRef.current = { taskId }
       listenToTaskStreamRef.current(taskId)
     } catch (error) {
       setQuestionError(error instanceof Error ? error.message : 'Could not send your answers')
@@ -546,6 +585,7 @@ export function ChatPanel() {
    */
   const resetLocalTaskEdits = useCallback(() => {
     answeredWaitRef.current = null
+    pendingResumeRef.current = null
     decidedApprovalsRef.current = []
     setAnsweredInterview(null)
     if (parkRecheckRef.current) {
@@ -694,8 +734,11 @@ export function ChatPanel() {
       const mapped = data.messages.map(mapDbMessage)
       setDbMessages((prev) => reconcileMessages(prev, mapped))
       chatRef.current?.setMessages([])
-      // The interview now lives on a persisted row. Drop the local copy so it does not double.
-      if (mapped.some((message) => message.content.startsWith(INTERVIEW_TRANSCRIPT_PREFIX))) {
+      // The interview now lives on a persisted `structured_choice` row. Drop the local copy.
+      if (mapped.some((message) => (
+        message.messageType === 'structured_choice'
+        || message.metadata?.toolName === 'ask_operator'
+      ))) {
         setAnsweredInterview(null)
       }
     } catch {
@@ -808,28 +851,32 @@ export function ChatPanel() {
     // question rather than completed. Ask before deciding, because the two need opposite handling:
     // a finished turn hands over to the database, a parked one must not, since the loop has not
     // written that turn's rows yet and reconciling against them is what blanked the transcript.
-    const parked = await fetchParkedTaskRef.current?.()
-    if (parked) {
-      setActiveTask(parked)
-      // Merge strips an already-answered wait to `resuming`. That is the same stream-closed
-      // moment as a fresh answer: the server is about to write again, and nobody is listening.
-      if (parked.status !== 'waiting') listenToTaskStreamRef.current(parked.taskId)
-      return
-    }
-
-    const current = activeTaskRef.current
-    const answered = answeredWaitRef.current
-    if (answered && current && answered.taskId === current.taskId) {
-      listenToTaskStreamRef.current(answered.taskId)
-      return
-    }
-
-    if (
-      current?.status === 'waiting'
-      && current.statusReason === 'user_input'
-    ) {
-      // Poll already has the card; the row has not flipped on this read. Do not wipe.
-      return
+    const parked = await fetchParkedTaskRef.current?.() ?? null
+    const stay = stayAfterFinish({
+      parked,
+      current: activeTaskRef.current,
+      pendingResume: pendingResumeRef.current,
+    })
+    switch (stay.kind) {
+      case 'parked':
+        setActiveTask(stay.task)
+        // Merge strips an already-answered wait to `resuming`. That is the same stream-closed
+        // moment as a fresh answer: the server is about to write again, and nobody is listening.
+        if (stay.task.status !== 'waiting') listenToTaskStreamRef.current(stay.task.taskId)
+        return
+      case 'pending_resume':
+        pendingResumeRef.current = null
+        listenToTaskStreamRef.current(stay.taskId)
+        return
+      case 'hold_card':
+        // Poll already has the card; the row has not flipped on this read. Do not wipe.
+        return
+      case 'handover':
+        break
+      default: {
+        const _exhaustive: never = stay
+        return _exhaustive
+      }
     }
 
     setPendingGeneration(false)
@@ -867,6 +914,8 @@ export function ChatPanel() {
     const currentChat = chatRef.current
     if (!currentChat) return
     if (currentChat.status === 'streaming' || currentChat.status === 'submitted') return
+    // This call is the resume. Consume the one-shot so a later real finish hands over to the DB.
+    pendingResumeRef.current = null
     resumeAbortRef.current?.abort()
     resumeAbortRef.current = new AbortController()
     void Promise.resolve(currentChat.resumeStream()).catch(() => {
@@ -1756,6 +1805,7 @@ export function ChatPanel() {
               setActiveTask((current) => current
                 ? { ...current, approvals: current.approvals.filter((item) => item.id !== approval.id) }
                 : current)
+              pendingResumeRef.current = { taskId: activeTask.taskId }
               listenToTaskStreamRef.current(activeTask.taskId)
             }}
           />
@@ -1799,6 +1849,7 @@ export function ChatPanel() {
                 setActiveTask((current) => current
                   ? { ...current, status: 'dispatching', currentStage: 'resuming', statusReason: null }
                   : current)
+                pendingResumeRef.current = { taskId: activeTask.taskId }
                 listenToTaskStreamRef.current(activeTask.taskId)
               }}
             />
