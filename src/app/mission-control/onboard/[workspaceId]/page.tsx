@@ -392,7 +392,15 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       writerConstraints = {
         ok: true,
         confirmed: read.status === 'confirmed' ? read.constraints : null,
-        suggestion: prefillFromExtraction(suggestionSource, statedLimits),
+        // ENG-477 — the third argument seeds the shortest/longest boxes from the client's OWN
+        // samples, which were the two that came up blank. Their §15 still outranks it; see
+        // `prefillFromExtraction`'s docblock for why a sample-measured band is evidence rather
+        // than the house default that rule forbids.
+        suggestion: prefillFromExtraction(
+          suggestionSource,
+          statedLimits,
+          sampleTargetSeed?.avgWords ?? null,
+        ),
         suggestedFields: suggestionSource?.derivedFields ?? [],
         statedLimits,
         // ENG-317 R1/R3 — the stored target, its seed, and whether the two still agree.

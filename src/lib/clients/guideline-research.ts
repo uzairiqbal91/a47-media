@@ -7,6 +7,7 @@ import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { WebsiteBrandSignal } from '@/lib/ingest/website'
 // Type-only — no runtime coupling to the engine's AI/search deps.
 import type { BrandResearchFindings } from './brand-research-engine'
+import type { EditorialContextFindings } from './editorial-context-engine'
 
 /**
  * Brand research → the guideline's §17.competitors, and the seeder's prompt.
@@ -307,6 +308,13 @@ export const CARRIED_RESEARCH_FIELDS = [
   'section_20.key_people',
   'section_20.history',
   'section_20.milestones',
+  // ENG-477 — the third sweep's fields. They MUST be carried for the same reason the six above are:
+  // leg 1 of the Refresh rebuilds the rulebook from the lens BEFORE the research runs, so a field
+  // missing from this list is silently blanked on every subsequent click, discarding a confirmation
+  // an operator made by hand. A researched field that is not carried is a field that cannot be kept.
+  'section_9.region_specific_tier1_sources',
+  'section_14.review_named_entities',
+  'section_14.review_keywords',
 ] as const
 
 export interface ConfirmedResearchCarryResult {
@@ -342,4 +350,62 @@ export function carryConfirmedResearchFields(
   }
 
   return { payload: { ...fresh, sections }, carriedFields }
+}
+
+
+/**
+ * ENG-477 — merge the editorial-context sweep into §9 and §14.
+ *
+ * Same discipline as {@link mergeDeepResearchIntoGuideline}, and deliberately the same shape: a
+ * human-confirmed field is NEVER clobbered, an empty sweep NEVER blanks an existing value, and
+ * everything written lands `INFERRED_NEEDS_VALIDATION` so it reaches no writer until someone says
+ * otherwise. Andre chose exactly this rule for the button — *"only fill blanks and re-fill its own
+ * guesses"* — which means it is safe to press twice.
+ *
+ * ─── §9 is free text, and that is why the outlets are rendered as a list ───
+ *
+ * `region_specific_tier1_sources` is a `free_text` control, so this writes a newline-separated list
+ * of outlet names rather than an array. The schema's own helper text tells the operator to CUT what
+ * does not belong before saving, and a plain list is the shape that invites cutting.
+ *
+ * The citation does not survive into the field — free text has nowhere to put it. It did its work
+ * upstream: an outlet the engine could not cite never reached this function.
+ */
+export function mergeEditorialContextIntoGuideline(
+  payload: EditorialGuidelinePayload,
+  findings: EditorialContextFindings,
+): DeepResearchMergeResult {
+  const sections: Record<string, EditorialGuidelineSectionValue> = { ...payload.sections }
+  const wroteFields: string[] = []
+
+  const isConfirmed = (key: string): boolean => {
+    const marker = sections[sectionOf(key)]?.fields?.[key]?.marker as StatusMarker | undefined
+    return marker !== undefined && CONFIRMED_MARKERS.has(marker)
+  }
+
+  const setField = (key: string, value: unknown) => {
+    if (isConfirmed(key)) return
+    const sec = sectionOf(key)
+    const existingFields = sections[sec]?.fields ?? {}
+    sections[sec] = {
+      ...sections[sec],
+      fields: { ...existingFields, [key]: { value, marker: 'INFERRED_NEEDS_VALIDATION' } },
+    }
+    wroteFields.push(key)
+  }
+
+  if (findings.tierOneSources.length) {
+    setField(
+      'section_9.region_specific_tier1_sources',
+      findings.tierOneSources.map((s) => s.outlet).join('\n'),
+    )
+  }
+  if (findings.reviewNamedEntities.length) {
+    setField('section_14.review_named_entities', findings.reviewNamedEntities)
+  }
+  if (findings.reviewKeywords.length) {
+    setField('section_14.review_keywords', findings.reviewKeywords)
+  }
+
+  return { payload: { ...payload, sections }, wroteFields }
 }

@@ -167,18 +167,28 @@ export function WorkspaceBrandGuideline({
       )}
 
       {/*
-        Deep research (staff only) — seeds §17 competitors with cited, confirm-me findings.
+        Deep research (staff only) — the web sweep that fills §9, §14, §17 and §20 with cited,
+        confirm-me findings.
 
-        ENG-477 — hidden while a workspace is ONBOARDING. It refuses to run until the voice guide
-        has been applied, and under the seven-screen flow that does not happen until the last click.
-        So during onboarding its only possible contribution was the error Andre hit twice: *"I click
-        on 'Refresh these rules'... An error message that says, 'Build and apply this client's voice
-        guide before Refreshing the rules'."* Reaching the guideline screen is what generates these
-        rules; a second, broken way to do the same thing is not a feature.
+        ─── It was hidden during onboarding, and it is back ───
 
-        It stays for a LIVE client, in the Brand Book, where re-running it by hand is the point.
+        ENG-477 hid it while a workspace was ONBOARDING, because it refuses to run until the voice
+        guide has been applied — and under the first cut of the seven-screen flow that did not
+        happen until the very last click. Its only possible contribution during onboarding was the
+        error Andre hit twice: *"I click on 'Refresh these rules'... an error message that says,
+        'Build and apply this client's voice guide before Refreshing the rules'."*
+
+        That premise no longer holds. The voice guide is now settled on screen 4, three screens
+        before go-live, so by the time an operator reaches the guideline screen the precondition is
+        satisfied and the sweep runs. Andre, sixth run-through: *"where is the button for deep
+        research? There's no option for me to enhance the guidelines with additional stuff on the
+        web here at all."*
+
+        Hiding it was the right call for the flow as it stood and the wrong one for the flow as it
+        is. The lesson is in the shape: a control disabled because of a precondition elsewhere has
+        to be revisited when that precondition moves, and nothing links the two but a comment.
       */}
-      {canApprove && onboardingStatus !== 'onboarding' && (
+      {canApprove && (
         <GuidelineRefreshControl
           workspaceId={workspaceId}
           onCompleted={() => actions.refetchEverything()}

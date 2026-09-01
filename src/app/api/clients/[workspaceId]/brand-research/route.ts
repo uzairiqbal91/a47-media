@@ -9,6 +9,7 @@ import { getCurrentGuidelineVersion } from '@/lib/clients/editorial-guideline-pe
 import { renderGuidelineMarkdown } from '@/lib/clients/editorial-guideline-markdown-renderer'
 import {
   mergeDeepResearchIntoGuideline,
+  mergeEditorialContextIntoGuideline,
 } from '@/lib/clients/guideline-research'
 import {
   runBrandDeepResearch,
@@ -16,9 +17,11 @@ import {
 } from '@/lib/clients/brand-research-engine'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 import { researchAndMergeCompanyFacts } from '@/lib/clients/company-facts-merge'
+import { runEditorialContextResearch } from '@/lib/clients/editorial-context-engine'
+import { getCurrentLensVersion, getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
 import { regenerateEditorialGuideline } from '@/lib/clients/guideline-regeneration'
-import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 
 /**
@@ -93,10 +96,28 @@ type MergeOutcome = 'merged' | 'no_changes' | 'no_guideline' | 'cas_miss'
  * The render is guarded like the sibling sites: json_payload is the source of truth, so a render
  * throw must never discard a completed sweep.
  */
-async function mergeResearchIntoCurrentGuideline(
+/**
+ * Read the current guideline, apply ONE merge, and CAS it back.
+ *
+ * ENG-477 made the merge a parameter. There are three sweeps now — competitors (§17), company facts
+ * (§20, which owns its own writer) and editorial context (§9/§14) — and the read-modify-CAS-write
+ * around them is identical. A second copy of this function would be a second place for the CAS to
+ * be got wrong, and the CAS is the part that already shipped a bug once (a 0-row match reading as
+ * success, so a run reported findings it never wrote).
+ *
+ * Called sequentially, never concurrently: each call re-reads the current version, so the second
+ * merge sees what the first wrote. Running them at once would make one of them a guaranteed
+ * `cas_miss`.
+ */
+async function mergeIntoCurrentGuideline(
   client: SupabaseClient,
   workspaceId: string,
-  result: BrandResearchResult,
+  merge: (payload: EditorialGuidelinePayload) => {
+    payload: EditorialGuidelinePayload
+    wroteFields: string[]
+  },
+  /** For the no-op log line, so it says which sweep declined and on what. */
+  logContext: Record<string, unknown>,
 ): Promise<MergeOutcome> {
   const version = await getCurrentGuidelineVersion(client, { workspaceId })
   if (!version) return 'no_guideline'
@@ -105,7 +126,7 @@ async function mergeResearchIntoCurrentGuideline(
     return 'no_guideline'
   }
 
-  const { payload: merged, wroteFields } = mergeDeepResearchIntoGuideline(payload, result.findings)
+  const { payload: merged, wroteFields } = merge(payload)
 
   // A merge that wrote nothing must not touch the row. Both of the merge's guards decline in
   // ordinary operation — a sweep can find no competitors, and §17 is `confirmed by AM` on every
@@ -116,7 +137,7 @@ async function mergeResearchIntoCurrentGuideline(
   if (wroteFields.length === 0) {
     console.info('[brand-research] sweep merged no fields — leaving the guideline untouched', {
       workspaceId,
-      competitorsFound: result.findings.competitors.length,
+      ...logContext,
     })
     return 'no_changes'
   }
@@ -337,7 +358,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
           // only, 2026-08-10), so the query went with it rather than staying as a read whose
           // result nothing consumes.
           const result = await runBrandDeepResearch({ clientName })
-          const outcome = await mergeResearchIntoCurrentGuideline(client, workspaceId, result)
+          const outcome = await mergeIntoCurrentGuideline(
+            client,
+            workspaceId,
+            (payload) => mergeDeepResearchIntoGuideline(payload, result.findings),
+            { competitorsFound: result.findings.competitors.length },
+          )
 
           // ENG-404 U10 — the client's OWN company facts, on the same click and under the same lock.
           //
@@ -372,7 +398,47 @@ export async function POST(_req: NextRequest, { params }: Params) {
             })
           }
 
-          return { result, outcome, facts, lensReread }
+          /**
+           * ENG-477 leg 4 — the sourcing and escalation context (§9, §14).
+           *
+           * Andre, sixth run-through: *"what are the other sections in the editorial guidelines
+           * that can be supplemented by web research?"* These two are the remaining fields whose
+           * answers are facts about the world rather than the client's own decisions. §15 is
+           * deliberately excluded — see the engine's header.
+           *
+           * Same containment as the company-facts leg above, for the same reason: its failures are
+           * RECORDED, never propagated. Everything it writes is inert until a human confirms it, so
+           * a missed sweep costs an operator a re-click and a client nothing.
+           *
+           * The BEAT comes from the client's own voice guide. Without it the tier-1 question has no
+           * market to be answered for, and a search for authoritative sources returns the global
+           * wires for everybody — which is precisely the outcome §9's helper text warns against.
+           */
+          let context: Awaited<ReturnType<typeof runEditorialContextResearch>> | null = null
+          let contextOutcome: MergeOutcome | null = null
+          try {
+            context = await runEditorialContextResearch({
+              clientName,
+              beat: await readClientBeat(client, workspaceId),
+            })
+            contextOutcome = await mergeIntoCurrentGuideline(
+              client,
+              workspaceId,
+              (payload) => mergeEditorialContextIntoGuideline(payload, context!.findings),
+              {
+                tierOneFound: context.findings.tierOneSources.length,
+                droppedForNoSource: context.droppedForNoSource,
+              },
+            )
+          } catch (err) {
+            console.error('[brand-research] editorial context threw', {
+              workspaceId,
+              runId,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+
+          return { result, outcome, facts, lensReread, context, contextOutcome }
         },
       )
 
@@ -394,10 +460,17 @@ export async function POST(_req: NextRequest, { params }: Params) {
       // retry would find the same thing, so calling it failed would send staff round a loop that
       // cannot converge. It completes with no error — the panel's copy is written to be true of a
       // sweep that changed nothing as well as one that did.
-      const { result, outcome, facts, lensReread } = locked.result
+      const { result, outcome, facts, lensReread, context, contextOutcome } = locked.result
+      void contextOutcome // recorded in the log above; the run's status is owned by the named sweep
       // Both spends land on the one run row: the operator pressed one button and should see one
       // cost, not a sweep's cost with a second one invisible behind it.
-      const totalCost = result.costUsd + (facts?.status === 'merged' ? facts.costUsd : 0)
+      const totalCost =
+        result.costUsd
+        + (facts?.status === 'merged' ? facts.costUsd : 0)
+        // The context sweep's spend lands on the same row whether or not its merge wrote anything:
+        // the searches ran, and an operator who pressed one button should see one total rather than
+        // a cost with a third of it invisible behind it.
+        + (context?.costUsd ?? 0)
       await client
         .from('brand_research_runs')
         .update({
@@ -504,4 +577,31 @@ export async function GET(_req: NextRequest, { params }: Params) {
     row.status === 'running' && Date.now() - Date.parse(row.created_at) > RUN_TTL_MS
 
   return NextResponse.json({ run: { ...row, stale } })
+}
+
+
+/**
+ * What this client covers, in a phrase — for the editorial-context sweep's queries.
+ *
+ * Read from the master lens's Topics Covered, which is the client's own account of their beat. Null
+ * on any failure: the engine falls back to name-only queries, which find less and say so, rather
+ * than searching for a beat we guessed.
+ */
+async function readClientBeat(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<string | null> {
+  try {
+    const lens = await getCurrentLensVersion(client, { workspaceId, lensType: 'master' })
+    if (!lens) return null
+    const markdown = getMasterLensMarkdown({ lens_type: 'master', json_payload: lens.jsonPayload })
+    if (!markdown) return null
+    const topics = parseMarkdownToLensData(markdown).topics_covered?.trim()
+    if (!topics) return null
+    // A section, flattened and capped. The engine sanitises and truncates it again before it
+    // reaches a prompt; this keeps the query itself short enough to be a search rather than a essay.
+    return topics.replace(/\s+/g, ' ').slice(0, 300)
+  } catch {
+    return null
+  }
 }
