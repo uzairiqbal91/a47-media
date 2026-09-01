@@ -4,6 +4,7 @@ import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
 import { ILMU_TTS_MODEL, maxCharsFor } from '@/lib/ai/ai-voice-models'
 import {
   consumeCreationPrefill,
+  importInspirationReference,
   saveCreationPrefill,
 } from '../creation-prefill'
 
@@ -13,12 +14,13 @@ describe('creation prefill', () => {
     vi.restoreAllMocks()
   })
 
-  it('consumes a matching image prompt exactly once without an arbitrary reference', () => {
-    saveCreationPrefill({ mode: 'image', prompt: 'A jungle arch', referenceUrl: '/ref.jpg' })
+  it('consumes a matching image prompt with an approved inspiration reference exactly once', () => {
+    saveCreationPrefill({ mode: 'image', prompt: 'A jungle arch', referenceUrl: '/inspiration/images/monumental-gateway.webp' })
 
     expect(consumeCreationPrefill('image')).toEqual({
       mode: 'image',
       prompt: 'A jungle arch',
+      referenceUrl: '/inspiration/images/monumental-gateway.webp',
     })
     expect(consumeCreationPrefill('image')).toBeNull()
   })
@@ -59,6 +61,19 @@ describe('creation prefill', () => {
     saveCreationPrefill({ mode: 'video', prompt: 'A valid prompt', referenceUrl })
 
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'A valid prompt' })
+  })
+
+  it('imports an allowlisted inspiration image through the studio upload endpoint', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_images/user-1/inspiration.webp' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(importInspirationReference('/inspiration/images/monumental-gateway.webp', '/api/ai-images/upload-reference')).resolves.toBe(
+      'https://project.supabase.co/storage/v1/object/public/ai_images/user-1/inspiration.webp',
+    )
+    expect(fetch).toHaveBeenNthCalledWith(1, '/inspiration/images/monumental-gateway.webp')
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/ai-images/upload-reference', expect.objectContaining({ method: 'POST' }))
   })
 
   it('keeps an original video model, supported settings, and negative prompt while stripping media URLs', () => {

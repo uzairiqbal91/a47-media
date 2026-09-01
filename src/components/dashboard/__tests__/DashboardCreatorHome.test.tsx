@@ -45,7 +45,7 @@ describe('DashboardCreatorHome', () => {
     expect(consumeCreationPrefill('voice')).toEqual({ mode: 'voice', script: 'A calm morning news briefing' })
   })
 
-  it('opens a variation sheet and routes its selected video mode', async () => {
+  it('routes an inspiration variation with its prompt and visual reference', async () => {
     const user = userEvent.setup()
     render(<DashboardCreatorHome />)
     await user.click(screen.getByRole('button', { name: 'Make something like Coastal dispatch' }))
@@ -53,7 +53,11 @@ describe('DashboardCreatorHome', () => {
     await user.click(within(dialog).getByRole('button', { name: 'video' }))
     await user.click(within(dialog).getByRole('button', { name: 'Create video' }))
     expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
-    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: expect.any(String) })
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video',
+      prompt: expect.any(String),
+      referenceUrl: '/inspiration/images/sea-turtle.webp',
+    })
   })
 
   it('uses the standard mobile page title, dense gallery, and safe sticky composer', () => {

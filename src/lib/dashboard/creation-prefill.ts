@@ -7,12 +7,38 @@ import {
   type CreatorMode,
   type OnboardingDraft,
 } from '@/lib/onboarding/creator-onboarding'
+import { inspirationCatalog } from '@/lib/dashboard/inspiration-catalog'
 
 const PREFILL_TTL_MS = 10 * 60 * 1000
 
 type StoredCreationPrefill = {
   draft: OnboardingDraft
   expiresAt: number
+}
+
+const INSPIRATION_REFERENCE_URLS = new Set(
+  inspirationCatalog.map((item) => item.type === 'video' ? item.posterSrc : item.previewSrc).filter((url): url is string => Boolean(url)),
+)
+
+function isInspirationReferenceUrl(value: unknown): value is string {
+  return typeof value === 'string' && INSPIRATION_REFERENCE_URLS.has(value)
+}
+
+export async function importInspirationReference(referenceUrl: string, uploadEndpoint: string): Promise<string> {
+  if (!isInspirationReferenceUrl(referenceUrl)) throw new Error('Invalid inspiration reference')
+
+  const assetResponse = await fetch(referenceUrl)
+  if (!assetResponse.ok) throw new Error('Unable to load inspiration reference')
+
+  const asset = await assetResponse.blob()
+  if (!asset.type.startsWith('image/')) throw new Error('Inspiration reference must be an image')
+
+  const upload = new FormData()
+  upload.append('file', new File([asset], 'inspiration-reference.webp', { type: asset.type }))
+  const uploadResponse = await fetch(uploadEndpoint, { method: 'POST', body: upload })
+  const uploaded = await uploadResponse.json().catch(() => null) as { url?: unknown } | null
+  if (!uploadResponse.ok || !uploaded || typeof uploaded.url !== 'string') throw new Error('Unable to import inspiration reference')
+  return uploaded.url
 }
 
 function sanitizeVideoOptions(model: keyof typeof AI_VIDEO_MODELS, value: unknown): Record<string, unknown> {
@@ -32,15 +58,15 @@ function sanitizeVideoOptions(model: keyof typeof AI_VIDEO_MODELS, value: unknow
 
 export function sanitizeVideoCreationPrefill(value: unknown): Extract<OnboardingDraft, { mode: 'video' }> | null {
   if (!value || typeof value !== 'object') return null
-  const draft = value as { mode?: unknown; prompt?: unknown; model?: unknown; negativePrompt?: unknown; options?: unknown }
+  const draft = value as { mode?: unknown; prompt?: unknown; referenceUrl?: unknown; model?: unknown; negativePrompt?: unknown; options?: unknown }
   if (draft.mode !== 'video' || typeof draft.prompt !== 'string') return null
   const model = typeof draft.model === 'string' && draft.model in AI_VIDEO_MODELS ? draft.model as keyof typeof AI_VIDEO_MODELS : null
   const maxPromptChars = model ? AI_VIDEO_MODELS[model].maxPromptChars : AI_VIDEO_MODELS['seedance-2-0'].maxPromptChars
   if (draft.prompt.length > maxPromptChars) return null
-  if (!model) return { mode: 'video', prompt: draft.prompt }
+  if (!model) return { mode: 'video', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }) }
   if (draft.negativePrompt !== undefined && (typeof draft.negativePrompt !== 'string' || draft.negativePrompt.length > AI_VIDEO_MODELS[model].maxNegativePromptChars)) return null
   const options = sanitizeVideoOptions(model, draft.options)
-  return { mode: 'video', prompt: draft.prompt, model, ...(typeof draft.negativePrompt === 'string' && { negativePrompt: draft.negativePrompt }), ...(Object.keys(options).length > 0 && { options }) }
+  return { mode: 'video', prompt: draft.prompt, model, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(typeof draft.negativePrompt === 'string' && { negativePrompt: draft.negativePrompt }), ...(Object.keys(options).length > 0 && { options }) }
 }
 
 function getStorage(): Storage | null {
@@ -69,7 +95,7 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
   if (draft.mode === 'video') return sanitizeVideoCreationPrefill(draft)
   const maxPromptChars = MAX_PROMPT_LENGTH
   return typeof draft.prompt === 'string' && draft.prompt.length <= maxPromptChars
-    ? { mode: 'image', prompt: draft.prompt }
+    ? { mode: 'image', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }) }
     : null
 }
 

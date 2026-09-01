@@ -28,6 +28,7 @@ export type InspirationVariation = {
   prompt: string;
   shape: string;
   count: number;
+  referenceUrl?: string;
 };
 interface InspirationVariationSheetProps {
   item: InspirationItem | null;
@@ -224,7 +225,13 @@ export function InspirationVariationSheet({
             </Button>
             <Button
               className="min-h-12 w-full rounded-full text-base"
-              onClick={() => onCreate?.({ mode, prompt, shape, count })}
+              onClick={() => onCreate?.({
+                mode,
+                prompt,
+                shape,
+                count,
+                referenceUrl: item.type === 'video' ? item.posterSrc : item.previewSrc,
+              })}
             >
               Create {mode}
             </Button>

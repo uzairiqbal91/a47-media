@@ -32,6 +32,7 @@ interface VideoGeneratorFormProps {
    */
   onSubmit: (data: SubmitFormData) => Promise<SubmitResult>
   isSubmitting: boolean
+  isImportingReference?: boolean
   prefillData?: Partial<SubmitFormData> | null
   availableSlots: number
 }
@@ -95,7 +96,7 @@ export function requestHasFirstFrame(references: UploadedReference[]): boolean {
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
-function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlots }, ref) {
+function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots }, ref) {
   const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-2-0')
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
@@ -475,7 +476,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
+    if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
     if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
     // I2V requires an image
@@ -1333,6 +1334,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           type="submit"
           disabled={
             isSubmitting ||
+            isImportingReference ||
             promptLength === 0 ||
             promptLength > maxPromptChars ||
             negativePrompt.length > maxNegativeChars ||

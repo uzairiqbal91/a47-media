@@ -4,7 +4,7 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
-import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, NANO_BANANA_FLASH_MODEL, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
 import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
 import type { ImagePromptBarHandle } from './ImagePromptBar'
@@ -15,7 +15,7 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { consumeCreationPrefill, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
 interface Props {
@@ -60,6 +60,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [isImportingReference, setIsImportingReference] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
@@ -75,7 +76,22 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     const draft = initialDraft ?? consumeCreationPrefill('image')
     if (!draft) return
     setCreationPrompt(draft.prompt)
-    if (draft.referenceUrl) setReferenceImages([{ url: draft.referenceUrl }])
+    if (!draft.referenceUrl) return
+
+    let cancelled = false
+    setIsImportingReference(true)
+    void importInspirationReference(draft.referenceUrl, '/api/ai-images/upload-reference')
+      .then((url) => {
+        if (!cancelled) setReferenceImages([{ url }])
+      })
+      .catch(() => {
+        if (!cancelled) toast.error('Could not import the inspiration reference. Please try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setIsImportingReference(false)
+      })
+
+    return () => { cancelled = true }
   }, [initialDraft])
 
   const processingCount = useMemo(
@@ -116,7 +132,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
     setIsGenerating(true)
 
-    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro'
+    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro' || modelOpts.model === 'nano-banana-flash'
       ? modelOpts.gpt_size
       : opts.size
 
@@ -214,6 +230,8 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
         ? 'gpt-image-2'
         : image.model === NANO_BANANA_PRO_MODEL
           ? 'nano-banana-pro'
+          : image.model === NANO_BANANA_FLASH_MODEL
+            ? 'nano-banana-flash'
           : image.model === SEEDREAM_PRO_MODEL
             ? 'seedream-pro'
             : 'seedream'
@@ -299,6 +317,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       initialPrompt={creationPrompt}
       onGenerate={onGenerate}
       isGenerating={isGenerating}
+      isImportingReference={isImportingReference}
       model={selectedModel}
       gptQuality={gptQuality}
       gptSize={gptSize}

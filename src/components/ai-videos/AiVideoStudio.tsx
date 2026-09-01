@@ -14,7 +14,7 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { consumeCreationPrefill, importInspirationReference, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
@@ -63,6 +63,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
   const [resultView, setResultView] = useState<CreationResultView>('grid')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isImportingReference, setIsImportingReference] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
   // Derive available slots from local video state — always in sync
@@ -78,12 +79,37 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   useEffect(() => {
     const draft = sanitizeVideoCreationPrefill(initialDraft ?? consumeCreationPrefill('video'))
     if (!draft) return
-    setCreationPrefill({
+    const prefill = {
       prompt: draft.prompt,
       model: draft.model,
       negativePrompt: draft.negativePrompt,
       options: draft.options ?? {},
-    })
+    }
+    setCreationPrefill(prefill)
+    if (!draft.referenceUrl) return
+
+    let cancelled = false
+    setIsImportingReference(true)
+    void importInspirationReference(draft.referenceUrl, '/api/ai-videos/upload-frame')
+      .then((url) => {
+        if (!cancelled) {
+          setCreationPrefill({
+            ...prefill,
+            options: {
+              ...prefill.options,
+              references: [{ type: 'image', role: 'reference_image', url, fileName: 'inspiration-reference.webp' }],
+            },
+          })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) toast.error('Could not import the inspiration reference. Please try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setIsImportingReference(false)
+      })
+
+    return () => { cancelled = true }
   }, [initialDraft])
 
   async function pollJob(id: string) {
@@ -438,6 +464,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
               ref={formRef}
               onSubmit={(formData) => submit(() => submitGeneration(formData))}
               isSubmitting={isSubmitting}
+              isImportingReference={isImportingReference}
               prefillData={retryData ?? creationPrefill}
               availableSlots={availableSlots}
             />
@@ -463,6 +490,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
               ref={formRef}
               onSubmit={submitAndToast}
               isSubmitting={isSubmitting}
+              isImportingReference={isImportingReference}
               prefillData={retryData ?? creationPrefill}
               availableSlots={availableSlots}
             />

@@ -40,7 +40,7 @@ export function DashboardCreatorHome() {
   const SelectedModeIcon = selectedMode.icon
 
   const createVariation = (variation: InspirationVariation) => {
-    saveCreationPrefill({ mode: variation.mode, prompt: variation.prompt })
+    saveCreationPrefill({ mode: variation.mode, prompt: variation.prompt, referenceUrl: variation.referenceUrl })
     router.push(STUDIO_ROUTES[variation.mode])
   }
 

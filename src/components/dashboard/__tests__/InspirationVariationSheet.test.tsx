@@ -30,6 +30,7 @@ describe('InspirationVariationSheet', () => {
       prompt: 'A brighter editorial scene',
       shape: '9:16',
       count: 2,
+      referenceUrl: '/inspiration/images/monumental-gateway.webp',
     })
   })
 

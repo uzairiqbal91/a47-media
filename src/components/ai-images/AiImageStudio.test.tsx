@@ -47,6 +47,23 @@ afterEach(() => {
 })
 
 describe('AiImageStudio desktop generation', () => {
+  it('imports an inspiration reference into the user-owned image bucket before prefilling it', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_images/publisher-1/inspiration.webp' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio
+      initialImages={[]}
+      initialDraft={{ mode: 'image', prompt: 'A new variation', referenceUrl: '/inspiration/images/monumental-gateway.webp' }}
+    />)
+
+    expect(await screen.findByRole('img', { name: 'Reference 1' })).toHaveAttribute(
+      'src',
+      'https://project.supabase.co/storage/v1/object/public/ai_images/publisher-1/inspiration.webp',
+    )
+  })
+
   it('keeps the creation panel focused on its specific heading', () => {
     render(<AiImageStudio initialImages={[]} />)
 
@@ -287,6 +304,27 @@ describe('AiImageStudio desktop generation', () => {
       count: 1,
     })
     expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+
+    resolvePost?.({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
+    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
+  })
+
+  it('submits Nano Banana Flash as one image after model selection', async () => {
+    const user = userEvent.setup()
+    let resolvePost: ((value: { ok: boolean; status: number; json: () => Promise<{ error: string }> }) => void) | undefined
+    const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A fast product illustration')
+    await user.click(screen.getByRole('button', { name: 'Choose image model' }))
+    await user.click(screen.getByRole('option', { name: /Nano Banana Flash/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+      model: 'nano-banana-flash',
+      count: 1,
+    })
 
     resolvePost?.({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
     await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))

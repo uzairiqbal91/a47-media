@@ -33,6 +33,31 @@ describe('AiVideoStudio creation prefill', () => {
     expect(JSON.parse(await screen.findByTestId('video-prefill').then(node => node.textContent ?? '{}'))).toEqual({ prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p' } })
   })
 
+  it('imports an inspiration reference and restores it as a visible Seedance reference image', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/inspiration.webp' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiVideoStudio
+      initialVideos={[]}
+      maxConcurrent={2}
+      initialDraft={{ mode: 'video', prompt: 'A moving variation', referenceUrl: '/inspiration/images/monumental-gateway.webp' }}
+    />)
+
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: 'A moving variation',
+      options: {
+        references: [{
+          type: 'image',
+          role: 'reference_image',
+          url: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/inspiration.webp',
+          fileName: 'inspiration-reference.webp',
+        }],
+      },
+    }))
+  })
+
   it('uses the same two-container desktop hierarchy as AI Images', () => {
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
 

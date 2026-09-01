@@ -38,6 +38,7 @@ interface Props {
     reference_image_urls?: string[]
   }) => Promise<SubmitResult>
   isGenerating: boolean
+  isImportingReference?: boolean
   model: ImageModelId
   gptQuality: GptImage2Quality
   gptSize: GptImage2Size
@@ -55,7 +56,7 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating, isImportingReference = false, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = maxReferenceImagesFor(model)
     // Switching to a lower-cap model with too many refs attached blocks generation —
@@ -129,7 +130,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       setNegativePrompt,
     }))
 
-    const canGenerate = prompt.trim().length > 0 && !isGenerating && overCapBy <= 0
+    const canGenerate = prompt.trim().length > 0 && !isGenerating && !isImportingReference && overCapBy <= 0
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -281,7 +282,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         {/* ── Settings ── */}
         <div className="px-6 py-5 space-y-4">
           {/* Shared GPT/Gemini aspect-ratio controls stay visible because shape is a primary choice. */}
-          {(model === 'gpt-image-2' || model === 'nano-banana-pro') && (
+          {(model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash') && (
             <div>
               <label className="text-xs font-medium text-foreground mb-2 block">Aspect ratio</label>
               <div className="flex gap-1.5">

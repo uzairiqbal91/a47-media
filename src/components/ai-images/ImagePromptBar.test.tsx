@@ -44,6 +44,19 @@ describe('ImagePromptBar model limits', () => {
     expect(screen.queryByRole('button', { name: '2' })).not.toBeInTheDocument()
   })
 
+  it('caps Nano Banana Flash at one image and ten reference images', () => {
+    render(
+      <ImagePromptBar
+        {...props}
+        model="nano-banana-flash"
+        referenceImages={Array.from({ length: 11 }, (_, index) => ({ url: `https://example.test/${index}.png` }))}
+      />,
+    )
+
+    expect(screen.getByText(/supports up to 10 reference images — remove 1 to continue/)).toBeInTheDocument()
+    expect(screen.getByText(/Generates 1 image per request/)).toBeInTheDocument()
+  })
+
   it('blocks generation and names the excess references for Pro', () => {
     render(
       <ImagePromptBar
@@ -54,6 +67,12 @@ describe('ImagePromptBar model limits', () => {
     )
 
     expect(screen.getByText(/supports up to 10 reference images — remove 1 to continue/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Generate 1 image/ })).toBeDisabled()
+  })
+
+  it('holds generation until an inspiration reference finishes importing', () => {
+    render(<ImagePromptBar {...props} model="seedream" initialPrompt="A reference-led image" isImportingReference />)
+
     expect(screen.getByRole('button', { name: /^Generate 1 image/ })).toBeDisabled()
   })
 })
