@@ -107,8 +107,8 @@ export function InspirationVariationSheet({
               Inspiration
             </p>
             <DialogTitle
-              className="mt-2 pr-10 text-2xl font-medium leading-tight tracking-[-0.02em] sm:text-[28px]"
-              style={{ fontFamily: 'var(--font-newsreader, Newsreader), Georgia, serif' }}
+              className="mt-2 pr-10 text-2xl font-semibold leading-tight tracking-[-0.025em] sm:text-[28px]"
+              style={{ fontFamily: 'var(--font-inter), Inter, sans-serif' }}
             >
               {item.title}
             </DialogTitle>
@@ -128,8 +128,8 @@ export function InspirationVariationSheet({
               />
             </div>
 
-            <div role="group" aria-label="Variation settings" className="mt-5 divide-y divide-border border-y border-border">
-              <fieldset className="py-4">
+            <div role="group" aria-label="Variation settings" className="mt-6 space-y-6">
+              <fieldset>
                 <legend className="text-sm font-semibold text-foreground">Output</legend>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   {(["image", "video"] as const).map((option) => {
@@ -159,7 +159,7 @@ export function InspirationVariationSheet({
                 </div>
               </fieldset>
 
-              <fieldset className="py-4">
+              <fieldset>
                 <legend className="text-sm font-semibold text-foreground">Format</legend>
                 <div className="mt-2 grid grid-cols-3 gap-2">
                   {shapes.map((option) => (
@@ -183,7 +183,7 @@ export function InspirationVariationSheet({
               </fieldset>
 
               {mode === "image" && (
-                <fieldset className="flex items-center justify-between gap-4 py-4">
+                <fieldset className="flex items-center justify-between gap-4">
                   <legend className="sr-only">Quantity</legend>
                   <span className="text-sm font-semibold text-foreground">Quantity</span>
                   <div aria-label="Image quantity" className="flex h-11 items-center overflow-hidden rounded-xl border border-border">
@@ -217,7 +217,7 @@ export function InspirationVariationSheet({
           <div className="flex-shrink-0 px-5 pb-5 sm:px-7 sm:pb-7 lg:px-8 lg:pb-8">
             <Button
               variant="ghost"
-              className="mb-2 min-h-11 w-full rounded-full underline underline-offset-4"
+              className="mb-2 min-h-11 w-full rounded-full text-muted-foreground hover:text-foreground"
               onClick={() => onStartFromScratch?.(mode)}
             >
               Start from scratch

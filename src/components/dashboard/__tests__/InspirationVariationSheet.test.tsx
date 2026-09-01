@@ -11,8 +11,12 @@ describe('InspirationVariationSheet', () => {
     render(<InspirationVariationSheet item={inspirationCatalog[0]} open onOpenChange={vi.fn()} onCreate={onCreate} />)
 
     const dialog = screen.getByRole('dialog', { name: 'Monumental passage' })
+    const title = within(dialog).getByRole('heading', { name: 'Monumental passage' })
+    const settings = within(dialog).getByRole('group', { name: 'Variation settings' })
     expect(within(dialog).getByRole('region', { name: 'Inspiration preview' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('group', { name: 'Variation settings' })).toBeInTheDocument()
+    expect(title).toHaveStyle({ fontFamily: 'var(--font-inter), Inter, sans-serif' })
+    expect(settings).not.toHaveClass('divide-y', 'border-y')
+    expect(within(dialog).getByRole('button', { name: 'Start from scratch' })).not.toHaveClass('underline')
 
     await user.clear(within(dialog).getByLabelText('Your variation'))
     await user.type(within(dialog).getByLabelText('Your variation'), 'A brighter editorial scene')
