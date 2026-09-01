@@ -676,6 +676,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const hasDuration = 'duration' in modelOptions
   const hasResolution = 'resolution' in modelOptions
   const hasQuantity = 'quantity' in modelOptions
+  const hasVariableQuantity = hasQuantity
+    && (modelOptions.quantity.max ?? 4) > (modelOptions.quantity.min ?? 1)
   const hasGenerateAudio = 'generateAudio' in modelOptions
   const hasPromptExtend = 'promptExtend' in modelOptions
 
@@ -1203,7 +1205,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 />
               )}
 
-              {hasQuantity && (
+              {hasVariableQuantity && (
                 <QuantityPills
                   option={modelOptions.quantity}
                   value={quantity}

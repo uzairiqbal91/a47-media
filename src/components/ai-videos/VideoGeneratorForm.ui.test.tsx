@@ -48,6 +48,24 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByRole('button', { name: 'Generate 1 video · 5 credits' })).toBeDisabled()
   })
 
+  it('hides quantity when the selected model only supports one video', async () => {
+    const user = userEvent.setup()
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Choose video model' }))
+    await user.click(screen.getByRole('option', { name: /Kling 3\.0Kling/ }))
+    await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
+
+    expect(screen.queryByText('Quantity')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Generate 1 video · 5 credits' })).toBeDisabled()
+  })
+
   it('gives the duration control an accessible name', () => {
     render(
       <VideoGeneratorForm
