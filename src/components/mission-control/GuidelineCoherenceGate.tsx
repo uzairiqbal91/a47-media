@@ -35,6 +35,22 @@ import type {
  * A provider outage that made the guideline unsaveable would strand every onboarding behind a
  * service the operator cannot influence. So an unavailable check lets the save through and SAYS it
  * did not run, rather than either blocking or quietly claiming a pass.
+ *
+ * ─── The block can be overridden, because the judge is fallible ───
+ *
+ * Observed on the end-to-end run (2026-09-02), on a real client: the check refused a save and the
+ * finding it gave read, in full, *"This is NOT a contradiction - both documents say the same thing
+ * with identical wording."* The model had put a non-finding in the findings array. The operator was
+ * blocked, told to "change either document so they agree", and given nothing to change.
+ *
+ * The prompt now forbids that explicitly. It will still happen sometimes, because the judge is a
+ * model — and a blocking gate with a fallible judge and no way past it is a dead end, which is the
+ * one failure this whole flow has been rebuilt to remove.
+ *
+ * So the override exists, and its shape carries the intent Andre chose ("blocking over a warning"):
+ * fixing the conflict is the primary action and stays first, the override is secondary, and it
+ * names what the operator is asserting rather than offering a bare "continue". It is not a dismiss
+ * — it saves, which is what the primary button would have done.
  */
 
 export interface GuidelineCoherenceGateProps {
@@ -124,9 +140,12 @@ export function GuidelineCoherenceGate({
               aria-hidden="true"
             />
             <p className="max-w-prose font-sans text-sm leading-relaxed text-editorial-ink">
-              Not saved. {verdict.contradictions.length === 1 ? 'One rule' : `${verdict.contradictions.length} rules`}{' '}
-              here contradict their voice guide. Change either document so they agree, then check
-              again.
+              {/* Singular and plural each read correctly. It used to say "One rule here contradict". */}
+              Not saved.{' '}
+              {verdict.contradictions.length === 1
+                ? 'One rule here contradicts their voice guide.'
+                : `${verdict.contradictions.length} rules here contradict their voice guide.`}{' '}
+              Change either document so they agree, then check again.
             </p>
           </div>
 
@@ -135,6 +154,25 @@ export function GuidelineCoherenceGate({
               <Contradiction key={`${c.voiceGuideSays}-${i}`} contradiction={c} />
             ))}
           </ul>
+
+          {/*
+            The way past a check that is wrong. Secondary by design — see the header: fixing the
+            conflict is the primary action, and this names what the operator is asserting.
+          */}
+          <div className="border-t border-editorial-rule pt-4">
+            <button
+              type="button"
+              onClick={() => void onCleared()}
+              disabled={disabled}
+              className="font-sans text-sm font-semibold text-editorial-rust underline underline-offset-4 hover:text-editorial-rust-hover disabled:cursor-not-allowed disabled:text-editorial-muted"
+              data-testid="coherence-override"
+            >
+              These do not conflict — save anyway
+            </button>
+            <p className="mt-1.5 max-w-prose font-sans text-sm text-editorial-muted">
+              Use this when the check is wrong. The rules save exactly as they are.
+            </p>
+          </div>
         </div>
       )}
     </section>

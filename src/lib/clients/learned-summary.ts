@@ -202,6 +202,24 @@ function listItems(section: string | undefined): string[] {
     .split('\n')
     .filter((line) => /^\s*[-*•]/.test(line))
     .map((line) => line.replace(/^\s*[-*•]\s*/, '').replace(/\*\*/g, '').trim())
+    /**
+     * Drop the interviewer's own prompts, BEFORE anything is trimmed off them.
+     *
+     * The lens's "Observable signals" sub-section is a list of QUESTIONS for the call, each followed
+     * by its answer: "Dominant subjects? Platform economics…", "Niche or breadth? Narrow and deep".
+     * They sit in the same bullets as the topics. On the end-to-end run (2026-09-02) Torchlight 10's
+     * Covers line read "Consistent attention to regulatory gaps or inaction · Dominant subjects ·
+     * Niche or breadth · Recurring frames" — one real topic and three question labels, on the screen
+     * that tells a client what they write about.
+     *
+     * The test is a `?` reached before any `:` or `.`, which is what "this bullet opens with a
+     * question" looks like. Checking `endsWith('?')` does not work and was the first attempt: the
+     * question is followed by its answer, so the line ends on the answer.
+     *
+     * Same rule the voice line already applies: a question is a prompt for the interviewer, never a
+     * description of the client.
+     */
+    .filter((line) => !/^[^.:]*\?/.test(line))
     // A bullet that runs to a full sentence is a paragraph wearing a dash. Keep the part before the
     // first colon or full stop, which is where these lenses put the topic itself.
     .map((line) => line.split(/[:.]/)[0].trim())

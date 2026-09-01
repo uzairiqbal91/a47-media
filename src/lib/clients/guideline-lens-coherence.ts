@@ -80,7 +80,9 @@ For each real contradiction, quote or closely paraphrase what EACH document says
 Return ONLY valid JSON:
 {"contradictions":[{"voiceGuideSays":"...","guidelineSays":"...","why":"..."}]}
 
-An empty array means they are coherent.`
+An empty array means they are coherent. Return an empty array whenever the documents agree — including when they say the same thing in the same words.
+
+NEVER return an entry in order to explain that something is NOT a contradiction. Every entry in the array is read by an operator as a conflict that BLOCKS them from saving, so an entry whose explanation is "these agree" stops a client's onboarding over nothing. If you have nothing to report, report nothing.`
 
 export async function checkGuidelineAgainstLens(input: {
   voiceGuideMarkdown: string

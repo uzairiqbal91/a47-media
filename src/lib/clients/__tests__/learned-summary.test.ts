@@ -275,3 +275,41 @@ describe('a partial read still counts', () => {
     expect(sourcesFor('running')).toEqual([])
   })
 })
+
+
+/**
+ * ENG-477 — the Covers line lists topics, not the interviewer's questions.
+ *
+ * From the end-to-end run: Torchlight 10's Covers read "Consistent attention to regulatory gaps or
+ * inaction · Dominant subjects · Niche or breadth · Recurring frames" — one real topic and three
+ * question labels lifted from the lens's "Observable signals" block, on the screen that tells a
+ * client what they write about.
+ */
+describe('the covers line', () => {
+  it('drops the interviewer question labels', () => {
+    const section = [
+      '# Topics Covered',
+      '',
+      'Observed patterns',
+      '- Regulatory lag behind market evolution: "the rules were drafted when" [sample 1]',
+      '- Infrastructure constraints in developing markets',
+      'Observable signals',
+      '- Dominant subjects? Platform economics, infrastructure buildout',
+      '- Niche or breadth? Narrow and deep',
+      '- Recurring frames? Gap between narrative and reality',
+    ].join('\n')
+
+    const covers = buildLearnedSummary({
+      sampleLensMarkdown: section,
+      typicalWords: null,
+      ingestRuns: [],
+      sampleCount: 0,
+    }).covers
+
+    expect(covers).toEqual([
+      'Regulatory lag behind market evolution',
+      'Infrastructure constraints in developing markets',
+    ])
+    expect(covers.join(' ')).not.toMatch(/\?/)
+  })
+})
