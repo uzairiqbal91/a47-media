@@ -17,9 +17,7 @@ interface Props {
 export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  const isLibraryPresentation = presentation === 'library'
-  const frameClass = isLibraryPresentation ? 'aspect-[4/3]' : ''
-  const frameTestId = isLibraryPresentation ? 'library-image-frame' : undefined
+  const frameTestId = presentation === 'library' ? 'library-image-frame' : undefined
   const actionButtonBase = 'flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1.5 text-background transition-colors lg:min-h-0 lg:min-w-0'
   const actionButtonClass = `${actionButtonBase} bg-background/20 hover:bg-background/40`
   const elapsedSeconds = Math.max(0, Math.floor((now - new Date(image.created_at).getTime()) / 1000))
@@ -36,7 +34,7 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
 
   if (image.status === 'processing' || image.status === 'pending') {
     return (
-      <div data-testid={frameTestId} className={`relative overflow-hidden rounded-[4px] border border-border bg-muted ${frameClass || 'aspect-square'}`}>
+      <div data-testid={frameTestId} className="relative aspect-[4/3] overflow-hidden rounded-[4px] border border-border bg-muted">
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
           <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
           <p className="text-xs font-medium text-foreground">Generating · {elapsed}</p>
@@ -49,7 +47,7 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
     return (
       <div
         data-testid={frameTestId}
-        className={`relative cursor-pointer overflow-hidden rounded-[4px] border border-destructive/20 bg-destructive/5 group ${frameClass || 'aspect-square'}`}
+        className="group relative aspect-[4/3] cursor-pointer overflow-hidden rounded-[4px] border border-destructive/20 bg-destructive/5"
         onClick={onClick}
       >
         <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center gap-2">
@@ -74,19 +72,19 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
   if (!image.image_url) return null
 
   return (
-    <div data-testid={frameTestId} className={`relative overflow-hidden rounded-[4px] bg-muted group ${frameClass}`}>
+    <div data-testid={frameTestId} className="group relative aspect-[4/3] overflow-hidden rounded-[4px] bg-muted">
       <button
         type="button"
         aria-label={`Open image: ${image.prompt}`}
         onClick={onClick}
-        className={`block w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${isLibraryPresentation ? 'h-full' : ''}`}
+        className="block h-full w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={image.image_url}
           alt={image.prompt.slice(0, 80)}
           loading="lazy"
-          className={`block w-full transition-transform duration-200 group-hover:scale-105 ${isLibraryPresentation ? 'h-full object-cover' : 'h-auto'}`}
+          className="block h-full w-full object-contain"
         />
 
         <span className="absolute top-2 right-2 z-10 rounded bg-foreground/60 px-1.5 py-0.5 text-[10px] font-medium text-background">

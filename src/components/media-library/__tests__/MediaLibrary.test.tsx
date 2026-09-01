@@ -62,7 +62,7 @@ describe('MediaLibrary', () => {
     expect(screen.queryByText('Stale image')).not.toBeInTheDocument()
   })
 
-  it('renders date groups and distinguished image, video, and voice cards', async () => {
+  it('renders date groups in a uniform mixed-media grid without cropping visual assets', async () => {
     fetchMock().mockResolvedValueOnce(response(libraryResponse()))
     render(<MediaLibrary />)
     expect(await screen.findByRole('heading', { name: 'Today' })).toBeInTheDocument()
@@ -71,7 +71,10 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toBeInTheDocument()
     expect(screen.getByText('0:42')).toBeInTheDocument()
-    for (const masonry of screen.getAllByLabelText('Library masonry')) expect(masonry).toHaveClass('columns-2', 'lg:columns-5')
+    for (const grid of screen.getAllByLabelText('Library grid')) {
+      expect(grid).toHaveClass('grid', 'grid-cols-2', 'lg:grid-cols-5')
+      expect(grid).not.toHaveClass('columns-2')
+    }
 
     const imageCard = screen.getByRole('button', { name: 'Open image: Stone arch at dusk' }).closest('article')
     const videoCard = screen.getByRole('button', { name: 'Open video: Ocean passage' }).closest('article')
@@ -80,8 +83,11 @@ describe('MediaLibrary', () => {
     expect(videoCard).toHaveAttribute('data-presentation', 'visual-tile')
     expect(voiceCard).toHaveAttribute('data-presentation', 'voice-tile')
     expect(within(imageCard!).getByText(IMAGE.title)).toHaveClass('sr-only')
-    expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toHaveClass('aspect-square')
-    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toHaveClass('aspect-[9/16]')
+    expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toHaveClass('aspect-[4/3]')
+    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toHaveClass('aspect-[4/3]')
+    expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toHaveClass('aspect-[4/3]')
+    expect(within(imageCard!).getByRole('img')).toHaveClass('object-contain')
+    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' }).querySelector('video')).toHaveClass('object-contain')
   })
 
   it('keeps selection checkboxes separate from opening a card', async () => {

@@ -3,12 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
-import { LibraryMasonry } from './LibraryMasonry'
+import { LibraryGrid } from './LibraryGrid'
 import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
 import { MediaDetailDialog } from './MediaDetailDialog'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
-import { cn } from '@/lib/utils'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
@@ -114,13 +113,13 @@ export function MediaLibrary() {
     {selecting && <p className="mt-4 text-sm font-medium text-muted-foreground">{selectedKeys.size} selected</p>}
     {state !== 'error' && error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
     <div className="mt-1">
-      {state === 'loading' && <LoadingMasonry />}
+      {state === 'loading' && <LoadingGrid />}
       {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
       {state === 'ready' && items.length === 0 && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
-      {state === 'ready' && items.length > 0 && <><LibraryMasonry items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
+      {state === 'ready' && items.length > 0 && <><LibraryGrid items={items} selecting={selecting} selectedKeys={selectedKeys} onSelect={toggleSelected} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
     <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCreate={createWith} />
   </div>
 }
 
-function LoadingMasonry() { return <div role="status" aria-live="polite" aria-label="Loading library" className="columns-2 gap-3 sm:columns-3 lg:columns-5">{Array.from({ length: 10 }, (_, index) => <div key={index} className={cn('mb-3 break-inside-avoid animate-pulse rounded-[14px] bg-muted', index % 3 === 0 ? 'aspect-square' : index % 3 === 1 ? 'aspect-[4/5]' : 'aspect-[3/2]')} />)}</div> }
+function LoadingGrid() { return <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">{Array.from({ length: 10 }, (_, index) => <div key={index} className="aspect-[4/3] animate-pulse rounded-[14px] bg-muted" />)}</div> }

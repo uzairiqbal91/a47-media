@@ -2,11 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const mockGetUser = vi.fn()
-const tableResults: Record<string, { data: Record<string, unknown>[]; error: null }> = {}
+const tableResults: Record<string, {
+  data: Record<string, unknown>[]
+  error: { code: string; message: string } | null
+}> = {}
 
 function table(tableName: string) {
+  let selectedColumns = ''
   const query = {
-    select: () => query,
+    select: (columns: string) => {
+      selectedColumns = columns
+      return query
+    },
     eq: () => query,
     neq: () => query,
     is: () => query,
@@ -15,6 +22,25 @@ function table(tableName: string) {
     order: () => query,
     limit: async (count: number) => {
       const result = tableResults[tableName] ?? { data: [], error: null }
+      if (tableName === 'ai_avatar_generations') {
+        const usesDurationAlias = selectedColumns.includes('duration_sec:final_duration_sec')
+        const requestsMissingDuration = selectedColumns.split(',').includes('duration_sec')
+        if (requestsMissingDuration && !usesDurationAlias) {
+          return {
+            data: [],
+            error: { code: '42703', message: 'column ai_avatar_generations.duration_sec does not exist' },
+          }
+        }
+        if (usesDurationAlias) {
+          return {
+            ...result,
+            data: result.data.slice(0, count).map(({ final_duration_sec, ...row }) => ({
+              ...row,
+              duration_sec: final_duration_sec,
+            })),
+          }
+        }
+      }
       return { ...result, data: result.data.slice(0, count) }
     },
     in: async () => tableResults[tableName] ?? { data: [], error: null },
@@ -62,6 +88,30 @@ describe('GET /api/media-library retired-media archive', () => {
       '11111111-1111-4111-8111-111111111111',
     ])
     expect(body.items[0]).toMatchObject({ type: 'video', model: 'AI Avatar', prompt: 'Avatar script' })
+  })
+
+  it('loads historical avatar duration through the live final_duration_sec schema', async () => {
+    tableResults.ai_avatar_generations = {
+      error: null,
+      data: [{
+        id: '33333333-3333-4333-8333-333333333333',
+        script: 'Archived avatar',
+        status: 'completed',
+        video_url: 'https://example.com/avatar.mp4',
+        final_duration_sec: 42,
+        credits_refunded: false,
+        created_at: '2026-08-20T10:00:00Z',
+      }],
+    }
+
+    const response = await GET(new NextRequest('http://localhost/api/media-library?type=video'))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.items[0]).toMatchObject({
+      model: 'AI Avatar',
+      durationSeconds: 42,
+    })
   })
 
   it('keeps Story Studio and Reel voiceovers in the normalized archive', async () => {

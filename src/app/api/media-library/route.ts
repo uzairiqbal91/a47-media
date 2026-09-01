@@ -50,7 +50,7 @@ export async function GET(request: NextRequest) {
       .eq('publisher_id', user.id)
       .neq('status', 'failed'))
     add('video', 'avatar', (supabase.from('ai_avatar_generations' as never) as any)
-      .select('id,script,created_at,status,video_url,duration_sec,credits_refunded')
+      .select('id,script,created_at,status,video_url,duration_sec:final_duration_sec,credits_refunded')
       .eq('publisher_id', user.id)
       .neq('status', 'failed'))
   }

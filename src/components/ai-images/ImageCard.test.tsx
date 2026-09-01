@@ -13,6 +13,14 @@ const processingImage: AiImageGeneration = {
   updated_at: '2026-08-30T10:00:00.000Z',
 }
 
+const completedImage: AiImageGeneration = {
+  ...processingImage,
+  id: 'completed-1',
+  prompt: 'A portrait-oriented newspaper illustration',
+  status: 'completed',
+  image_url: 'https://media.example/portrait.png',
+}
+
 describe('ImageCard processing state', () => {
   it('keeps a processing slot visible with its elapsed generation time', () => {
     vi.useFakeTimers()
@@ -47,5 +55,15 @@ describe('ImageCard processing state', () => {
 
     expect(screen.getByText('Content policy rejected this request')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+})
+
+describe('ImageCard completed state', () => {
+  it('uses a uniform preview frame without cropping the generated image', () => {
+    render(<ImageCard image={completedImage} onClick={() => undefined} />)
+
+    const openButton = screen.getByRole('button', { name: `Open image: ${completedImage.prompt}` })
+    expect(openButton.parentElement).toHaveClass('aspect-[4/3]')
+    expect(screen.getByRole('img', { name: completedImage.prompt })).toHaveClass('h-full', 'object-contain')
   })
 })
