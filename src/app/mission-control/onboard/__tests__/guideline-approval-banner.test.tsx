@@ -123,6 +123,7 @@ vi.mock('@/components/mission-control/OnboardingGuidelineScreen', () => ({
 }))
 vi.mock('@/lib/clients/lens-review-open-findings', () => ({
   hasOpenLensReviewFindings: async () => false,
+  lensReviewGateState: async () => 'clear' as const,
 }))
 vi.mock('@/components/mission-control/OnboardingReceipt', () => ({
   OnboardingReceipt: () => null,

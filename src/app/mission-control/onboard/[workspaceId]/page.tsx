@@ -10,7 +10,7 @@ import { OnboardingJourney } from '@/components/mission-control/OnboardingJourne
 import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
 import { deriveChapters } from '@/lib/clients/onboarding-chapter'
 import { resolveCurrentChapter } from '@/lib/clients/onboarding-step-param'
-import { hasOpenLensReviewFindings } from '@/lib/clients/lens-review-open-findings'
+import { lensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import { OnboardingLearned } from '@/components/mission-control/OnboardingLearned'
 import { OnboardingVoiceGuide } from '@/components/mission-control/OnboardingVoiceGuide'
 import { OnboardingVerdict } from '@/components/mission-control/OnboardingVerdict'
@@ -523,7 +523,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           board: null,
           live: false,
           hasVoiceGuide: false,
-          hasOpenReviewFindings: false,
+          reviewState: 'clear',
           hasGuideline: false,
           guidelineHasContent: false,
           constraintsConfirmed: false,
@@ -571,7 +571,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // Rewritten from Andre's own walk-through of the flow. Every gate is derived here and nowhere
   // else: `deriveChapters` answers both "can this be opened" and "may we move past it", so the
   // navigation never has to decide for itself and cannot disagree with the rail.
-  const hasOpenReviewFindings = await hasOpenLensReviewFindings(
+  const reviewState = await lensReviewGateState(
     service,
     workspaceId,
     masterLens
@@ -611,7 +611,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     board,
     live,
     hasVoiceGuide: Boolean(masterLens),
-    hasOpenReviewFindings,
+    reviewState,
     hasGuideline: Boolean(editorialGuidelineState?.currentVersion),
     guidelineHasContent: guidelineProse !== null,
     // The writing limits live ON the guideline screen, and that screen does not finish without them.

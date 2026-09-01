@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
  * Definitive-lens gate, shared across every Clients-section surface so the
@@ -60,7 +61,31 @@ export interface StaffClientList {
 
 /**
  * Cross-staff client list for the sidebar: every `is_staff` user sees every
- * non-archived client workspace that has a Definitive master lens.
+ * non-archived client workspace that has GONE LIVE.
+ *
+ * ─── Why liveness and not the Definitive lens (ENG-477) ───
+ *
+ * This gate used to read `getDefinitiveLensIds`, and for years the two were the same fact: the only
+ * thing that promoted a Master Lens was the receipt, which also flipped the workspace to
+ * `onboarded`. ENG-477 split them — the voice guide is now settled on onboarding screen 4 and the
+ * client goes live on screen 7 — and the sidebar immediately started listing clients three screens
+ * before anyone had taken them live.
+ *
+ * Andre, fifth run-through: *"I also see that Torchlight 7 is already featured on the sidebar. The
+ * thing is that it should not feature on the sidebar until the go-live button on the last screen
+ * has been clicked."*
+ *
+ * So the gate now asks the question it always meant. `isWorkspaceUnlocked` is the one reader of
+ * `onboarding_status` (CLAUDE.md), it fails closed, and it is the same predicate the O6 gate uses —
+ * so a client is listed here exactly when the product will let anyone do anything with them.
+ *
+ * Checked against prod before switching (2026-09-02): all 13 non-archived workspaces with a
+ * Definitive master lens were `onboarded`, and all 4 `onboarding` workspaces had none. The two
+ * gates agreed on every existing row, so no live client disappears from anyone's sidebar.
+ *
+ * {@link getDefinitiveLensIds} is unchanged and still used by the Clients roster, where "does this
+ * client have a Definitive lens" is a BADGE rather than a visibility rule — and where the answer
+ * becoming true earlier is accurate, not a bug.
  *
  * Returns no workspaces for non-staff (the Clients section is staff-only) or on infra
  * failure. Uses the service client AFTER an `is_staff` check, which preserves
@@ -83,7 +108,7 @@ export async function listStaffClientWorkspaces(
 
   const { data: rows, error } = await service
     .from('client_workspaces')
-    .select('id, name, slug, lens_id')
+    .select('id, name, slug, lens_id, onboarding_status')
     .is('archived_at', null)
     .order('created_at', { ascending: false })
 
@@ -92,17 +117,10 @@ export async function listStaffClientWorkspaces(
     return { isStaff: true, workspaces: [] }
   }
 
-  const workspaces = rows ?? []
-  const lensIds = workspaces
-    .map((w) => w.lens_id as string | null)
-    .filter((id): id is string => !!id)
-
-  const definitive = await getDefinitiveLensIds(service, lensIds)
-
   return {
     isStaff: true,
-    workspaces: workspaces
-      .filter((w) => w.lens_id && definitive.has(w.lens_id as string))
+    workspaces: (rows ?? [])
+      .filter((w) => isWorkspaceUnlocked((w as { onboarding_status?: string | null }).onboarding_status))
       .map((w) => ({
         id: w.id as string,
         name: w.name as string,

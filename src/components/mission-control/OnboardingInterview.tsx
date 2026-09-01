@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 
@@ -8,6 +8,11 @@ import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQu
 import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
 import { CHAPTER_BODY_CLASS, ChapterHeader } from '@/components/mission-control/journey-chrome'
 import { chapterHref } from '@/lib/clients/onboarding-step-param'
+import {
+  clearTranscriptLatch,
+  latchTranscriptSubmitted,
+  transcriptSubmittedRecently,
+} from '@/lib/clients/transcript-submitted-latch'
 
 /**
  * ENG-477 screen 3 — the interview.
@@ -43,6 +48,22 @@ import { chapterHref } from '@/lib/clients/onboarding-step-param'
  *
  * Now the wait is a first-class state: it polls whenever something it renders is still being made,
  * and it says so with the same spinner the other screens use.
+ *
+ * ─── The box goes away on the CLICK, not on the next server render ───
+ *
+ * Andre, fifth run-through: *"I could still click back or go to another page and come back here,
+ * but what I see is that the text box is filled up with the transcript, and the button for 'Build
+ * your voice guide' is available to click... By right, there should be no text block. There should
+ * be no button there at all."*
+ *
+ * `building` is server-derived so it survives a refresh — but for the ten seconds before a fresh
+ * render reaches the browser, a navigation away and back is served from the router cache and the
+ * screen still offers the box. An operator looking at a filled box and a live button submits again,
+ * which starts a second voice-guide chain for a client who already has one.
+ *
+ * So the browser remembers the click too (`transcript-submitted-latch.ts`), and the two are ORed.
+ * The latch expires, deliberately: a submission that died must give the box back rather than hide
+ * the only control that can retry it.
  */
 
 /** How often to look for the finished voice guide. Matches the other long-run surfaces. */
@@ -91,9 +112,34 @@ export function OnboardingInterview({
    */
   const questionsPending = questionSections.length === 0 && !hasVoiceGuide
 
+  /**
+   * This browser's own memory of the click, read after mount.
+   *
+   * In an effect rather than `useState`'s initialiser for the same reason `useDraft` does it: the
+   * server render has no `sessionStorage`, and seeding state from it would make the first client
+   * render disagree with the server's.
+   */
+  const [latched, setLatched] = useState(false)
+  useEffect(() => {
+    setLatched(transcriptSubmittedRecently(workspaceId))
+  }, [workspaceId])
+
+  // Once the guide exists the latch has done its job. Left behind it would be a stale claim about
+  // a sitting that has moved on.
+  useEffect(() => {
+    if (hasVoiceGuide) clearTranscriptLatch(workspaceId)
+  }, [hasVoiceGuide, workspaceId])
+
+  /** Server truth OR this browser's memory of the click. Either one hides the box. */
+  const inFlight = building || (latched && !hasVoiceGuide)
+
   const advance = useCallback(() => {
+    // Latch BEFORE navigating. The server has the transcript by this point — `onSubmitted` fires
+    // after the confirm call succeeds — so this only ever anticipates a render, never a write.
+    latchTranscriptSubmitted(workspaceId)
+    setLatched(true)
     router.push(chapterHref('voice'))
-  }, [router])
+  }, [router, workspaceId])
 
   /**
    * While it builds: poll, and LEAVE the moment the guide exists.
@@ -111,10 +157,10 @@ export function OnboardingInterview({
     // Poll while ANYTHING this screen renders is still being made — the questions above as well as
     // the guide below. Keying it on `building` alone is what left the questions permanently absent
     // for an operator who had not pasted a transcript yet.
-    if (!building && !questionsPending) return
+    if (!inFlight && !questionsPending) return
     const id = setInterval(() => router.refresh(), POLL_MS)
     return () => clearInterval(id)
-  }, [hasVoiceGuide, building, questionsPending, router])
+  }, [hasVoiceGuide, inFlight, questionsPending, router])
 
   return (
     <div className={CHAPTER_BODY_CLASS}>
@@ -162,7 +208,7 @@ export function OnboardingInterview({
         >
           Their transcript has been read. Taking you to their voice guide…
         </p>
-      ) : building ? (
+      ) : inFlight ? (
         <div className="border-t border-editorial-rule pt-6" data-testid="transcript-building">
           <p
             className="flex items-center gap-2.5 font-sans text-sm text-editorial-ink"

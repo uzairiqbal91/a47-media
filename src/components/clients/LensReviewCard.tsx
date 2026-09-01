@@ -265,11 +265,31 @@ function RunView({
   const [finishing, setFinishing] = useState(false)
 
   if (run.status === 'running') {
+    /**
+     * ENG-477 — the wait is minutes, and the screen has to say so and keep proving it.
+     *
+     * Andre, fifth run-through: *"it takes a very long time for the review questionnaire to come
+     * out at all... Even after five minutes, there are no questions."* The copy said "a couple of
+     * minutes", so by minute three an operator reasonably concludes it has died — in front of a
+     * client — and starts reloading.
+     *
+     * The honest number comes from the engine's own budget: `LENS_REVIEW_TIMEOUT_MS` is 280s with
+     * one retry, and it reads five documents on Opus 5. "A few minutes" is the truth; the running
+     * clock is what turns a silent wait into visible progress, and it is real elapsed time rather
+     * than a bar that fills on a guess.
+     */
     return (
-      <p className="flex items-center gap-2 px-4 py-6 font-sans text-sm text-muted-foreground">
-        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-        Reading the Lens. This usually takes a couple of minutes.
-      </p>
+      <div className="px-4 py-6">
+        <p className="flex items-center gap-2 font-sans text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Reading the Lens against their samples, interview and rules.
+          <RunningFor since={run.startedAt} />
+        </p>
+        <p className="mt-1.5 font-sans text-xs text-muted-foreground">
+          This takes a few minutes &mdash; it reads five documents end to end. It carries on if you
+          close the tab, and this card picks it up when it lands.
+        </p>
+      </div>
     )
   }
 
@@ -557,6 +577,36 @@ function OutcomeBadge({ outcome }: { outcome: 'accepted' | 'accepted_edited' | '
   return (
     <span className="shrink-0 rounded-sm border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-sans text-xs text-emerald-800">
       {outcome === 'accepted_edited' ? 'Accepted, your wording' : 'Accepted'}
+    </span>
+  )
+}
+
+/**
+ * How long the review has been going, counted from the run's own `started_at`.
+ *
+ * Server-anchored rather than counted from when this component mounted: an operator who reloads, or
+ * who comes back to the tab, must see the real elapsed time and not a clock that restarts and
+ * suggests the review did too.
+ */
+function RunningFor({ since }: { since: string }) {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1_000)
+    return () => clearInterval(id)
+  }, [])
+
+  const started = Date.parse(since)
+  // An unparseable timestamp renders nothing at all. A "0:00" that never moves would read as a
+  // stopped review, which is the opposite of what this exists to show.
+  if (!Number.isFinite(started)) return null
+
+  const seconds = Math.max(0, Math.floor((now - started) / 1000))
+  const label = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+
+  return (
+    <span className="tabular-nums" data-testid="lens-review-elapsed">
+      {label}
     </span>
   )
 }

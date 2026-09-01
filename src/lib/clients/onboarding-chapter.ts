@@ -1,4 +1,5 @@
 import type { BoardRow, BoardRowId, OnboardingBoard } from './onboarding-board'
+import type { LensReviewGateState } from './lens-review-open-findings'
 
 /**
  * ENG-477 — which screen of onboarding a workspace is on, and whether it may move forward.
@@ -101,12 +102,17 @@ export interface DeriveChaptersInput {
   /** Whether a master lens version exists — what the VOICE screen renders. */
   hasVoiceGuide: boolean
   /**
-   * Whether a lens review has findings nobody has resolved.
+   * Where the lens review has got to — `clear`, or one of three ways of being unfinished.
    *
-   * The voice screen will not release while this is true. A review only exists because a human
-   * edited the guide and asked for one (ENG-477), so an open finding always means unfinished work.
+   * The voice screen will not release unless this is `clear`. A review only exists because a human
+   * edited the guide and asked for one (ENG-477), so anything else always means unfinished work.
+   *
+   * Four states rather than a boolean because each wants a different sentence from the operator's
+   * point of view, and the boolean gave them all the same one. ENG-477, fifth run-through: an
+   * operator whose edit had no review yet was told to *"clear the review findings"* — work that did
+   * not exist, with no hint that pressing Review now was the move.
    */
-  hasOpenReviewFindings: boolean
+  reviewState: LensReviewGateState
   /** Whether an editorial guideline version exists — what the GUIDELINE screen renders. */
   hasGuideline: boolean
   /**
@@ -220,11 +226,25 @@ function advanceGate(id: OnboardingChapterId, input: DeriveChaptersInput): strin
     case 'interview':
       return input.hasVoiceGuide ? null : 'Paste the interview transcript to build their voice guide.'
 
+    /**
+     * The rule that makes editing safe: a review exists only because a human edited the guide, so
+     * anything unfinished is unfinished work on the document everything else is built from.
+     *
+     * Each state names the operator's next move. They used to share one sentence, which was wrong
+     * for two of the three — "clear the findings" to someone with no findings yet, and "clear the
+     * findings" to someone who is simply waiting.
+     */
     case 'voice':
       if (!input.hasVoiceGuide) return 'Their voice guide is still being compiled.'
-      // The rule that makes editing safe: a review exists only because a human edited the guide,
-      // so an open finding is always unfinished work on the document everything else is built from.
-      if (input.hasOpenReviewFindings) return 'Clear the review findings on their voice guide first.'
+      if (input.reviewState === 'needs_review') {
+        return 'You edited their voice guide. Press “Review now” above and clear what it finds.'
+      }
+      if (input.reviewState === 'running') {
+        return 'The review of your edit is still reading. It takes a few minutes.'
+      }
+      if (input.reviewState === 'undecided') {
+        return 'Decide on each review finding above, then finish the walk-through.'
+      }
       return null
 
     /**

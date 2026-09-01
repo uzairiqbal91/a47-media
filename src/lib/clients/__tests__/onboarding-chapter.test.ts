@@ -57,7 +57,7 @@ function fullyBuilt(overrides: Partial<DeriveChaptersInput> = {}): DeriveChapter
     board: board(),
     live: false,
     hasVoiceGuide: true,
-    hasOpenReviewFindings: false,
+    reviewState: 'clear',
     hasGuideline: true,
     guidelineHasContent: true,
     constraintsConfirmed: true,
@@ -90,7 +90,7 @@ describe('the shape', () => {
       board: null,
       live: false,
       hasVoiceGuide: false,
-      hasOpenReviewFindings: false,
+      reviewState: 'clear',
       hasGuideline: false,
       guidelineHasContent: false,
       constraintsConfirmed: false,
@@ -155,14 +155,45 @@ describe('the voice guide — an open review holds the door', () => {
   it('will not release while a review has unresolved findings', () => {
     // THE rule that makes editing safe. A review exists only because a human edited the guide, so
     // an open finding is always unfinished work on the document everything downstream is built from.
-    const input = fullyBuilt({ hasOpenReviewFindings: true, hasGuideline: false })
+    const input = fullyBuilt({ reviewState: 'undecided', hasGuideline: false })
 
     expect(view(input, 'voice').canAdvance).toBe(false)
-    expect(view(input, 'voice').blockedReason).toMatch(/review findings/i)
+    expect(view(input, 'voice').blockedReason).toMatch(/decide on each review finding/i)
+  })
+
+  /**
+   * The three ways of being unfinished say three different things.
+   *
+   * ENG-477, fifth run-through: an operator whose edit had no review YET was told to *"clear the
+   * review findings"* — naming work that did not exist, with nothing to say that pressing Review
+   * now was the move. One sentence for three states is a block with no action in two of them.
+   */
+  it('tells an operator who has not run the review to run it', () => {
+    const input = fullyBuilt({ reviewState: 'needs_review', hasGuideline: false })
+
+    expect(view(input, 'voice').canAdvance).toBe(false)
+    expect(view(input, 'voice').blockedReason).toMatch(/review now/i)
+  })
+
+  it('tells an operator whose review is still reading to wait', () => {
+    const input = fullyBuilt({ reviewState: 'running', hasGuideline: false })
+
+    expect(view(input, 'voice').canAdvance).toBe(false)
+    expect(view(input, 'voice').blockedReason).toMatch(/still reading/i)
+  })
+
+  it('gives each unfinished state its OWN sentence', () => {
+    // A set-level assertion, because the defect was three states sharing one string — which every
+    // per-state test above would still pass if a later edit collapsed them again.
+    const reasons = (['needs_review', 'running', 'undecided'] as const).map(
+      (reviewState) => view(fullyBuilt({ reviewState, hasGuideline: false }), 'voice').blockedReason,
+    )
+
+    expect(new Set(reasons).size).toBe(3)
   })
 
   it('releases when nobody has edited it, so no review was ever raised', () => {
-    const input = fullyBuilt({ hasOpenReviewFindings: false, hasGuideline: false })
+    const input = fullyBuilt({ reviewState: 'clear', hasGuideline: false })
 
     expect(view(input, 'voice').canAdvance).toBe(true)
   })
