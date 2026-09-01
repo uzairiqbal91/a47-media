@@ -1,17 +1,80 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { User } from '@supabase/supabase-js'
 
-vi.mock('../ChangePasswordModal', () => ({ ChangePasswordModal: ({ open }: { open: boolean }) => open ? <div role="dialog">Password dialog</div> : null }))
+const { reauthenticate, signInWithPassword, updateUser } = vi.hoisted(() => ({
+  reauthenticate: vi.fn(),
+  signInWithPassword: vi.fn(),
+  updateUser: vi.fn(),
+}))
+
+vi.mock('@/lib/supabase/client', () => ({
+  createClient: () => ({ auth: { reauthenticate, signInWithPassword, updateUser } }),
+}))
 
 import { AccountSecurityTab } from '../AccountSecurityTab'
 
 describe('AccountSecurityTab', () => {
-  it('shows true email/provider identities and only offers a password control for email identities', async () => {
+  beforeEach(() => {
+    reauthenticate.mockReset()
+    reauthenticate.mockResolvedValue({ error: null })
+    signInWithPassword.mockReset()
+    signInWithPassword.mockResolvedValue({ data: { user: {}, session: {} }, error: null })
+    updateUser.mockReset()
+    updateUser.mockResolvedValue({ error: null })
+  })
+
+  it('lets a Google-only user add password authentication', async () => {
+    const googleUser = {
+      email: 'oauth@example.com',
+      identities: [{ provider: 'google' }],
+    } as unknown as User
+    const user = userEvent.setup()
+
+    render(<AccountSecurityTab user={googleUser} />)
+
+    expect(screen.getByRole('heading', { name: 'Password' })).toBeInTheDocument()
+    expect(screen.getByText('Google will remain connected as a sign-in method.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Add password' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add password' })
+    expect(dialog).toHaveClass('rounded-2xl')
+    expect(screen.getByRole('heading', { name: 'Add password' })).toHaveClass('font-sans')
+    expect(screen.getByLabelText('New password')).toHaveClass('rounded-lg')
+    expect(screen.getByLabelText('Confirm password')).toHaveClass('rounded-lg')
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('rounded-lg')
+    expect(screen.getByRole('button', { name: 'Send verification code' })).toHaveClass('rounded-lg')
+
+    const newPasswordInput = screen.getByLabelText('New password')
+    const confirmPasswordInput = screen.getByLabelText('Confirm password')
+    const showPasswordButtons = screen.getAllByRole('button', { name: 'Show password' })
+    expect(showPasswordButtons).toHaveLength(2)
+    await user.click(showPasswordButtons[0])
+    expect(newPasswordInput).toHaveAttribute('type', 'text')
+    expect(confirmPasswordInput).toHaveAttribute('type', 'password')
+    await user.click(screen.getByRole('button', { name: 'Hide password' }))
+    expect(newPasswordInput).toHaveAttribute('type', 'password')
+
+    await user.type(newPasswordInput, 'secure-password')
+    await user.type(confirmPasswordInput, 'secure-password')
+    await user.click(screen.getByRole('button', { name: 'Send verification code' }))
+
+    expect(reauthenticate).toHaveBeenCalledOnce()
+    expect(updateUser).not.toHaveBeenCalled()
+    await user.type(screen.getByLabelText('Verification code'), '123456')
+    await user.click(screen.getByRole('button', { name: 'Add password' }))
+
+    expect(updateUser).toHaveBeenCalledWith({ password: 'secure-password', nonce: '123456' })
+    expect(await screen.findByText('Password added successfully')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.getByRole('button', { name: 'Change password' })).toBeInTheDocument()
+  })
+
+  it('lets a user with password authentication change their password', async () => {
     const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }, { provider: 'google' }] } as unknown as User
     const user = userEvent.setup()
-    const { rerender } = render(<AccountSecurityTab user={emailUser} />)
+    render(<AccountSecurityTab user={emailUser} />)
+
     expect(screen.getByRole('heading', { name: 'Sign-in methods' }).closest('section')).toHaveClass(
       'rounded-xl',
       'border',
@@ -21,10 +84,34 @@ describe('AccountSecurityTab', () => {
     expect(screen.getByText('Email and password')).toBeInTheDocument()
     expect(screen.getByText('Google')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Change password' }))
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Change password' })).toBeInTheDocument()
 
-    rerender(<AccountSecurityTab user={{ email: 'oauth@example.com', identities: [{ provider: 'github' }] } as unknown as User} />)
-    expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument()
-    expect(screen.getByText('GitHub')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Current password'), 'current-password')
+    await user.type(screen.getByLabelText('New password'), 'new-secure-password')
+    await user.type(screen.getByLabelText('Confirm password'), 'new-secure-password')
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+
+    expect(signInWithPassword).toHaveBeenCalledWith({
+      email: 'creator@example.com',
+      password: 'current-password',
+    })
+    expect(updateUser).toHaveBeenCalledWith({ password: 'new-secure-password' })
+    expect(await screen.findByText('Password changed successfully')).toBeInTheDocument()
+  })
+
+  it('does not change a password when the current password is rejected', async () => {
+    signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: new Error('Invalid login credentials') })
+    const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }] } as unknown as User
+    const user = userEvent.setup()
+    render(<AccountSecurityTab user={emailUser} />)
+
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    await user.type(screen.getByLabelText('Current password'), 'wrong-password')
+    await user.type(screen.getByLabelText('New password'), 'new-secure-password')
+    await user.type(screen.getByLabelText('Confirm password'), 'new-secure-password')
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+
+    expect(await screen.findByText('Current password is incorrect')).toBeInTheDocument()
+    expect(updateUser).not.toHaveBeenCalled()
   })
 })

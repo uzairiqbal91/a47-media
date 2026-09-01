@@ -14,8 +14,11 @@ function providerName(provider: string) {
 
 export function AccountSecurityTab({ user }: { user: User }) {
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [passwordAdded, setPasswordAdded] = useState(false)
   const providers = Array.from(new Set((user.identities ?? []).map((identity) => identity.provider).filter(Boolean)))
   const hasEmailIdentity = providers.includes('email')
+  const hasPassword = hasEmailIdentity || passwordAdded
+  const passwordMode = hasPassword ? 'change' : 'add'
   return (
     <div className="max-w-2xl space-y-4">
       <section aria-labelledby="sign-in-heading" className="rounded-xl border border-border bg-card p-5 sm:p-6">
@@ -42,20 +45,22 @@ export function AccountSecurityTab({ user }: { user: User }) {
         </dl>
       </section>
 
-      {hasEmailIdentity && (
-        <section aria-labelledby="password-heading" className="rounded-xl border border-border bg-card p-5 sm:p-6">
-          <div className="flex items-start gap-3">
-            <KeyRound className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
-            <div>
-              <h3 id="password-heading" className="font-display text-xl font-medium">Password</h3>
-              <p className="mt-1 text-sm text-muted-foreground">Use a unique password with at least eight characters.</p>
-            </div>
+      <section aria-labelledby="password-heading" className="rounded-xl border border-border bg-card p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <KeyRound className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
+          <div>
+            <h3 id="password-heading" className="font-display text-xl font-medium">Password</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {hasPassword
+                ? 'Use a unique password with at least eight characters.'
+                : 'Google will remain connected as a sign-in method.'}
+            </p>
           </div>
-          <Button type="button" variant="outline" className="mt-5" onClick={() => setPasswordOpen(true)}>
-            Change password
-          </Button>
-        </section>
-      )}
+        </div>
+        <Button type="button" variant="outline" className="mt-5" onClick={() => setPasswordOpen(true)}>
+          {hasPassword ? 'Change password' : 'Add password'}
+        </Button>
+      </section>
 
       <section aria-labelledby="security-note-heading" className="flex gap-3 rounded-xl border border-primary/15 bg-primary/5 p-5">
         <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
@@ -65,7 +70,13 @@ export function AccountSecurityTab({ user }: { user: User }) {
         </div>
       </section>
 
-      <ChangePasswordModal open={passwordOpen} onOpenChange={setPasswordOpen} />
+      <ChangePasswordModal
+        open={passwordOpen}
+        onOpenChange={setPasswordOpen}
+        mode={passwordMode}
+        userEmail={user.email ?? ''}
+        onPasswordUpdated={() => setPasswordAdded(true)}
+      />
     </div>
   )
 }
