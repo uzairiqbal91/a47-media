@@ -61,10 +61,10 @@ describe('AccountSecurityTab', () => {
 
     expect(reauthenticate).toHaveBeenCalledOnce()
     expect(updateUser).not.toHaveBeenCalled()
-    await user.type(screen.getByLabelText('Verification code'), '123456')
+    await user.type(screen.getByLabelText('Verification code'), '12345678')
     await user.click(screen.getByRole('button', { name: 'Add password' }))
 
-    expect(updateUser).toHaveBeenCalledWith({ password: 'secure-password', nonce: '123456' })
+    expect(updateUser).toHaveBeenCalledWith({ password: 'secure-password', nonce: '12345678' })
     expect(await screen.findByText('Password added successfully')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Close' }))
     expect(screen.getByRole('button', { name: 'Change password' })).toBeInTheDocument()

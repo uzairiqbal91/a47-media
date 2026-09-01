@@ -238,7 +238,6 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
                 onChange={(e) => setVerificationCode(e.target.value)}
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                maxLength={6}
                 className="h-11 rounded-lg"
               />
               <p className="text-xs text-muted-foreground">Enter the code sent to your email.</p>
