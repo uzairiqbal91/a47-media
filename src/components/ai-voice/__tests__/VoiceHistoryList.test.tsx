@@ -126,10 +126,13 @@ describe('VoiceHistoryList — phone pass (ENG-303 U10)', () => {
     expect(document.querySelector('audio')?.parentElement).toHaveClass('min-w-0')
   })
 
-  it('sizes the delete control for a thumb below the desktop breakpoint', () => {
+  it('keeps destructive and download controls easy to target at every breakpoint', () => {
     show(gen({ status: 'completed', audioUrl: 'https://signed.example/a.mp3', error_message: null }))
     const del = screen.getByLabelText('Delete generation')
+    const download = screen.getByLabelText('Download MP3')
     expect(del.className).toContain('h-11')
-    expect(del.className).toContain('lg:h-auto')
+    expect(del.className).toContain('lg:h-9')
+    expect(download.className).toContain('h-11')
+    expect(download.className).toContain('lg:h-9')
   })
 })

@@ -131,10 +131,10 @@ export default async function AiVoicePage() {
   ))
 
   return (
-    <>
+    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
       <CreationModeNav />
       <LowCreditBanner />
       <VoiceStudio stockVoices={voices} initialClones={clones} initialGenerations={generations} />
-    </>
+    </div>
   )
 }

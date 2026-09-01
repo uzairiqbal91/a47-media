@@ -9,12 +9,13 @@ export type CreationResultView = 'grid' | 'list'
 
 interface Props {
   resultCount: number
-  itemLabel: 'image' | 'video'
+  itemLabel: 'image' | 'video' | 'voiceover'
   sort?: CreationResultSort
   view?: CreationResultView
   onSortChange?: (sort: CreationResultSort) => void
   onViewChange?: (view: CreationResultView) => void
   compact?: boolean
+  showViewToggle?: boolean
 }
 
 export function CreationResultsToolbar({
@@ -25,6 +26,7 @@ export function CreationResultsToolbar({
   onSortChange,
   onViewChange,
   compact = false,
+  showViewToggle = true,
 }: Props) {
   const pluralLabel = `${itemLabel}s`
 
@@ -47,7 +49,7 @@ export function CreationResultsToolbar({
             <SelectItem value="oldest" className="rounded-md text-xs">Oldest</SelectItem>
           </SelectContent>
         </Select>
-        <div className="flex overflow-hidden rounded-lg border border-border" aria-label={`${itemLabel[0].toUpperCase()}${itemLabel.slice(1)} result layout`}>
+        {showViewToggle && <div className="flex overflow-hidden rounded-lg border border-border" aria-label={`${itemLabel[0].toUpperCase()}${itemLabel.slice(1)} result layout`}>
           <button
             type="button"
             aria-label="Grid view"
@@ -66,7 +68,7 @@ export function CreationResultsToolbar({
           >
             <LayoutList className="h-4 w-4" aria-hidden="true" />
           </button>
-        </div>
+        </div>}
       </div>
     </div>
   )

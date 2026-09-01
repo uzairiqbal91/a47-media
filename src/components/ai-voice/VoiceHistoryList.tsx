@@ -19,7 +19,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
 
   if (visibleGenerations.length === 0) {
     return (
-      <section className="border-t border-editorial-rule pt-6">
+      <section>
         {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Library</div>}
         <p className="text-sm text-muted-foreground">Your generated voiceovers appear here.</p>
       </section>
@@ -29,9 +29,9 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
   const legacyVoiceLabel = (id: string) => voices.find((v) => v.id === id)?.label ?? id
 
   return (
-    <section className="border-t border-editorial-rule pt-6">
+    <section>
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
-      <ul className="space-y-4">
+      <ul className="space-y-3">
         {visibleGenerations.map((g) => {
           const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
           const downloadExtension = downloadFormat.toLowerCase()
@@ -42,7 +42,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
             key={g.id}
             role={isGenerating ? 'status' : undefined}
             aria-label={isGenerating ? 'Generating voiceover' : undefined}
-            className="border border-editorial-rule rounded-md p-3 lg:p-4"
+            className="rounded-xl border border-border bg-card p-4 shadow-sm"
           >
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
@@ -53,7 +53,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   type="button"
                   aria-label="Delete generation"
                   onClick={() => onDelete(g.id)}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-destructive lg:h-auto lg:w-auto"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive lg:h-9 lg:w-9"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -84,7 +84,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   href={g.audioUrl}
                   download={`voiceover-${g.id.slice(0, 8)}.${downloadExtension}`}
                   aria-label={`Download ${downloadFormat}`}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-foreground lg:h-auto lg:w-auto"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:h-9 lg:w-9"
                 >
                   <Download className="h-4 w-4" />
                 </a>

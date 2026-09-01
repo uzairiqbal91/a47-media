@@ -167,6 +167,12 @@ describe('AI Voice server page clone loading', () => {
   it('maps owned lifecycle rows to safe browser clones and signs only owner-prefixed paths', async () => {
     render(await AiVoicePage())
     expect(screen.getByTestId('voice-studio')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-studio').parentElement).toHaveClass(
+      'lg:flex',
+      'lg:h-full',
+      'lg:min-h-0',
+      'lg:flex-col',
+    )
 
     expect(studioProps?.stockVoices).toEqual(expect.any(Array))
     expect(studioProps).not.toHaveProperty('voices')
