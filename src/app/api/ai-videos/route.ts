@@ -12,7 +12,6 @@ import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceRe
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
@@ -42,14 +41,8 @@ const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
 // into serverless memory, so an unbounded array is a memory/latency amplifier — cap it before charge.
 const GEMINI_MAX_REFERENCE_IMAGES = 4
 
-// Validate frame URLs point to the authenticated user's own Supabase uploads
-const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
-
 function isValidFrameUrl(url: string | undefined, userId: string): boolean {
-  if (!url) return true
-  // Allow user's own Supabase uploads (normal path) OR BytePlus CDN URLs only (swap-frame CDN immediate serve)
-  // Note: isBytePlusCdnHost excludes Supabase hostname to prevent cross-user access via other users' upload paths
-  return isOwnSupabaseUpload(url, userId) || isBytePlusCdnHost(url)
+  return !url || isOwnSupabaseUpload(url, userId)
 }
 // isOwnSupabaseUpload (strict, parse-based ownership guard for Gemini inputs) now lives in
 // '@/lib/ai/upload-url-guard' so its bypass-defense is independently unit-testable.
@@ -277,33 +270,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
     }
 
-    // Verify CDN frame URLs are still reachable (they expire after ~24h)
-    // Only check non-Supabase URLs (CDN URLs from swap-frame immediate serve)
-    const cdnChecks = (['firstFrameUrl', 'lastFrameUrl'] as const).map(async (label) => {
-      const url = label === 'firstFrameUrl' ? firstFrameUrl : lastFrameUrl
-      if (!url || url.startsWith(FRAME_URL_PREFIX)) return null
-      try {
-        const check = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5_000) })
-        if (!check.ok) {
-          return { label, reason: 'expired' as const }
-        }
-      } catch {
-        return { label, reason: 'unreachable' as const }
-      }
-      return null
-    })
-    const cdnResults = await Promise.all(cdnChecks)
-    const cdnFailures = cdnResults.filter((r): r is NonNullable<typeof r> => r !== null)
-    if (cdnFailures.length > 0) {
-      const parts = cdnFailures.map(f => {
-        const name = f.label === 'firstFrameUrl' ? 'first' : 'last'
-        return f.reason === 'expired'
-          ? `The ${name} frame image has expired`
-          : `The ${name} frame image is unreachable`
-      })
-      const msg = `${parts.join(' and ')}. Please regenerate using Swap Frame.`
-      return NextResponse.json({ error: msg }, { status: 410 })
-    }
   }
 
   // Validate Seedance 2.0 multimodal references. This runs HERE — above `createServiceClient()`
@@ -431,8 +397,7 @@ export async function POST(req: NextRequest) {
   }
 
   // Validate Kling frames + reference images — user's own Supabase uploads only, before any
-  // charge. Strict own-uploads (no BytePlus-CDN exception — that exists for swap-frame, a
-  // Seedance-only surface). Capability gating is config-flag driven (R12): supportsFirstLastFrame
+  // charge. Capability gating is config-flag driven (R12): supportsFirstLastFrame
   // and supportsReferenceImages/maxReferenceImages come off the registry entry, never model-ID
   // string comparisons.
   const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
@@ -744,10 +709,9 @@ export async function POST(req: NextRequest) {
             motionVideoUrl: safeOptions.motionVideoUrl as string,
             motionImageUrl: safeOptions.motionImageUrl as string,
             characterOrientation: safeOptions.characterOrientation as 'video' | 'image',
-            // The reference clip's length, persisted so the lightbox can explain a short
-            // follow ("8s of your 30s reference"). VideoGeneratorForm sends it and
-            // VideoLightbox reads options.motionVideoDurationSec — without this spread the
-            // round-trip is broken and that explainer can never render. Display-only: it is
+            // The reference clip's length is persisted for display and reuse.
+            // VideoGeneratorForm sends it; without this spread the round-trip is broken.
+            // Display-only: it is
             // never used for billing, which reconciles from the provider-reported output.
             ...(typeof safeOptions.motionVideoDurationSec === 'number'
               && safeOptions.motionVideoDurationSec > 0

@@ -333,7 +333,7 @@ export async function callOpenRouterWithCitations(
 
 /**
  * Call OpenRouter API with a full messages array (multi-turn).
- * Used by refine-prompt and help/chat routes.
+ * Used by help/chat routes.
  */
 export async function callOpenRouterWithMessages(
   messages: OpenRouterMessage[],

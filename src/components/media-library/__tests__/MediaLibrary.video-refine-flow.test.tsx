@@ -8,7 +8,6 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 10 }) }))
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
 vi.mock('@/components/ai-videos/VideoHistoryList', () => ({ VideoHistoryList: () => null }))
-vi.mock('@/components/ai-videos/VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
 vi.mock('@/components/ai-videos/VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData }: { prefillData: unknown }) => <output data-testid="consumed-video-prefill">{JSON.stringify(prefillData)}</output> }))
 

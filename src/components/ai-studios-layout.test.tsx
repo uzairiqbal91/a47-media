@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { AiImageStudio } from './ai-images/AiImageStudio'
 import { AiVideoStudio } from './ai-videos/AiVideoStudio'
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('./ai-images/ImageModelSelector', () => ({ ImageModelSelector: () => null }))
 vi.mock('./ai-images/ImagePromptBar', () => ({ ImagePromptBar: () => null }))
 vi.mock('./ai-images/ImageGrid', () => ({ ImageGrid: () => null }))
 vi.mock('./ai-images/ImageLightbox', () => ({ ImageLightbox: () => null }))
 vi.mock('./ai-videos/VideoGeneratorForm', () => ({ VideoGeneratorForm: () => null }))
 vi.mock('./ai-videos/VideoHistoryList', () => ({ VideoHistoryList: () => null }))
-vi.mock('./ai-videos/VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
 vi.mock('@/components/dashboard/CreationSheet', () => ({ CreationSheet: () => null }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 0 }) }))

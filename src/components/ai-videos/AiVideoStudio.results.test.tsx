@@ -5,7 +5,6 @@ import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { SubmitFormData } from './AiVideoStudio'
 
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
-vi.mock('./VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
 vi.mock('./VideoGeneratorForm', () => ({
   VideoGeneratorForm: ({ onSubmit }: { onSubmit: (data: SubmitFormData) => Promise<unknown> }) => (

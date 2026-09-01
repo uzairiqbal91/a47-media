@@ -18,7 +18,6 @@ vi.mock('./VideoHistoryList', () => ({
     </div>
   ) : null,
 }))
-vi.mock('./VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
 vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData }: { prefillData: unknown }) => <output data-testid="video-prefill">{JSON.stringify(prefillData)}</output> }))
 

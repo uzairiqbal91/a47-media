@@ -249,9 +249,8 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   }
 
   /**
-   * The submit path for every caller with no creation sheet to render a refusal into —
-   * the desktop left panel, the lightbox's refined re-generate, the refinement chat on
-   * desktop. Rebuilds the exact two-line toast those callers have always shown.
+   * The submit path for callers with no creation sheet to render a refusal into.
+   * Rebuilds the exact two-line toast those callers have always shown.
    */
   // Deliberately not memoised: it closes over `isSubmitting`, and a `useCallback([])`
   // here would freeze that at `false` and let a double-tap submit twice.
