@@ -26,7 +26,7 @@ export function ImageResultsToolbar({
   return (
     <div className={cn('flex items-center justify-between gap-3 border-b border-border bg-background', compact ? 'px-4 py-2' : 'px-6 py-3')}>
       <div className="min-w-0">
-        <h2 className="font-display text-lg font-medium text-foreground">My images</h2>
+        <h2 className="font-sans text-base font-semibold text-foreground">Creations</h2>
         <p className="text-xs text-muted-foreground">{resultCount} {resultCount === 1 ? 'image' : 'images'}</p>
       </div>
       <div className="flex items-center gap-2">

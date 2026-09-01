@@ -16,11 +16,12 @@ vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance:
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
 
 describe('AI studio desktop shells', () => {
-  it('fit the 105px dashboard offset without viewport overflow', () => {
+  it('lets the page shell allocate the remaining height without a viewport offset', () => {
     const imageStudio = render(<AiImageStudio initialImages={[]} />)
     const videoStudio = render(<AiVideoStudio initialVideos={[]} maxConcurrent={1} />)
 
-    expect(imageStudio.container.firstElementChild).toHaveClass('h-[calc(100vh-105px)]')
+    expect(imageStudio.container.firstElementChild).toHaveClass('flex-1', 'min-h-0')
+    expect(imageStudio.container.firstElementChild).not.toHaveClass('h-[calc(100vh-105px)]')
     expect(videoStudio.container.firstElementChild).toHaveClass('h-[calc(100vh-105px)]')
   })
 })

@@ -20,7 +20,7 @@ describe('AiImageStudio phone generation', () => {
     render(<AiImageStudio initialImages={[]} />)
     await user.click(screen.getByRole('button', { name: 'Create images' }))
     await user.type(await screen.findByRole('textbox', { name: 'Describe your image' }), 'A newspaper illustration')
-    await user.click(screen.getByRole('button', { name: 'Generate images' }))
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
     const dialog = screen.getByRole('dialog', { name: 'New image' })
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Rate limit reached'))

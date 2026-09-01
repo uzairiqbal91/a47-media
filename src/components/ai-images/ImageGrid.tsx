@@ -11,9 +11,10 @@ interface Props {
   onRetry: (image: AiImageGeneration) => void
   onCreate: () => void
   view?: 'grid' | 'list'
+  selectedImageId?: string
 }
 
-export function ImageGrid({ images, onImageClick, onDelete, onRetry, onCreate, view = 'grid' }: Props) {
+export function ImageGrid({ images, onImageClick, onDelete, onRetry, onCreate, view = 'grid', selectedImageId }: Props) {
   if (images.length === 0) {
     return <CreatorEmptyState kind="empty" title="Create your first image" description="Describe a scene to generate AI images with Seedream 5.0." onAction={onCreate} />
   }
@@ -31,6 +32,7 @@ export function ImageGrid({ images, onImageClick, onDelete, onRetry, onCreate, v
         >
           <ImageCard
             image={image}
+            selected={image.id === selectedImageId}
             onClick={() => onImageClick(index)}
             onDelete={() => onDelete(image.id)}
             onRetry={() => onRetry(image)}

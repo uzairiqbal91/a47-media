@@ -29,12 +29,12 @@ export default async function AiImagesPage() {
   // `flex-1` did nothing, and an auto-height box never overflows itself). Keeping it
   // would have put a second scroll container between `<main>` and the phone layout.
   return (
-    <>
+    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
       <CreationModeNav />
       <LowCreditBanner />
       <AiImageStudio
         initialImages={(images ?? []) as AiImageGeneration[]}
       />
-    </>
+    </div>
   )
 }

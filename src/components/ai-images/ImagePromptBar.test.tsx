@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ImagePromptBar } from './ImagePromptBar'
 
@@ -16,6 +17,26 @@ const props = {
 }
 
 describe('ImagePromptBar model limits', () => {
+  it('keeps model-specific advanced settings collapsed until requested', async () => {
+    const user = userEvent.setup()
+    render(<ImagePromptBar {...props} model="gpt-image-2" />)
+
+    const trigger = screen.getByRole('button', { name: 'Advanced settings' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Quality')).not.toBeInTheDocument()
+
+    await user.click(trigger)
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Quality')).toBeInTheDocument()
+  })
+
+  it('shows the truthful image count and credit cost in the pinned action', () => {
+    render(<ImagePromptBar {...props} model="gpt-image-2" />)
+
+    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toBeInTheDocument()
+  })
+
   it('does not offer a multi-image batch for GPT Image 2', () => {
     render(<ImagePromptBar {...props} model="gpt-image-2" />)
 
@@ -33,6 +54,6 @@ describe('ImagePromptBar model limits', () => {
     )
 
     expect(screen.getByText(/supports up to 10 reference images — remove 1 to continue/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Generate images' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Generate 1 image/ })).toBeDisabled()
   })
 })

@@ -5,6 +5,7 @@ import { Download, Trash2, RotateCcw, AlertCircle, Loader2 } from 'lucide-react'
 import { NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { downloadFile } from '@/components/ai-videos/utils'
+import { cn } from '@/lib/utils'
 
 interface Props {
   image: AiImageGeneration
@@ -12,9 +13,10 @@ interface Props {
   onDelete?: () => void
   onRetry?: () => void
   presentation?: 'library'
+  selected?: boolean
 }
 
-export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: Props) {
+export function ImageCard({ image, onClick, onDelete, onRetry, presentation, selected = false }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const frameTestId = presentation === 'library' ? 'library-image-frame' : undefined
@@ -72,10 +74,11 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
   if (!image.image_url) return null
 
   return (
-    <div data-testid={frameTestId} className="group relative aspect-[4/3] overflow-hidden rounded-[4px] bg-muted">
+    <div data-testid={frameTestId} data-selected={selected || undefined} className={cn('group relative aspect-[4/3] overflow-hidden rounded-xl border bg-muted transition-[border-color,box-shadow]', selected ? 'border-primary shadow-[0_0_0_2px_hsl(var(--primary)/0.16)]' : 'border-transparent')}>
       <button
         type="button"
         aria-label={`Open image: ${image.prompt}`}
+        aria-current={selected ? 'true' : undefined}
         onClick={onClick}
         className="block h-full w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >

@@ -54,7 +54,7 @@ describe('AI Images — U8', () => {
     setViewport(true)
     render(<AiImageStudio initialImages={[processingImage]} />)
 
-    expect(screen.getByText('My images')).toBeInTheDocument()
+    expect(screen.getByText('Creations')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create images' })).toBeInTheDocument()
     expect(screen.queryByPlaceholderText(/describe/i)).not.toBeInTheDocument()
   })
@@ -86,7 +86,7 @@ describe('AI Images — U8', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create images' }))
     const prompt = await screen.findByPlaceholderText(/describe/i)
     await userEvent.type(prompt, 'a newsroom')
-    await userEvent.click(screen.getByRole('button', { name: /^generate images$/i }))
+    await userEvent.click(screen.getByRole('button', { name: /^generate 1 image/i }))
 
     const dialog = await screen.findByRole('dialog')
     const alert = await screen.findByRole('alert')
@@ -107,7 +107,7 @@ describe('AI Images — U8', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Create images' }))
     await userEvent.type(await screen.findByPlaceholderText(/describe/i), 'a newsroom')
-    await userEvent.click(screen.getByRole('button', { name: /^generate images$/i }))
+    await userEvent.click(screen.getByRole('button', { name: /^generate 1 image/i }))
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })

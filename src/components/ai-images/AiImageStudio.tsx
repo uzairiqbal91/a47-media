@@ -3,12 +3,14 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
-import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
 import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
+import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
 import { ImageLightbox } from './ImageLightbox'
+import { ImagePreviewWorkspace } from './ImagePreviewWorkspace'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
@@ -27,6 +29,12 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(() => {
+    const newest = initialImages
+      .filter(image => image.status === 'completed' && image.image_url)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0]
+    return newest?.id ?? null
+  })
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
@@ -34,7 +42,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
   const [resultSort, setResultSort] = useState<ImageResultSort>('newest')
   const [resultView, setResultView] = useState<ImageResultView>('grid')
-  const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
+  const promptBarRef = useRef<ImagePromptBarHandle | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -61,6 +69,20 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     () => images.filter(img => img.status === 'completed'),
     [images]
   )
+
+  const completedImages = useMemo(
+    () => visibleImages.filter(image => image.status === 'completed' && image.image_url),
+    [visibleImages]
+  )
+
+  const selectedImage = useMemo(
+    () => completedImages.find(image => image.id === selectedImageId) ?? completedImages[0] ?? null,
+    [completedImages, selectedImageId]
+  )
+
+  useEffect(() => {
+    if (selectedImage?.id !== selectedImageId) setSelectedImageId(selectedImage?.id ?? null)
+  }, [selectedImage, selectedImageId])
 
   // Returns the submit-result contract (KTD12) and does NOT toast: on a phone the reason
   // has to render inside the creation sheet, where the on-screen keyboard cannot cover it.
@@ -129,7 +151,12 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       const refreshRes = await fetch('/api/ai-images')
       if (refreshRes.ok) {
         const refreshData = await refreshRes.json()
-        setImages(refreshData.images)
+        const refreshedImages = refreshData.images as AiImageGeneration[]
+        setImages(refreshedImages)
+        const newestCompleted = refreshedImages
+          .filter(image => image.status === 'completed' && image.image_url)
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0]
+        if (newestCompleted) setSelectedImageId(newestCompleted.id)
       } else {
         // Fallback: just remove placeholders
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
@@ -159,15 +186,24 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     if (res.ok) {
       setImages(prev => prev.filter(img => img.id !== id))
       setLightboxIndex(null)
+      setSelectedImageId(current => current === id ? null : current)
     }
   }, [])
 
   const handleRetry = useCallback((image: AiImageGeneration) => {
-    // Restore reference images from the original generation
     const urls = parseReferenceImageUrls(image.reference_image_url)
-    if (urls.length > 0) {
-      setReferenceImages(urls.map(url => ({ url })))
-    }
+    setReferenceImages(urls.map(url => ({ url })))
+    setSelectedModel(
+      image.model === 'gpt-image-2'
+        ? 'gpt-image-2'
+        : image.model === NANO_BANANA_PRO_MODEL
+          ? 'nano-banana-pro'
+          : image.model === SEEDREAM_PRO_MODEL
+            ? 'seedream-pro'
+            : 'seedream'
+    )
+    if (image.quality) setGptQuality(image.quality)
+    if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
 
     if (isPhone) {
@@ -175,11 +211,15 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       // sheet has to open first — setting the prompt on an unmounted ref is a silent
       // no-op, and the user gets an empty form where they asked for a retry.
       setIsCreateOpen(true)
-      setTimeout(() => promptBarRef.current?.setPrompt(image.prompt), 50)
+      setTimeout(() => {
+        promptBarRef.current?.setPrompt(image.prompt)
+        promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
+      }, 50)
       return
     }
 
     promptBarRef.current?.setPrompt(image.prompt)
+    promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
   }, [isPhone])
 
   const handleUseAsReference = useCallback((image: AiImageGeneration) => {
@@ -234,10 +274,19 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const resultsGrid = (
     <ImageGrid
       images={visibleImages}
-      onImageClick={(index) => setLightboxIndex(images.findIndex(image => image.id === visibleImages[index]?.id))}
-    onDelete={handleDelete}
-    onRetry={handleRetry}
-    onCreate={() => { setIsCreateOpen(true); setTimeout(() => promptBarRef.current?.setPrompt(''), 0) }}
+      selectedImageId={isPhone ? undefined : selectedImage?.id}
+      onImageClick={(index) => {
+        const clicked = visibleImages[index]
+        if (!clicked || clicked.status !== 'completed') return
+        if (isPhone) {
+          setLightboxIndex(images.findIndex(image => image.id === clicked.id))
+          return
+        }
+        setSelectedImageId(clicked.id)
+      }}
+      onDelete={handleDelete}
+      onRetry={handleRetry}
+      onCreate={() => { setIsCreateOpen(true); setTimeout(() => promptBarRef.current?.setPrompt(''), 0) }}
       view={resultView}
     />
   )
@@ -295,38 +344,49 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     )
   }
 
-  // ── DESKTOP: bordered controls + results workspace ──
+  // ── DESKTOP: creation controls + persistent light preview workspace ──
   // `hidden lg:flex` — see AiVideoStudio: the hook reports desktop for the first render,
   // and a phone must not paint the split-pane while waiting for it.
   return (
-    <div className="hidden h-[calc(100vh-105px)] overflow-hidden bg-background px-6 py-6 text-foreground lg:block">
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl border border-border bg-card">
-      {/* ── LEFT PANEL ── */}
-      <div className="flex w-[340px] flex-shrink-0 flex-col border-r border-border bg-background">
-        {/* Model selector dropdown */}
-        <div className="px-6 pt-4 pb-0">{modelSelector}</div>
+    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 py-3 text-foreground lg:block xl:px-5 xl:py-5">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
+        {/* ── LEFT PANEL ── */}
+        <div className="flex w-[320px] flex-shrink-0 flex-col border-r border-border bg-card xl:w-[360px]">
+          <div className="border-b border-border px-6 pb-3 pt-5">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Create</p>
+            <h2 className="mt-1 text-lg font-semibold text-foreground">Create image</h2>
+          </div>
+          {/* Model selector dropdown */}
+          <div className="px-6 pb-0 pt-4">{modelSelector}</div>
 
-        {promptBar(generateAndToast)}
-      </div>
-
-      {/* ── RIGHT GALLERY ── */}
-      <div className="relative flex min-w-0 flex-1 flex-col bg-background">
-        {resultsToolbar()}
-
-        {/* Scrollable gallery */}
-        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
-          {resultsGrid}
+          {promptBar(generateAndToast)}
         </div>
 
-        <FloatingProcessingIndicator
-          processingCount={processingCount}
-          galleryRef={galleryRef}
-          processingSelector="[data-processing]"
-        />
-      </div>
+        {/* ── RIGHT PREVIEW + CREATIONS ── */}
+        <div className="relative flex min-w-0 flex-1 flex-col bg-background">
+          <ImagePreviewWorkspace
+            key={selectedImage?.id ?? 'empty-preview'}
+            image={selectedImage}
+            images={completedImages}
+            onSelect={setSelectedImageId}
+            onDelete={handleDelete}
+            onReuse={handleRetry}
+            onUseAsReference={handleUseAsReference}
+          />
 
-      {/* Lightbox */}
-      {lightbox}
+          <div className="flex h-[15rem] shrink-0 flex-col border-t border-border bg-card">
+            {resultsToolbar()}
+            <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 xl:px-6">
+              {resultsGrid}
+            </div>
+          </div>
+
+          <FloatingProcessingIndicator
+            processingCount={processingCount}
+            galleryRef={galleryRef}
+            processingSelector="[data-processing]"
+          />
+        </div>
       </div>
     </div>
   )
