@@ -33,6 +33,12 @@ vi.mock('@/components/mission-control/useBoardSkip', () => ({
 vi.mock('@/components/clients/RulesReviewNotice', () => ({
   RulesReviewNotice: () => null,
 }))
+// The board calls `router.refresh()` when a row reaches a new terminal state, so that the SERVER
+// re-renders and delivers the content that row just produced (the questions, a lens, the receipt).
+// Rendering it outside a router therefore throws "invariant expected app router to be mounted".
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), replace: vi.fn(), push: vi.fn() }),
+}))
 
 function row(id: BoardRowId, state: BoardRowState): BoardRow {
   return {

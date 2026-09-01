@@ -52,18 +52,41 @@ export interface BrandResearch {
   sources?: string[]
 }
 
+/**
+ * A comma-joined list, or '' — for a value the TYPE says is an array and the ROW may not have.
+ *
+ * Returns '' for undefined, null, a non-array, and an empty array alike: all four mean "nothing to
+ * say about this", and the caller's `? :` drops the line either way.
+ */
+function list(value: unknown): string {
+  if (!Array.isArray(value)) return ''
+  return value.filter((entry) => typeof entry === 'string' && entry.trim()).join(', ')
+}
+
 /** Human-readable research context for the seeder's prompt. UNTRUSTED — the caller wraps it. */
 export function researchPromptBlock(research: BrandResearch): string {
   const parts: string[] = []
 
+  // ⚠ Every array below is read through `list()`, NOT as `x.length`.
+  //
+  // Both of these objects originate as jsonb columns. The types say the arrays are always present;
+  // the rows disagree. Measured on prod 2026-09-01: 4 of 14 stored visual identities have neither
+  // `palette` nor `subjects`, and each one threw "Cannot read properties of undefined (reading
+  // 'length')" from here. That throw propagated to the guideline workflow's catch, which writes the
+  // message to `guideline_regen_runs.failure_reason`, which the onboarding board renders verbatim —
+  // so a client sat stuck at the rules step looking at a JavaScript error.
+  //
+  // `build-brand-research.ts` now parses the blob through its schema, which fixes the live path.
+  // This stays defensive anyway: this function is pure and exported, and the next caller will not
+  // know that the object it was handed had to be parsed first.
   if (research.website) {
     const w = research.website
     parts.push(
       `WEBSITE (${w.url})`,
       w.title ? `  Name: ${w.title}` : '',
       w.description ? `  Description: ${w.description}` : '',
-      w.colors.length ? `  Declared colours: ${w.colors.join(', ')}` : '',
-      w.fonts.length ? `  Declared typefaces: ${w.fonts.join(', ')}` : '',
+      list(w.colors) ? `  Declared colours: ${list(w.colors)}` : '',
+      list(w.fonts) ? `  Declared typefaces: ${list(w.fonts)}` : '',
     )
   }
 
@@ -71,12 +94,12 @@ export function researchPromptBlock(research: BrandResearch): string {
     const v = research.visualIdentity
     parts.push(
       'VISUAL IDENTITY (from the brand’s own posts)',
-      v.palette.length ? `  Palette: ${v.palette.join(', ')}` : '',
+      list(v.palette) ? `  Palette: ${list(v.palette)}` : '',
       v.typography ? `  Typography: ${v.typography}` : '',
       v.composition ? `  Composition: ${v.composition}` : '',
       v.photography_style ? `  Photography: ${v.photography_style}` : '',
       v.mood ? `  Mood: ${v.mood}` : '',
-      v.subjects.length ? `  Recurring subjects: ${v.subjects.join(', ')}` : '',
+      list(v.subjects) ? `  Recurring subjects: ${list(v.subjects)}` : '',
     )
   }
 

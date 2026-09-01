@@ -102,6 +102,35 @@ export type VisualIdentity = z.infer<typeof visualIdentitySchema>
 /** Exported for schema tests only — production code goes through `extractVisualIdentity`. */
 export const visualIdentitySchemaForTest = visualIdentitySchema
 
+/**
+ * A stored `brand_kits.visual_identity` blob, coerced back into a usable shape.
+ *
+ * ─── Why this exists ───
+ *
+ * The column is jsonb. `extractVisualIdentity` parses through the schema above on the way IN, so
+ * every array has a default — but a READ that casts the column to `VisualIdentity` gets whatever
+ * JSON is actually in the row, and TypeScript believes the cast. The type says `palette: string[]`;
+ * the value can simply not have the key.
+ *
+ * Measured on prod 2026-09-01: **4 of 14** brand kits with a visual identity have no `palette` and
+ * no `subjects` — among them Shahroz Personal Branding, a live client. Every one of those made
+ * `researchPromptBlock` throw `Cannot read properties of undefined (reading 'length')`, which the
+ * guideline workflow's catch surfaced verbatim onto the onboarding board and left the client stuck
+ * at the rules step with an error nobody could act on.
+ *
+ * Re-parsing through the same schema is the fix, because the defaults were always there — the read
+ * path just never used them. Rows predating a field, or written by a partial scrape, come back
+ * complete instead of exploding four calls later.
+ *
+ * Returns null for a blob so malformed it cannot be parsed at all: the caller then behaves exactly
+ * as it does for a workspace that was never scraped, which is a supported, tested path.
+ */
+export function parseStoredVisualIdentity(stored: unknown): VisualIdentity | null {
+  if (!stored || typeof stored !== 'object') return null
+  const parsed = visualIdentitySchema.safeParse(stored)
+  return parsed.success ? parsed.data : null
+}
+
 export interface ExtractVisualIdentityInput {
   /** Signed URLs for OUR mirrored copies. Never an origin CDN url. */
   imageUrls: string[]

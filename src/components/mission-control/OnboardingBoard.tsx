@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -58,6 +59,17 @@ import type { OnboardingFinding } from '@/lib/clients/onboarding-findings'
  * so a change announces once rather than on every tick. Every control is a real button. Scope is
  * desktop-first and recorded as such — the self-serve flip inherits a baseline, not a retrofit.
  */
+
+/**
+ * A fingerprint of every row's state, used to decide whether the SERVER needs re-rendering.
+ *
+ * Only a change here can mean new content exists — a row that went `working → done` has produced
+ * something the server render owns (the questions, a lens, the receipt). Comparing whole objects
+ * would fire on `startedAt` ticking and re-run the page's seven reads on every poll.
+ */
+function terminalSignature(rows: BoardRow[]): string {
+  return rows.map((r) => `${r.id}:${r.state}`).join('|')
+}
 
 /** The `BrandSources` cadence. Polling matches every other long-run surface in this codebase. */
 const POLL_MS = 8_000
@@ -193,6 +205,7 @@ export function OnboardingBoard({
   onRetry,
   onSkip,
 }: OnboardingBoardProps) {
+  const router = useRouter()
   const defaultRetry = useBoardRetry(workspaceId)
   const retry = onRetry ?? defaultRetry
   const defaultSkip = useBoardSkip(workspaceId)
@@ -214,13 +227,35 @@ export function OnboardingBoard({
       const res = await fetch(`/api/clients/${workspaceId}/onboarding/board`)
       if (!res.ok) return
       const next = (await res.json()) as BoardState & { rulesReview: RulesReviewState }
+
+      /**
+       * ENG-477 — pull the SERVER's render too, whenever a row reaches a new terminal state.
+       *
+       * The bug this fixes, reported from a live run-through of Torchlight AI: "the interview
+       * questions are done, but I don't see any interview questions. Only once I refresh the page
+       * do they come out." Same for the sample lens and the master lens.
+       *
+       * The cause is a split the board never reconciled. This poll updates row STATES, which are
+       * JSON. But the row's CONTENT — the questions card, the lens editors, the receipt — arrives
+       * as `slot` props rendered by the server component. Polling could turn a row green and had
+       * no way to fetch the thing the row had just produced, so the operator was left looking at
+       * "Done" above an empty space, and the only way out was F5.
+       *
+       * `router.refresh()` re-runs the server component and re-delivers the slots, preserving
+       * client state. Fired only on a state TRANSITION, never on every tick — the poll runs every
+       * 8s and re-running seven Supabase reads that often would be a self-inflicted load problem.
+       */
+      const changed = terminalSignature(next.rows) !== terminalSignature(board.rows)
+
       setBoard(next)
       setNow(Date.now())
+
+      if (changed) router.refresh()
     } catch {
       // A dropped poll is not news. The next tick retries, and every row keeps the last state the
       // server actually reported rather than being blanked by a network hiccup.
     }
-  }, [workspaceId])
+  }, [workspaceId, board.rows, router])
 
   const rows = useMemo(() => withTimeouts(board.rows, now), [board.rows, now])
   // Recomputed from the TIMED-OUT rows, not from the server's flag: a board whose last working row
