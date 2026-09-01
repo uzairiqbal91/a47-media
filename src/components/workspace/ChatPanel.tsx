@@ -497,10 +497,10 @@ export function ChatPanel() {
   const [answeringQuestions, setAnsweringQuestions] = useState(false)
   const [questionError, setQuestionError] = useState<string | null>(null)
   const [questionStep, setQuestionStep] = useState<{ index: number; total: number } | null>(null)
-  const [answeredInterview, setAnsweredInterview] = useState<{
+  const [answeredInterviews, setAnsweredInterviews] = useState<Array<{
     questions: readonly ClarifyingQuestion[]
     answers: readonly ClarifyingAnswer[]
-  } | null>(null)
+  }>>([])
   const clarifyingRef = useRef<ClarifyingQuestionsHandle | null>(null)
   /** ENG-491 — the last set answered here; keeps a late poll from re-opening the card. */
   const answeredWaitRef = useRef<AnsweredQuestionSet | null>(null)
@@ -549,7 +549,7 @@ export function ChatPanel() {
         throw new Error(body.error ?? 'Could not send your answers')
       }
       setQuestionStep(null)
-      setAnsweredInterview({ questions, answers })
+      setAnsweredInterviews((prev) => [...prev, { questions, answers }])
       // ENG-491 — record it BEFORE the state write: the poll now applies server snapshots, and one
       // already in flight can still be carrying the set that was just answered.
       answeredWaitRef.current = { taskId, waitSequence }
@@ -587,7 +587,7 @@ export function ChatPanel() {
     answeredWaitRef.current = null
     pendingResumeRef.current = null
     decidedApprovalsRef.current = []
-    setAnsweredInterview(null)
+    setAnsweredInterviews([])
     if (parkRecheckRef.current) {
       clearTimeout(parkRecheckRef.current)
       parkRecheckRef.current = null
@@ -734,13 +734,13 @@ export function ChatPanel() {
       const mapped = data.messages.map(mapDbMessage)
       setDbMessages((prev) => reconcileMessages(prev, mapped))
       chatRef.current?.setMessages([])
-      // The interview now lives on a persisted `structured_choice` row. Drop the local copy.
-      if (mapped.some((message) => (
+      const persistedInterviews = mapped.filter((message) => (
         message.messageType === 'structured_choice'
         || message.metadata?.toolName === 'ask_operator'
-      ))) {
-        setAnsweredInterview(null)
-      }
+      )).length
+      setAnsweredInterviews((prev) => (
+        persistedInterviews >= prev.length ? [] : prev.slice(persistedInterviews)
+      ))
     } catch {
       // Best effort — the streamed turn stays on screen until the next load.
     }
@@ -1245,7 +1245,7 @@ export function ChatPanel() {
     setChatKey(`new-${crypto.randomUUID()}`)
     resumeTaskIdRef.current = null
     setDbMessages([])
-    setAnsweredInterview(null)
+    setAnsweredInterviews([])
     setJumpNote(null)
     setPendingJump(null)
     setLoadingMessages(false)
@@ -1774,14 +1774,14 @@ export function ChatPanel() {
           ))
         )}
 
-        {answeredInterview ? (
-          <div className="mx-1">
+        {answeredInterviews.map((interview, index) => (
+          <div className="mx-1" key={`interview-${index}`}>
             <ClarifyingQuestionsSummary
-              questions={answeredInterview.questions}
-              answers={answeredInterview.answers}
+              questions={interview.questions}
+              answers={interview.answers}
             />
           </div>
-        ) : null}
+        ))}
 
         <AgentTaskStatus task={activeTask} label={activityLabel} />
 
