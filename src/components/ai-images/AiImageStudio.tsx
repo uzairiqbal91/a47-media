@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
 import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
@@ -14,7 +15,7 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { consumeCreationPrefill, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
 interface Props {
@@ -23,6 +24,7 @@ interface Props {
 }
 
 export function AiImageStudio({ initialImages, initialDraft }: Props) {
+  const router = useRouter()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
@@ -201,13 +203,30 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
   }, [isPhone])
 
-  const handleUseAsReference = useCallback((image: AiImageGeneration) => {
-    if (image.image_url) {
-      setReferenceImages(prev =>
-        prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url: image.image_url! }]
-      )
-      setLightboxIndex(null)
+  const handleAnimate = useCallback((image: AiImageGeneration) => {
+    saveCreationPrefill({ mode: 'video', prompt: image.prompt })
+    router.push('/dashboard/ai-videos')
+  }, [router])
+
+  const handleUpdateMetadata = useCallback(async (
+    image: AiImageGeneration,
+    update: { title?: string; isFavorite?: boolean },
+  ) => {
+    const response = await fetch(`/api/media-library/image/${image.id}/metadata`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite }),
+    })
+    const body = await response.json().catch(() => ({})) as {
+      error?: string
+      metadata?: { displayName?: string; isFavorite?: boolean }
     }
+    if (!response.ok) throw new Error(body.error || 'Could not save image metadata.')
+    setImages(previous => previous.map(candidate => candidate.id === image.id ? {
+      ...candidate,
+      display_name: body.metadata?.displayName ?? update.title ?? candidate.display_name,
+      is_favorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.is_favorite,
+    } : candidate))
   }, [])
 
   // Compute lightbox index safely (P2 #283)
@@ -282,8 +301,9 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       currentIndex={resolvedLightboxIndex}
       onClose={() => setLightboxIndex(null)}
       onDelete={handleDelete}
-      onRetry={handleRetry}
-      onUseAsReference={handleUseAsReference}
+      onCreateVariation={handleRetry}
+      onAnimate={handleAnimate}
+      onUpdate={handleUpdateMetadata}
     />
   )
 

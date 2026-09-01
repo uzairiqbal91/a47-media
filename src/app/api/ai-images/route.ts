@@ -35,6 +35,8 @@ import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
+import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 
 /**
  * Validate that a reference image URL comes from THIS project's Supabase storage
@@ -412,8 +414,23 @@ export async function GET() {
       return NextResponse.json({ error: 'Failed to fetch images' }, { status: 500 })
     }
 
+    const imageRows = (images ?? []) as AiImageGeneration[]
+    const imageIds = imageRows.map(image => image.id)
+    const { data: metadataRows, error: metadataError } = imageIds.length
+      ? await (supabase.from('media_asset_metadata' as never) as any)
+        .select('generation_id,display_name,is_favorite')
+        .eq('publisher_id', user.id)
+        .eq('media_type', 'image')
+        .in('generation_id', imageIds)
+      : { data: [], error: null }
+
+    if (metadataError) {
+      console.error('[AI Images] Metadata fetch error:', metadataError)
+      return NextResponse.json({ error: 'Failed to fetch image metadata' }, { status: 500 })
+    }
+
     return NextResponse.json({
-      images: images ?? [],
+      images: mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[]),
     })
   } catch (error) {
     console.error('[AI Images] Error:', error)

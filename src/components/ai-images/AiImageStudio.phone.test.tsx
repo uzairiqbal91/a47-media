@@ -6,6 +6,8 @@ vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => true })
 
 import { AiImageStudio } from './AiImageStudio'
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AiImageStudio phone generation', () => {

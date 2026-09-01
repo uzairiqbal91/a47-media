@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { AiImageStudio } from './AiImageStudio'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+
+const { push } = vi.hoisted(() => ({ push: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 
 const failedImage: AiImageGeneration = {
   id: 'failed-1',
@@ -33,6 +37,8 @@ const completedImage = (
 })
 
 afterEach(() => {
+  push.mockReset()
+  sessionStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -50,28 +56,27 @@ describe('AiImageStudio desktop generation', () => {
 
     await user.click(screen.getByRole('button', { name: `Open image: ${older.prompt}` }))
 
-    const dialog = screen.getByRole('dialog', { name: 'Image preview' })
+    const dialog = screen.getByRole('dialog', { name: older.prompt })
     expect(within(dialog).getByRole('img', { name: older.prompt })).toBeInTheDocument()
   })
 
-  it('offers only supported actions in the image preview modal', async () => {
+  it('uses the same controls as the library image preview', async () => {
     const user = userEvent.setup()
     const image = completedImage('selected', 'A selected image', '2026-08-30T10:00:00.000Z')
 
     render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
 
-    const dialog = screen.getByRole('dialog', { name: 'Image preview' })
-    expect(within(dialog).getByRole('button', { name: 'Download' })).toHaveClass('bg-primary')
-    expect(within(dialog).getByRole('button', { name: 'Use as reference' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: 'Reuse settings' })).toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: 'Copy URL' })).not.toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: image.prompt })
+    expect(within(dialog).getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary')
+    expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Animate in Video' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: `Favourite ${image.prompt}` })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
-    await user.click(within(dialog).getByRole('button', { name: 'More actions' }))
-    expect(screen.getByRole('menuitem', { name: 'Copy URL' })).toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: /upscale/i })).not.toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: /animate/i })).not.toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: /variation/i })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Use as reference' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Reuse settings' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument()
   })
 
   it('hides navigation controls at image boundaries', async () => {
@@ -82,13 +87,13 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[first, second]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${first.prompt}` }))
 
-    const dialog = screen.getByRole('dialog', { name: 'Image preview' })
-    expect(within(dialog).queryByRole('button', { name: 'Previous image' })).not.toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: 'Next image' })).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: first.prompt })
+    expect(within(dialog).queryByRole('button', { name: 'Previous creation' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Next creation' })).toBeInTheDocument()
 
-    await user.click(within(dialog).getByRole('button', { name: 'Next image' }))
-    expect(within(dialog).getByRole('button', { name: 'Previous image' })).toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: 'Next image' })).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Next creation' }))
+    expect(within(dialog).getByRole('button', { name: 'Previous creation' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Next creation' })).not.toBeInTheDocument()
   })
 
   it('reports a failed delete and allows a safe retry', async () => {
@@ -110,20 +115,7 @@ describe('AiImageStudio desktop generation', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('reports clipboard failures from the More menu', async () => {
-    const user = userEvent.setup()
-    const image = completedImage('copy-failure', 'Image with an unavailable URL copy', '2026-08-30T10:00:00.000Z')
-    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Clipboard unavailable'))
-
-    render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
-    await user.click(screen.getByRole('button', { name: 'More actions' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Copy URL' }))
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy the image URL.')
-  })
-
-  it('reuses the selected creation prompt, references, model, quality, and aspect ratio', async () => {
+  it('creates a variation with the selected creation prompt, references, model, quality, and aspect ratio', async () => {
     const user = userEvent.setup()
     const image: AiImageGeneration = {
       ...completedImage('gpt-result', 'Glass architecture under a blue sky', '2026-08-30T10:00:00.000Z'),
@@ -135,7 +127,7 @@ describe('AiImageStudio desktop generation', () => {
 
     render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
-    await user.click(screen.getByRole('button', { name: 'Reuse settings' }))
+    await user.click(screen.getByRole('button', { name: 'Create variation' }))
 
     expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2')
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue(image.prompt)
@@ -144,6 +136,41 @@ describe('AiImageStudio desktop generation', () => {
 
     await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
     expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('persists favourites through the shared library metadata endpoint', async () => {
+    const user = userEvent.setup()
+    const image = completedImage('favourite-image', 'Favourite this image', '2026-08-30T10:00:00.000Z')
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ metadata: { displayName: null, isFavorite: true } }),
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Favourite ${image.prompt}` }))
+
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      `/api/media-library/image/${image.id}/metadata`,
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ isFavorite: true }),
+      }),
+    ))
+    expect(screen.getByRole('button', { name: `Favourite ${image.prompt}` })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('hands Animate in Video to the same video prefill flow as the library', async () => {
+    const user = userEvent.setup()
+    const image = completedImage('animate-image', 'Animate this scene', '2026-08-30T10:00:00.000Z')
+
+    render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
+
+    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: image.prompt })
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
   })
 
   it('keeps a newly completed creation in the library without opening the modal', async () => {

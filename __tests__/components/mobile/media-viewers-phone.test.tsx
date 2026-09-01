@@ -61,8 +61,9 @@ describe('R11 — every remaining viewer closes through a control with an access
         currentIndex={0}
         onClose={vi.fn()}
         onDelete={vi.fn()}
-        onRetry={vi.fn()}
-        onUseAsReference={vi.fn()}
+        onCreateVariation={vi.fn()}
+        onAnimate={vi.fn()}
+        onUpdate={vi.fn().mockResolvedValue(undefined)}
       />
     )
     expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()

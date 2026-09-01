@@ -86,6 +86,9 @@ export interface AiImageGeneration {
   batch_id?: string | null
   error_message?: string | null
   deleted_at?: string | null
+  /** Unified library metadata, when loaded for creator surfaces. */
+  display_name?: string | null
+  is_favorite?: boolean
   created_at: string
   updated_at: string
   /** Present only in the unified Creative archive. */
