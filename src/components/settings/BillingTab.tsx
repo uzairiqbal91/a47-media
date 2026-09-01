@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Zap } from 'lucide-react'
+import { motion } from 'motion/react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { AnimatedCreditCounter } from './AnimatedCreditCounter'
 import { CreditPurchaseSheet } from './CreditPurchaseSheet'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 
 type PricingTier = (typeof PRICING_TIERS)[number]
@@ -28,6 +30,7 @@ export function BillingTab() {
   const balance = liveBalance ?? 0
   const searchParams = useSearchParams()
   const router = useRouter()
+  const reducedMotion = useReducedMotion()
   const [selectedTier, setSelectedTier] = useState<PricingTier | null>(null)
   const [isCheckingOut, setIsCheckingOut] = useState(false)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
@@ -123,7 +126,7 @@ export function BillingTab() {
 
       <section aria-labelledby="credit-packages-heading">
         <div className="mb-4">
-          <h3 id="credit-packages-heading" className="font-display text-2xl font-medium text-foreground">
+          <h3 id="credit-packages-heading" className="font-sans text-2xl font-semibold tracking-tight text-foreground">
             Credit packages
           </h3>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -131,21 +134,45 @@ export function BillingTab() {
           </p>
         </div>
         <div role="list" aria-label="Credit packages" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {PRICING_TIERS.map((tier) => {
+          {PRICING_TIERS.map((tier, index) => {
             const popular = 'isPopular' in tier && tier.isPopular
             const overLimit = balance + tier.credits > 100000
 
             return (
-              <article role="listitem" key={tier.name} className="relative flex min-h-full flex-col rounded-xl border border-border bg-card p-5">
+              <motion.article
+                role="listitem"
+                key={tier.name}
+                data-credit-package={tier.name}
+                className="group relative isolate flex min-h-full flex-col rounded-xl border border-border bg-card p-5 shadow-sm transition-[border-color,box-shadow] duration-200 focus-within:border-primary/45 focus-within:shadow-[0_14px_32px_-20px_hsl(var(--primary)/0.65)] hover:border-primary/35 hover:shadow-[0_14px_32px_-20px_hsl(var(--primary)/0.65)]"
+                initial={reducedMotion ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                whileHover={reducedMotion ? undefined : { y: -3, transition: { duration: 0.18, delay: 0 } }}
+                whileTap={reducedMotion ? undefined : { scale: 0.985, transition: { duration: 0.12, delay: 0 } }}
+                transition={{ duration: 0.22, delay: reducedMotion ? 0 : index * 0.055, ease: 'easeOut' }}
+                onPointerMove={(event) => {
+                  if (reducedMotion) return
+                  const bounds = event.currentTarget.getBoundingClientRect()
+                  event.currentTarget.style.setProperty('--spotlight-x', `${event.clientX - bounds.left}px`)
+                  event.currentTarget.style.setProperty('--spotlight-y', `${event.clientY - bounds.top}px`)
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 -z-10 rounded-[inherit] opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
+                  style={{ background: 'radial-gradient(260px circle at var(--spotlight-x, 50%) var(--spotlight-y, 45%), hsl(var(--primary) / 0.10), transparent 68%)' }}
+                />
                 {popular && (
-                  <Badge className="absolute -top-3 left-4 rounded-full">Most popular</Badge>
+                  <Badge className="absolute -top-3 left-4 z-10 rounded-full">Most popular</Badge>
                 )}
                 <p className="font-medium text-foreground">{tier.name}</p>
-                <p className="mt-4 font-display text-3xl font-medium text-foreground">
+                <p
+                  data-testid={`credit-amount-${tier.name}`}
+                  className="mt-4 font-sans text-3xl font-bold tracking-tight text-foreground tabular-nums transition-transform duration-200 motion-reduce:transition-none group-hover:scale-[1.02] group-focus-within:scale-[1.02]"
+                >
                   {formatter.format(tier.credits)}
                 </p>
                 <p className="text-sm text-muted-foreground">credits</p>
-                <p className="mt-4 text-lg font-semibold text-foreground">${tier.price}</p>
+                <p className="mt-4 font-sans text-lg font-semibold text-foreground tabular-nums transition-transform duration-200 motion-reduce:transition-none group-hover:scale-[1.02] group-focus-within:scale-[1.02]">${tier.price}</p>
                 <p className="text-sm text-muted-foreground">
                   ${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)} per credit
                 </p>
@@ -161,7 +188,7 @@ export function BillingTab() {
                 >
                   {overLimit ? 'Exceeds limit' : `Choose ${tier.name}`}
                 </Button>
-              </article>
+              </motion.article>
             )
           })}
         </div>

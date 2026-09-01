@@ -32,6 +32,20 @@ describe('BillingTab', () => {
     expect(screen.getByRole('list', { name: 'Credit packages' })).not.toHaveClass('xl:grid-cols-5')
   })
 
+  it('uses product typography and interactive surfaces for purchasing credits', () => {
+    render(<BillingTab />)
+
+    expect(screen.getByRole('heading', { name: 'Credit packages' })).toHaveClass('font-sans')
+    expect(screen.getByTestId('credit-balance')).toHaveClass('font-sans', 'tabular-nums')
+
+    for (const tier of PRICING_TIERS) {
+      const card = screen.getByText(tier.name).closest('article')
+      expect(card).toHaveAttribute('data-credit-package', tier.name)
+      expect(card).toHaveClass('group', 'focus-within:border-primary/45')
+      expect(screen.getByTestId(`credit-amount-${tier.name}`)).toHaveClass('font-sans', 'tabular-nums')
+    }
+  })
+
   it('does not request credit transactions on mount', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
