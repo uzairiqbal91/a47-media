@@ -1,7 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import * as DialogPrimitive from '@radix-ui/react-dialog'
+import { useEffect, useState } from 'react'
 import { Download, Heart, ImageIcon, Pencil, Video, WandSparkles } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { GenerationStatePanel } from '@/components/shared/GenerationStatePanel'
@@ -41,7 +40,6 @@ export function LibraryImagePreview({
   const [titleError, setTitleError] = useState<string | null>(null)
   const [favorite, setFavorite] = useState(item.isFavorite)
   const [error, setError] = useState<string | null>(null)
-  const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
     setTitle(item.title)
@@ -49,13 +47,9 @@ export function LibraryImagePreview({
     setEditing(false)
     setTitleError(null)
     setError(null)
-    setDeleting(false)
   }, [item.key, item.isFavorite, item.title])
 
-  const index = useMemo(
-    () => items.findIndex(candidate => candidate.key === item.key),
-    [item.key, items],
-  )
+  const index = items.findIndex(candidate => candidate.key === item.key)
   const previous = index > 0 ? items[index - 1] : null
   const next = index >= 0 && index < items.length - 1 ? items[index + 1] : null
 
@@ -102,22 +96,13 @@ export function LibraryImagePreview({
   }
 
   const deleteImage = async () => {
-    setDeleting(true)
     setError(null)
-    try {
-      await onDelete(item)
-      onOpenChange(false)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not delete creation.')
-      throw reason
-    } finally {
-      setDeleting(false)
-    }
+    await onDelete(item)
+    onOpenChange(false)
   }
 
-  const titleEditor = editing ? (
+  const titleContent = editing ? (
     <div>
-      <DialogPrimitive.Title className="sr-only">Rename creation</DialogPrimitive.Title>
       <label className="sr-only" htmlFor="creation-title">Creation title</label>
       <input
         id="creation-title"
@@ -142,9 +127,9 @@ export function LibraryImagePreview({
     </div>
   ) : (
     <div className="flex min-w-0 items-center gap-1">
-      <DialogPrimitive.Title className="min-w-0 truncate !font-sans text-2xl font-semibold tracking-[-0.02em]">
+      <h2 className="min-w-0 truncate !font-sans text-2xl font-semibold tracking-[-0.02em]">
         {item.title}
-      </DialogPrimitive.Title>
+      </h2>
       <button
         type="button"
         aria-label="Rename creation"
@@ -170,6 +155,7 @@ export function LibraryImagePreview({
   return (
     <ImagePreviewDialog
       open={open}
+      identityKey={item.key}
       image={{
         src: item.mediaUrl,
         alt: item.title,
@@ -180,8 +166,8 @@ export function LibraryImagePreview({
       }}
       position={index >= 0 ? { current: index + 1, total: items.length } : undefined}
       onOpenChange={onOpenChange}
-      onPrevious={previous ? () => onOpenItem?.(previous) : undefined}
-      onNext={next ? () => onOpenItem?.(next) : undefined}
+      onPrevious={previous && onOpenItem ? () => onOpenItem(previous) : undefined}
+      onNext={next && onOpenItem ? () => onOpenItem(next) : undefined}
       previousLabel="Previous creation"
       nextLabel="Next creation"
       primaryAction={{
@@ -218,10 +204,9 @@ export function LibraryImagePreview({
           <Heart className={cn('h-5 w-5', favorite && 'fill-current')} aria-hidden="true" />
         </button>
       }
-      titleEditor={titleEditor}
+      titleContent={titleContent}
       mediaFallback={mediaFallback}
       error={error}
-      deleting={deleting}
       onDelete={deleteImage}
       onCloseAutoFocus={(event) => {
         const origin = document.querySelector<HTMLButtonElement>(`[data-media-key="${item.key}"]`)

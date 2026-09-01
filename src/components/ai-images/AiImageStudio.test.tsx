@@ -32,7 +32,10 @@ const completedImage = (
   updated_at: createdAt,
 })
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 describe('AiImageStudio desktop generation', () => {
   it('keeps creations in the library until a thumbnail is clicked', async () => {
@@ -86,6 +89,38 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Next image' }))
     expect(within(dialog).getByRole('button', { name: 'Previous image' })).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Next image' })).not.toBeInTheDocument()
+  })
+
+  it('reports a failed delete and allows a safe retry', async () => {
+    const user = userEvent.setup()
+    const image = completedImage('delete-failure', 'Image that cannot be deleted', '2026-08-30T10:00:00.000Z')
+    const fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      json: async () => ({ error: 'Delete service unavailable' }),
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: 'Delete image' }))
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Delete service unavailable')
+    expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports clipboard failures from the More menu', async () => {
+    const user = userEvent.setup()
+    const image = completedImage('copy-failure', 'Image with an unavailable URL copy', '2026-08-30T10:00:00.000Z')
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Clipboard unavailable'))
+
+    render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: 'More actions' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Copy URL' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy the image URL.')
   })
 
   it('reuses the selected creation prompt, references, model, quality, and aspect ratio', async () => {

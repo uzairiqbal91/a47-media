@@ -17,7 +17,7 @@ interface Props {
   images: AiImageGeneration[]
   currentIndex: number
   onClose: () => void
-  onDelete: (id: string) => void
+  onDelete: (id: string) => Promise<void>
   onRetry: (image: AiImageGeneration) => void
   onUseAsReference: (image: AiImageGeneration) => void
 }
@@ -40,12 +40,21 @@ export function ImageLightbox({
 }: Props) {
   const [index, setIndex] = useState(currentIndex)
   const [copied, setCopied] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const image = images[index]
   const hasPrev = index > 0
   const hasNext = index < images.length - 1
 
   useEffect(() => setIndex(currentIndex), [currentIndex])
-  useEffect(() => setCopied(false), [image?.id])
+  useEffect(() => {
+    setCopied(false)
+    setError(null)
+  }, [image?.id])
+  useEffect(() => {
+    if (!copied) return
+    const timeout = window.setTimeout(() => setCopied(false), 2_000)
+    return () => window.clearTimeout(timeout)
+  }, [copied])
 
   const goPrev = useCallback(() => {
     if (hasPrev) setIndex(current => current - 1)
@@ -56,18 +65,24 @@ export function ImageLightbox({
   }, [hasNext])
 
   if (!image?.image_url) return null
+  const imageUrl = image.image_url
 
   const copyUrl = async () => {
-    await navigator.clipboard.writeText(image.image_url!)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 2_000)
+    try {
+      await navigator.clipboard.writeText(imageUrl)
+      setCopied(true)
+      setError(null)
+    } catch {
+      setError('Could not copy the image URL.')
+    }
   }
 
   return (
     <ImagePreviewDialog
       open
+      identityKey={image.id}
       image={{
-        src: image.image_url,
+        src: imageUrl,
         alt: image.prompt,
         title: 'Image preview',
         prompt: image.prompt,
@@ -86,7 +101,7 @@ export function ImageLightbox({
       primaryAction={{
         label: 'Download',
         icon: Download,
-        onSelect: () => downloadFile(image.image_url!, `ai-image-${image.id.slice(0, 8)}.png`),
+        onSelect: () => downloadFile(imageUrl, `ai-image-${image.id.slice(0, 8)}.png`),
       }}
       secondaryActions={[
         { label: 'Use as reference', icon: ImagePlus, onSelect: () => onUseAsReference(image) },
@@ -99,6 +114,7 @@ export function ImageLightbox({
           onSelect: () => void copyUrl(),
         },
       ]}
+      error={error}
       onDelete={() => onDelete(image.id)}
     />
   )

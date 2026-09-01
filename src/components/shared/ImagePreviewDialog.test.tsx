@@ -19,6 +19,7 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof ImagePrevie
   const onDelete = vi.fn().mockResolvedValue(undefined)
   const props: React.ComponentProps<typeof ImagePreviewDialog> = {
     open: true,
+    identityKey: 'image-1',
     image,
     position: { current: 1, total: 2 },
     onOpenChange: vi.fn(),
@@ -47,6 +48,8 @@ describe('ImagePreviewDialog', () => {
     expect(screen.queryByRole('button', { name: 'Previous image' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Next image' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'More actions' })).toHaveClass('rounded-full')
+    expect(screen.getByTestId('image-preview-mobile-header')).toHaveClass('lg:hidden')
+    expect(screen.getAllByRole('button', { name: 'Close image preview' })).toHaveLength(2)
   })
 
   it('places infrequent actions in the More menu', async () => {
@@ -76,6 +79,7 @@ describe('ImagePreviewDialog', () => {
     rerender(
       <ImagePreviewDialog
         open
+        identityKey="image-2"
         image={{ ...image, src: 'https://media.example/next.png', title: 'Next image' }}
         onOpenChange={vi.fn()}
         primaryAction={{ label: 'Primary action', icon: Download, onSelect: vi.fn() }}
@@ -100,5 +104,59 @@ describe('ImagePreviewDialog', () => {
     await user.keyboard('{ArrowLeft}{ArrowRight}')
     expect(onPrevious).toHaveBeenCalledTimes(1)
     expect(onNext).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not navigate from a title input or while closed', async () => {
+    const user = userEvent.setup()
+    const onPrevious = vi.fn()
+    const onNext = vi.fn()
+    const { rerender } = renderDialog({
+      onPrevious,
+      onNext,
+      titleContent: <input aria-label="Editable title" defaultValue="Blue editorial poster" />,
+    })
+
+    await user.click(screen.getByRole('textbox', { name: 'Editable title' }))
+    await user.keyboard('{ArrowLeft}{ArrowRight}')
+    expect(onPrevious).not.toHaveBeenCalled()
+    expect(onNext).not.toHaveBeenCalled()
+
+    rerender(
+      <ImagePreviewDialog
+        open={false}
+        identityKey="image-1"
+        image={image}
+        onOpenChange={vi.fn()}
+        onPrevious={onPrevious}
+        onNext={onNext}
+        primaryAction={{ label: 'Primary action', icon: Download, onSelect: vi.fn() }}
+        secondaryActions={[
+          { label: 'First secondary', icon: ImagePlus, onSelect: vi.fn() },
+          { label: 'Second secondary', icon: Copy, onSelect: vi.fn() },
+        ]}
+        onDelete={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+    await user.keyboard('{ArrowLeft}{ArrowRight}')
+    expect(onPrevious).not.toHaveBeenCalled()
+    expect(onNext).not.toHaveBeenCalled()
+  })
+
+  it('reports delete failures, resets confirmation, and blocks duplicate requests', async () => {
+    const user = userEvent.setup()
+    let rejectDelete: ((reason: Error) => void) | undefined
+    const onDelete = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectDelete = reject }))
+    renderDialog({ onDelete })
+
+    await user.click(screen.getByRole('button', { name: 'Delete image' }))
+    const confirm = screen.getByRole('button', { name: 'Confirm delete' })
+    await user.click(confirm)
+    await user.click(confirm)
+    expect(onDelete).toHaveBeenCalledTimes(1)
+    expect(confirm).toBeDisabled()
+
+    rejectDelete?.(new Error('Delete failed'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Delete failed')
+    expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
   })
 })

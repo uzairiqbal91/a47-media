@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import type { LucideIcon } from 'lucide-react'
 import { ChevronLeft, ChevronRight, Ellipsis, Trash2, X } from 'lucide-react'
@@ -33,6 +33,7 @@ export type ImagePreviewData = {
 
 export type ImagePreviewDialogProps = {
   open: boolean
+  identityKey: string
   image: ImagePreviewData
   position?: { current: number; total: number }
   onOpenChange: (open: boolean) => void
@@ -44,11 +45,10 @@ export type ImagePreviewDialogProps = {
   secondaryActions: [ImagePreviewAction, ImagePreviewAction]
   moreActions?: ImagePreviewAction[]
   headerActions?: ReactNode
-  titleEditor?: ReactNode
+  titleContent?: ReactNode
   mediaFallback?: ReactNode
   error?: string | null
-  deleting?: boolean
-  onDelete: () => void | Promise<void>
+  onDelete: () => Promise<void>
   onCloseAutoFocus?: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>['onCloseAutoFocus']
   onEscapeKeyDown?: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>['onEscapeKeyDown']
 }
@@ -71,6 +71,7 @@ function ActionButton({ action, variant }: { action: ImagePreviewAction; variant
 
 export function ImagePreviewDialog({
   open,
+  identityKey,
   image,
   position,
   onOpenChange,
@@ -82,32 +83,52 @@ export function ImagePreviewDialog({
   secondaryActions,
   moreActions = [],
   headerActions,
-  titleEditor,
+  titleContent,
   mediaFallback,
   error,
-  deleting = false,
   onDelete,
   onCloseAutoFocus,
   onEscapeKeyDown,
 }: ImagePreviewDialogProps) {
   const [confirmDelete, setConfirmDelete] = useState(false)
-
-  useEffect(() => setConfirmDelete(false), [image.src, image.title])
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const deletingRef = useRef(false)
 
   useEffect(() => {
+    setConfirmDelete(false)
+    setDeleting(false)
+    setDeleteError(null)
+    deletingRef.current = false
+  }, [identityKey])
+
+  useEffect(() => {
+    if (!open) return
     const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target
+      if (target instanceof HTMLElement && (
+        target.matches('input, textarea, select') || target.isContentEditable
+      )) return
       if (event.key === 'ArrowLeft') onPrevious?.()
       if (event.key === 'ArrowRight') onNext?.()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onNext, onPrevious])
+  }, [onNext, onPrevious, open])
 
   const deleteImage = async () => {
+    if (deletingRef.current) return
+    deletingRef.current = true
+    setDeleting(true)
+    setDeleteError(null)
     try {
       await onDelete()
-    } catch {
+    } catch (reason) {
+      setDeleteError(reason instanceof Error ? reason.message : 'Could not delete image.')
       setConfirmDelete(false)
+    } finally {
+      deletingRef.current = false
+      setDeleting(false)
     }
   }
 
@@ -121,6 +142,16 @@ export function ImagePreviewDialog({
           onEscapeKeyDown={onEscapeKeyDown}
           className="fixed inset-0 z-50 flex min-h-dvh flex-col overflow-hidden bg-background text-foreground outline-none lg:inset-[3vh] lg:min-h-0 lg:flex-row lg:rounded-[28px] lg:border lg:border-border/70 lg:shadow-[0_24px_80px_rgba(20,20,20,0.18)]"
         >
+          <header data-testid="image-preview-mobile-header" className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-3 lg:hidden">
+            <p className="min-w-0 truncate text-sm font-semibold">{image.title}</p>
+            <DialogPrimitive.Close
+              aria-label="Close image preview"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </DialogPrimitive.Close>
+          </header>
+
           <main
             role="region"
             aria-label="Image viewer"
@@ -164,7 +195,12 @@ export function ImagePreviewDialog({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                {titleEditor ?? (
+                {titleContent ? (
+                  <>
+                    <DialogPrimitive.Title className="sr-only !font-sans">{image.title}</DialogPrimitive.Title>
+                    {titleContent}
+                  </>
+                ) : (
                   <DialogPrimitive.Title className="!font-sans text-2xl font-semibold tracking-[-0.02em]">
                     {image.title}
                   </DialogPrimitive.Title>
@@ -178,7 +214,7 @@ export function ImagePreviewDialog({
                 {headerActions}
                 <DialogPrimitive.Close
                   aria-label="Close image preview"
-                  className="inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="hidden h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex"
                 >
                   <X className="h-5 w-5" aria-hidden="true" />
                 </DialogPrimitive.Close>
@@ -212,7 +248,7 @@ export function ImagePreviewDialog({
               </section>
             )}
 
-            {error && <p role="alert" className="mt-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
+            {(deleteError ?? error) && <p role="alert" className="mt-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive">{deleteError ?? error}</p>}
 
             <div className="mt-6 border-t border-border/70 pt-5">
               <ActionButton action={primaryAction} variant="default" />

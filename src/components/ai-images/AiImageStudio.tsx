@@ -158,10 +158,15 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
   const handleDelete = useCallback(async (id: string) => {
     const res = await fetch(`/api/ai-images/${id}`, { method: 'DELETE' })
-    if (res.ok) {
-      setImages(prev => prev.filter(img => img.id !== id))
-      setLightboxIndex(null)
+    if (!res.ok) {
+      const body: unknown = await res.json().catch(() => null)
+      const message = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
+        ? body.error
+        : 'Could not delete image.'
+      throw new Error(message)
     }
+    setImages(prev => prev.filter(img => img.id !== id))
+    setLightboxIndex(null)
   }, [])
 
   const handleRetry = useCallback((image: AiImageGeneration) => {
