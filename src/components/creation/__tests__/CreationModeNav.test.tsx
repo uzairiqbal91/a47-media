@@ -13,7 +13,8 @@ describe('CreationModeNav', () => {
   it('groups the three studios under Create and marks the current mode', () => {
     render(<CreationModeNav />)
 
-    expect(screen.getByRole('navigation', { name: 'Creation mode' })).toHaveTextContent('Create')
+    expect(screen.getByRole('heading', { level: 1, name: 'Create' })).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Creation mode' })).not.toHaveTextContent('Create')
     expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('href', '/dashboard/ai-images')
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('href', '/dashboard/ai-videos')
     expect(screen.getByRole('link', { name: 'Voice' })).toHaveAttribute('href', '/dashboard/ai-voice')

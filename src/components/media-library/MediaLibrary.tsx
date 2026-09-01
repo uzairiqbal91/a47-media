@@ -9,6 +9,7 @@ import { MediaDetailDialog } from './MediaDetailDialog'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { cn } from '@/lib/utils'
+import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
 type LibraryResponse = { items: MediaLibraryItem[]; nextCursor: string | null }
@@ -93,11 +94,26 @@ export function MediaLibrary() {
   const openItem = items.find(item => item.key === openKey) ?? null
 
   return <div className="mx-auto w-full max-w-[1600px] pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
-    <div className="mb-5 flex items-center justify-between gap-4"><h1 className="text-3xl font-semibold tracking-[-0.025em] text-foreground lg:text-4xl">Library</h1><button type="button" onClick={() => { setSelecting(value => !value); setSelectedKeys(new Set()) }} className="min-h-11 rounded-full px-3 text-sm font-semibold text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{selecting ? 'Done' : 'Select'}</button></div>
-    <LibraryToolbar filters={filters} onChange={changeFilters} />
+    <CreatorPageHeader
+      title="Library"
+      action={
+        <button
+          type="button"
+          onClick={() => {
+            setSelecting(value => !value)
+            setSelectedKeys(new Set())
+          }}
+          className="min-h-11 rounded-full px-3 text-sm font-semibold text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {selecting ? 'Done' : 'Select'}
+        </button>
+      }
+    >
+      <LibraryToolbar filters={filters} onChange={changeFilters} />
+    </CreatorPageHeader>
     {selecting && <p className="mt-4 text-sm font-medium text-muted-foreground">{selectedKeys.size} selected</p>}
     {state !== 'error' && error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
-    <div className="mt-7">
+    <div className="mt-1">
       {state === 'loading' && <LoadingMasonry />}
       {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
       {state === 'ready' && items.length === 0 && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}

@@ -25,6 +25,13 @@ describe('VoiceStudio', () => {
     vi.stubGlobal('fetch', vi.fn())
   })
 
+  it('uses AI Voice as a studio section beneath the Create page title', () => {
+    setup()
+
+    expect(screen.getByRole('heading', { level: 2, name: 'AI Voice' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+  })
+
   // Covers R5: displayed cost matches calculateVoiceCreditCost and updates live
   it('shows the credit cost from the shared cost function as the text changes', () => {
     setup()

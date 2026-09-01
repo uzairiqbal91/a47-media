@@ -147,10 +147,10 @@ export function VoiceStudio({ voices, initialGenerations, initialDraft }: VoiceS
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-0 lg:space-y-8 lg:p-6">
       <header>
-        <h1 className="font-serif text-2xl text-foreground flex items-center gap-2">
+        <h2 className="flex items-center gap-2 text-xl font-semibold text-foreground">
           <AudioLines className="h-6 w-6" aria-hidden="true" />
           AI Voice
-        </h1>
+        </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Turn text into voice. 1 credit ≈ 1 minute of speech ({modelConfig.wordsPerCredit} words).
         </p>

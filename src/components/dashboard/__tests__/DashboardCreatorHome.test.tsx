@@ -10,9 +10,11 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 describe('DashboardCreatorHome', () => {
   beforeEach(() => { push.mockClear(); sessionStorage.clear() })
 
-  it('shows one curated gallery without ranked feed controls', () => {
+  it('uses Home as the stable page title while keeping Inspiration as the gallery label', () => {
     render(<DashboardCreatorHome />)
-    expect(screen.getByRole('heading', { name: 'Inspiration' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Home' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Inspiration' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Inspiration' })).toBeInTheDocument()
     expect(screen.getByLabelText('Inspiration gallery')).toBeInTheDocument()
     expect(screen.getByText('Coastal dispatch')).toBeInTheDocument()
     expect(screen.getByText('Three olives')).toBeInTheDocument()
@@ -54,12 +56,13 @@ describe('DashboardCreatorHome', () => {
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: expect.any(String) })
   })
 
-  it('uses the mockup-led mobile heading, dense gallery, and safe sticky composer', () => {
+  it('uses the standard mobile page title, dense gallery, and safe sticky composer', () => {
     render(<DashboardCreatorHome />)
     expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2')
     expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]', 'rounded-full')
     expect(screen.getByRole('button', { name: 'Choose creation type' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'What will you create?' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Home' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'What will you create?' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Find a starting point' })).not.toBeInTheDocument()
   })
 

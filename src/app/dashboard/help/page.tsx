@@ -1,7 +1,8 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
-import { Clock3, LifeBuoy, Mail } from 'lucide-react'
+import { Clock3, Mail } from 'lucide-react'
 import { HelpSearch } from '@/components/help/HelpSearch'
+import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
 export const metadata = {
   title: 'Help & docs | A47 Media Workbench',
@@ -15,15 +16,10 @@ export default async function HelpPage() {
 
   return (
     <div className="mx-auto max-w-6xl pb-12">
-      <header className="mb-8 max-w-2xl pt-1 sm:mb-10">
-        <span className="mb-4 flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-          <LifeBuoy className="size-5" aria-hidden="true" />
-        </span>
-        <h1 className="text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">Help &amp; docs</h1>
-        <p className="mt-3 text-base leading-7 text-muted-foreground">
-          Find practical guidance for creating media, managing your library, and understanding credits.
-        </p>
-      </header>
+      <CreatorPageHeader
+        title="Help & docs"
+        description="Find practical guidance for creating media, managing your library, and understanding credits."
+      />
 
       <HelpSearch />
 

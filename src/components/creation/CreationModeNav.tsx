@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
+import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
 const MODES = [
   { label: 'Image', href: '/dashboard/ai-images' },
@@ -14,11 +15,9 @@ export function CreationModeNav() {
   const pathname = usePathname()
 
   return (
-    <nav aria-label="Creation mode" className="border-b border-border bg-background px-4 py-3 sm:px-6">
-      <div className="mx-auto flex w-full max-w-6xl items-center gap-3">
-        <span className="font-sans text-sm font-medium text-muted-foreground">Create</span>
-        <span aria-hidden="true" className="text-muted-foreground">/</span>
-        <ul className="flex min-w-0 items-center gap-1">
+    <CreatorPageHeader title="Create">
+      <nav aria-label="Creation mode" className="-mx-1 overflow-x-auto border-b border-border px-1">
+        <ul className="flex min-w-max items-center gap-1">
           {MODES.map(({ label, href }) => {
             const active = pathname === href || pathname?.startsWith(`${href}/`)
             return (
@@ -37,7 +36,7 @@ export function CreationModeNav() {
             )
           })}
         </ul>
-      </div>
-    </nav>
+      </nav>
+    </CreatorPageHeader>
   )
 }

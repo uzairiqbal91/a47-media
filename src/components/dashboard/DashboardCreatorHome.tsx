@@ -9,6 +9,7 @@ import {
   type InspirationVariation,
 } from '@/components/dashboard/InspirationVariationSheet'
 import { Button } from '@/components/ui/button'
+import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import {
   inspirationCatalog,
@@ -54,17 +55,10 @@ export function DashboardCreatorHome() {
 
   return (
     <div className="mx-auto max-w-[1600px] pb-48 lg:pb-36">
-      <header className="pt-2 lg:hidden">
-        <h1 className="max-w-[18rem] !font-editorial-serif text-[2rem] font-semibold leading-[1.05] tracking-[-0.03em] text-foreground">
-          What will you create?
-        </h1>
-      </header>
+      <CreatorPageHeader title="Home" />
 
-      <section className="mt-5 lg:mt-0" aria-label="Inspiration">
-        <h2 className="text-lg font-semibold text-foreground">Inspiration</h2>
-        <div className="mt-4">
-          <InspirationGallery items={inspirationCatalog} onSelect={setSelectedItem} />
-        </div>
+      <section aria-label="Inspiration">
+        <InspirationGallery items={inspirationCatalog} onSelect={setSelectedItem} />
       </section>
 
       <section
