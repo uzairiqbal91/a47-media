@@ -75,6 +75,28 @@ describe('MediaDetailDialog', () => {
     expect(document.querySelector(`video[src="${video.mediaUrl}"]`)).toHaveAttribute('autoplay')
   })
 
+  it('navigates from video to voice and returns focus to the video card that opened the dialog', async () => {
+    const user = userEvent.setup()
+    function Controlled() {
+      const [open, setOpen] = useState(false)
+      const [current, setCurrent] = useState<MediaLibraryItem>(video)
+      return <>
+        <button data-media-key={video.key} type="button" onClick={() => { setCurrent(video); setOpen(true) }}>Video origin</button>
+        <button data-media-key={voice.key} type="button">Voice origin</button>
+        <MediaDetailDialog open={open} item={current} items={[video, voice]} onOpenChange={setOpen} onOpenItem={setCurrent} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />
+      </>
+    }
+    render(<Controlled />)
+
+    const videoOrigin = screen.getByRole('button', { name: 'Video origin' })
+    await user.click(videoOrigin)
+    await user.click(screen.getByRole('button', { name: 'Next video' }))
+    expect(screen.getByTestId('voice-preview')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(videoOrigin).toHaveFocus()
+  })
+
   it('uses the shared focused video preview without credit details', () => {
     render(<MediaDetailDialog open item={video} items={[video]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
 

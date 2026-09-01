@@ -87,4 +87,25 @@ describe('AiVideoStudio creation prefill', () => {
     }))
     expect(screen.getByTestId('video-metadata')).toHaveTextContent('"favorite":true')
   })
+
+  it('preserves rename and favourite metadata when polling replaces a generation row', async () => {
+    const polledVideo = {
+      id: 'video-1', publisher_id: 'publisher-1', prompt: 'Original prompt', model: 'seedance-2-0',
+      options: {}, status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:01:00Z',
+      credit_cost: 10, credits_refunded: false, storage_provider: 'supabase', video_url: 'https://media.example/final.mp4',
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => polledVideo }))
+    const processingVideo = {
+      ...polledVideo,
+      status: 'processing',
+      video_url: null,
+      display_name: 'Renamed cut',
+      is_favorite: true,
+    } as AiVideoGeneration
+
+    render(<AiVideoStudio initialVideos={[processingVideo]} maxConcurrent={2} />)
+
+    await waitFor(() => expect(screen.getByTestId('video-metadata')).toHaveTextContent('Renamed cut'))
+    expect(screen.getByTestId('video-metadata')).toHaveTextContent('"favorite":true')
+  })
 })

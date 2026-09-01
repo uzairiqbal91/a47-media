@@ -66,6 +66,9 @@ describe('GET /api/ai-videos sorting', () => {
     const body = await response.json()
 
     expect(listQuery.neq).not.toHaveBeenCalledWith('status', 'failed')
+    expect(metadataQuery.eq).toHaveBeenCalledWith('publisher_id', 'user-1')
+    expect(metadataQuery.eq).toHaveBeenCalledWith('media_type', 'video')
+    expect(metadataQuery.in).toHaveBeenCalledWith('generation_id', ['video-1'])
     expect(body.videos[0]).toMatchObject({ id: 'video-1', display_name: 'Launch cut', is_favorite: true })
     expect(body.videos[0]).not.toHaveProperty('account_index')
     expect(body.videos[0]).not.toHaveProperty('provider')
