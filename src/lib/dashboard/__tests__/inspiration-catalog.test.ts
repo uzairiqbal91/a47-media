@@ -20,8 +20,8 @@ describe('inspiration catalog', () => {
     const images = inspirationCatalog.filter((item) => item.type === 'image')
     const videos = inspirationCatalog.filter((item) => item.type === 'video')
 
-    expect(inspirationCatalog).toHaveLength(24)
-    expect(images).toHaveLength(18)
+    expect(inspirationCatalog).toHaveLength(30)
+    expect(images).toHaveLength(24)
     expect(videos).toHaveLength(6)
 
     for (const item of inspirationCatalog) {
