@@ -22,4 +22,19 @@ describe('ImageModelSelector', () => {
     const flashRow = screen.getByRole('option', { name: /Nano Banana Flash/i })
     expect(flashRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/gemini.svg')
   })
+
+  it('lists Nano Banana Flash immediately before Nano Banana Pro', () => {
+    render(<ImageModelSelector selectedModel="seedream" onSelect={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose image model' }))
+
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(expect.arrayContaining([
+      expect.stringContaining('Nano Banana Flash'),
+      expect.stringContaining('Nano Banana Pro'),
+    ]))
+    const labels = screen.getAllByRole('option').map(option => option.textContent ?? '')
+    expect(labels.findIndex(label => label.includes('Nano Banana Flash'))).toBe(
+      labels.findIndex(label => label.includes('Nano Banana Pro')) - 1,
+    )
+  })
 })
