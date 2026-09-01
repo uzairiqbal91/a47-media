@@ -145,7 +145,7 @@ export function ImagePreviewDialog({
           <header data-testid="image-preview-mobile-header" className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-3 lg:hidden">
             <p className="min-w-0 truncate text-sm font-semibold">{image.title}</p>
             <DialogPrimitive.Close
-              aria-label="Close image preview"
+              aria-label="Close image viewer"
               className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="h-5 w-5" aria-hidden="true" />

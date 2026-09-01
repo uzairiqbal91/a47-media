@@ -49,7 +49,8 @@ describe('ImagePreviewDialog', () => {
     expect(screen.getByRole('button', { name: 'Next image' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'More actions' })).toHaveClass('rounded-full')
     expect(screen.getByTestId('image-preview-mobile-header')).toHaveClass('lg:hidden')
-    expect(screen.getAllByRole('button', { name: 'Close image preview' })).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close image preview' })).toBeInTheDocument()
   })
 
   it('places infrequent actions in the More menu', async () => {
