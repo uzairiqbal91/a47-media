@@ -42,8 +42,8 @@ import { formatAgentTaskProgress, streamingHeaderActivityLabel } from '@/lib/age
 
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
-import { AgentTaskInputCard } from './AgentTaskInputCard'
-import { ClarifyingQuestions, type ClarifyingQuestionsHandle } from './ClarifyingQuestions'
+import { DelayedTaskInputCard } from './AgentTaskInputCard'
+import { ClarifyingQuestions, ClarifyingQuestionsSummary, type ClarifyingQuestionsHandle } from './ClarifyingQuestions'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
@@ -209,6 +209,38 @@ function sameTaskSnapshot(
     && a.inputWaitSequence === b.inputWaitSequence
     && JSON.stringify(a.pendingQuestions) === JSON.stringify(b.pendingQuestions)
     && JSON.stringify(a.approvals) === JSON.stringify(b.approvals)
+}
+
+/**
+ * ENG-491 — one decision for a finish chunk with a reason: stay on the task, or hand over.
+ *
+ * The stream ending is not the turn ending. These three stays used to be adjacent early-returns in
+ * `handleTurnFinish`; one sticky arm (`answeredWaitRef` as a standing resume) looped reconnects
+ * after the operator had already continued. Keep the policy here so the callback stays a dispatch.
+ */
+type FinishStay =
+  | { kind: 'parked'; task: ActiveAgentTaskSnapshot }
+  | { kind: 'pending_resume'; taskId: string }
+  | { kind: 'hold_card' }
+  | { kind: 'handover' }
+
+function stayAfterFinish(input: {
+  parked: ActiveAgentTaskSnapshot | null
+  current: ActiveAgentTaskSnapshot | null
+  pendingResume: { taskId: string } | null
+}): FinishStay {
+  if (input.parked) return { kind: 'parked', task: input.parked }
+  if (
+    input.pendingResume
+    && input.current
+    && input.pendingResume.taskId === input.current.taskId
+  ) {
+    return { kind: 'pending_resume', taskId: input.pendingResume.taskId }
+  }
+  if (input.current?.status === 'waiting' && input.current.statusReason === 'user_input') {
+    return { kind: 'hold_card' }
+  }
+  return { kind: 'handover' }
 }
 
 function formatRelativeTime(dateStr: string): string {
@@ -465,9 +497,25 @@ export function ChatPanel() {
   const [answeringQuestions, setAnsweringQuestions] = useState(false)
   const [questionError, setQuestionError] = useState<string | null>(null)
   const [questionStep, setQuestionStep] = useState<{ index: number; total: number } | null>(null)
+  const [answeredInterviews, setAnsweredInterviews] = useState<Array<{
+    questions: readonly ClarifyingQuestion[]
+    answers: readonly ClarifyingAnswer[]
+  }>>([])
   const clarifyingRef = useRef<ClarifyingQuestionsHandle | null>(null)
   /** ENG-491 — the last set answered here; keeps a late poll from re-opening the card. */
   const answeredWaitRef = useRef<AnsweredQuestionSet | null>(null)
+  /**
+   * One-shot resume after a human continue. `answeredWaitRef` must NOT double as this: that ref
+   * lives until the conversation switches, so a later real finish would reconnect forever.
+   * Set on answer/approval; `listenToTaskStream` clears it when it actually starts a resume;
+   * `handleTurnFinish` consumes it only if the original stream was still open at click time.
+   */
+  const pendingResumeRef = useRef<{ taskId: string } | null>(null)
+  /**
+   * Reconnect to a task whose stream has already closed (a parked ask, then an answer).
+   * Assigned once `chatRef` exists; the answer POST is declared above that.
+   */
+  const listenToTaskStreamRef = useRef<(taskId: string) => void>(() => {})
 
   /**
    * Posts a completed answer set to the SAME endpoint a typed reply uses.
@@ -480,7 +528,7 @@ export function ChatPanel() {
   const submitClarifyingAnswers = useCallback(async (
     taskId: string,
     waitSequence: number,
-    questions: readonly { question: string }[],
+    questions: readonly ClarifyingQuestion[],
     answers: readonly ClarifyingAnswer[],
   ) => {
     setAnsweringQuestions(true)
@@ -492,7 +540,7 @@ export function ChatPanel() {
         body: JSON.stringify({
           clientRequestId: crypto.randomUUID(),
           waitSequence,
-          message: formatAnswersForModel(questions as never, answers as never),
+          message: formatAnswersForModel(questions, answers),
           answers,
         }),
       })
@@ -501,6 +549,7 @@ export function ChatPanel() {
         throw new Error(body.error ?? 'Could not send your answers')
       }
       setQuestionStep(null)
+      setAnsweredInterviews((prev) => [...prev, { questions, answers }])
       // ENG-491 — record it BEFORE the state write: the poll now applies server snapshots, and one
       // already in flight can still be carrying the set that was just answered.
       answeredWaitRef.current = { taskId, waitSequence }
@@ -513,6 +562,10 @@ export function ChatPanel() {
             pendingQuestions: null,
           }
         : current)
+      // The parked turn already closed its stream. Without this, the server keeps writing and
+      // the panel stays on the last line until a reload runs `loadActiveTask`.
+      pendingResumeRef.current = { taskId }
+      listenToTaskStreamRef.current(taskId)
     } catch (error) {
       setQuestionError(error instanceof Error ? error.message : 'Could not send your answers')
     } finally {
@@ -532,7 +585,9 @@ export function ChatPanel() {
    */
   const resetLocalTaskEdits = useCallback(() => {
     answeredWaitRef.current = null
+    pendingResumeRef.current = null
     decidedApprovalsRef.current = []
+    setAnsweredInterviews([])
     if (parkRecheckRef.current) {
       clearTimeout(parkRecheckRef.current)
       parkRecheckRef.current = null
@@ -676,8 +731,16 @@ export function ChatPanel() {
         || conversationIdRef.current !== conversation
         || !data?.messages
       ) return
-      setDbMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
+      const mapped = data.messages.map(mapDbMessage)
+      setDbMessages((prev) => reconcileMessages(prev, mapped))
       chatRef.current?.setMessages([])
+      const persistedInterviews = mapped.filter((message) => (
+        message.messageType === 'structured_choice'
+        || message.metadata?.toolName === 'ask_operator'
+      )).length
+      setAnsweredInterviews((prev) => (
+        persistedInterviews >= prev.length ? [] : prev.slice(persistedInterviews)
+      ))
     } catch {
       // Best effort — the streamed turn stays on screen until the next load.
     }
@@ -750,7 +813,6 @@ export function ChatPanel() {
   const handleTurnFinish = useCallback(async (
     { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
   ) => {
-    setPendingGeneration(false)
     if (isAbort) return
     if (!finishReason) {
       // THE STREAM CLOSED BUT THE TURN DID NOT END.
@@ -784,20 +846,43 @@ export function ChatPanel() {
       return
     }
     reattachCountRef.current = 0
-    bumpFeedRefresh()
-    refreshConversationsRef.current?.()
 
     // ENG-491 — a `finish` chunk ends the STREAM, and the task behind it may have PARKED on a
     // question rather than completed. Ask before deciding, because the two need opposite handling:
     // a finished turn hands over to the database, a parked one must not, since the loop has not
     // written that turn's rows yet and reconciling against them is what blanked the transcript.
-    const parked = await fetchParkedTaskRef.current?.()
-    if (parked) {
-      setActiveTask(parked)
-      return
+    const parked = await fetchParkedTaskRef.current?.() ?? null
+    const stay = stayAfterFinish({
+      parked,
+      current: activeTaskRef.current,
+      pendingResume: pendingResumeRef.current,
+    })
+    switch (stay.kind) {
+      case 'parked':
+        setActiveTask(stay.task)
+        // Merge strips an already-answered wait to `resuming`. That is the same stream-closed
+        // moment as a fresh answer: the server is about to write again, and nobody is listening.
+        if (stay.task.status !== 'waiting') listenToTaskStreamRef.current(stay.task.taskId)
+        return
+      case 'pending_resume':
+        pendingResumeRef.current = null
+        listenToTaskStreamRef.current(stay.taskId)
+        return
+      case 'hold_card':
+        // Poll already has the card; the row has not flipped on this read. Do not wipe.
+        return
+      case 'handover':
+        break
+      default: {
+        const _exhaustive: never = stay
+        return _exhaustive
+      }
     }
 
+    setPendingGeneration(false)
     setActiveTask(null)
+    bumpFeedRefresh()
+    refreshConversationsRef.current?.()
     await refreshPersistedMessages()
 
     // One late re-check, for the narrow race where the row has not flipped to `waiting` by the time
@@ -816,6 +901,28 @@ export function ChatPanel() {
     onError: () => appendNote('Connection to agent lost. Please try again.'),
   })
   chatRef.current = chat
+
+  /**
+   * ENG-491 — listen again after a wait. Answering (or a finish that lands on an already-answered
+   * wait) is a human continuing the same task; refill the re-attach allowance the same way Send
+   * does. Skip while the original stream is still open so we do not double-read the same run.
+   */
+  const listenToTaskStream = useCallback((taskId: string) => {
+    reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
+    resumeTaskIdRef.current = taskId
+    const currentChat = chatRef.current
+    if (!currentChat) return
+    if (currentChat.status === 'streaming' || currentChat.status === 'submitted') return
+    // This call is the resume. Consume the one-shot so a later real finish hands over to the DB.
+    pendingResumeRef.current = null
+    resumeAbortRef.current?.abort()
+    resumeAbortRef.current = new AbortController()
+    void Promise.resolve(currentChat.resumeStream()).catch(() => {
+      // Same as `loadActiveTask`: a dropped reconnect is not worth wiping the panel.
+    })
+  }, [])
+  listenToTaskStreamRef.current = listenToTaskStream
 
   const streaming = chat.status === 'submitted' || chat.status === 'streaming'
 
@@ -1138,6 +1245,7 @@ export function ChatPanel() {
     setChatKey(`new-${crypto.randomUUID()}`)
     resumeTaskIdRef.current = null
     setDbMessages([])
+    setAnsweredInterviews([])
     setJumpNote(null)
     setPendingJump(null)
     setLoadingMessages(false)
@@ -1666,6 +1774,15 @@ export function ChatPanel() {
           ))
         )}
 
+        {answeredInterviews.map((interview, index) => (
+          <div className="mx-1" key={`interview-${index}`}>
+            <ClarifyingQuestionsSummary
+              questions={interview.questions}
+              answers={interview.answers}
+            />
+          </div>
+        ))}
+
         <AgentTaskStatus task={activeTask} label={activityLabel} />
 
         <div ref={messagesEndRef} />
@@ -1688,12 +1805,16 @@ export function ChatPanel() {
               setActiveTask((current) => current
                 ? { ...current, approvals: current.approvals.filter((item) => item.id !== approval.id) }
                 : current)
+              pendingResumeRef.current = { taskId: activeTask.taskId }
+              listenToTaskStreamRef.current(activeTask.taskId)
             }}
           />
         ))}
         {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence ? (
-          // A question set gets the clickable walk-through; a wait raised any other way still gets
-          // the bare textarea that has shipped since July. Both post to the same endpoint.
+          // The clickable card is the interview. A wait whose question set has not landed yet used
+          // to flash the July textarea ("Agent needs input") for a beat — that is the race between
+          // `beginWait` and `createQuestionSet`. Hold a quiet line until the set arrives; the
+          // textarea stays as the fallback for a wait that genuinely has no questions.
           activeTask.pendingQuestions ? (
             <div className="mx-4 mt-3">
               <ClarifyingQuestions
@@ -1714,7 +1835,7 @@ export function ChatPanel() {
               />
             </div>
           ) : (
-            <AgentTaskInputCard
+            <DelayedTaskInputCard
               workspaceId={workspace.id}
               taskId={activeTask.taskId}
               waitSequence={activeTask.inputWaitSequence}
@@ -1728,6 +1849,8 @@ export function ChatPanel() {
                 setActiveTask((current) => current
                   ? { ...current, status: 'dispatching', currentStage: 'resuming', statusReason: null }
                   : current)
+                pendingResumeRef.current = { taskId: activeTask.taskId }
+                listenToTaskStreamRef.current(activeTask.taskId)
               }}
             />
           )

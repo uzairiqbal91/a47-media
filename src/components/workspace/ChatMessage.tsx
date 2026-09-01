@@ -104,7 +104,7 @@ function Citations({ sources }: { sources: Source[] }) {
 export interface ChatMessageData {
   id: string
   role: 'user' | 'agent' | 'system'
-  messageType: 'text' | 'status' | 'error' | 'tool_call' | 'tool_group'
+  messageType: 'text' | 'status' | 'error' | 'tool_call' | 'tool_group' | 'structured_choice'
   content: string
   metadata?: Record<string, unknown>
   createdAt?: string
@@ -156,7 +156,8 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
     )
   }
 
-  // Text messages
+  // Interview rows are `structured_choice` so they do not join model history as assistant text.
+  // They still read as a normal agent bubble.
   if (message.role === 'user') {
     return <UserMessage message={message} onPromoteAttachment={onPromoteAttachment} />
   }
