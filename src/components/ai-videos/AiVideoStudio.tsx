@@ -14,7 +14,7 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill, importInspirationReference, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { consumeCreationPrefill, importCreationReference, importInspirationReference, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
@@ -86,24 +86,35 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       options: draft.options ?? {},
     }
     setCreationPrefill(prefill)
-    if (!draft.referenceUrl) return
+    if (!draft.referenceUrl && !draft.sourceImageId) return
 
     let cancelled = false
     setIsImportingReference(true)
-    void importInspirationReference(draft.referenceUrl, '/api/ai-videos/upload-frame')
+    const sourceIsCreation = Boolean(draft.sourceImageId)
+    const importReference = draft.sourceImageId
+      ? importCreationReference(draft.sourceImageId, '/api/ai-videos/upload-frame')
+      : importInspirationReference(draft.referenceUrl!, '/api/ai-videos/upload-frame')
+    void importReference
       .then((url) => {
         if (!cancelled) {
           setCreationPrefill({
             ...prefill,
             options: {
               ...prefill.options,
-              references: [{ type: 'image', role: 'reference_image', url, fileName: 'inspiration-reference.webp' }],
+              references: [{
+                type: 'image',
+                role: sourceIsCreation ? 'first_frame' : 'reference_image',
+                url,
+                fileName: sourceIsCreation ? 'source-image.webp' : 'inspiration-reference.webp',
+              }],
             },
           })
         }
       })
       .catch(() => {
-        if (!cancelled) toast.error('Could not import the inspiration reference. Please try again.')
+        if (!cancelled) toast.error(draft.sourceImageId
+          ? 'Could not attach the selected image as the first frame. Please try again.'
+          : 'Could not import the inspiration reference. Please try again.')
       })
       .finally(() => {
         if (!cancelled) setIsImportingReference(false)
@@ -200,6 +211,35 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setIsSubmitting(true)
     setRetryData(null)
 
+    // Show the existing processing animation as soon as the operator submits. The POST can
+    // take several seconds before it returns its persistent ids, which previously left the
+    // creations panel empty during that interval.
+    const requestedQuantity = Number(formData.options.quantity)
+    const quantity = Number.isInteger(requestedQuantity) && requestedQuantity > 0 ? requestedQuantity : 1
+    const now = new Date().toISOString()
+    const optimisticVideos: AiVideoGeneration[] = Array.from({ length: quantity }, (_, index) => ({
+      id: `optimistic-${Date.now()}-${index}`,
+      publisher_id: '',
+      status: 'processing' as const,
+      prompt: formData.prompt,
+      negative_prompt: formData.negativePrompt || null,
+      model: formData.model,
+      options: formData.options,
+      created_at: now,
+      updated_at: now,
+      credit_cost: 0,
+      credits_refunded: false,
+      storage_provider: 'supabase',
+    }))
+    const optimisticIds = new Set(optimisticVideos.map(video => video.id))
+    const removeOptimisticVideos = () => {
+      setVideos(previous => previous.filter(video => !optimisticIds.has(video.id)))
+      setTotalVideoCount(previous => Math.max(0, previous - optimisticVideos.length))
+    }
+
+    setVideos(previous => [...optimisticVideos, ...previous])
+    setTotalVideoCount(previous => previous + optimisticVideos.length)
+
     try {
       const res = await fetch('/api/ai-videos', {
         method: 'POST',
@@ -212,6 +252,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
       if (res.status === 402) {
         const { error, required } = await res.json()
+        removeOptimisticVideos()
         return submitRefused(
           error ?? 'Insufficient credits',
           required ? `This generation requires ${required} credits.` : undefined
@@ -220,6 +261,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
       if (res.status === 429) {
         const { error } = await res.json().catch(() => ({ error: 'Too many requests' }))
+        removeOptimisticVideos()
         return submitRefused(
           error ?? 'Too many requests',
           'Check your active videos in the gallery above.'
@@ -227,6 +269,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       }
 
       if (res.status === 413) {
+        removeOptimisticVideos()
         return submitRefused(
           'Upload too large',
           'One of your files exceeds the size limit. Compress or resize it and try again.'
@@ -235,16 +278,20 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Unknown error' }))
+        removeOptimisticVideos()
         return submitRefused(error ?? 'Failed to start generation')
       }
 
       const body = await res.json()
       // API returns { ids: string[] } for quantity>=1; accept legacy { id: string } too
       const ids: string[] = body.ids ?? (body.id ? [body.id] : [])
+      if (ids.length === 0) {
+        removeOptimisticVideos()
+        return submitRefused('The video service did not confirm this generation.')
+      }
 
-      // Optimistic update — prepend shimmer rows for all videos in a single state update
-      const now = new Date().toISOString()
-      const optimisticVideos: AiVideoGeneration[] = ids.map(id => ({
+      // Swap the temporary rows for server-backed rows once the job ids arrive.
+      const submittedVideos: AiVideoGeneration[] = ids.map(id => ({
         id,
         publisher_id: '',
         status: 'processing' as const,
@@ -258,13 +305,17 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         credits_refunded: false,
         storage_provider: 'supabase',
       }))
-      setVideos(prev => [...optimisticVideos, ...prev])
-      setTotalVideoCount(previous => previous + optimisticVideos.length)
+      setVideos(previous => [
+        ...submittedVideos,
+        ...previous.filter(video => !optimisticIds.has(video.id)),
+      ])
+      setTotalVideoCount(previous => previous - optimisticVideos.length + submittedVideos.length)
       ids.forEach(id => pollJob(id))
       // Credit balance updates flow from the Realtime subscription on the credits row.
       return submitAccepted()
     } catch (error) {
       console.error('[AiVideoStudio] Submission error:', error)
+      removeOptimisticVideos()
       return submitRefused(
         'Could not reach the video service.',
         'Check your connection and try again.',

@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { CREATOR_ONBOARDING_PREFILL_STORAGE_KEY } from '@/lib/onboarding/creator-onboarding'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 10 }) }))
@@ -55,6 +56,35 @@ describe('AiVideoStudio creation prefill', () => {
           fileName: 'inspiration-reference.webp',
         }],
       },
+    }))
+  })
+
+  it('imports a selected creation and restores it as the visible first frame', async () => {
+    const sourceImageId = '44444444-4444-4444-8444-444444444444'
+    sessionStorage.setItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY, JSON.stringify({
+      draft: { mode: 'video', prompt: 'Animate this scene', sourceImageId },
+      expiresAt: Date.now() + 60_000,
+    }))
+    const uploadedUrl = 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/source.webp'
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ url: uploadedUrl }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: 'Animate this scene',
+      options: {
+        references: [{
+          type: 'image',
+          role: 'first_frame',
+          url: uploadedUrl,
+          fileName: 'source-image.webp',
+        }],
+      },
+    }))
+    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/upload-frame', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ sourceImageId }),
     }))
   })
 

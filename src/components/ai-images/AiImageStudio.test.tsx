@@ -64,6 +64,24 @@ describe('AiImageStudio desktop generation', () => {
     )
   })
 
+  it('resolves a selected library creation before attaching it as a reference', async () => {
+    const sourceImageId = '44444444-4444-4444-8444-444444444444'
+    const sourceUrl = 'https://project.supabase.co/storage/v1/object/public/ai-generated-images/publisher-1/source.webp'
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ url: sourceUrl }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio
+      initialImages={[]}
+      initialDraft={{ mode: 'image', prompt: 'A new variation', sourceImageId }}
+    />)
+
+    expect(await screen.findByRole('img', { name: 'Reference 1' })).toHaveAttribute('src', sourceUrl)
+    expect(fetch).toHaveBeenCalledWith('/api/ai-images/upload-reference', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ sourceImageId }),
+    }))
+  })
+
   it('keeps the creation panel focused on its specific heading', () => {
     render(<AiImageStudio initialImages={[]} />)
 
@@ -169,6 +187,18 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it('uses the selected creation itself as the reference for a variation', async () => {
+    const user = userEvent.setup()
+    const image = completedImage('variation-source', 'A glass pavilion at sunrise', '2026-08-30T10:00:00.000Z')
+
+    render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: 'Create variation' }))
+
+    expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue(image.prompt)
+    expect(screen.getByRole('img', { name: 'Reference 1' })).toHaveAttribute('src', image.image_url)
+  })
+
   it('persists favourites through the shared library metadata endpoint', async () => {
     const user = userEvent.setup()
     const image = completedImage('favourite-image', 'Favourite this image', '2026-08-30T10:00:00.000Z')
@@ -194,13 +224,17 @@ describe('AiImageStudio desktop generation', () => {
 
   it('hands Animate in Video to the same video prefill flow as the library', async () => {
     const user = userEvent.setup()
-    const image = completedImage('animate-image', 'Animate this scene', '2026-08-30T10:00:00.000Z')
+    const image = completedImage('44444444-4444-4444-8444-444444444444', 'Animate this scene', '2026-08-30T10:00:00.000Z')
 
     render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
 
-    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: image.prompt })
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video',
+      prompt: image.prompt,
+      sourceImageId: image.id,
+    })
     expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
   })
 

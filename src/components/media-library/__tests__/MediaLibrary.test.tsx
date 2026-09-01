@@ -169,6 +169,38 @@ describe('MediaLibrary', () => {
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: VIDEO.prompt, model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p' } })
   })
 
+  it('creates an image variation with the selected library image attached', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+
+    await user.click(await screen.findByRole('button', { name: `Open image: ${IMAGE.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Create variation' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-images')
+    expect(consumeCreationPrefill('image')).toEqual({
+      mode: 'image',
+      prompt: IMAGE.prompt,
+      sourceImageId: IMAGE.id,
+    })
+  })
+
+  it('animates a library image with the selected image handed off as the source', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+
+    await user.click(await screen.findByRole('button', { name: `Open image: ${IMAGE.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video',
+      prompt: IMAGE.prompt,
+      sourceImageId: IMAGE.id,
+    })
+  })
+
   it('optimistically toggles a favourite and restores it when metadata persistence fails', async () => {
     const user = userEvent.setup()
     let rejectSave!: (value: Response) => void

@@ -15,7 +15,7 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
 interface Props {
@@ -76,16 +76,21 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     const draft = initialDraft ?? consumeCreationPrefill('image')
     if (!draft) return
     setCreationPrompt(draft.prompt)
-    if (!draft.referenceUrl) return
+    if (!draft.referenceUrl && !draft.sourceImageId) return
 
     let cancelled = false
     setIsImportingReference(true)
-    void importInspirationReference(draft.referenceUrl, '/api/ai-images/upload-reference')
+    const importReference = draft.sourceImageId
+      ? importCreationReference(draft.sourceImageId, '/api/ai-images/upload-reference')
+      : importInspirationReference(draft.referenceUrl!, '/api/ai-images/upload-reference')
+    void importReference
       .then((url) => {
         if (!cancelled) setReferenceImages([{ url }])
       })
       .catch(() => {
-        if (!cancelled) toast.error('Could not import the inspiration reference. Please try again.')
+        if (!cancelled) toast.error(draft.sourceImageId
+          ? 'Could not attach the selected image. Please try again.'
+          : 'Could not import the inspiration reference. Please try again.')
       })
       .finally(() => {
         if (!cancelled) setIsImportingReference(false)
@@ -257,7 +262,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   }, [isPhone])
 
   const handleCreateVariation = useCallback((image: AiImageGeneration) => {
-    setReferenceImages([])
+    setReferenceImages(image.image_url ? [{ url: image.image_url }] : [])
     setLightboxIndex(null)
     if (isPhone) {
       setIsCreateOpen(true)
@@ -268,7 +273,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   }, [isPhone])
 
   const handleAnimate = useCallback((image: AiImageGeneration) => {
-    saveCreationPrefill({ mode: 'video', prompt: image.prompt })
+    saveCreationPrefill({ mode: 'video', prompt: image.prompt, sourceImageId: image.id })
     router.push('/dashboard/ai-videos')
   }, [router])
 

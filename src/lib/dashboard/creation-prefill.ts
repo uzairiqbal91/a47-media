@@ -24,6 +24,10 @@ function isInspirationReferenceUrl(value: unknown): value is string {
   return typeof value === 'string' && INSPIRATION_REFERENCE_URLS.has(value)
 }
 
+function isSourceImageId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
 export async function importInspirationReference(referenceUrl: string, uploadEndpoint: string): Promise<string> {
   if (!isInspirationReferenceUrl(referenceUrl)) throw new Error('Invalid inspiration reference')
 
@@ -39,6 +43,18 @@ export async function importInspirationReference(referenceUrl: string, uploadEnd
   const uploaded = await uploadResponse.json().catch(() => null) as { url?: unknown } | null
   if (!uploadResponse.ok || !uploaded || typeof uploaded.url !== 'string') throw new Error('Unable to import inspiration reference')
   return uploaded.url
+}
+
+export async function importCreationReference(sourceImageId: string, uploadEndpoint: string): Promise<string> {
+  if (!isSourceImageId(sourceImageId)) throw new Error('Invalid source image')
+  const response = await fetch(uploadEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourceImageId }),
+  })
+  const body = await response.json().catch(() => null) as { url?: unknown } | null
+  if (!response.ok || !body || typeof body.url !== 'string') throw new Error('Unable to import source image')
+  return body.url
 }
 
 function sanitizeVideoOptions(model: keyof typeof AI_VIDEO_MODELS, value: unknown): Record<string, unknown> {
@@ -58,15 +74,15 @@ function sanitizeVideoOptions(model: keyof typeof AI_VIDEO_MODELS, value: unknow
 
 export function sanitizeVideoCreationPrefill(value: unknown): Extract<OnboardingDraft, { mode: 'video' }> | null {
   if (!value || typeof value !== 'object') return null
-  const draft = value as { mode?: unknown; prompt?: unknown; referenceUrl?: unknown; model?: unknown; negativePrompt?: unknown; options?: unknown }
+  const draft = value as { mode?: unknown; prompt?: unknown; referenceUrl?: unknown; sourceImageId?: unknown; model?: unknown; negativePrompt?: unknown; options?: unknown }
   if (draft.mode !== 'video' || typeof draft.prompt !== 'string') return null
   const model = typeof draft.model === 'string' && draft.model in AI_VIDEO_MODELS ? draft.model as keyof typeof AI_VIDEO_MODELS : null
   const maxPromptChars = model ? AI_VIDEO_MODELS[model].maxPromptChars : AI_VIDEO_MODELS['seedance-2-0'].maxPromptChars
   if (draft.prompt.length > maxPromptChars) return null
-  if (!model) return { mode: 'video', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }) }
+  if (!model) return { mode: 'video', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(isSourceImageId(draft.sourceImageId) && { sourceImageId: draft.sourceImageId }) }
   if (draft.negativePrompt !== undefined && (typeof draft.negativePrompt !== 'string' || draft.negativePrompt.length > AI_VIDEO_MODELS[model].maxNegativePromptChars)) return null
   const options = sanitizeVideoOptions(model, draft.options)
-  return { mode: 'video', prompt: draft.prompt, model, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(typeof draft.negativePrompt === 'string' && { negativePrompt: draft.negativePrompt }), ...(Object.keys(options).length > 0 && { options }) }
+  return { mode: 'video', prompt: draft.prompt, model, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(isSourceImageId(draft.sourceImageId) && { sourceImageId: draft.sourceImageId }), ...(typeof draft.negativePrompt === 'string' && { negativePrompt: draft.negativePrompt }), ...(Object.keys(options).length > 0 && { options }) }
 }
 
 function getStorage(): Storage | null {
@@ -80,6 +96,7 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
     prompt?: unknown
     script?: unknown
     referenceUrl?: unknown
+    sourceImageId?: unknown
     model?: unknown
     negativePrompt?: unknown
     options?: unknown
@@ -95,7 +112,7 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
   if (draft.mode === 'video') return sanitizeVideoCreationPrefill(draft)
   const maxPromptChars = MAX_PROMPT_LENGTH
   return typeof draft.prompt === 'string' && draft.prompt.length <= maxPromptChars
-    ? { mode: 'image', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }) }
+    ? { mode: 'image', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(isSourceImageId(draft.sourceImageId) && { sourceImageId: draft.sourceImageId }) }
     : null
 }
 

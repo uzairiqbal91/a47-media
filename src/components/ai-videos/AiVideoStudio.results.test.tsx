@@ -51,6 +51,20 @@ const video = (id: string, prompt: string, createdAt: string): AiVideoGeneration
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AiVideoStudio results controls', () => {
+  it('shows the animated processing card before the server acknowledges a submission', async () => {
+    const user = userEvent.setup()
+    let acknowledge: ((value: { ok: boolean; json: () => Promise<{ ids: string[] }> }) => void) | undefined
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { acknowledge = resolve })))
+
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+    await user.click(screen.getByRole('button', { name: 'Submit test video' }))
+
+    const processing = await screen.findByRole('status', { name: 'Video generation in progress' })
+    expect(processing.querySelectorAll('.generation-wave')).toHaveLength(3)
+
+    acknowledge?.({ ok: true, json: async () => ({ ids: ['server-video'] }) })
+  })
+
   it('requests and renders the server-sorted oldest page', async () => {
     const user = userEvent.setup()
     const newest = video('newest', 'Newest video', '2026-08-30T10:00:00.000Z')
