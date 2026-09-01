@@ -47,6 +47,14 @@ afterEach(() => {
 })
 
 describe('AiImageStudio desktop generation', () => {
+  it('keeps the creation panel focused on its specific heading', () => {
+    render(<AiImageStudio initialImages={[]} />)
+
+    const creationControls = screen.getByRole('region', { name: 'Image creation controls' })
+    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Create image' })).toBeVisible()
+  })
+
   it('keeps creations in the library until a thumbnail is clicked', async () => {
     const user = userEvent.setup()
     const older = completedImage('older', 'Older city study', '2026-08-29T10:00:00.000Z')

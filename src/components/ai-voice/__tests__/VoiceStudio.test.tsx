@@ -120,7 +120,9 @@ describe('VoiceStudio', () => {
   it('uses the shared two-container desktop hierarchy and creations toolbar', () => {
     setup()
 
-    expect(screen.getByRole('region', { name: 'Voice creation controls' })).toBeVisible()
+    const creationControls = screen.getByRole('region', { name: 'Voice creation controls' })
+    expect(creationControls).toBeVisible()
+    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Create voiceover' })).toBeVisible()
     expect(screen.getByRole('region', { name: 'Voice creations library' })).toBeVisible()
     expect(screen.getByRole('heading', { name: 'Creations' })).toBeVisible()

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
@@ -23,7 +23,9 @@ describe('AiVideoStudio creation prefill', () => {
   it('uses the same two-container desktop hierarchy as AI Images', () => {
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
 
-    expect(screen.getByRole('region', { name: 'Video creation controls' })).toBeInTheDocument()
+    const creationControls = screen.getByRole('region', { name: 'Video creation controls' })
+    expect(creationControls).toBeInTheDocument()
+    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Create video' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Video creations library' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Creations' })).toBeInTheDocument()

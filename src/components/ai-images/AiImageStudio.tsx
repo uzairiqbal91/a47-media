@@ -393,9 +393,8 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
         {/* ── LEFT PANEL ── */}
         <section aria-label="Image creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
-          <div className="border-b border-border px-6 pb-3 pt-5">
-            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Create</p>
-            <h2 className="mt-1 text-lg font-semibold text-foreground">Create image</h2>
+          <div className="border-b border-border px-6 py-5">
+            <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create image</h2>
           </div>
           {/* Model selector dropdown */}
           <div className="px-6 pb-0 pt-4">{modelSelector}</div>

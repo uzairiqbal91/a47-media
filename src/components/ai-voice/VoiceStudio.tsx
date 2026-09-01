@@ -878,9 +878,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
       <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
         <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
           <section aria-label="Voice creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
-            <div className="border-b border-border px-6 pb-3 pt-5">
-              <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Create</p>
-              <h2 className="mt-1 text-lg font-semibold text-foreground">Create voiceover</h2>
+            <div className="border-b border-border px-6 py-5">
+              <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create voiceover</h2>
             </div>
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
             <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton(generateAndToast)}</div>
