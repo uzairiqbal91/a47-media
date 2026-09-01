@@ -39,7 +39,7 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof ImagePrevie
 
 describe('ImagePreviewDialog', () => {
   it('uses the shared soft layout and hides unavailable navigation', () => {
-    renderDialog()
+    renderDialog({ image: { ...image, references: ['https://media.example/reference.png'] } })
 
     expect(screen.getByRole('dialog', { name: image.title })).toHaveClass('lg:rounded-[28px]')
     expect(screen.getByTestId('image-preview-media')).toHaveClass('rounded-[20px]')
@@ -51,6 +51,10 @@ describe('ImagePreviewDialog', () => {
     expect(screen.getByTestId('image-preview-mobile-header')).toHaveClass('lg:hidden')
     expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Close image preview' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Prompt' })).toHaveClass('!font-sans')
+    expect(screen.getByRole('heading', { name: 'References' })).toHaveClass('!font-sans')
+    expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).toHaveClass('grid-cols-1')
+    expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).not.toHaveClass('sm:grid-cols-2')
   })
 
   it('places infrequent actions in the More menu', async () => {

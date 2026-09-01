@@ -61,7 +61,7 @@ function ActionButton({ action, variant }: { action: ImagePreviewAction; variant
       variant={variant}
       disabled={action.disabled}
       onClick={action.onSelect}
-      className="min-h-11 w-full rounded-[14px] px-3"
+      className="min-h-11 min-w-0 w-full whitespace-normal rounded-[14px] px-4 text-center leading-tight"
     >
       <Icon className="h-4 w-4" aria-hidden="true" />
       {action.label}
@@ -191,7 +191,7 @@ export function ImagePreviewDialog({
 
           <aside
             aria-label="Image details"
-            className="max-h-[48dvh] shrink-0 overflow-y-auto border-t border-border/70 bg-card p-5 lg:max-h-none lg:w-[23rem] lg:border-l lg:border-t-0 lg:p-6"
+            className="max-h-[48dvh] shrink-0 overflow-y-auto border-t border-border/70 bg-card p-5 font-sans lg:max-h-none lg:w-[23rem] lg:border-l lg:border-t-0 lg:p-6"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -223,7 +223,7 @@ export function ImagePreviewDialog({
 
             {image.prompt && (
               <section className="mt-6">
-                <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Prompt</h2>
+                <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">Prompt</h2>
                 <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{image.prompt}</p>
               </section>
             )}
@@ -238,7 +238,7 @@ export function ImagePreviewDialog({
 
             {image.references && image.references.length > 0 && (
               <section className="mt-5 border-t border-border/70 pt-5">
-                <h2 className="text-xs text-muted-foreground">References</h2>
+                <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">References</h2>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {image.references.map((url, index) => (
                     // eslint-disable-next-line @next/next/no-img-element
@@ -253,7 +253,7 @@ export function ImagePreviewDialog({
             <div className="mt-6 border-t border-border/70 pt-5">
               <ActionButton action={primaryAction} variant="default" />
               <div className="mt-2 flex items-stretch gap-2">
-                <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-2">
+                <div className="grid min-w-0 flex-1 grid-cols-1 gap-2">
                   <ActionButton action={secondaryActions[0]} variant="outline" />
                   <ActionButton action={secondaryActions[1]} variant="outline" />
                 </div>
