@@ -45,6 +45,7 @@ export type PreviewDeleteControlProps = {
   identityKey: string;
   noun: "image" | "video";
   onDelete: () => Promise<void>;
+  onErrorChange?: (error: string | null) => void;
 };
 
 export function PreviewActionButton({
@@ -73,6 +74,7 @@ export function PreviewDeleteControl({
   identityKey,
   noun,
   onDelete,
+  onErrorChange,
 }: PreviewDeleteControlProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -83,20 +85,23 @@ export function PreviewDeleteControl({
     setConfirmDelete(false);
     setDeleting(false);
     setDeleteError(null);
+    onErrorChange?.(null);
     deletingRef.current = false;
-  }, [identityKey]);
+  }, [identityKey, onErrorChange]);
 
   const deleteMedia = async () => {
     if (deletingRef.current) return;
     deletingRef.current = true;
     setDeleting(true);
     setDeleteError(null);
+    onErrorChange?.(null);
     try {
       await onDelete();
     } catch (reason) {
-      setDeleteError(
-        reason instanceof Error ? reason.message : `Could not delete ${noun}.`,
-      );
+      const message =
+        reason instanceof Error ? reason.message : `Could not delete ${noun}.`;
+      setDeleteError(message);
+      onErrorChange?.(message);
       setConfirmDelete(false);
     } finally {
       deletingRef.current = false;
@@ -106,7 +111,7 @@ export function PreviewDeleteControl({
 
   return (
     <div className="mt-6 border-t border-border/70 pt-4">
-      {deleteError && (
+      {!onErrorChange && deleteError && (
         <p
           role="alert"
           className="mb-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"

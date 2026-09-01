@@ -1,6 +1,6 @@
 "use client";
 
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import type { LucideIcon } from "lucide-react";
 import { Ellipsis, X } from "lucide-react";
@@ -79,12 +79,14 @@ export function ImagePreviewDialog({
   onCloseAutoFocus,
   onEscapeKeyDown,
 }: ImagePreviewDialogProps) {
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const imageMedia = (
     <div
       data-testid="image-preview-media"
       className="relative flex max-h-full w-full max-w-4xl items-center justify-center overflow-hidden rounded-[20px]"
     >
       {image.src ? (
+        // eslint-disable-next-line @next/next/no-img-element
         <img
           src={image.src}
           alt={image.alt}
@@ -172,6 +174,7 @@ export function ImagePreviewDialog({
           </h2>
           <div className="mt-2 flex flex-wrap gap-2">
             {image.references.map((url, index) => (
+              // eslint-disable-next-line @next/next/no-img-element
               <img
                 key={url}
                 src={url}
@@ -182,12 +185,12 @@ export function ImagePreviewDialog({
           </div>
         </section>
       )}
-      {error && (
+      {(deleteError ?? error) && (
         <p
           role="alert"
           className="mt-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
         >
-          {error}
+          {deleteError ?? error}
         </p>
       )}
       <div className="mt-6 border-t border-border/70 pt-5">
@@ -240,6 +243,7 @@ export function ImagePreviewDialog({
         identityKey={identityKey}
         noun="image"
         onDelete={onDelete}
+        onErrorChange={setDeleteError}
       />
     </>
   );

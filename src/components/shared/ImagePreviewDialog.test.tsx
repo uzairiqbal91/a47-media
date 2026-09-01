@@ -221,7 +221,7 @@ describe("ImagePreviewDialog", () => {
     expect(onNext).not.toHaveBeenCalled();
   });
 
-  it("reports delete failures, resets confirmation, and blocks duplicate requests", async () => {
+  it("prioritizes a delete failure over an external error, resets confirmation, and blocks duplicate requests", async () => {
     const user = userEvent.setup();
     let rejectDelete: ((reason: Error) => void) | undefined;
     const onDelete = vi.fn(
@@ -230,7 +230,7 @@ describe("ImagePreviewDialog", () => {
           rejectDelete = reject;
         }),
     );
-    renderDialog({ onDelete });
+    renderDialog({ onDelete, error: "External error" });
 
     await user.click(screen.getByRole("button", { name: "Delete image" }));
     const confirm = screen.getByRole("button", { name: "Confirm delete" });
@@ -241,6 +241,8 @@ describe("ImagePreviewDialog", () => {
 
     rejectDelete?.(new Error("Delete failed"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Delete failed");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText("External error")).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Delete image" }),
     ).toBeInTheDocument();
