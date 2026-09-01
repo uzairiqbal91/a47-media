@@ -8,6 +8,7 @@ import { AlertTriangle, Globe2, Instagram, Loader2, ShieldCheck, Sparkles } from
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { CHAPTER_BODY_CLASS, ChapterHeader } from '@/components/mission-control/journey-chrome'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -220,11 +221,18 @@ export function OnboardingIntake({
   const valid = validSampleCount(samples)
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-8 p-6">
-      <header className="space-y-2">
-        <h1 className="font-display text-2xl font-semibold text-foreground">{INTAKE_COPY.title}</h1>
-        <p className="font-sans text-sm text-muted-foreground">{INTAKE_COPY.lede}</p>
-      </header>
+    // ENG-477 U4 — the brief, in the editorial register, with a standing panel beside it.
+    //
+    // Same fields, same payload, same submit: the intake's content was never the problem (measured
+    // 2026-09-01 — the samples are PASTED, so this screen is barely typing at all). What it lacked
+    // was a reason for the client to watch it. The panel on the right fills in as answers land, so
+    // they see their own masthead assemble instead of watching someone fill in a form.
+    //
+    // Two columns, not a wizard: splitting six short fields across six screens would add clicks to
+    // a step that already costs about four minutes, to solve a problem it does not have.
+    <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-14">
+      <div className={CHAPTER_BODY_CLASS}>
+        <ChapterHeader kicker="The brief" title={INTAKE_COPY.title} lede={INTAKE_COPY.lede} />
 
       {/* ─── Languages ─── */}
       <section className="space-y-2">
@@ -398,12 +406,64 @@ export function OnboardingIntake({
         </Button>
       </footer>
 
-      {/* A quiet running total, so the operator can see the bar without reading the blocker. */}
-      <p className="sr-only" aria-live="polite">
-        {valid} of {MIN_SAMPLES} writing samples ready.
-      </p>
+        {/* A quiet running total, so the operator can see the bar without reading the blocker. */}
+        <p className="sr-only" aria-live="polite">
+          {valid} of {MIN_SAMPLES} writing samples ready.
+        </p>
+      </div>
+
+      {/*
+        The standing panel. Read-only and derived entirely from the fields on the left — it holds no
+        state of its own, so it cannot disagree with what will actually be submitted.
+
+        `aria-hidden`: every value here is already announced by the control that owns it, and a
+        screen reader hearing each answer twice is worse than not having the panel at all. It is a
+        visual aid for the person on the other end of the screen-share.
+      */}
+      <aside
+        aria-hidden="true"
+        className="hidden h-fit border-t-2 border-editorial-rust pt-5 lg:block"
+      >
+        <p className="font-display text-xl font-medium leading-tight text-editorial-ink">
+          {workspaceName}
+        </p>
+        <dl className="mt-4">
+          <PanelFact label="Publishes in" value={languageSummary(languageSet)} />
+          <PanelFact label="Website" value={websiteUrl.trim() || null} />
+          <PanelFact label="Instagram" value={instagram.trim() || null} />
+          <PanelFact label="Regulated" value={regulated ? jurisdiction || 'Yes' : null} />
+          <PanelFact
+            label="Writing samples"
+            value={valid > 0 ? `${valid} of ${MIN_SAMPLES} pasted` : null}
+          />
+        </dl>
+      </aside>
     </div>
   )
+}
+
+/** One line of the standing panel. An unanswered field shows a rule, never a blank. */
+function PanelFact({ label, value }: { label: string; value: string | null }) {
+  return (
+    <div className="border-b border-editorial-rule/60 py-2.5 last:border-b-0">
+      <dt className="font-sans text-[10px] font-semibold uppercase tracking-[0.16em] text-editorial-muted">
+        {label}
+      </dt>
+      <dd
+        className={`font-sans text-sm ${value ? 'text-editorial-ink' : 'text-editorial-muted'}`}
+      >
+        {value ?? '—'}
+      </dd>
+    </div>
+  )
+}
+
+/** The chosen languages, named rather than counted — a client reads this over a shoulder. */
+function languageSummary(selected: Set<string>): string | null {
+  const names = CONTENT_LANGUAGES.filter((l) => selected.has(l.value)).map((l) => l.label)
+  if (names.length === 0) return null
+  if (names.length <= 3) return names.join(', ')
+  return `${names.slice(0, 3).join(', ')} +${names.length - 3}`
 }
 
 async function kickIngest(kitId: string, sourceType: 'website' | 'instagram', sourceRef: string) {

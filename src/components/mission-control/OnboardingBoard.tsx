@@ -25,6 +25,7 @@ import {
   type OnboardingBoard as BoardState,
 } from '@/lib/clients/onboarding-board'
 import type { RulesReviewState } from '@/lib/clients/rules-review-state'
+import type { OnboardingFinding } from '@/lib/clients/onboarding-findings'
 
 /**
  * ENG-421 U6 (R6, R7, R8, R9, R30) — the build board.
@@ -131,6 +132,11 @@ export interface OnboardingBoardProps {
   /** Rendered once every row is terminal — the receipt (R18). */
   receiptSlot?: React.ReactNode
   /**
+   * ENG-477 U3 — what the completed steps have established, derived on the server from the tables
+   * that already store it. Optional and defaulted: the board must render without it.
+   */
+  findings?: OnboardingFinding[]
+  /**
    * Override the retry action. Tests pass a spy; production does not pass anything.
    *
    * It DEFAULTS to the real handler rather than to nothing. The previous shape made the button
@@ -183,6 +189,7 @@ export function OnboardingBoard({
   masterLensSlot,
   rulebookSlot,
   receiptSlot,
+  findings = [],
   onRetry,
   onSkip,
 }: OnboardingBoardProps) {
@@ -334,27 +341,37 @@ export function OnboardingBoard({
           </ol>
         </details>
       ) : (
-        // No gap between rows: they are separated by their own hairline rules now, and a gap as
-        // well would re-introduce the stack-of-cards reading the rules exist to replace.
-        <ol aria-live="polite" aria-label="Build progress">
-          {rows.map((row) => (
-            <li key={row.id}>
-              <BoardRowCard
-                row={row}
-                onRetry={retry}
-                onSkip={skip}
-                onRefresh={handleManualRefresh}
-                slot={slotFor(row, {
-                  transcriptSlot,
-                  sampleLensSlot,
-                  questionsSlot,
-                  masterLensSlot,
-                  rulebookSlot,
-                })}
-              />
-            </li>
-          ))}
-        </ol>
+        // ENG-477 U3 — the steps, and what they are learning, side by side.
+        //
+        // The findings column is the reason a client watches this screen at all (KD4). It buys no
+        // time — the build is 2–3 minutes, measured — so it earns its place only by being true:
+        // every line is read back from a table that already stores it (KD5), and a step with
+        // nothing specific to say contributes nothing rather than filling the space (R6).
+        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-12">
+          {/* No gap between rows: they are separated by their own hairline rules now, and a gap as
+              well would re-introduce the stack-of-cards reading the rules exist to replace. */}
+          <ol aria-live="polite" aria-label="Build progress">
+            {rows.map((row) => (
+              <li key={row.id}>
+                <BoardRowCard
+                  row={row}
+                  onRetry={retry}
+                  onSkip={skip}
+                  onRefresh={handleManualRefresh}
+                  slot={slotFor(row, {
+                    transcriptSlot,
+                    sampleLensSlot,
+                    questionsSlot,
+                    masterLensSlot,
+                    rulebookSlot,
+                  })}
+                />
+              </li>
+            ))}
+          </ol>
+
+          <FindingsStream findings={findings} />
+        </div>
       )}
     </div>
   )
@@ -387,6 +404,59 @@ function slotFor(
     return slots.rulebookSlot
   }
   return undefined
+}
+
+/**
+ * ENG-477 U3 — the findings column.
+ *
+ * Deliberately quiet. This decorates a wait measured at 1.9–2.8 minutes, so the choreography suits
+ * about 150 seconds of arrivals, not the five minutes the plan originally imagined — one line at a
+ * time, no counters, no spinner racing a bar. The animation is suppressed under
+ * `prefers-reduced-motion` by `motion-reduce:animate-none` (R19): the findings still arrive, they
+ * simply stop sliding.
+ *
+ * `aria-live="polite"` so a screen reader hears each finding once as it lands, and the heading is
+ * present even when the list is empty — a column that appears from nowhere mid-build is more
+ * startling than one that was always there and filled up.
+ */
+function FindingsStream({ findings }: { findings: OnboardingFinding[] }) {
+  return (
+    <aside className="h-fit border-t-2 border-editorial-rust pt-5">
+      <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.2em] text-editorial-rust">
+        What we&rsquo;re learning
+      </p>
+
+      {findings.length === 0 ? (
+        <p className="mt-4 font-sans text-sm leading-relaxed text-editorial-muted">
+          Nothing to report yet. Findings appear here as each step finishes.
+        </p>
+      ) : (
+        <ul className="mt-4 space-y-4" aria-live="polite" aria-label="What we are learning">
+          {findings.map((finding) => (
+            <li
+              key={finding.id}
+              className="animate-in fade-in slide-in-from-bottom-1 border-l-2 border-editorial-rule pl-3 duration-300 motion-reduce:animate-none"
+            >
+              <p className="font-sans text-[10px] uppercase tracking-[0.14em] text-editorial-muted">
+                {ROW_LABEL[finding.source] ?? finding.source}
+              </p>
+              <p className="font-sans text-[13px] leading-relaxed text-editorial-ink">
+                {finding.text}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </aside>
+  )
+}
+
+/** Attribution labels, in the same client-readable language the rows use. */
+const ROW_LABEL: Partial<Record<BoardRow['id'], string>> = {
+  website: 'Their website',
+  instagram: 'Their Instagram',
+  sample_lens: 'Their writing',
+  interview_questions: 'Interview questions',
 }
 
 function BoardRowCard({

@@ -18,6 +18,7 @@ import {
 import { OnboardingJourney } from '@/components/mission-control/OnboardingJourney'
 import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
 import { deriveChapters } from '@/lib/clients/onboarding-chapter'
+import { deriveFindings } from '@/lib/clients/onboarding-findings'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
@@ -589,6 +590,28 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // interview row and nothing else. Derived, never stored — same reasoning as the board itself.
   const chapters = deriveChapters({ intakeSubmitted: true, board, live })
 
+  // ENG-477 U3 — what the machine noticed, read back from the tables that already store it.
+  //
+  // KD5: every finding is an EXISTING fact. This query asks only for the columns those facts come
+  // from, so a finding that needed a new number would need a schema change to exist at all — which
+  // is the friction that keeps the panel honest.
+  const { data: ingestRuns } = await service
+    .from('brand_kit_ingest_runs')
+    .select('source_type, status, source_ref, item_count')
+    .eq('client_workspace_id', workspaceId)
+    .order('created_at', { ascending: true })
+
+  const findings = deriveFindings({
+    ingestRuns: (ingestRuns ?? []) as Array<{
+      source_type: string | null
+      status: string | null
+      source_ref: string | null
+      item_count: number | null
+    }>,
+    sampleCount: (workspace.sample_inputs ?? []).length,
+    questionSections,
+  })
+
   return (
     <OnboardingJourney workspaceName={workspace.name} chapters={chapters}>
       {/* R21 — a note, not a wall. The board stays readable on a phone; only the editing is
@@ -601,6 +624,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         <OnboardingBoard
           workspaceId={workspaceId}
           workspaceName={workspace.name}
+          findings={findings}
           initial={{ ...board, rulesReview }}
           sampleLensSlot={
             // R9 — READ-ONLY. Voice editing happens on the Master Lens, and later in the Brand Book;
