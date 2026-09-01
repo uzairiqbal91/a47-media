@@ -1,10 +1,13 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CheckCircle2, Circle, Loader2, MinusCircle } from 'lucide-react'
 
+import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
+import { useBoardRetry } from '@/components/mission-control/useBoardRetry'
+import { useBoardSkip } from '@/components/mission-control/useBoardSkip'
 import {
   CHAPTER_BODY_CLASS,
   ChapterHeader,
@@ -42,6 +45,24 @@ import { summaryHasContent, type LearnedSummary } from '@/lib/clients/learned-su
  * who wants to check a line. Every fact in the summary is lifted or measured, never generated for
  * this screen.
  *
+ * ─── A source that never started has to be startable HERE ───
+ *
+ * Found by running the flow end to end (2026-09-02). Torchlight 9's Instagram read 30 posts and its
+ * website never started at all — the two reads were kicked concurrently and contended on the
+ * ingest route's per-brand-kit advisory lock, so the loser was refused before its run row was
+ * inserted. That race is fixed in `OnboardingIntake`.
+ *
+ * What made it a DEAD END rather than a hiccup was this screen. The board it replaced already
+ * returned `retryable: true, skippable: true` for exactly this state ("A source on file with NO run
+ * is not 'about to start' — nothing is going to start it"), and the seven-screen rebuild collapsed
+ * every non-terminal board state into one `pending` with no button. So the gate held — correctly,
+ * because the read genuinely had not happened — and there was nothing on screen that could make it
+ * happen. Next never appeared, and the client could not be onboarded at all.
+ *
+ * The two controls are the board's own, through its own hooks: start it again, or build without it.
+ * A retry alone is not enough — a website whose host refuses to serve us at all is a retry that can
+ * never succeed, and the skip is the only way past.
+ *
  * ─── It does not advance itself ───
  *
  * The read finishing is not the operator deciding to move on: *"I should only advance to screen
@@ -50,6 +71,8 @@ import { summaryHasContent, type LearnedSummary } from '@/lib/clients/learned-su
  */
 
 export interface OnboardingLearnedProps {
+  /** Needed for the retry and skip actions on a source that never started. */
+  workspaceId: string
   workspaceName: string
   /** The voice read from their samples. Null until the sample lens exists. */
   sampleLensMarkdown: string | null
@@ -76,7 +99,21 @@ export interface OnboardingLearnedProps {
    * and a source that has finished stays finished on screen instead of being hidden behind one
    * spinner that only clears when the slowest of them lands.
    */
-  steps: Array<{ id: string; label: string; state: 'done' | 'working' | 'pending' | 'skipped' }>
+  steps: Array<{
+    id: string
+    label: string
+    state: 'done' | 'working' | 'pending' | 'skipped'
+    /**
+     * Whether this source can be started again from here.
+     *
+     * Straight off the board row's own `retryable`, never re-derived: the board decides what is
+     * startable, and a second opinion on this screen is how the two come to disagree about whether
+     * an operator is stuck.
+     */
+    retryable?: boolean
+    /** Whether the operator may choose to build without it. The board's `skippable`. */
+    skippable?: boolean
+  }>
 }
 
 /** Attribution labels, in the same client-readable language the steps use. */
@@ -105,6 +142,7 @@ const STEP_WORD = {
 } as const
 
 export function OnboardingLearned({
+  workspaceId,
   workspaceName,
   sampleLensMarkdown,
   summary,
@@ -113,6 +151,24 @@ export function OnboardingLearned({
   steps,
 }: OnboardingLearnedProps) {
   const router = useRouter()
+  const retry = useBoardRetry(workspaceId)
+  const skip = useBoardSkip(workspaceId)
+  const [busy, setBusy] = useState<string | null>(null)
+
+  /** Start a stuck source, or build without it, then pull a fresh render either way. */
+  const act = useCallback(
+    async (id: string, what: 'retry' | 'skip') => {
+      setBusy(id)
+      try {
+        if (what === 'retry') await retry(id as never)
+        else await skip(id as never, true)
+        router.refresh()
+      } finally {
+        setBusy(null)
+      }
+    },
+    [retry, skip, router],
+  )
 
   /**
    * Pull a fresh server render while anything is still reading.
@@ -167,6 +223,35 @@ export function OnboardingLearned({
                 <span className="font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
                   {STEP_WORD[step.state]}
                 </span>
+
+                {/*
+                  The way out of a source that is never going to start on its own. Only on a row the
+                  BOARD says is startable — this screen does not decide that.
+                */}
+                {step.state === 'pending' && (step.retryable || step.skippable) && (
+                  <span className="ml-auto flex items-center gap-2">
+                    {step.retryable && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy !== null}
+                        onClick={() => void act(step.id, 'retry')}
+                      >
+                        {busy === step.id ? 'Starting…' : 'Start this read'}
+                      </Button>
+                    )}
+                    {step.skippable && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy !== null}
+                        onClick={() => void act(step.id, 'skip')}
+                      >
+                        Build without it
+                      </Button>
+                    )}
+                  </span>
+                )}
               </li>
             )
           })}

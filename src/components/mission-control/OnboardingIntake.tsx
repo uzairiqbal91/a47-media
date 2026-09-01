@@ -175,19 +175,47 @@ export function OnboardingIntake({
         return
       }
 
-      // The two source reads, fired here rather than on the server: `/api/brand-kits/[id]/ingest`
-      // owns the advisory lock, the run rows the board reads, the Apify gate and the SSRF-checked
-      // fetch. A blank field is never kicked — that row is `not applicable` on the board (R2), not
-      // a doomed fetch.
+      /**
+       * The two source reads, fired here rather than on the server: `/api/brand-kits/[id]/ingest`
+       * owns the advisory lock, the run rows the board reads, the Apify gate and the SSRF-checked
+       * fetch. A blank field is never kicked — that row is `not applicable` on the board (R2), not
+       * a doomed fetch.
+       *
+       * ─── ONE AT A TIME (ENG-477, end-to-end run 2026-09-02) ───
+       *
+       * These used to go out together in a `Promise.all`, and that was a race the ingest route is
+       * built to refuse. Its advisory lock is keyed `brand-kit-ingest:{kitId}` — the BRAND KIT, not
+       * the source type — so two concurrent kicks contend, the loser gets a 409 and, because the
+       * run row is INSERTED INSIDE the lock, leaves no row at all.
+       *
+       * The board then reads no run for that source and shows "Not started yet"; screen 2's gate
+       * requires every source to be settled, so Next never appears. Onboarding was permanently
+       * stuck, silently, for any client with BOTH a website and an Instagram — which is the normal
+       * case. Caught by running the flow: Torchlight 9's Instagram read 30 posts and its website
+       * never started.
+       *
+       * Sequential is the whole fix. It costs a second or two on a screen that then waits a minute
+       * for the read anyway.
+       */
       const wantsWebsite = Boolean(websiteUrl.trim())
       const wantsInstagram = Boolean(instagram.trim())
       if (wantsWebsite || wantsInstagram) {
         const kitId = await ensureBrandKitId(workspaceId)
         if (kitId) {
-          await Promise.all([
-            wantsWebsite ? kickIngest(kitId, 'website', websiteUrl.trim()) : null,
-            wantsInstagram ? kickIngest(kitId, 'instagram', instagram.trim()) : null,
-          ])
+          const failed: string[] = []
+          if (wantsWebsite && !(await kickIngest(kitId, 'website', websiteUrl.trim()))) {
+            failed.push('website')
+          }
+          if (wantsInstagram && !(await kickIngest(kitId, 'instagram', instagram.trim()))) {
+            failed.push('Instagram')
+          }
+          // Said out loud. A swallowed refusal is what turned a lock collision into a dead end with
+          // nothing on screen to act on — see `kickIngest`.
+          if (failed.length > 0) {
+            toast.warning(
+              `Could not start the ${failed.join(' and ')} read. Start it again from the next screen.`,
+            )
+          }
         } else {
           // Not fatal: the voice work is already running. The board shows these rows as failed and
           // the operator can retry them there.
@@ -466,15 +494,34 @@ function languageSummary(selected: Set<string>): string | null {
   return `${names.slice(0, 3).join(', ')} +${names.length - 3}`
 }
 
-async function kickIngest(kitId: string, sourceType: 'website' | 'instagram', sourceRef: string) {
+/**
+ * Start one source read. Answers whether it actually started.
+ *
+ * ─── Why the return value exists (ENG-477, end-to-end run 2026-09-02) ───
+ *
+ * This used to swallow everything, on the reasoning that "the board is the record — a read that
+ * never started shows there as a row the operator can retry". That premise is false for the one
+ * failure that matters: the ingest route inserts its run row INSIDE the advisory lock, so a request
+ * refused before the lock (409 contention, 404, a validation 400) creates NO ROW. There is nothing
+ * on the board to retry and nothing anywhere that says a read was refused.
+ *
+ * A non-OK response is therefore reported now. The thrown case stays quiet in here and is reported
+ * by the caller through the same channel, so a network drop and a refusal read the same to the
+ * operator: this source did not start, start it again.
+ */
+async function kickIngest(
+  kitId: string,
+  sourceType: 'website' | 'instagram',
+  sourceRef: string,
+): Promise<boolean> {
   try {
-    await fetch(`/api/brand-kits/${kitId}/ingest`, {
+    const res = await fetch(`/api/brand-kits/${kitId}/ingest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sourceType, sourceRef }),
     })
+    return res.ok
   } catch {
-    // The board is the record. A read that never started shows there as a row the operator can
-    // retry, which beats a toast they have already navigated away from.
+    return false
   }
 }

@@ -161,3 +161,83 @@ describe('what it says they never do', () => {
     expect(buildLearnedSummary(input()).never).toContain('Uses exclamation marks')
   })
 })
+
+
+/**
+ * ENG-477 — the shape a REAL sample lens actually has.
+ *
+ * Captured verbatim from the end-to-end run on 2026-09-02 (Torchlight 9). The generator does not
+ * write prose sections: it writes a sub-heading, bullets of the form `<claim>: "<evidence>"
+ * [sample N]`, then a second sub-heading and a list of open questions for the interview.
+ *
+ * The previous extractor took "the first sentence" of that, flattened, and put the whole section on
+ * screen — headings, citations and a trailing question — on the one screen designed to be read
+ * aloud to a client. These cases are that document, so the fixture cannot drift back to a tidy
+ * shape the generator never produces.
+ */
+const REAL_TONE_SECTION = [
+  'Observed patterns',
+  '- Sentences predominantly short and declarative: "Regulators have been slow." [sample 1] / "Cooling is the harder problem." [sample 2]',
+  '- Numeric precision throughout: "roughly 4,000 parcels per depot per day" [sample 1]',
+  'Observable signals',
+  '- Average sentence length? Short to medium; rarely exceeds 25 words',
+  'Avoid',
+  '- Exclamation points or emphatic punctuation',
+].join('\n')
+
+describe('the voice line, against a real generated lens', () => {
+  function voiceOf(section: string): string | null {
+    return buildLearnedSummary({
+      sampleLensMarkdown: `# Tone & Style\n\n${section}`,
+      typicalWords: null,
+      ingestRuns: [],
+      sampleCount: 0,
+    }).voice
+  }
+
+  it('takes the CLAIM and leaves the evidence behind', () => {
+    expect(voiceOf(REAL_TONE_SECTION)).toBe('Sentences predominantly short and declarative')
+  })
+
+  it('does not include the sub-heading', () => {
+    // "Observed patterns" is not a markdown heading, so nothing stripped it before.
+    expect(voiceOf(REAL_TONE_SECTION)).not.toContain('Observed patterns')
+  })
+
+  it('does not include a citation marker', () => {
+    expect(voiceOf(REAL_TONE_SECTION)).not.toMatch(/\[sample/i)
+  })
+
+  it('does not run past the first bullet', () => {
+    expect(voiceOf(REAL_TONE_SECTION)).not.toContain('Numeric precision')
+  })
+
+  it('never ends on a question meant for the interviewer', () => {
+    // "Average sentence length?" is a prompt for the call, not a description of the client — and
+    // the broken version ended the voice line on exactly that.
+    const questionsOnly = ['Observable signals', '- Average sentence length?'].join('\n')
+
+    expect(voiceOf(questionsOnly)).toBeNull()
+  })
+
+  it('still reads an ordinary prose section', () => {
+    // The fix must not require the bullet shape: an older lens, or a hand-edited one, is prose.
+    expect(voiceOf('Torchlight is measured and technical. It never oversells.')).toBe(
+      'Torchlight is measured and technical.',
+    )
+  })
+
+  it('keeps a colon that belongs to the sentence', () => {
+    // Cutting at every colon would truncate a real answer. Only a colon introducing quoted evidence
+    // is a cut point.
+    expect(voiceOf('The rule is simple: nothing is published without a source.')).toBe(
+      'The rule is simple: nothing is published without a source.',
+    )
+  })
+
+  it('answers null rather than putting a paragraph on the screen', () => {
+    const wall = `- ${'word '.repeat(80)}`
+
+    expect(voiceOf(wall)).toBeNull()
+  })
+})

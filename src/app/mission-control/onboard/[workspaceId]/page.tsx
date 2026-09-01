@@ -724,7 +724,16 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           : row?.state === 'working'
             ? ('working' as const)
             : ('pending' as const)
-    return { id, label, state }
+    /**
+     * The board's OWN verdict on whether this row can be started or skipped, carried through
+     * unchanged.
+     *
+     * Collapsing eight board states into four screen states threw these two flags away, and that is
+     * what turned a source which never started into a dead end: the board already answered
+     * `retryable: true, skippable: true` for it, and the screen that replaced the board rendered no
+     * button. Re-deriving them here would be a second opinion about whether an operator is stuck.
+     */
+    return { id, label, state, retryable: row?.retryable ?? false, skippable: row?.skippable ?? false }
   })
 
   /**
@@ -764,6 +773,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
 
       {currentChapter === 'learned' && (
         <OnboardingLearned
+          workspaceId={workspaceId}
           workspaceName={workspace.name}
           sampleLensMarkdown={sampleLensMarkdown}
           summary={learnedSummary}

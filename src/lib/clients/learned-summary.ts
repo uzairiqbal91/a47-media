@@ -96,28 +96,97 @@ export function summaryHasContent(summary: LearnedSummary): boolean {
 }
 
 /**
- * The first sentence of a section, trimmed of markdown furniture.
+ * One readable line describing a section — the claim, not the evidence for it.
  *
- * Bullets, bold markers and headings are stripped rather than rendered: this lands in a definition
- * list, not a prose block, so a stray `**` would show as literal asterisks on a client's screen.
+ * ─── Why this is not "the first sentence" ───
+ *
+ * It was, and the end-to-end run on 2026-09-02 showed what that produces. These lens sections are
+ * not prose: they are a sub-heading, then bullets of the form
+ *
+ *     <claim>: "<quoted evidence>" [sample 2]
+ *
+ * then another sub-heading and a list of open questions. Taking "the first sentence" of that
+ * flattened text yielded, verbatim on screen 2:
+ *
+ *     Observed patterns Sentences predominantly short and declarative: "Regulators have been
+ *     slow." [sample 1] / "Cooling is the harder problem." [sample 2] … Average sentence length?
+ *
+ * — the whole section, headings and citations included, ending mid-question. On the one screen
+ * designed to be read aloud to a client.
+ *
+ * Two separate causes, both worth naming because either alone would still break it: the sub-heading
+ * is not a markdown `#` heading so it was never stripped, and the sentence regex required a full
+ * stop followed by a capital, which `slow." [sample 1]` is not.
+ *
+ * ─── What it takes instead ───
+ *
+ * The first BULLET's claim, cut at the colon that introduces its evidence. That is a phrase the
+ * analysis already wrote to be read — "Sentences predominantly short and declarative" — rather than
+ * something assembled here.
  */
 function firstSentence(section: string | undefined): string | null {
   if (!section) return null
-  const flat = section
-    .split('\n')
-    .map((line) => line.replace(/^[-*•]\s*/, '').replace(/^#+\s*/, '').trim())
-    .filter((line) => line.length > 0)
-    .join(' ')
-    .replace(/\*\*/g, '')
+
+  for (const raw of section.split('\n')) {
+    const line = raw
+      .replace(/^\s*[-*•]\s*/, '')
+      .replace(/^#+\s*/, '')
+      .replace(/\*\*/g, '')
+      .trim()
+    if (!line) continue
+    // A sub-heading: a short line that states no claim. "Observed patterns", "Observable signals",
+    // "Avoid". Skipping by SHAPE rather than by a list of known headings — the list would go stale
+    // the first time the lens prompt gained a section.
+    if (isSubHeading(line)) continue
+
+    const claim = readClaim(line)
+    if (claim) return claim
+  }
+
+  return null
+}
+
+/** A short line with no sentence punctuation and no colon is a label, not a claim. */
+function isSubHeading(line: string): boolean {
+  if (/[.!?:]/.test(line)) return false
+  return line.split(/\s+/).length <= 5
+}
+
+/**
+ * The claim a bullet makes, without the evidence it cites.
+ *
+ * Cut at the colon ONLY when what follows looks like quoted evidence or a citation — a colon inside
+ * ordinary prose ("The dispute turns on this: nobody agrees") is part of the sentence, and cutting
+ * there would truncate a real answer. Then trim to one sentence and drop any `[sample 2]` marker,
+ * which is a provenance tag for a reader of the full document, not part of the description.
+ */
+function readClaim(line: string): string | null {
+  let text = line
+
+  const colon = text.indexOf(': ')
+  if (colon > 0 && /^["“'\[]/.test(text.slice(colon + 2).trim())) {
+    text = text.slice(0, colon)
+  }
+
+  text = text
+    .replace(/\[sample[^\]]*\]/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
-  if (!flat) return null
 
-  // Split on a full stop followed by a space and a capital — not on every full stop, which would
-  // cut "e.g." and decimals mid-sentence.
-  const match = flat.match(/^(.*?[.!?])(?:\s+[A-Z(]|$)/)
-  const sentence = (match?.[1] ?? flat).trim()
-  return sentence.length > 0 ? sentence : null
+  // A trailing question ("Average sentence length?") is a prompt to the interviewer, not a
+  // description of the client. Better to say nothing about the voice than to ask the client a
+  // question on the screen that is supposed to be telling them about themselves.
+  if (text.endsWith('?')) return null
+
+  // One sentence, when there are several. The lookahead is a space then a capital OR an opening
+  // quote — the previous version only accepted a capital, which is why a quoted sentence never
+  // terminated.
+  const match = text.match(/^(.*?[.!?])(?:\s+["“(A-Z]|$)/)
+  const sentence = (match?.[1] ?? text).trim().replace(/[;,]$/, '')
+
+  if (sentence.length === 0) return null
+  // A whole paragraph is not a summary line. Nothing usable was found rather than a wall of text.
+  return sentence.length <= 200 ? sentence : null
 }
 
 /**
