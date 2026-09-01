@@ -140,13 +140,13 @@ describe('DashboardHeader — account menu', () => {
     expect(push).toHaveBeenCalledWith('/dashboard/settings')
   })
 
-  it('offers Settings and Help & docs without a duplicate Profile row', async () => {
+  it('offers Settings and Help Center without a duplicate Profile row', async () => {
     render(<DashboardHeader user={user} />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
 
     expect(screen.getByRole('menuitem', { name: 'Settings' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'Help & docs' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Help Center' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Profile' })).not.toBeInTheDocument()
   })
 

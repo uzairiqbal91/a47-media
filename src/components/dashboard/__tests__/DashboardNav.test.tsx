@@ -88,7 +88,7 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
     expect(screen.getByRole('menu')).toHaveClass('w-48')
     expect(screen.getByRole('menu')).not.toHaveClass('w-56')
     expect(screen.getByRole('menuitem', { name: 'Settings' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'Help & docs' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Help Center' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Log out' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Profile' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Mission Control' })).not.toBeInTheDocument()

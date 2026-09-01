@@ -36,7 +36,7 @@ export const navItems: readonly NavItem[] = [
 
 export const accountMenuItems = [
   { label: 'Settings', href: '/dashboard/settings', icon: Settings },
-  { label: 'Help & docs', href: '/dashboard/help', icon: HelpCircle },
+  { label: 'Help Center', href: '/dashboard/help', icon: HelpCircle },
 ] as const
 
 /** Staff-only nav entries — appended to the visible list when `isStaff` is true. */

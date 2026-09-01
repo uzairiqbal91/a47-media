@@ -18,8 +18,10 @@ import {
 } from '../faq-entries'
 import {
   renderVideoModels,
+  renderVideoCapabilities,
   renderPricingTiers,
   renderImageModels,
+  renderImageCapabilities,
   renderImageCosts,
   visibleVideoModels,
 } from '../knowledge-facts'
@@ -90,6 +92,18 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     const costEntry = FAQ_ENTRIES.find((e) => e.question.startsWith('How much do'))
     expect(costEntry).toBeDefined()
     expect(costEntry!.bullets).toEqual(expect.arrayContaining(bulletsFrom(renderImageCosts())))
+  })
+
+  it('includes dedicated image and video capability comparison guides', () => {
+    const imageEntry = FAQ_ENTRIES.find((e) => e.id === 'image-model-options')
+    const videoEntry = FAQ_ENTRIES.find((e) => e.id === 'video-options')
+
+    expect(imageEntry).toBeDefined()
+    expect(videoEntry).toBeDefined()
+    expect(imageEntry!.bullets).toEqual(bulletsFrom(renderImageCapabilities()))
+    expect(videoEntry!.bullets).toEqual(bulletsFrom(renderVideoCapabilities()))
+    expect(faqEntryText(imageEntry!)).toMatch(/optional reference images/i)
+    expect(faqEntryText(videoEntry!)).toMatch(/required source image|multimodal references/i)
   })
 
   it('mention neither the hackathon nor Figma', () => {

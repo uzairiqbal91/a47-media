@@ -39,7 +39,7 @@ export function AuthLayout({
           {tagline && <p className="mb-3">{tagline}</p>}
           Need help?{' '}
           <a href="mailto:support@a47media.com" className="font-semibold text-foreground underline underline-offset-4 hover:text-primary">
-            Help &amp; support
+            Help Center
           </a>
         </footer>
       </div>

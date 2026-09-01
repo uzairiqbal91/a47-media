@@ -43,7 +43,7 @@ describe('nav partition', () => {
   it('keeps Settings and Help in More for a non-staff user', () => {
     expect(partitionNavItems(false).overflow.map((item) => item.label)).toEqual([
       'Settings',
-      'Help & docs',
+      'Help Center',
     ])
   })
 
@@ -171,7 +171,7 @@ describe('MobileTabBar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
 
     const sheet = await screen.findByRole('dialog')
-    for (const label of ['Settings', 'Help & docs']) {
+    for (const label of ['Settings', 'Help Center']) {
       expect(within(sheet).getByRole('link', { name: new RegExp(label) })).toBeInTheDocument()
     }
   })
@@ -182,7 +182,7 @@ describe('MobileTabBar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     const staffSheet = await screen.findByRole('dialog')
     expect(within(staffSheet).getByRole('link', { name: /Settings/ })).toBeInTheDocument()
-    expect(within(staffSheet).getByRole('link', { name: /Help & docs/ })).toBeInTheDocument()
+    expect(within(staffSheet).getByRole('link', { name: /Help Center/ })).toBeInTheDocument()
     expect(within(staffSheet).queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
     unmount()
 
@@ -190,7 +190,7 @@ describe('MobileTabBar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     const defaultSheet = await screen.findByRole('dialog')
     expect(within(defaultSheet).getByRole('link', { name: /Settings/ })).toBeInTheDocument()
-    expect(within(defaultSheet).getByRole('link', { name: /Help & docs/ })).toBeInTheDocument()
+    expect(within(defaultSheet).getByRole('link', { name: /Help Center/ })).toBeInTheDocument()
     expect(within(defaultSheet).queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
   })
 

@@ -31,7 +31,7 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(links.filter((label) => PRIMARY_NAV.includes(label as string))).toEqual(PRIMARY_NAV)
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/dashboard')
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.queryByRole('link', { name: 'Help & docs' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Help Center' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
 
     for (const label of REMOVED_FROM_SIDEBAR) {

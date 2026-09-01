@@ -147,7 +147,7 @@ export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
           className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-[13px] text-white/70 hover:bg-white/10 hover:text-sidebar-foreground transition-colors"
         >
           <HelpCircle className="h-4 w-4" />
-          <span>Help</span>
+          <span>Help Center</span>
         </Link>
       </div>
     </aside>

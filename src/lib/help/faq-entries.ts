@@ -14,8 +14,10 @@
 import {
   renderPricingTiers,
   renderVideoModels,
+  renderVideoCapabilities,
   renderVideoCosts,
   renderImageModels,
+  renderImageCapabilities,
   renderImageCosts,
   renderVoiceModels,
   renderVoiceCosts,
@@ -126,6 +128,16 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     action: { label: 'Create images', href: '/dashboard/ai-images' },
   },
   {
+    id: 'image-model-options',
+    topic: 'images',
+    question: 'Which image model should I choose?',
+    summary: 'Compare reference images, output shape, quality, and batch limits before generating.',
+    answer:
+      'Image models are best suited to different levels of control. Choose the model whose reference-image limit and output controls match what you are trying to make. Reference images are optional for all current image models, and the controls below update whenever the selected model changes.',
+    bullets: bulletsFrom(renderImageCapabilities()),
+    action: { label: 'Compare image models', href: '/dashboard/ai-images' },
+  },
+  {
     id: 'credits-basics',
     topic: 'credits',
     question: 'What are credits and how do they work?',
@@ -182,11 +194,11 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     id: 'video-options',
     topic: 'videos',
-    question: 'What video options are available?',
-    summary: 'Review the durations, resolutions, and controls supported by each model.',
+    question: 'Which video model should I choose?',
+    summary: 'Compare reference inputs, modes, durations, resolutions, and audio controls before generating.',
     answer:
-      'Options vary by model — aspect ratio, duration, resolution, and how many clips you can generate at once are all set per model, and the form shows what the selected model supports. The current roster and its duration and resolution ranges:',
-    bullets: bulletsFrom(renderVideoModels()),
+      'Video models support different kinds of input. Some start from text, some require a source image or reference images, and others accept frames, audio, or a motion video. Select the model whose input type matches your goal; the form only shows controls supported by that model. The current capability guide is:',
+    bullets: bulletsFrom(renderVideoCapabilities()),
     action: { label: 'Compare video options', href: '/dashboard/ai-videos' },
   },
   {

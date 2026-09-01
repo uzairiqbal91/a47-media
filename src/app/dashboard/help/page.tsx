@@ -5,7 +5,7 @@ import { HelpSearch } from '@/components/help/HelpSearch'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
 export const metadata = {
-  title: 'Help & docs | A47 Media Workbench',
+  title: 'Help Center | A47 Media Workbench',
 }
 
 export default async function HelpPage() {
@@ -17,7 +17,7 @@ export default async function HelpPage() {
   return (
     <div className="mx-auto max-w-6xl pb-12">
       <CreatorPageHeader
-        title="Help & docs"
+        title="Help Center"
         description="Find practical guidance for creating media, managing your library, and understanding credits."
       />
 
