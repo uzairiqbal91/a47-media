@@ -6,7 +6,7 @@ import { Loader2 } from 'lucide-react'
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCard'
-import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
+import { guidelinePayloadAsText } from '@/lib/clients/guideline-payload'
 import { GuidelineCoherenceGate } from '@/components/mission-control/GuidelineCoherenceGate'
 import {
   CHAPTER_BODY_CLASS,
@@ -129,7 +129,7 @@ export function OnboardingGuidelineScreen({
       */}
       <GuidelineCoherenceGate
         workspaceId={workspaceId}
-        guidelineText={guidelineProseOf(guidelineVersion)}
+        guidelineText={guidelinePayloadAsText(guidelineVersion)}
         onCleared={() => router.refresh()}
       />
 
@@ -160,25 +160,16 @@ export function OnboardingGuidelineScreen({
         </JourneySection>
       </div>
 
-      {/* R20 — "what the writer reads", during onboarding as well as after it. */}
-      <WriterInputsPanel workspaceId={workspaceId} />
+      {/*
+        "What the writer reads" MOVED to the verdict screen (ENG-477, sixth run-through).
+
+        Andre: *"for the receipt page which is what the writer reads, it should be on the verdict
+        screen."* He is right, and it is the same argument the verdict screen is built on: this
+        screen is where the rules are WRITTEN, and a panel showing what the writer will end up
+        reading is a summary of work that is not finished yet. The verdict is the read-only screen
+        whose whole job is "here is everything the writer will read" — that is where a summary of
+        exactly that belongs, and it is the last thing seen before the client goes live.
+      */}
     </div>
   )
-}
-
-/**
- * The guideline as plain prose, for the coherence check to read.
- *
- * Tolerant on purpose: the payload is jsonb and has held more than one shape. An unreadable one
- * yields an empty string, which the check treats as "nothing to compare" rather than as a conflict —
- * refusing a save because we could not read one side would block the screen on our own bug.
- */
-function guidelineProseOf(version: EditorialGuidelineVersion | null): string {
-  const payload = (version as { payload?: unknown } | null)?.payload
-  if (!payload || typeof payload !== 'object') return ''
-  try {
-    return JSON.stringify(payload)
-  } catch {
-    return ''
-  }
 }

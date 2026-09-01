@@ -29,6 +29,17 @@ const getCurrentLensVersionMock = vi.fn(async (_c: unknown, args: { lensType: st
   args.lensType === 'master' ? masterLensFixture : args.lensType === 'sample' ? sampleLensFixture : null,
 )
 
+/**
+ * A guideline with something actually written in it.
+ *
+ * `{ sections: {} }` renders as no prose at all, which `guidelineHasContent` correctly reads as an
+ * empty rulebook — so a fixture using it asserts the page's behaviour for a BLANK guideline while
+ * reading as though it were testing a filled one.
+ */
+const GUIDELINE_SECTIONS = {
+  section_15: { fields: { 'section_15.things_we_always_do': { value: 'Lead with the number.' } } },
+}
+
 let masterLensFixture: unknown = null
 /** ENG-421 U5 — whether the page should render the flow (true) or the intake (false). */
 let intakeSubmitted = true
@@ -61,7 +72,13 @@ vi.mock('@/lib/clients/interview-persistence', () => ({ getCurrentInterview: asy
 // which was fine when every editor rendered on one page regardless.
 vi.mock('@/lib/clients/client-crud', () => ({
   loadCurrentEditorialGuideline: async () => ({
-    currentVersion: { id: 'gv-1', payload: { sections: {} } },
+    // `json_payload` is the COLUMN (`EditorialGuidelineVersion`). This fixture said `payload`,
+    // which matched the page's own mistaken read — so the two agreed on a field the database does
+    // not have, and the suite stayed green while every real client's guideline read as empty. The
+    // verdict then refused to release and the article screen never opened.
+    //
+    // A fixture is only a check on the reader if it is spelled the way the row is.
+    currentVersion: { id: 'gv-1', json_payload: { sections: GUIDELINE_SECTIONS } },
   }),
 }))
 vi.mock('@/lib/clients/compliance-config', () => ({

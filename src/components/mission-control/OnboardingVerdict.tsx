@@ -7,6 +7,7 @@ import {
   ChapterHeader,
   FactRow,
 } from '@/components/mission-control/journey-chrome'
+import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { chapterHref } from '@/lib/clients/onboarding-step-param'
 import type { ReceiptSummaryItem } from '@/components/mission-control/OnboardingReceipt'
 
@@ -36,6 +37,14 @@ import type { ReceiptSummaryItem } from '@/components/mission-control/Onboarding
  * go over to the next article."* This is the last screen before the client goes live, so it names
  * what is missing and holds the way forward until it is not.
  *
+ * ─── "What the writer reads" lives here ───
+ *
+ * Andre, sixth run-through: *"for the receipt page which is what the writer reads, it should be on
+ * the verdict screen."* It used to sit at the bottom of the guideline screen, which is where those
+ * rules are still being WRITTEN — a summary of what the writer will read is a report on unfinished
+ * work there. Here it is the same claim this whole screen makes, from the writer's side rather than
+ * the operator's, on the last screen before the client goes live.
+ *
  * ─── The voice guide opens; the others do not ───
  *
  * Andre: *"the voice guide should at least show the first part, which is the summary card in this
@@ -46,6 +55,7 @@ import type { ReceiptSummaryItem } from '@/components/mission-control/Onboarding
  */
 
 export interface OnboardingVerdictProps {
+  workspaceId: string
   workspaceName: string
   /** The plain-English summary the receipt already composes. */
   summary: ReceiptSummaryItem[]
@@ -66,6 +76,7 @@ export interface OnboardingVerdictProps {
 }
 
 export function OnboardingVerdict({
+  workspaceId,
   workspaceName,
   summary,
   voiceGuideMarkdown,
@@ -168,6 +179,14 @@ export function OnboardingVerdict({
           <Missing what="writing limits" />
         )}
       </VerdictSection>
+
+      {/*
+        R20 — the same three documents, as the WRITER will actually receive them.
+        Deliberately below the three sections rather than instead of them: those say what each
+        document contains, and this says what reaches the model. An operator checking a client
+        before go-live wants both, and the second is only meaningful after reading the first.
+      */}
+      <WriterInputsPanel workspaceId={workspaceId} />
     </div>
   )
 }

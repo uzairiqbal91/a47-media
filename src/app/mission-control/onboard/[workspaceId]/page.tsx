@@ -18,6 +18,8 @@ import { OnboardingInterview } from '@/components/mission-control/OnboardingInte
 import { OnboardingGuidelineScreen } from '@/components/mission-control/OnboardingGuidelineScreen'
 import { OnboardingFirstArticle } from '@/components/mission-control/OnboardingFirstArticle'
 import { deriveFindings } from '@/lib/clients/onboarding-findings'
+import { readGuidelinePayload } from '@/lib/clients/guideline-payload'
+import type { EditorialGuidelineVersion } from '@/types/database'
 import { buildLearnedSummary } from '@/lib/clients/learned-summary'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
@@ -815,6 +817,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
 
       {currentChapter === 'verdict' && (
         <OnboardingVerdict
+          workspaceId={workspaceId}
           workspaceName={workspace.name}
           summary={receiptSummary}
           voiceGuideMarkdown={masterLensMarkdown}
@@ -865,11 +868,15 @@ function readQuestionSections(
  * unreadable one yields null, which the verdict renders as "there is no editorial guideline yet" —
  * an honest sentence rather than an empty section that reads as nothing-to-say.
  */
-function readGuidelineProse(version: unknown): string | null {
-  const payload = (version as { payload?: unknown } | null)?.payload
-  if (!payload || typeof payload !== 'object') return null
+function readGuidelineProse(version: EditorialGuidelineVersion | null): string | null {
+  // Through `readGuidelinePayload`, which owns the COLUMN NAME. This read used to spell it
+  // `payload` inline; the column is `json_payload`, so it answered null for every client —
+  // `guidelineHasContent` was false for everyone, the verdict refused to release, and the article
+  // screen never opened. ENG-477, sixth run-through: *"I AM NOT able to proceed to the next page."*
+  const payload = readGuidelinePayload(version)
+  if (!payload) return null
 
-  const sections = (payload as { sections?: unknown }).sections
+  const sections = payload.sections as unknown
   if (!sections || typeof sections !== 'object') return null
 
   const parts: string[] = []
