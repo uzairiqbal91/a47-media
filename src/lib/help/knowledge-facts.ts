@@ -47,7 +47,7 @@ export type HelpTier = 'self-serve' | 'staff'
 export type ImageSurface = 'studio' | 'pipeline'
 
 /** Models unavailable to automated pipelines, including explicit operator selection. */
-const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = []
+const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = ['nano-banana-flash']
 
 const perCreditFormat = new Intl.NumberFormat('en-US', {
   style: 'currency',

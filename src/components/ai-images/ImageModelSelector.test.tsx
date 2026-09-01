@@ -13,4 +13,13 @@ describe('ImageModelSelector', () => {
     const gptRow = screen.getByRole('option', { name: /GPT Image 2/i })
     expect(gptRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
   })
+
+  it('offers Nano Banana Flash as a Google image model', () => {
+    render(<ImageModelSelector selectedModel="seedream" onSelect={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose image model' }))
+
+    const flashRow = screen.getByRole('option', { name: /Nano Banana Flash/i })
+    expect(flashRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/gemini.svg')
+  })
 })

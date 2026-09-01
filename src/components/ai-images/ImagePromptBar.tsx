@@ -414,9 +414,11 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               )}
             </div>
 
-          {/* Quantity pills — GPT Image 2 is provider-limited to one output per request. */}
-          {model === 'gpt-image-2' ? (
-            <p className="text-xs text-muted-foreground">Generates 1 image per request — GPT Image 2 takes 2–3 minutes.</p>
+          {/* Slow/provider-limited models are one output per request. */}
+          {maxBatchFor(model) === 1 ? (
+            <p className="text-xs text-muted-foreground">
+              Generates 1 image per request{model === 'gpt-image-2' && ' — GPT Image 2 takes 2–3 minutes.'}
+            </p>
           ) : (
             <div>
               <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>

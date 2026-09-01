@@ -1,12 +1,10 @@
 /**
- * Nano Banana Pro (Gemini 3 Pro Image) — DIRECT Google provider adapter.
+ * Nano Banana Pro and Nano Banana Flash — DIRECT Google provider adapter.
  *
  * This is one of two deliberate exceptions to the repo's "all AI via OpenRouter" rule (Seedream via
  * BytePlus/Ark is the other). Going direct means `GEMINI_API_KEY` is the credential and a provider
  * error arrives as Google wrote it, rather than reshaped by a gateway.
  */
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
-
 /**
  * GOOGLE'S model id, used only in the request URL. Deliberately its own constant rather than an
  * alias of `NANO_BANANA_PRO_MODEL` (`ai-image-models.ts`): that one is the value stored in
@@ -15,6 +13,9 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
  * a provenance id that still means what it meant when they were written.
  */
 export const GEMINI_NANO_BANANA_PRO_API_MODEL = 'gemini-3-pro-image'
+export const GEMINI_NANO_BANANA_FLASH_API_MODEL = 'gemini-3.1-flash-image'
+
+type GeminiImageModel = 'nano-banana-pro' | 'nano-banana-flash'
 
 /**
  * Ceiling on the combined base64 length of the references we inline into one `generateContent`
@@ -42,6 +43,8 @@ export interface GeminiImageReference {
 }
 
 export interface GeminiImageOptions {
+  /** Server-owned selection, never passed through from a request body. */
+  model?: GeminiImageModel
   aspectRatio?: string
   referenceImageBase64s?: GeminiImageReference[]
   timeoutMs?: number
@@ -101,6 +104,7 @@ export async function callGeminiImageGen(
   const maxRetries = Math.max(1, options.maxRetries ?? 1)
   const timeoutMs = options.timeoutMs ?? 90_000
   const references = options.referenceImageBase64s ?? []
+  const model = options.model ?? 'nano-banana-pro'
 
   const inlineBytes = references.reduce((total, reference) => total + reference.base64.length, 0)
   if (inlineBytes > MAX_INLINE_REFERENCE_BYTES) {
@@ -122,8 +126,20 @@ export async function callGeminiImageGen(
   for (let attempt = 0; attempt < maxRetries; attempt += 1) {
     const isFinalAttempt = attempt >= maxRetries - 1
     try {
+      const apiVersion = model === 'nano-banana-flash' ? 'v1' : 'v1beta'
+      const apiModel = model === 'nano-banana-flash'
+        ? GEMINI_NANO_BANANA_FLASH_API_MODEL
+        : GEMINI_NANO_BANANA_PRO_API_MODEL
+      const generationConfig = model === 'nano-banana-flash'
+        ? {
+            responseFormat: { image: { aspectRatio: options.aspectRatio ?? '1:1' } },
+          }
+        : {
+            responseModalities: ['IMAGE'],
+            imageConfig: { aspectRatio: options.aspectRatio ?? '1:1' },
+          }
       const response = await fetch(
-        `${GEMINI_API_BASE}/models/${GEMINI_NANO_BANANA_PRO_API_MODEL}:generateContent`,
+        `https://generativelanguage.googleapis.com/${apiVersion}/models/${apiModel}:generateContent`,
         {
           method: 'POST',
           headers: {
@@ -132,10 +148,7 @@ export async function callGeminiImageGen(
           },
           body: JSON.stringify({
             contents: [{ role: 'user', parts }],
-            generationConfig: {
-              responseModalities: ['IMAGE'],
-              imageConfig: { aspectRatio: options.aspectRatio ?? '1:1' },
-            },
+            generationConfig,
           }),
           signal: AbortSignal.timeout(timeoutMs),
         },

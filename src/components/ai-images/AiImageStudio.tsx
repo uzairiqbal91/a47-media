@@ -33,7 +33,7 @@ function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult |
   if (failed.length === 0) return null
 
   const wasBlocked = failed.some(image =>
-    /sensitive|content policy|moderation|safety filter|prohibited|ipinfringement/i.test(image.error_message ?? '')
+    /sensitive|content policy|moderation|safety filter|prohibited|ipinfringement|refus/i.test(image.error_message ?? '')
   )
   if (wasBlocked) {
     return submitRefused(

@@ -1,6 +1,6 @@
 /**
  * AI Image Generation API
- * POST: Generate 1-4 images via BytePlus Seedream, GPT Image 2, or direct Gemini Nano Banana Pro
+ * POST: Generate 1-4 images via BytePlus Seedream, GPT Image 2, or direct Gemini Nano Banana models
  * GET:  Fetch user's image history
  */
 
@@ -27,6 +27,7 @@ import {
   SEEDREAM_PRO_MODEL,
   maxReferenceImagesFor,
   overCapMessage,
+  NANO_BANANA_FLASH_MODEL,
   NANO_BANANA_PRO_MODEL,
 } from '@/lib/ai/ai-image-models'
 import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
@@ -87,7 +88,7 @@ export async function POST(request: NextRequest) {
     }
 
     const isGpt = model === 'gpt-image-2'
-    const isGemini = model === 'nano-banana-pro'
+    const isGemini = model === 'nano-banana-pro' || model === 'nano-banana-flash'
     const usesAspectRatio = isGpt || isGemini
 
     // GPT quality is unique; GPT and Gemini share the studio's aspect-ratio vocabulary.
@@ -143,7 +144,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate count — see `maxBatchFor`: GPT Image 2 and Nano Banana Pro are 1 per request
+    // Validate count — see `maxBatchFor`: GPT Image 2 and Nano Banana models are 1 per request
     const maxBatch = maxBatchFor(model as ImageModelId)
     const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
 
@@ -203,7 +204,7 @@ export async function POST(request: NextRequest) {
       model: isGpt
         ? 'gpt-image-2'
         : isGemini
-          ? NANO_BANANA_PRO_MODEL
+          ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
           : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL,
       quality: isGpt ? quality : null,
       status: 'pending' as const,
@@ -300,6 +301,7 @@ export async function POST(request: NextRequest) {
               ))
             } else {
               const { base64Data, mimeType } = await callGeminiImageGen(prompt.trim(), {
+                model: model === 'nano-banana-flash' ? 'nano-banana-flash' : 'nano-banana-pro',
                 aspectRatio: gpt_size,
                 referenceImageBase64s: sharedRefBase64s,
                 // Leaves ~60s of the 300s ceiling for the upload, DB write and refund path.

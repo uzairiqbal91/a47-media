@@ -39,7 +39,7 @@ export const GPT_IMAGE_2_SIZES = {
 
 export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
 export type GptImage2Size = keyof typeof GPT_IMAGE_2_SIZES
-export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2' | 'nano-banana-pro'
+export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2' | 'nano-banana-pro' | 'nano-banana-flash'
 
 export const AI_IMAGE_MODELS: Record<ImageModelId, {
   label: string
@@ -66,6 +66,11 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
     provider: 'Google',
     description: 'Direct Gemini generation. Strong reference and text rendering.',
   },
+  'nano-banana-flash': {
+    label: 'Nano Banana Flash',
+    provider: 'Google',
+    description: 'Fast Gemini generation. Strong all-around image creation and editing.',
+  },
 }
 
 export type ImageModelDisplay = { label: string; provider: string }
@@ -80,13 +85,15 @@ export function imageModelDisplay(model: string | null | undefined): ImageModelD
         ? 'gpt-image-2'
         : model === 'nano-banana-pro' || model === NANO_BANANA_PRO_MODEL
           ? 'nano-banana-pro'
+          : model === 'nano-banana-flash' || model === NANO_BANANA_FLASH_MODEL
+            ? 'nano-banana-flash'
           : null
   if (!id) return { label: model, provider: 'Image model' }
   const display = AI_IMAGE_MODELS[id]
   return { label: display.label, provider: display.provider }
 }
 
-export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-pro'] as const
+export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-pro', 'nano-banana-flash'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
 
@@ -121,6 +128,9 @@ export const SEEDREAM_PRO_MODEL = 'dola-seedream-5-0-pro-260628'
  *  value they were written with. Google's own model id lives in `gemini-image.ts` and may be
  *  versioned or renamed WITHOUT touching this constant or the CHECK. */
 export const NANO_BANANA_PRO_MODEL = 'gemini-3-pro-image'
+/** Stored provenance for the consumer Studio's fast Gemini model. Google's provider endpoint is
+ * deliberately kept in `gemini-image.ts`, separately from this database-constrained value. */
+export const NANO_BANANA_FLASH_MODEL = 'gemini-3.1-flash-image'
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
@@ -140,6 +150,9 @@ export const GPT_IMAGE_2_MAX_REFERENCE_IMAGES = 10
  *  not this count, is the binding limit; `gemini-image.ts` enforces it at the provider boundary so
  *  the user gets a sized message instead of an opaque HTTP 400. */
 export const NANO_BANANA_PRO_MAX_REFERENCE_IMAGES = 14
+/** Gemini 3.1 Flash Image supports up to 10 object references. The Studio does not classify
+ * attached images by role, so its safe universal cap uses that documented object limit. */
+export const NANO_BANANA_FLASH_MAX_REFERENCE_IMAGES = 10
 
 /** Per-model batch cap — single source of truth for route validation, UI gating, and help content.
  *  Seedream accepts a full batch. Help content MUST derive from this rather than quoting
@@ -153,7 +166,9 @@ export const NANO_BANANA_PRO_MAX_REFERENCE_IMAGES = 14
  *  request from that user with a 429 permanently. Two `gpt-image-2` rows are stranded in prod this
  *  way today. Raising either cap requires a reaper first, not a faster model. */
 export function maxBatchFor(model: ImageModelId): number {
-  return model === 'gpt-image-2' || model === 'nano-banana-pro' ? 1 : MAX_BATCH_SIZE
+  return model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash'
+    ? 1
+    : MAX_BATCH_SIZE
 }
 
 /** Per-model reference-image cap — single source of truth for route validation and UI gating.
@@ -162,6 +177,7 @@ export function maxReferenceImagesFor(model: ImageModelId): number {
   if (model === 'seedream-pro') return SEEDREAM_PRO_MAX_REFERENCE_IMAGES
   if (model === 'gpt-image-2') return GPT_IMAGE_2_MAX_REFERENCE_IMAGES
   if (model === 'nano-banana-pro') return NANO_BANANA_PRO_MAX_REFERENCE_IMAGES
+  if (model === 'nano-banana-flash') return NANO_BANANA_FLASH_MAX_REFERENCE_IMAGES
   return MAX_REFERENCE_IMAGES
 }
 

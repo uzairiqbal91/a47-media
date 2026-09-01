@@ -279,6 +279,28 @@ describe('AiImageStudio desktop generation', () => {
     expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
   })
 
+  it('reports a Gemini safety refusal with the standard safety guidance', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          images: [{ id: 'rejected-image', status: 'failed', error_message: 'Gemini refused: Gemini blocked the prompt: SAFETY' }],
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
+
+    render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'This prompt was blocked by the image model’s safety checks.',
+      { description: 'Try rephrasing it and remove restricted or sensitive details.' },
+    ))
+  })
+
   it('does not render persisted failed creations in image history', () => {
     render(<AiImageStudio initialImages={[failedImage]} />)
 

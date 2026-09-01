@@ -127,6 +127,11 @@ describe('renderImageModels — surface-scoped', () => {
     expect(out).toContain(AI_IMAGE_MODELS['seedream-pro'].label)
   })
 
+  it('keeps the consumer-only Nano Banana Flash model out of pipeline guidance', () => {
+    expect(renderImageModels('studio')).toContain('Nano Banana Flash')
+    expect(renderImageModels('pipeline')).not.toContain('Nano Banana Flash')
+  })
+
   it('states the per-image cost and batch cap from their constants', () => {
     const out = renderImageCosts()
     expect(out).toContain(`${IMAGE_CREDITS_PER_IMAGE} credit per image`)
@@ -146,6 +151,7 @@ describe('renderImageCapabilities — derived from the image registry', () => {
     expect(out).toContain('Seedream 5.0 Pro (BytePlus) — Optional reference images (up to 10)')
     expect(out).toContain('GPT Image 2 (OpenAI) — Optional reference images (up to 10)')
     expect(out).toContain('Nano Banana Pro (Google) — Optional reference images (up to 14)')
+    expect(out).toContain('Nano Banana Flash (Google) — Optional reference images (up to 10)')
     expect(out).toContain('Quality: Low, Medium, High')
     expect(out).toContain('Up to 4 images per request')
     expect(out).toContain('Up to 1 image per request')
