@@ -72,7 +72,7 @@ describe('R7 — the phone branch opens on results, not on the form', () => {
     setViewport(true)
     render(<AiVideoStudio initialVideos={[processing]} maxConcurrent={2} />)
 
-    expect(screen.getByText('My videos')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Creations' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Generate' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create video' })).toBeInTheDocument()
   })

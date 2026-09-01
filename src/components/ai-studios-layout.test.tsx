@@ -22,6 +22,7 @@ describe('AI studio desktop shells', () => {
 
     expect(imageStudio.container.firstElementChild).toHaveClass('flex-1', 'min-h-0')
     expect(imageStudio.container.firstElementChild).not.toHaveClass('h-[calc(100vh-105px)]')
-    expect(videoStudio.container.firstElementChild).toHaveClass('h-[calc(100vh-105px)]')
+    expect(videoStudio.container.firstElementChild).toHaveClass('flex-1', 'min-h-0')
+    expect(videoStudio.container.firstElementChild).not.toHaveClass('h-[calc(100vh-105px)]')
   })
 })

@@ -1,0 +1,66 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+
+vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
+vi.mock('./VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
+vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
+vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: () => null }))
+
+import { AiVideoStudio } from './AiVideoStudio'
+
+beforeEach(() => {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  Object.defineProperty(Element.prototype, 'hasPointerCapture', { configurable: true, value: vi.fn(() => false) })
+  Object.defineProperty(Element.prototype, 'setPointerCapture', { configurable: true, value: vi.fn() })
+  Object.defineProperty(Element.prototype, 'releasePointerCapture', { configurable: true, value: vi.fn() })
+})
+
+const video = (id: string, prompt: string, createdAt: string): AiVideoGeneration => ({
+  id,
+  publisher_id: 'publisher-1',
+  prompt,
+  model: 'seedance-2-0',
+  status: 'completed',
+  video_url: `https://media.example/${id}.mp4`,
+  options: { duration: 5, resolution: '720p', ratio: '16:9' },
+  credit_cost: 5,
+  credits_refunded: false,
+  storage_provider: 'tos',
+  created_at: createdAt,
+  updated_at: createdAt,
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('AiVideoStudio results controls', () => {
+  it('requests and renders the server-sorted oldest page', async () => {
+    const user = userEvent.setup()
+    const newest = video('newest', 'Newest video', '2026-08-30T10:00:00.000Z')
+    const oldest = video('oldest', 'Oldest video', '2026-08-01T10:00:00.000Z')
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ videos: [oldest], total: 1, hasMore: false }),
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiVideoStudio initialVideos={[newest]} initialTotalCount={1} maxConcurrent={2} />)
+    await user.click(screen.getByRole('combobox', { name: 'Sort videos' }))
+    await user.click(screen.getByRole('option', { name: 'Oldest' }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open video: Oldest video' })).toBeInTheDocument())
+    expect(fetch).toHaveBeenCalledWith('/api/ai-videos?offset=0&sort=oldest')
+    expect(screen.queryByRole('button', { name: 'Open video: Newest video' })).not.toBeInTheDocument()
+  })
+
+  it('switches the results to fixed-size list previews', async () => {
+    const user = userEvent.setup()
+    render(<AiVideoStudio initialVideos={[video('one', 'One video', '2026-08-30T10:00:00.000Z')]} maxConcurrent={2} />)
+
+    await user.click(screen.getByRole('button', { name: 'List view' }))
+
+    expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('video-thumbnail')).toHaveClass('h-24', 'w-40')
+  })
+})

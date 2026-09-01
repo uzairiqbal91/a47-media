@@ -27,14 +27,15 @@ export default async function AiVideosPage() {
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
 
   return (
-    <>
+    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
       <CreationModeNav />
       <LowCreditBanner />
       <AiVideoStudio
         initialVideos={(videos ?? []) as AiVideoGeneration[]}
         initialHasMore={(totalCount ?? 0) > PAGE_SIZE}
+        initialTotalCount={totalCount ?? 0}
         maxConcurrent={maxConcurrent}
       />
-    </>
+    </div>
   )
 }

@@ -1,0 +1,53 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { mockCreateClient, mockListOrder } = vi.hoisted(() => ({
+  mockCreateClient: vi.fn(),
+  mockListOrder: vi.fn(),
+}))
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: mockCreateClient,
+  createServiceClient: vi.fn(),
+}))
+
+vi.mock('@/lib/storage/upload-video', () => ({
+  deleteVideoFromStorage: vi.fn(),
+  uploadVideoToStorage: vi.fn(),
+}))
+
+import { GET } from './route'
+
+function queryThatResolves(value: Record<string, unknown>) {
+  const query: Record<string, unknown> = {}
+  for (const method of ['select', 'eq', 'neq', 'or', 'in', 'lt', 'order']) {
+    query[method] = vi.fn(() => query)
+  }
+  query.range = vi.fn(async () => value)
+  query.then = (resolve: (result: Record<string, unknown>) => unknown) => Promise.resolve(value).then(resolve)
+  return query
+}
+
+describe('GET /api/ai-videos sorting', () => {
+  beforeEach(() => {
+    mockListOrder.mockReset()
+    const listQuery = queryThatResolves({ data: [], error: null, count: 0 })
+    listQuery.order = mockListOrder.mockImplementation(() => listQuery)
+    const activeQuery = queryThatResolves({ count: 0 })
+    const from = vi.fn()
+      .mockReturnValueOnce(listQuery)
+      .mockReturnValueOnce(activeQuery)
+
+    mockCreateClient.mockResolvedValue({
+      auth: { getUser: async () => ({ data: { user: { id: 'user-1' } } }) },
+      from,
+    })
+  })
+
+  it('requests the oldest page from the database when sort=oldest', async () => {
+    const response = await GET(new NextRequest('http://localhost/api/ai-videos?sort=oldest'))
+
+    expect(response.status).toBe(200)
+    expect(mockListOrder).toHaveBeenCalledWith('created_at', { ascending: true })
+  })
+})

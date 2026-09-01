@@ -6,6 +6,7 @@ import { VideoCard } from './VideoCard'
 import { VideoLightbox } from './VideoLightbox'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
+import { cn } from '@/lib/utils'
 interface VideoHistoryListProps {
   videos: AiVideoGeneration[]
   onDelete: (id: string) => Promise<void>
@@ -17,9 +18,10 @@ interface VideoHistoryListProps {
   isLoadingMore?: boolean
   onLoadMore?: () => void
   onCreate: () => void
+  view?: 'grid' | 'list'
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore, onCreate }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore, onCreate, view = 'grid' }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const visibleVideos = videos.filter(video => video.status !== 'failed')
 
@@ -29,15 +31,17 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
 
   return (
     <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className={cn(view === 'grid' ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3' : 'grid grid-cols-1 gap-3')}>
         {visibleVideos.map((video, i) => (
           <div
             key={video.id}
+            className="min-w-0"
             {...(['pending', 'processing', 'downloading'].includes(video.status) ? { 'data-processing': '' } : {})}
           >
             <VideoCard
               video={video}
               onClick={() => setLightboxIndex(i)}
+              view={view}
             />
           </div>
         ))}

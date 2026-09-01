@@ -20,9 +20,10 @@ function ModelBadge({ model }: { model: string }) {
 interface Props {
   video: AiVideoGeneration
   onClick: () => void
+  view?: 'grid' | 'list'
 }
 
-function CardShell({ onClick, label, className, children }: { onClick: () => void; label: string; className?: string; children: React.ReactNode }) {
+function CardShell({ onClick, label, view, className, children }: { onClick: () => void; label: string; view: 'grid' | 'list'; className?: string; children: React.ReactNode }) {
   return (
     <div
       role="button"
@@ -33,6 +34,7 @@ function CardShell({ onClick, label, className, children }: { onClick: () => voi
         'hover:border-editorial-ink/40',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
         'transition-all duration-300',
+        view === 'list' && 'flex min-h-24 items-stretch',
         className
       )}
       onClick={onClick}
@@ -65,23 +67,33 @@ function MetadataBadges({ video }: { video: AiVideoGeneration }) {
   )
 }
 
-export function VideoCard({ video, onClick }: Props) {
+export function VideoCard({ video, onClick, view = 'grid' }: Props) {
   if (video.status === 'pending' || video.status === 'processing' || video.status === 'downloading') {
-    return <ProcessingCard video={video} onClick={onClick} />
+    return <ProcessingCard video={video} onClick={onClick} view={view} />
   }
 
   if (video.status === 'failed') {
-    return <FailedCard video={video} onClick={onClick} />
+    return <FailedCard video={video} onClick={onClick} view={view} />
   }
 
   if (video.status === 'cancelled') {
-    return <CancelledCard video={video} onClick={onClick} />
+    return <CancelledCard video={video} onClick={onClick} view={view} />
   }
 
-  return <CompletedCard video={video} onClick={onClick} />
+  return <CompletedCard video={video} onClick={onClick} view={view} />
 }
 
-function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
+function thumbnailFrameClass(view: 'grid' | 'list') {
+  return view === 'list'
+    ? 'relative h-24 w-40 shrink-0 overflow-hidden bg-muted'
+    : 'relative aspect-video w-full overflow-hidden bg-muted'
+}
+
+function detailsClass(view: 'grid' | 'list') {
+  return cn('min-w-0 p-3', view === 'list' && 'flex-1')
+}
+
+function ProcessingCard({ video, onClick, view }: { video: AiVideoGeneration; onClick: () => void; view: 'grid' | 'list' }) {
   const [elapsed, setElapsed] = useState('')
 
   useEffect(() => {
@@ -92,8 +104,8 @@ function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick:
   }, [video.created_at])
 
   return (
-    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="bg-muted border-transparent">
-      <div className="aspect-video relative animate-pulse bg-muted">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} view={view} className="border-transparent bg-muted">
+      <div data-testid="video-thumbnail" className={cn(thumbnailFrameClass(view), 'animate-pulse')}>
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
           <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
           {video.queue_position != null && video.status === 'pending' && (
@@ -108,23 +120,23 @@ function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick:
           )}
         </div>
       </div>
-      <div className="p-3">
+      <div className={detailsClass(view)}>
         <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
       </div>
     </CardShell>
   )
 }
 
-function FailedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
+function FailedCard({ video, onClick, view }: { video: AiVideoGeneration; onClick: () => void; view: 'grid' | 'list' }) {
   const { label } = categorizeVideoError(video.error_message, video.model)
 
   return (
-    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="bg-destructive/5 border-destructive/20">
-      <div className="aspect-video relative flex flex-col items-center justify-center gap-1 p-4">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} view={view} className="border-destructive/20 bg-destructive/5">
+      <div data-testid="video-thumbnail" className={cn(thumbnailFrameClass(view), 'flex flex-col items-center justify-center gap-1 p-4')}>
         <AlertCircle className="h-6 w-6 text-destructive" />
         <p className="text-xs text-destructive text-center line-clamp-2">{label}</p>
       </div>
-      <div className="p-3">
+      <div className={detailsClass(view)}>
         <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
         <div className="flex items-center gap-2 mt-1">
           {video.credits_refunded && (
@@ -137,13 +149,13 @@ function FailedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () 
   )
 }
 
-function CancelledCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
+function CancelledCard({ video, onClick, view }: { video: AiVideoGeneration; onClick: () => void; view: 'grid' | 'list' }) {
   return (
-    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="opacity-60">
-      <div className="aspect-video relative flex items-center justify-center">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} view={view} className="opacity-60">
+      <div data-testid="video-thumbnail" className={cn(thumbnailFrameClass(view), 'flex items-center justify-center')}>
         <XIcon className="h-6 w-6 text-muted-foreground/40" />
       </div>
-      <div className="p-3">
+      <div className={detailsClass(view)}>
         <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
         <div className="flex items-center gap-2 mt-1">
           <span className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded-full">Cancelled</span>
@@ -156,7 +168,7 @@ function CancelledCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
   )
 }
 
-function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
+function CompletedCard({ video, onClick, view }: { video: AiVideoGeneration; onClick: () => void; view: 'grid' | 'list' }) {
   const thumbRef = useRef<HTMLVideoElement>(null)
   // Pin URL on mount so background reupload URL swap doesn't restart playback
   const [pinnedUrl] = useState(() => video.video_url)
@@ -164,9 +176,10 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
   if (!pinnedUrl) return null
 
   return (
-    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="group">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} view={view} className="group">
       <div
-        className="aspect-video relative"
+        data-testid="video-thumbnail"
+        className={thumbnailFrameClass(view)}
         onMouseEnter={() => { thumbRef.current?.play().catch(() => {}) }}
         onMouseLeave={() => {
           if (thumbRef.current) {
@@ -181,7 +194,8 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
           muted
           playsInline
           preload="metadata"
-          className="w-full h-full object-cover"
+          data-testid="video-preview"
+          className="h-full w-full object-cover"
         />
         <div className="absolute inset-0 bg-black/0 lg:group-hover:bg-black/40 transition-all duration-300 flex items-center justify-center pointer-events-none">
           <span
@@ -191,8 +205,8 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
           >
             <svg
               className="h-6 w-6"
-            fill="currentColor"
-            viewBox="0 0 24 24"
+              fill="currentColor"
+              viewBox="0 0 24 24"
               aria-hidden="true"
             >
               <path d="M8 5v14l11-7z" />
@@ -200,7 +214,7 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
           </span>
         </div>
       </div>
-      <div className="p-3">
+      <div className={detailsClass(view)}>
         <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
         <div className="flex items-center gap-1.5 mt-1">
           <ModelBadge model={video.model} />

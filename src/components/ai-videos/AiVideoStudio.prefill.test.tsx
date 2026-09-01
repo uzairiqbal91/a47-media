@@ -19,4 +19,16 @@ describe('AiVideoStudio creation prefill', () => {
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
     expect(JSON.parse(await screen.findByTestId('video-prefill').then(node => node.textContent ?? '{}'))).toEqual({ prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p' } })
   })
+
+  it('uses the same two-container desktop hierarchy as AI Images', () => {
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+
+    expect(screen.getByRole('region', { name: 'Video creation controls' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Create video' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Video creations library' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Creations' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Sort videos' })).toHaveTextContent('Newest')
+    expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText(/credits$/i)).not.toBeInTheDocument()
+  })
 })

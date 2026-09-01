@@ -9,6 +9,11 @@ import { submitAccepted, submitRefused } from '@/lib/dashboard/submit-result'
 // on T2V), so address the field by its stable id rather than a label that moves.
 const promptField = () => document.getElementById('prompt') as HTMLTextAreaElement
 
+function openAdvancedSettings() {
+  const trigger = screen.getByRole('button', { name: 'Advanced settings' })
+  if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger)
+}
+
 describe('VideoGeneratorForm model transitions', () => {
   it('clears an incompatible I2V upload when switching to T2V', async () => {
     render(
@@ -30,6 +35,7 @@ describe('VideoGeneratorForm model transitions', () => {
     )
 
     expect(await screen.findByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
+    openAdvancedSettings()
 
     const modes = screen.getByLabelText('Video generation mode')
     fireEvent.click(within(modes).getByRole('button', { name: 'Text to video' }))
@@ -53,6 +59,7 @@ describe('VideoGeneratorForm model transitions', () => {
     )
 
     const image = await screen.findByRole('img', { name: 'Image 1' })
+    openAdvancedSettings()
     fireEvent.click(within(screen.getByLabelText('Video generation mode')).getByRole('button', { name: 'Image to video' }))
 
     expect(image).toBeInTheDocument()
@@ -77,6 +84,7 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
+    openAdvancedSettings()
     await screen.findByLabelText('Video generation mode')
     expect(screen.getByRole('slider')).toHaveValue('10')
 
@@ -103,6 +111,7 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
+    openAdvancedSettings()
     await screen.findByLabelText('Video generation mode')
     expect(screen.getByRole('slider')).toHaveValue('15')
 
@@ -129,6 +138,7 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
+    openAdvancedSettings()
     fireEvent.click(await screen.findByRole('button', { name: 'Choose video model family' }))
     fireEvent.click(within(screen.getByRole('listbox', { name: 'Video model families' })).getByRole('option', { name: /Kling/ }))
 
@@ -193,6 +203,7 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
+    openAdvancedSettings()
     await waitFor(() => expect(screen.getByText(/Historical model/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
 

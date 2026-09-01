@@ -2,14 +2,17 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
-import { Zap } from 'lucide-react'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
 import { VideoRefinementChat } from './VideoRefinementChat'
+import {
+  CreationResultsToolbar,
+  type CreationResultSort,
+  type CreationResultView,
+} from '@/components/creation/CreationResultsToolbar'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
-import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
@@ -45,22 +48,21 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
 interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
   initialHasMore?: boolean
+  initialTotalCount?: number
   maxConcurrent: number
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
 }
 
-const creditFormatter = new Intl.NumberFormat(
-  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
-)
-
-export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcurrent, initialDraft }: AiVideoStudioProps) {
-  const { balance: displayCredits } = useCreditBalance()
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [hasMore, setHasMore] = useState(initialHasMore)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
   const [serverVideoCount, setServerVideoCount] = useState(initialVideos.length)
+  const [totalVideoCount, setTotalVideoCount] = useState(initialTotalCount)
+  const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
+  const [resultView, setResultView] = useState<CreationResultView>('grid')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
@@ -230,6 +232,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         storage_provider: 'supabase',
       }))
       setVideos(prev => [...optimisticVideos, ...prev])
+      setTotalVideoCount(previous => previous + optimisticVideos.length)
       ids.forEach(id => pollJob(id))
       // Credit balance updates flow from the Realtime subscription on the credits row.
       return submitAccepted()
@@ -269,6 +272,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       } else {
         // Hard-delete: remove from list
         setVideos(prev => prev.filter(v => v.id !== id))
+        setTotalVideoCount(previous => Math.max(0, previous - 1))
       }
     } else {
       toast.error('Failed to delete video')
@@ -310,7 +314,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     if (isLoadingMore || !hasMore) return
     setIsLoadingMore(true)
     try {
-      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}`)
+      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}&sort=${resultSort}`)
       if (!res.ok) throw new Error('Failed to load more')
       const data = await res.json()
       const newVideos = (data.videos ?? []) as AiVideoGeneration[]
@@ -322,8 +326,37 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       })
       setHasMore(data.hasMore ?? false)
       setServerVideoCount(prev => prev + newVideos.length)
+      if (typeof data.total === 'number') setTotalVideoCount(data.total)
     } catch {
       toast.error('Failed to load more videos')
+    } finally {
+      setIsLoadingMore(false)
+    }
+  }
+
+  async function handleSortChange(nextSort: CreationResultSort) {
+    if (nextSort === resultSort || isLoadingMore) return
+    const previousSort = resultSort
+    setResultSort(nextSort)
+    setIsLoadingMore(true)
+
+    try {
+      const res = await fetch(`/api/ai-videos?offset=0&sort=${nextSort}`)
+      if (!res.ok) throw new Error('Failed to sort videos')
+      const data = await res.json()
+      const sortedVideos = (data.videos ?? []) as AiVideoGeneration[]
+
+      setVideos(previous => {
+        const activeVideos = previous.filter(video => ['pending', 'processing', 'downloading'].includes(video.status))
+        const activeIds = new Set(activeVideos.map(video => video.id))
+        return [...activeVideos, ...sortedVideos.filter(video => !activeIds.has(video.id))]
+      })
+      setHasMore(data.hasMore ?? false)
+      setServerVideoCount(sortedVideos.length)
+      if (typeof data.total === 'number') setTotalVideoCount(data.total)
+    } catch {
+      setResultSort(previousSort)
+      toast.error('Failed to sort videos')
     } finally {
       setIsLoadingMore(false)
     }
@@ -368,12 +401,25 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       onDelete={handleDelete}
       onRetry={handleRetry}
       onRefine={handleRefine}
-    onSubmitRefined={handleSubmitRefined}
-    onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
+      onSubmitRefined={handleSubmitRefined}
+      onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
       availableSlots={availableSlots}
       hasMore={hasMore}
       isLoadingMore={isLoadingMore}
       onLoadMore={handleLoadMore}
+      view={resultView}
+    />
+  )
+
+  const resultsToolbar = (compact = false) => (
+    <CreationResultsToolbar
+      resultCount={totalVideoCount}
+      itemLabel="video"
+      sort={resultSort}
+      view={resultView}
+      onSortChange={handleSortChange}
+      onViewChange={setResultView}
+      compact={compact}
     />
   )
 
@@ -390,19 +436,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   if (isPhone) {
     return (
       <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
-        {/* No negative margins here. Pulling this header out to the page edge with
-            `-mx-4` is exactly the idiom that produced the split-pane clipping bugs in
-            this component family; the header simply sits inside `<main>`'s padding. */}
-        <div className="sticky top-0 z-10 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
-          <div className="flex items-center gap-3">
-            <h2 className="font-display text-lg font-semibold text-foreground">My videos</h2>
-            {videos.length > 0 && (
-              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                {videos.length}
-              </span>
-            )}
-          </div>
-        </div>
+        <div className="sticky top-0 z-10">{resultsToolbar(true)}</div>
 
         {/* The credit balance moved to the shared mobile header (U4/R21) — it is visible
             before the user opens this page's creation sheet, not only beside its results. */}
@@ -444,75 +478,53 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     )
   }
 
-  // ── DESKTOP: the split-pane, unchanged ──
-  // `hidden lg:flex`, not a bare `flex`: the hook reports desktop for the first render,
-  // so a phone would otherwise PAINT this split-pane — the exact broken layout this work
-  // removes — for however long hydration takes. The class hides it from a phone before
-  // the hook has spoken; `lg:flex` leaves desktop identical.
+  // ── DESKTOP: creation controls + library-first results ──
   return (
-    <div className="hidden lg:flex h-[calc(100vh-105px)] bg-background text-foreground">
-      {/* ── LEFT PANEL ── */}
-      <div className="w-[380px] flex-shrink-0 border-r border-border flex flex-col bg-card">
-        {isRefining && refinementVideo ? (
-          <VideoRefinementChat
-            video={refinementVideo}
-            onComplete={handleRefineComplete}
-            onBack={handleRefineBack}
-            availableSlots={availableSlots}
-          />
-        ) : (
-          <VideoGeneratorForm
-            ref={formRef}
-            onSubmit={submitAndToast}
-            isSubmitting={isSubmitting}
-            prefillData={retryData ?? creationPrefill}
-            availableSlots={availableSlots}
-          />
-        )}
-      </div>
-
-      {/* ── RIGHT GALLERY ── */}
-      <div className="flex-1 flex flex-col min-w-0 relative">
-        {/* Gallery header */}
-        <div className="sticky top-0 z-10 px-6 py-4 border-b border-border bg-background/95 backdrop-blur-sm">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <h2 className="text-lg font-semibold text-foreground font-display">
-                My videos
-              </h2>
-              {videos.length > 0 && (
-                <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
-                  {videos.length}
-                </span>
-              )}
-            </div>
-            <div
-              className="flex items-center gap-1.5 text-sm text-muted-foreground"
-              aria-label={displayCredits === null ? 'Credits loading' : `${displayCredits} credits`}
-            >
-              <Zap className="h-4 w-4 text-primary" />
-              {displayCredits === null ? (
-                <span className="inline-block h-4 w-10 rounded bg-muted animate-pulse" />
-              ) : (
-                <span className="font-medium text-foreground tabular-nums">
-                  {creditFormatter.format(Math.max(0, displayCredits))}
-                </span>
-              )}
-              <span>credits</span>
-            </div>
+    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
+        {/* ── LEFT PANEL ── */}
+        <section aria-label="Video creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
+          <div className="border-b border-border px-6 pb-3 pt-5">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Create</p>
+            <h2 className="mt-1 text-lg font-semibold text-foreground">
+              {isRefining && refinementVideo ? 'Refine video' : 'Create video'}
+            </h2>
           </div>
-        </div>
+          <div className="min-h-0 flex-1">
+            {isRefining && refinementVideo ? (
+              <VideoRefinementChat
+                video={refinementVideo}
+                onComplete={handleRefineComplete}
+                onBack={handleRefineBack}
+                availableSlots={availableSlots}
+              />
+            ) : (
+              <VideoGeneratorForm
+                ref={formRef}
+                onSubmit={submitAndToast}
+                isSubmitting={isSubmitting}
+                prefillData={retryData ?? creationPrefill}
+                availableSlots={availableSlots}
+              />
+            )}
+          </div>
+        </section>
 
-        {/* Scrollable gallery */}
-        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-5">
-          {resultsList}
-        </div>
+        {/* ── RIGHT GALLERY ── */}
+        <section aria-label="Video creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
+          {resultsToolbar()}
 
-        <FloatingProcessingIndicator
-          processingCount={activeJobCount}
-          galleryRef={galleryRef}
-          processingSelector="[data-processing]"
-        />
+          {/* Scrollable gallery */}
+          <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
+            {resultsList}
+          </div>
+
+          <FloatingProcessingIndicator
+            processingCount={activeJobCount}
+            galleryRef={galleryRef}
+            processingSelector="[data-processing]"
+          />
+        </section>
       </div>
     </div>
   )

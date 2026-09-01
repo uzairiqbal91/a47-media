@@ -17,11 +17,12 @@ import {
 interface ModelTabSelectorProps {
   selectedModel: ModelId
   onSelect: (model: ModelId) => void
+  showDetails?: boolean
 }
 
 const MODEL_GROUPS = getVisibleModelGroups()
 
-export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorProps) {
+export function ModelTabSelector({ selectedModel, onSelect, showDetails = true }: ModelTabSelectorProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -157,13 +158,13 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
         </div>
       )}
 
-      {!selectedIsVisible && (
+      {showDetails && !selectedIsVisible && (
         <p className="mt-2 text-xs text-muted-foreground">
           Historical model — available for this retry, but not for new generations.
         </p>
       )}
 
-      {selectedIsVisible && selectedGroup && selectedGroup.variants.length > 1 && (
+      {showDetails && selectedIsVisible && selectedGroup && selectedGroup.variants.length > 1 && (
         <div className="mt-3" aria-label="Video model version">
           <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">Version</p>
           <div className="flex flex-wrap gap-1">
@@ -195,7 +196,7 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
         </div>
       )}
 
-      {selectedIsVisible && selectedVariant && selectedVariant.modes.length > 1 && (
+      {showDetails && selectedIsVisible && selectedVariant && selectedVariant.modes.length > 1 && (
         <div className="mt-3" aria-label="Video generation mode">
           <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">Mode</p>
           <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
@@ -223,7 +224,7 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
           first/last frame, Gemini caps at ~10s/720p, Motion Control bills by output. The flat
           dropdown this picker replaced was the only surface that rendered it; grouping by
           family removed the row it lived on, so it moves here, pinned to the resolved model. */}
-      {selected.description && (
+      {showDetails && selected.description && (
         <p className="mt-2 text-[11px] leading-snug text-muted-foreground">
           {selected.label} — {selected.description}
         </p>

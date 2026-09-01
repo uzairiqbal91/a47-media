@@ -121,7 +121,7 @@ async function cleanupStaleJobs(
   )
 }
 
-// GET /api/ai-videos — list user's videos (newest first) + available concurrent slots
+// GET /api/ai-videos — list the user's paginated videos + available concurrent slots
 export async function GET(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -129,6 +129,7 @@ export async function GET(request: NextRequest) {
 
   const PAGE_SIZE = 50
   const offset = Math.max(0, parseInt(request.nextUrl.searchParams.get('offset') ?? '0', 10) || 0)
+  const sort = request.nextUrl.searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest'
 
   const [{ data, error, count: totalCount }, { count: activeCount }] = await Promise.all([
     supabase
@@ -140,7 +141,7 @@ export async function GET(request: NextRequest) {
       // NULL legacy rows AND any future non-story-studio source — i.e. source
       // IS DISTINCT FROM 'story-studio', not NULL-only.
       .or('source.is.null,source.neq.story-studio')
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: sort === 'oldest' })
       .range(offset, offset + PAGE_SIZE - 1),
     supabase
       .from('ai_video_generations')
