@@ -16,7 +16,11 @@ import { CopyArticleButton } from '@/components/content-display/CopyArticleButto
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
 import type { CarouselQaSnapshot, CarouselQaStatus } from '@/lib/content/carousel-qa-snapshot'
-import { deriveFeedRenderState, type FeedRenderStatus } from '@/lib/content/feed-image-status'
+import {
+  deriveFeedRenderState,
+  type FeedRenderRunFacts,
+  type FeedRenderStatus,
+} from '@/lib/content/feed-image-status'
 import {
   carouselStyleContractTitle,
   readCarouselStyleContract,
@@ -82,7 +86,7 @@ function readDetailRenderState(detail: ContentDetail): FeedRenderStatus {
       isSelected: variant.isSelected === true,
     })),
     detail.carouselCopy?.slides?.length ?? null,
-    null,
+    detail.renderRun ?? null,
     detail.generatedImageUrls?.length ?? 0,
   )
 }
@@ -125,6 +129,13 @@ interface ContentDetail {
   // can legitimately be talking to a deployment that does not send it yet — and a check whose field
   // is missing must render as nothing at all, never as a pass and never as a violation (R7).
   createdAt?: string | null
+  /**
+   * ENG-475 — the run behind this piece, as the SERVER sees it.
+   *
+   * Optional because a browser can be talking to a deployment that predates the field; absent, the
+   * derivation falls back to `unknown` and the piece reads exactly as it did before.
+   */
+  renderRun?: FeedRenderRunFacts | null
   /** #399 — a regulated workspace decides through the compliance route; the review call 403s. */
   regulated?: boolean
   guidelineVerdict?: string | null
@@ -392,6 +403,7 @@ function DetailBody({
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
         renderVariants={detail.renderVariants ?? []}
+        renderRun={detail.renderRun ?? null}
       />
     )
   }
@@ -809,6 +821,7 @@ function CarouselDetail({
   qaSnapshot,
   styleContract,
   renderVariants,
+  renderRun,
 }: {
   contentId: string
   slides: DetailSlide[]
@@ -817,6 +830,7 @@ function CarouselDetail({
   qaSnapshot: CarouselQaSnapshot | null
   styleContract: CarouselStyleContract | null
   renderVariants: CarouselRenderVariant[]
+  renderRun: FeedRenderRunFacts | null
 }) {
   // Slides are the source of truth (they carry copy + the aligned image_url). Fall back to the flat
   // generated_image_urls for older content that predates per-slide alignment.
@@ -1147,7 +1161,7 @@ function CarouselDetail({
       isSelected: variant.isSelected === true,
     })),
     slides.length || null,
-    null,
+    renderRun,
     fallbackUrls.length,
   )
 

@@ -11,6 +11,7 @@ import {
   resolveArticleTextTitle,
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
+import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
@@ -225,6 +226,36 @@ export async function GET(
     }]
   }
 
+  /**
+   * ENG-475 — the run, for the window BEFORE any variant row exists.
+   *
+   * The feed card already reads this; the open piece did not, and passed `null` where the run
+   * belongs. With no variants and no run the derivation can only answer `unknown`, so a carousel
+   * whose render had not yet written its first variant row drew a grey "Slide 1 — no image" frame
+   * under no banner — the card said "Drawing" and the piece behind it said nothing, which is the
+   * same two-surfaces-disagreeing bug this ticket set out to remove.
+   *
+   * The age is measured HERE, against the server's own clock, exactly as the feed's poll measures
+   * it. A skewed browser clock must not be able to bring a failure verdict forward.
+   */
+  let runInFlight = false
+  if (typeof row.run_id === 'string') {
+    const { data: runRow, error: runError } = await service
+      .from('runs')
+      .select('status')
+      .eq('id', row.run_id)
+      .maybeSingle()
+    if (runError) {
+      console.error('[content-feed detail] run status query failed:', runError.message)
+    }
+    runInFlight = typeof runRow?.status === 'string' && IN_FLIGHT_RUN_STATUSES.has(runRow.status)
+  }
+  const rowCreatedAtMs = typeof row.created_at === 'string' ? Date.parse(row.created_at) : Number.NaN
+  const renderRun = {
+    inFlight: runInFlight,
+    rowAgeMs: Number.isNaN(rowCreatedAtMs) ? null : Date.now() - rowCreatedAtMs,
+  }
+
   // A failed query here is indistinguishable from "nothing connected / nothing
   // posted" once it collapses to [], which would silently render the publish
   // dialog as if the client had no social accounts. Log so it is diagnosable.
@@ -322,6 +353,7 @@ export async function GET(
     carouselQa: readCarouselQaFromCarouselCopy(row.carousel_copy),
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
+    renderRun,
     infographicImage: row.infographic_image ?? null,
     heroImage: row.hero_image ?? null,
     audioFile,
