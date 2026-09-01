@@ -1,7 +1,8 @@
 'use client'
 
-import { useCallback } from 'react'
+import { useCallback, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import { Loader2 } from 'lucide-react'
 
 import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQuestionsCard'
 import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
@@ -30,6 +31,9 @@ import { chapterHref } from '@/lib/clients/onboarding-step-param'
  * presses Back.
  */
 
+/** How often to look for the finished voice guide. Matches the other long-run surfaces. */
+const POLL_MS = 8_000
+
 export interface OnboardingInterviewProps {
   workspaceId: string
   workspaceName: string
@@ -38,6 +42,15 @@ export interface OnboardingInterviewProps {
   initialAnswers: Record<string, string>
   /** Once this is true the transcript has already done its job. */
   hasVoiceGuide: boolean
+  /**
+   * The transcript has been read and the voice guide is being built from it.
+   *
+   * Derived on the SERVER — the interview has captured answers and no master lens exists yet — so
+   * it survives a refresh. From the third run-through: *"I refresh the page and nothing happens...
+   * Even after we refresh this page here, the reading and transcript progress should still be
+   * reading and in progress."* Local state could not do that; it died with the page.
+   */
+  building: boolean
 }
 
 export function OnboardingInterview({
@@ -47,12 +60,31 @@ export function OnboardingInterview({
   interviewId,
   initialAnswers,
   hasVoiceGuide,
+  building,
 }: OnboardingInterviewProps) {
   const router = useRouter()
 
   const advance = useCallback(() => {
     router.push(chapterHref('voice'))
   }, [router])
+
+  /**
+   * While it builds: poll, and LEAVE the moment the guide exists.
+   *
+   * Two reported defects in one. *"It still stays on the interview page, when it should
+   * automatically advance to the voice guide page"* — the navigation only ever fired from the click
+   * handler, so an operator who refreshed, or whose click landed before the guide did, was stranded
+   * here with no way forward but the rail.
+   */
+  useEffect(() => {
+    if (hasVoiceGuide) {
+      router.push(chapterHref('voice'))
+      return
+    }
+    if (!building) return
+    const id = setInterval(() => router.refresh(), POLL_MS)
+    return () => clearInterval(id)
+  }, [hasVoiceGuide, building, router])
 
   return (
     <div className={CHAPTER_BODY_CLASS}>
@@ -70,14 +102,34 @@ export function OnboardingInterview({
 
       <InterviewQuestionsCard sections={questionSections} clientName={workspaceName} />
 
+      {/*
+        Three states, and the middle one is the fix.
+        Once a transcript is in, nothing on this screen can be clicked. Reported: *"I could click
+        the 'Reading the transcript' button... By right, if a transcript has been pasted in already,
+        we should not be able to change it. We should not be able to click anything here at all
+        until the house lens is generated."*
+      */}
       {hasVoiceGuide ? (
         <p
           className="border-t border-editorial-rule pt-6 font-sans text-sm text-editorial-muted"
           data-testid="transcript-already-used"
         >
-          The transcript has been used. To replace it, go to their voice guide and rebuild from a
-          new one.
+          Their transcript has been read. Taking you to their voice guide…
         </p>
+      ) : building ? (
+        <div className="border-t border-editorial-rule pt-6" data-testid="transcript-building">
+          <p
+            className="flex items-center gap-2.5 font-sans text-sm text-editorial-ink"
+            aria-live="polite"
+          >
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>Reading the transcript and building their voice guide…</span>
+          </p>
+          <p className="mt-2 font-sans text-sm text-editorial-muted">
+            About a minute. This carries on if you close the tab, and this page moves on by itself
+            when it is ready.
+          </p>
+        </div>
       ) : (
         <div className="border-t border-editorial-rule pt-6">
           <OnboardingTranscriptStep

@@ -154,18 +154,22 @@ function chapterState(id: OnboardingChapterId, input: DeriveChaptersInput): Chap
 
     case 'guideline':
       if (!hasGuideline) return 'pending'
-      // Done once the constraints beside it are confirmed — they are part of this screen, not a
-      // separate step (Andre: "writing constraints are part of the editorial guideline itself").
+      // The writing limits sit on this screen (Andre: "writing constraints are part of the
+      // editorial guideline itself"), and confirming them is what marks it finished — but it no
+      // longer HOLDS anyone here. See `advanceGate`.
       return input.constraintsConfirmed ? 'done' : 'active'
 
     case 'verdict':
-      if (!hasGuideline || !input.constraintsConfirmed) return 'pending'
+      // Keyed on the guideline alone. Gating on `constraintsConfirmed` too would have made the
+      // verdict unreachable the moment the limits stopped requiring a click — a screen nobody could
+      // open, produced by relaxing a rule somewhere else.
+      if (!hasGuideline) return 'pending'
       return live ? 'done' : 'active'
 
     // Go-live happens ON this screen, with the same click that writes the article. So it opens
     // before the workspace is live — unlike every other screen, this one is where live happens.
     case 'article':
-      if (!hasGuideline || !input.constraintsConfirmed) return 'pending'
+      if (!hasGuideline) return 'pending'
       return hasFirstArticle ? 'done' : 'active'
   }
 }
@@ -198,9 +202,26 @@ function advanceGate(id: OnboardingChapterId, input: DeriveChaptersInput): strin
       if (input.hasOpenReviewFindings) return 'Clear the review findings on their voice guide first.'
       return null
 
+    /**
+     * ENG-477 — the writing limits no longer BLOCK.
+     *
+     * Andre, third run-through: *"the writing constraint page should be open by default, and the
+     * user shouldn't need to click on Confirm Writing Constraint."* He then chose the strongest
+     * form of that: pre-filled values count as agreed.
+     *
+     * So the screen releases on the guideline alone. The limits are visible, editable and
+     * pre-filled from the client's own writing, and the card records them without a separate act.
+     *
+     * ⚠ What this trades, recorded because it has bitten this codebase before (ENG-404 / KD19):
+     * the confirmation attestation is what ARMS the forbid-rules — an unconfirmed workspace gets
+     * `HOUSE_DEFAULT_CONSTRAINTS`, where `forbidBodyQuestions` and `forbidBodyExclamations` are
+     * FALSE. Auto-confirming therefore switches on rules nobody explicitly ticked. Andre was shown
+     * that consequence and chose it. The mitigation is in the card: only values DERIVED from the
+     * client's own samples are auto-confirmed, so a rule is never armed from a house default that
+     * no evidence supports.
+     */
     case 'guideline':
       if (!input.hasGuideline) return 'Their editorial guideline is still being written.'
-      if (!input.constraintsConfirmed) return 'Confirm their writing limits before moving on.'
       return null
 
     case 'verdict':

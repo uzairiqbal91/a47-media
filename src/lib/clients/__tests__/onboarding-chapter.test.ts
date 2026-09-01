@@ -174,21 +174,28 @@ describe('the voice guide — an open review holds the door', () => {
 })
 
 describe('the guideline — and the constraints that live on the same screen', () => {
-  it('will not release until the writing limits are confirmed', () => {
-    // They were buried at the bottom of a long page before. They are part of this screen now, and
-    // the screen does not finish without them.
+  it('does NOT hold you for the writing limits — they are pre-filled and count as agreed', () => {
+    // They were buried at the bottom of a long page, and then briefly a hard gate. Andre asked for
+    // neither: *"the writing constraint page should be open by default, and the user shouldn't need
+    // to click on Confirm Writing Constraint."* They are visible and editable on this screen, and
+    // moving on does not wait for a click.
+    //
+    // The cost is recorded in `advanceGate`: the attestation is what arms the forbid-rules, so
+    // auto-confirming switches on rules nobody ticked. Andre was shown that and chose it.
     const input = fullyBuilt({ constraintsConfirmed: false })
 
-    expect(view(input, 'guideline').canAdvance).toBe(false)
-    expect(view(input, 'guideline').blockedReason).toMatch(/writing limits/i)
+    expect(view(input, 'guideline').canAdvance).toBe(true)
+    expect(view(input, 'guideline').blockedReason).toBeNull()
   })
 
   it('releases once the guideline exists and the limits are confirmed', () => {
     expect(view(fullyBuilt(), 'guideline').canAdvance).toBe(true)
   })
 
-  it('holds the verdict shut until both are done', () => {
-    expect(view(fullyBuilt({ constraintsConfirmed: false }), 'verdict').state).toBe('pending')
+  it('keeps the verdict reachable once the guideline exists', () => {
+    // Gating the verdict on the limits too would have made it unopenable the moment they stopped
+    // requiring a click — a screen nobody could reach, produced by relaxing a rule elsewhere.
+    expect(view(fullyBuilt({ constraintsConfirmed: false }), 'verdict').state).toBe('active')
   })
 })
 

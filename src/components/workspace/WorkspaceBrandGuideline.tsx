@@ -166,8 +166,19 @@ export function WorkspaceBrandGuideline({
         </div>
       )}
 
-      {/* Deep research (staff only) — seeds §17 competitors with cited, confirm-me findings. */}
-      {canApprove && (
+      {/*
+        Deep research (staff only) — seeds §17 competitors with cited, confirm-me findings.
+
+        ENG-477 — hidden while a workspace is ONBOARDING. It refuses to run until the voice guide
+        has been applied, and under the seven-screen flow that does not happen until the last click.
+        So during onboarding its only possible contribution was the error Andre hit twice: *"I click
+        on 'Refresh these rules'... An error message that says, 'Build and apply this client's voice
+        guide before Refreshing the rules'."* Reaching the guideline screen is what generates these
+        rules; a second, broken way to do the same thing is not a feature.
+
+        It stays for a LIVE client, in the Brand Book, where re-running it by hand is the point.
+      */}
+      {canApprove && onboardingStatus !== 'onboarding' && (
         <GuidelineRefreshControl
           workspaceId={workspaceId}
           onCompleted={() => actions.refetchEverything()}

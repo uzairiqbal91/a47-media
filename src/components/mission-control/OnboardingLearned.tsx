@@ -1,6 +1,8 @@
 'use client'
 
-import { Loader2 } from 'lucide-react'
+import { useEffect } from 'react'
+import { useRouter } from 'next/navigation'
+import { CheckCircle2, Circle, Loader2, MinusCircle } from 'lucide-react'
 
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 import {
@@ -36,6 +38,19 @@ export interface OnboardingLearnedProps {
   findings: OnboardingFinding[]
   /** Whether every source has settled. Drives the header rather than hiding anything. */
   complete: boolean
+  /**
+   * The three sources and where each has got to.
+   *
+   * ENG-477 — from the third run-through: *"There's a spinner on the reading... There's no
+   * indication of the progress of this analysis here at all to a user who is looking at it. They
+   * may simply feel that the page is jammed."*
+   *
+   * A single spinner says "something is happening" and nothing else, for a minute, on a screen a
+   * client is watching. Naming each source and its state turns that minute into visible progress —
+   * and a source that has finished stays finished on screen instead of being hidden behind one
+   * spinner that only clears when the slowest of them lands.
+   */
+  steps: Array<{ id: string; label: string; state: 'done' | 'working' | 'pending' | 'skipped' }>
 }
 
 /** Attribution labels, in the same client-readable language the steps use. */
@@ -46,12 +61,46 @@ const SOURCE_LABEL: Record<string, string> = {
   interview_questions: 'Interview questions',
 }
 
+/** Look for finished work while the read runs. Matches every other long-run surface here. */
+const POLL_MS = 8_000
+
+const STEP_ICON = {
+  done: CheckCircle2,
+  working: Loader2,
+  pending: Circle,
+  skipped: MinusCircle,
+} as const
+
+const STEP_WORD = {
+  done: 'Done',
+  working: 'Reading',
+  pending: 'Not started',
+  skipped: 'Not applicable',
+} as const
+
 export function OnboardingLearned({
   workspaceName,
   sampleLensMarkdown,
   findings,
   complete,
+  steps,
 }: OnboardingLearnedProps) {
+  const router = useRouter()
+
+  /**
+   * Pull a fresh server render while anything is still reading.
+   *
+   * The analysis arrives as a server-rendered prop, so nothing on this screen can produce it —
+   * `router.refresh()` is the only way it appears without the operator pressing F5. That was the
+   * reported defect exactly: *"after I refreshed the page, then the analysis from what we learned
+   * came out."*
+   */
+  useEffect(() => {
+    if (complete) return
+    const id = setInterval(() => router.refresh(), POLL_MS)
+    return () => clearInterval(id)
+  }, [complete, router])
+
   return (
     <div className={CHAPTER_BODY_CLASS}>
       <ChapterHeader
@@ -68,6 +117,35 @@ export function OnboardingLearned({
         }
       />
 
+      {/* Where each source has got to. Shown until everything settles, then it stops competing
+          with the result it was waiting for. */}
+      {!complete && (
+        <ol className="space-y-2.5" aria-live="polite" aria-label="Reading progress">
+          {steps.map((step) => {
+            const Icon = STEP_ICON[step.state]
+            return (
+              <li key={step.id} className="flex items-center gap-3" data-testid={`learn-step-${step.id}`}>
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    step.state === 'working'
+                      ? 'animate-spin text-editorial-teal'
+                      : step.state === 'done'
+                        ? 'text-emerald-700'
+                        : 'text-editorial-muted'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-sans text-sm text-editorial-ink">{step.label}</span>
+                {/* R18 — the state in words, never colour alone. */}
+                <span className="font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
+                  {STEP_WORD[step.state]}
+                </span>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-12">
         <div>
           {sampleLensMarkdown ? (
@@ -75,9 +153,8 @@ export function OnboardingLearned({
               <GuideRenderer markdown={sampleLensMarkdown} />
             </div>
           ) : (
-            <p className="flex items-center gap-2.5 font-sans text-sm text-editorial-muted">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Reading their writing…</span>
+            <p className="font-sans text-sm text-editorial-muted">
+              Their voice appears here once we have read their writing.
             </p>
           )}
         </div>

@@ -31,10 +31,38 @@ import { listLensReviewRuns } from './lens-review-reader'
 export async function hasOpenLensReviewFindings(
   client: SupabaseClient,
   workspaceId: string,
+  /**
+   * The version the operator is looking at. When given, an EDITED lens with no review of that
+   * version counts as open.
+   *
+   * ENG-477, from the third run-through: *"since the lens is in review or something has changed, I
+   * shouldn't have been able to proceed over to the editorial guidelines, but in this case I can
+   * still go over."* The gate only asked whether a review had findings — so an edit that never got
+   * reviewed at all sailed through, which is precisely the case the gate exists for. A lens the
+   * generator wrote is already checked (`master-lens-coherence.ts`); a lens a HUMAN edited is not
+   * checked by anything until someone runs the review.
+   */
+  currentVersion?: { versionId: string; versionNumber: number } | null,
 ): Promise<boolean> {
   try {
     const runs = await listLensReviewRuns(client, workspaceId)
     const latest = runs[0]
+
+    /**
+     * Edited and never reviewed.
+     *
+     * Version 1 is what the chain generated. Anything above it exists because someone saved — there
+     * is no provenance column, and this is the honest derivation from what the rows do record.
+     * A completed review OF THAT VERSION is what clears it; a review of an earlier version is advice
+     * about wording that has since been edited away.
+     */
+    if (currentVersion && currentVersion.versionNumber > 1) {
+      const reviewed = runs.some(
+        (run) => run.lensVersionId === currentVersion.versionId && run.status === 'completed',
+      )
+      if (!reviewed) return true
+    }
+
     if (!latest) return false
 
     // Mid-flight: findings exist that nobody has seen yet.

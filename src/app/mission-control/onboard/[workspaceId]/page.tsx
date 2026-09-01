@@ -568,7 +568,13 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // Rewritten from Andre's own walk-through of the flow. Every gate is derived here and nowhere
   // else: `deriveChapters` answers both "can this be opened" and "may we move past it", so the
   // navigation never has to decide for itself and cannot disagree with the rail.
-  const hasOpenReviewFindings = await hasOpenLensReviewFindings(service, workspaceId)
+  const hasOpenReviewFindings = await hasOpenLensReviewFindings(
+    service,
+    workspaceId,
+    masterLens
+      ? { versionId: masterLens.versionId, versionNumber: masterLens.versionNumber }
+      : null,
+  )
 
   const chapters = deriveChapters({
     intakeSubmitted: true,
@@ -616,6 +622,38 @@ export default async function OnboardClientPage({ params, searchParams }: Params
    * Both are rendered read-only there, so both are read as PROSE rather than as the editors' own
    * structures — the verdict is for reading, and the screen that owns each one is a link away.
    */
+  /**
+   * Which source is being read, for the progress list on screen 2.
+   *
+   * Straight off the board's own rows — the same eight states, collapsed to the four an operator
+   * needs on that screen. Derived, never a second status of our own.
+   */
+  const learnSteps = ['website', 'instagram', 'sample_lens'].map((id) => {
+    const row = board.rows.find((r) => r.id === id)
+    const label =
+      id === 'website' ? 'Their website' : id === 'instagram' ? 'Their Instagram' : 'Their writing'
+    const state =
+      row?.state === 'done'
+        ? ('done' as const)
+        : row?.state === 'not_applicable'
+          ? ('skipped' as const)
+          : row?.state === 'working'
+            ? ('working' as const)
+            : ('pending' as const)
+    return { id, label, state }
+  })
+
+  /**
+   * The transcript has been read and the voice guide is being built from it.
+   *
+   * SERVER-derived so it survives a refresh: captured answers exist and no master lens does yet.
+   * The reported defect was that this state lived only in the browser — *"I refresh the page and
+   * nothing happens"* — so a reload lost the fact that anything was in flight, and the screen
+   * offered the transcript box again.
+   */
+  const transcriptBuilding =
+    !masterLens && Object.keys((interview?.captured_answers ?? {}) as Record<string, unknown>).length > 0
+
   const guidelineProse = readGuidelineProse(editorialGuidelineState?.currentVersion ?? null)
   const constraintLines = describeConstraints(applied)
 
@@ -642,6 +680,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           sampleLensMarkdown={sampleLensMarkdown}
           findings={findings}
           complete={chapters.find((c) => c.id === 'learned')?.canAdvance ?? false}
+          steps={learnSteps}
         />
       )}
 
@@ -653,6 +692,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           interviewId={interview?.id ?? null}
           initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
           hasVoiceGuide={Boolean(masterLens)}
+          building={transcriptBuilding}
         />
       )}
 
