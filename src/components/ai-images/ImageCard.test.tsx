@@ -1,5 +1,5 @@
 import { act, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ImageCard } from './ImageCard'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 
@@ -17,9 +17,14 @@ const completedImage: AiImageGeneration = {
   ...processingImage,
   id: 'completed-1',
   prompt: 'A portrait-oriented newspaper illustration',
+  model: 'seedream',
   status: 'completed',
   image_url: 'https://media.example/portrait.png',
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('ImageCard processing state', () => {
   it('keeps a processing slot visible with its elapsed generation time', () => {
@@ -29,7 +34,6 @@ describe('ImageCard processing state', () => {
     render(<ImageCard image={processingImage} onClick={() => undefined} />)
 
     expect(screen.getByText('Generating · 1m 5s')).toBeInTheDocument()
-    vi.useRealTimers()
   })
 
   it('updates the elapsed generation time while the row is processing', () => {
@@ -41,7 +45,28 @@ describe('ImageCard processing state', () => {
 
     act(() => vi.advanceTimersByTime(1_000))
     expect(screen.getByText('Generating · 1m 6s')).toBeInTheDocument()
-    vi.useRealTimers()
+  })
+
+  it('announces generation progress from the thumbnail', () => {
+    render(<ImageCard image={processingImage} onClick={() => undefined} />)
+
+    const status = screen.getByRole('status', { name: 'Image generation in progress' })
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(screen.getByText(/Generating ·/)).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('matches the completed thumbnail corner radius while generating', () => {
+    render(<ImageCard image={processingImage} onClick={() => undefined} />)
+
+    expect(screen.getByRole('status')).toHaveClass('rounded-xl')
+  })
+
+  it('shows decorative generation waves instead of a loading spinner', () => {
+    render(<ImageCard image={processingImage} onClick={() => undefined} />)
+
+    const status = screen.getByRole('status')
+    expect(status.querySelectorAll('.generation-wave')).toHaveLength(3)
+    expect(status.querySelector('svg')).not.toBeInTheDocument()
   })
 
   it('shows the persisted failure reason instead of replacing the row with a toast', () => {
@@ -65,5 +90,11 @@ describe('ImageCard completed state', () => {
     const openButton = screen.getByRole('button', { name: `Open image: ${completedImage.prompt}` })
     expect(openButton.parentElement).toHaveClass('aspect-[4/3]')
     expect(screen.getByRole('img', { name: completedImage.prompt })).toHaveClass('h-full', 'object-cover')
+  })
+
+  it('does not overlay the image provider or model name', () => {
+    render(<ImageCard image={completedImage} onClick={() => undefined} />)
+
+    expect(screen.queryByText('Seedream')).not.toBeInTheDocument()
   })
 })

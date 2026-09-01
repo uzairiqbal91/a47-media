@@ -1,9 +1,10 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { Loader2, AlertCircle, X as XIcon } from 'lucide-react'
+import { AlertCircle, X as XIcon } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { MODEL_LABELS } from '@/lib/ai/ai-video-models'
+import { GenerationWaves } from '@/components/shared/GenerationWaves'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { timeAgo, formatElapsed } from './utils'
 import { cn } from '@/lib/utils'
@@ -105,19 +106,28 @@ function ProcessingCard({ video, onClick, view }: { video: AiVideoGeneration; on
 
   return (
     <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} view={view} className="border-transparent bg-muted">
-      <div data-testid="video-thumbnail" className={cn(thumbnailFrameClass(view), 'animate-pulse')}>
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
-          <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
-          {video.queue_position != null && video.status === 'pending' && (
-            <span className="text-xs text-muted-foreground">
-              Position {video.queue_position}
-            </span>
-          )}
-          {elapsed && (
-            <span className="text-xs text-muted-foreground/60 tabular-nums">
-              {elapsed}
-            </span>
-          )}
+      <div
+        data-testid="video-thumbnail"
+        role="status"
+        aria-live="polite"
+        aria-label="Video generation in progress"
+        className={cn(thumbnailFrameClass(view), 'generation-canvas isolate')}
+      >
+        <GenerationWaves />
+        <div className="absolute inset-0 z-10 flex items-center justify-center">
+          <div aria-hidden="true" className="rounded-xl border border-border/70 bg-background/75 px-3 py-2 text-center shadow-sm backdrop-blur-sm">
+            <p className="text-xs font-medium text-foreground">Generating</p>
+            {video.queue_position != null && video.status === 'pending' && (
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                Position {video.queue_position}
+              </p>
+            )}
+            {elapsed && (
+              <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                {elapsed}
+              </p>
+            )}
+          </div>
         </div>
       </div>
       <div className={detailsClass(view)}>

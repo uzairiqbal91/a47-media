@@ -1,10 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Download, Trash2, RotateCcw, AlertCircle, Loader2 } from 'lucide-react'
-import { NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
+import { Download, Trash2, RotateCcw, AlertCircle } from 'lucide-react'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { downloadFile } from '@/components/ai-videos/utils'
+import { GenerationWaves } from '@/components/shared/GenerationWaves'
 
 interface Props {
   image: AiImageGeneration
@@ -34,10 +34,18 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
 
   if (image.status === 'processing' || image.status === 'pending') {
     return (
-      <div data-testid={frameTestId} className="relative aspect-[4/3] overflow-hidden rounded-[4px] border border-border bg-muted">
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
-          <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
-          <p className="text-xs font-medium text-foreground">Generating · {elapsed}</p>
+      <div
+        data-testid={frameTestId}
+        role="status"
+        aria-live="polite"
+        aria-label="Image generation in progress"
+        className="generation-canvas relative isolate aspect-[4/3] overflow-hidden rounded-xl border border-border bg-muted"
+      >
+        <GenerationWaves />
+        <div className="absolute inset-0 z-10 flex items-center justify-center">
+          <p aria-hidden="true" className="rounded-full border border-border/70 bg-background/75 px-3 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur-sm">
+            Generating · {elapsed}
+          </p>
         </div>
       </div>
     )
@@ -86,16 +94,6 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
           loading="lazy"
           className="block h-full w-full object-cover"
         />
-
-        <span className="absolute top-2 right-2 z-10 rounded bg-foreground/60 px-1.5 py-0.5 text-[10px] font-medium text-background">
-          {image.model === 'gpt-image-2'
-            ? `GPT · ${image.quality ?? 'medium'}`
-            : image.model === NANO_BANANA_PRO_MODEL
-              ? 'Nano Banana Pro'
-            : image.model === SEEDREAM_PRO_MODEL
-              ? 'Seedream 5.0 Pro'
-              : 'Seedream'}
-        </span>
       </button>
 
       <div className="pointer-events-none absolute inset-0 flex items-end bg-foreground/0 transition-colors duration-200 lg:group-hover:bg-foreground/40 lg:group-focus-within:bg-foreground/40">

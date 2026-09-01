@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VideoCard } from './VideoCard'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
@@ -18,6 +18,17 @@ const video: AiVideoGeneration = {
   updated_at: '2026-08-30T10:00:00.000Z',
 }
 
+const processingVideo: AiVideoGeneration = {
+  ...video,
+  id: 'video-processing-1',
+  status: 'processing',
+  queue_position: 2,
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('VideoCard thumbnail frame', () => {
   it('uses one fixed 16:9 preview frame in grid view and crops the preview to fit', () => {
     render(<VideoCard video={video} onClick={vi.fn()} view="grid" />)
@@ -31,5 +42,41 @@ describe('VideoCard thumbnail frame', () => {
 
     expect(screen.getByTestId('video-thumbnail')).toHaveClass('h-24', 'w-40', 'shrink-0')
     expect(screen.getByTestId('video-preview')).toHaveClass('h-full', 'w-full', 'object-cover')
+  })
+})
+
+describe('VideoCard processing state', () => {
+  it('uses the shared wave animation for a processing thumbnail', () => {
+    render(<VideoCard video={processingVideo} onClick={vi.fn()} view="grid" />)
+
+    const thumbnail = screen.getByTestId('video-thumbnail')
+    expect(thumbnail.querySelectorAll('.generation-wave')).toHaveLength(3)
+    expect(thumbnail).not.toHaveClass('animate-pulse')
+    expect(thumbnail.querySelector('svg')).not.toBeInTheDocument()
+  })
+
+  it('keeps queue position and elapsed time visible for a pending generation', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-30T10:01:05.000Z'))
+
+    render(
+      <VideoCard
+        video={{ ...processingVideo, status: 'pending' }}
+        onClick={vi.fn()}
+        view="grid"
+      />,
+    )
+
+    expect(screen.getByText('Position 2')).toBeInTheDocument()
+    expect(screen.getByText('1m 5s')).toBeInTheDocument()
+  })
+
+  it('exposes a stable video generation status while hiding decorative details', () => {
+    render(<VideoCard video={processingVideo} onClick={vi.fn()} view="grid" />)
+
+    const status = screen.getByRole('status', { name: 'Video generation in progress' })
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(status.querySelector('.generation-wave')?.parentElement).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByText('Generating').parentElement).toHaveAttribute('aria-hidden', 'true')
   })
 })
