@@ -194,6 +194,9 @@ describe('ENG-491 R7 — answering a parked question reconnects to the run', () 
 
     fireEvent.click(await screen.findByText('Article'))
     await waitFor(() => expect(chatSpies.resumeStream).toHaveBeenCalled())
-    expect(screen.queryByText('What format works best for you?')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Article' })).not.toBeInTheDocument()
+    // The interview stays in the transcript after the card unmounts.
+    expect(screen.getByText(/What format works best for you\?/)).toBeInTheDocument()
+    expect(screen.getByText('Article')).toBeInTheDocument()
   })
 })

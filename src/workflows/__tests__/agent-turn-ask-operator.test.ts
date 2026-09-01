@@ -265,6 +265,16 @@ describe('ask_operator durable wait', () => {
     const call = (deps.appendEvent as ReturnType<typeof vi.fn>).mock.calls
       .find(([event]) => event.eventType === 'clarifying_answered')
     expect(JSON.stringify(call?.[0])).not.toContain('about 800 words')
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:interview:1`,
+      content: 'Asked and answered:\n'
+        + '- Which angle should I take? → The regulatory angle\n'
+        + '- How long should it run? → about 800 words',
+      metadata: expect.objectContaining({
+        toolName: 'ask_operator',
+        done: true,
+      }),
+    }))
   })
 
   it('tells the model to state its assumption when a question was skipped', async () => {

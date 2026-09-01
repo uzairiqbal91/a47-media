@@ -66,3 +66,32 @@ export function workflowToolResultEventKey(
   if (!toolCallId.trim() || toolCallId.length > 200) throw new Error('toolCallId is invalid')
   return `${workflowStepEventKey(taskId, stepNumber)}:tool:${toolCallId}`
 }
+
+/**
+ * Chat-row key for one tool call. Distinct from `workflowToolResultEventKey`, which is the
+ * telemetry row: the two stores share no uniqueness, but mixing the strings would make a replay
+ * look like a collision across logs.
+ *
+ * Bound to 200 characters because `upsertTaskMessage` refuses a longer `eventKey`. A production
+ * Anthropic id is ~32 characters; anything that would overflow is rejected rather than silently
+ * truncated into a colliding key.
+ */
+export function workflowToolCallMessageEventKey(taskId: string, toolCallId: string): string {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(taskId)) {
+    throw new Error('taskId must be a UUID')
+  }
+  if (!toolCallId.trim() || toolCallId.length > 200) throw new Error('toolCallId is invalid')
+  const key = `${taskId}:tool-call:${toolCallId}`
+  if (key.length > 200) throw new Error('toolCallId is invalid')
+  return key
+}
+
+export function workflowInterviewEventKey(taskId: string, waitSequence: number): string {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(taskId)) {
+    throw new Error('taskId must be a UUID')
+  }
+  if (!Number.isInteger(waitSequence) || waitSequence < 1 || waitSequence > 1000) {
+    throw new Error('waitSequence is invalid')
+  }
+  return `${taskId}:interview:${waitSequence}`
+}

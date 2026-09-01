@@ -43,6 +43,8 @@ import {
   CLARIFYING_QUESTION_EXPIRY_HOURS,
   clarifyingAnswerSetSchema,
   formatAnswersForModel,
+  formatInterviewForTranscript,
+  formatProseInterviewForTranscript,
   hasSkippedAnswer,
   type ClarifyingQuestion,
 } from '@/lib/agent/clarifying-questions'
@@ -51,7 +53,9 @@ import {
   assistantTextFromModelMessages,
   historyToModelMessages,
   workflowAssistantEventKey,
+  workflowInterviewEventKey,
   workflowStepEventKey,
+  workflowToolCallMessageEventKey,
   workflowToolResultEventKey,
   type AgentHistoryRow,
 } from '@/lib/agent/durable/workflow-messages'
@@ -905,6 +909,43 @@ async function persistAssistantText(input: {
   })
 }
 
+/**
+ * ENG-491 — keep the interview in the transcript after the card unmounts, and after a reload.
+ *
+ * Fail-soft: the answers already reached the model through the wait result. Losing the bubble is
+ * worse than hanging the turn on a schema throw, which is the outage `persistAssistantText` is
+ * allowed to cause because THAT row is the reply.
+ */
+async function persistInterviewTranscript(input: {
+  runtime: ProductionAgentRuntime
+  task: ProductionTaskRow
+  waitSequence: number
+  content: string
+}): Promise<void> {
+  if (!input.task.conversationId || !input.content.trim()) return
+  try {
+    await input.runtime.upsertMessage({
+      taskId: input.task.id,
+      workspaceId: input.task.workspaceId,
+      conversationId: input.task.conversationId,
+      eventKey: workflowInterviewEventKey(input.task.id, input.waitSequence),
+      role: 'agent',
+      content: input.content,
+      metadata: {
+        taskId: input.task.id,
+        toolName: 'ask_operator',
+        done: true,
+      },
+    })
+  } catch (error) {
+    console.error('[agent-turn] interview transcript not persisted', {
+      taskId: input.task.id,
+      waitSequence: input.waitSequence,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
 async function persistWorkflowStep(input: {
   runtime: ProductionAgentRuntime
   task: ProductionTaskRow
@@ -1004,6 +1045,41 @@ async function persistWorkflowStep(input: {
         success: identity.success,
       },
     })
+  }
+
+  // ENG-491 — the live panel paints tool chips from the SDK stream. History is `agent_messages`,
+  // and until this write the only durable rows were assistant TEXT, so a reload dropped every
+  // chip. Fail-soft: a chip is not worth hanging the turn (the same blast radius as telemetry).
+  // Content is the ENG-214 contract `ToolCallMessage` already parses (`"x: Done"` / `"x: Failed"`).
+  if (input.task.conversationId) {
+    for (const identity of activity) {
+      const toolName = identity.toolName?.trim() || 'tool'
+      try {
+        await input.runtime.upsertMessage({
+          taskId: input.task.id,
+          workspaceId: input.task.workspaceId,
+          conversationId: input.task.conversationId,
+          eventKey: workflowToolCallMessageEventKey(input.task.id, identity.toolCallId),
+          role: 'agent',
+          messageType: 'tool_call',
+          toolCallId: identity.toolCallId,
+          content: identity.success === false ? `${toolName}: Failed` : `${toolName}: Done`,
+          metadata: {
+            taskId: input.task.id,
+            toolName,
+            toolCallId: identity.toolCallId,
+            done: true,
+            ...(typeof identity.success === 'boolean' ? { success: identity.success } : {}),
+          },
+        })
+      } catch (error) {
+        console.error('[agent-turn] tool_call row not persisted', {
+          taskId: input.task.id,
+          toolCallId: identity.toolCallId,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
   }
 
   if (!input.step.text.trim()) return 0
@@ -1456,8 +1532,20 @@ export async function runProductionAgent(input: {
       // a legitimate way to answer — treat the prose as the answer to everything.
       const message = typeof content?.message === 'string' ? content.message.trim() : ''
       if (!message) return { success: false, error: 'The reply carried no answer.' }
+      await persistInterviewTranscript({
+        runtime,
+        task: loaded.task,
+        waitSequence,
+        content: formatProseInterviewForTranscript(message),
+      })
       return { success: true, data: { answers: message, skipped: false } }
     }
+    await persistInterviewTranscript({
+      runtime,
+      task: loaded.task,
+      waitSequence,
+      content: formatInterviewForTranscript(ask.questions, parsed.data),
+    })
     // D9. Counts only — the operator's own words never reach this table, which is
     // browser-readable through RLS.
     await runtime.appendEvent({

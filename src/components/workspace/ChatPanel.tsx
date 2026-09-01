@@ -30,6 +30,7 @@ import {
 } from '@/lib/agent/client/a47-workflow-chat-transport'
 import {
   formatAnswersForModel,
+  INTERVIEW_TRANSCRIPT_PREFIX,
   type ClarifyingAnswer,
   type ClarifyingQuestion,
 } from '@/lib/agent/clarifying-questions'
@@ -42,8 +43,8 @@ import { formatAgentTaskProgress, streamingHeaderActivityLabel } from '@/lib/age
 
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
-import { AgentTaskInputCard } from './AgentTaskInputCard'
-import { ClarifyingQuestions, type ClarifyingQuestionsHandle } from './ClarifyingQuestions'
+import { DelayedTaskInputCard } from './AgentTaskInputCard'
+import { ClarifyingQuestions, ClarifyingQuestionsSummary, type ClarifyingQuestionsHandle } from './ClarifyingQuestions'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
@@ -465,6 +466,10 @@ export function ChatPanel() {
   const [answeringQuestions, setAnsweringQuestions] = useState(false)
   const [questionError, setQuestionError] = useState<string | null>(null)
   const [questionStep, setQuestionStep] = useState<{ index: number; total: number } | null>(null)
+  const [answeredInterview, setAnsweredInterview] = useState<{
+    questions: readonly ClarifyingQuestion[]
+    answers: readonly ClarifyingAnswer[]
+  } | null>(null)
   const clarifyingRef = useRef<ClarifyingQuestionsHandle | null>(null)
   /** ENG-491 — the last set answered here; keeps a late poll from re-opening the card. */
   const answeredWaitRef = useRef<AnsweredQuestionSet | null>(null)
@@ -485,7 +490,7 @@ export function ChatPanel() {
   const submitClarifyingAnswers = useCallback(async (
     taskId: string,
     waitSequence: number,
-    questions: readonly { question: string }[],
+    questions: readonly ClarifyingQuestion[],
     answers: readonly ClarifyingAnswer[],
   ) => {
     setAnsweringQuestions(true)
@@ -497,7 +502,7 @@ export function ChatPanel() {
         body: JSON.stringify({
           clientRequestId: crypto.randomUUID(),
           waitSequence,
-          message: formatAnswersForModel(questions as never, answers as never),
+          message: formatAnswersForModel(questions, answers),
           answers,
         }),
       })
@@ -506,6 +511,7 @@ export function ChatPanel() {
         throw new Error(body.error ?? 'Could not send your answers')
       }
       setQuestionStep(null)
+      setAnsweredInterview({ questions, answers })
       // ENG-491 — record it BEFORE the state write: the poll now applies server snapshots, and one
       // already in flight can still be carrying the set that was just answered.
       answeredWaitRef.current = { taskId, waitSequence }
@@ -541,6 +547,7 @@ export function ChatPanel() {
   const resetLocalTaskEdits = useCallback(() => {
     answeredWaitRef.current = null
     decidedApprovalsRef.current = []
+    setAnsweredInterview(null)
     if (parkRecheckRef.current) {
       clearTimeout(parkRecheckRef.current)
       parkRecheckRef.current = null
@@ -684,8 +691,13 @@ export function ChatPanel() {
         || conversationIdRef.current !== conversation
         || !data?.messages
       ) return
-      setDbMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
+      const mapped = data.messages.map(mapDbMessage)
+      setDbMessages((prev) => reconcileMessages(prev, mapped))
       chatRef.current?.setMessages([])
+      // The interview now lives on a persisted row. Drop the local copy so it does not double.
+      if (mapped.some((message) => message.content.startsWith(INTERVIEW_TRANSCRIPT_PREFIX))) {
+        setAnsweredInterview(null)
+      }
     } catch {
       // Best effort — the streamed turn stays on screen until the next load.
     }
@@ -1184,6 +1196,7 @@ export function ChatPanel() {
     setChatKey(`new-${crypto.randomUUID()}`)
     resumeTaskIdRef.current = null
     setDbMessages([])
+    setAnsweredInterview(null)
     setJumpNote(null)
     setPendingJump(null)
     setLoadingMessages(false)
@@ -1712,6 +1725,15 @@ export function ChatPanel() {
           ))
         )}
 
+        {answeredInterview ? (
+          <div className="mx-1">
+            <ClarifyingQuestionsSummary
+              questions={answeredInterview.questions}
+              answers={answeredInterview.answers}
+            />
+          </div>
+        ) : null}
+
         <AgentTaskStatus task={activeTask} label={activityLabel} />
 
         <div ref={messagesEndRef} />
@@ -1739,8 +1761,10 @@ export function ChatPanel() {
           />
         ))}
         {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence ? (
-          // A question set gets the clickable walk-through; a wait raised any other way still gets
-          // the bare textarea that has shipped since July. Both post to the same endpoint.
+          // The clickable card is the interview. A wait whose question set has not landed yet used
+          // to flash the July textarea ("Agent needs input") for a beat — that is the race between
+          // `beginWait` and `createQuestionSet`. Hold a quiet line until the set arrives; the
+          // textarea stays as the fallback for a wait that genuinely has no questions.
           activeTask.pendingQuestions ? (
             <div className="mx-4 mt-3">
               <ClarifyingQuestions
@@ -1761,7 +1785,7 @@ export function ChatPanel() {
               />
             </div>
           ) : (
-            <AgentTaskInputCard
+            <DelayedTaskInputCard
               workspaceId={workspace.id}
               taskId={activeTask.taskId}
               waitSequence={activeTask.inputWaitSequence}
