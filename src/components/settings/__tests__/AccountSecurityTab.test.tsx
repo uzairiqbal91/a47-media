@@ -99,6 +99,20 @@ describe('AccountSecurityTab', () => {
     expect(await screen.findByText('Password changed successfully')).toBeInTheDocument()
   })
 
+  it('shows distinct identity icons for the sign-in methods section and rows', () => {
+    const user = {
+      email: 'creator@example.com',
+      identities: [{ provider: 'email' }, { provider: 'google' }],
+    } as unknown as User
+
+    render(<AccountSecurityTab user={user} />)
+
+    const section = screen.getByRole('heading', { name: 'Sign-in methods' }).closest('section')
+    expect(section?.querySelector('svg.lucide-fingerprint-pattern')).toBeInTheDocument()
+    expect(screen.getByText('Email').closest('div')?.querySelector('svg.lucide-mail')).toBeInTheDocument()
+    expect(screen.getByText('Google').closest('div')?.querySelector('[data-testid="google-g-mark"]')).toBeInTheDocument()
+  })
+
   it('does not change a password when the current password is rejected', async () => {
     signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: new Error('Invalid login credentials') })
     const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }] } as unknown as User

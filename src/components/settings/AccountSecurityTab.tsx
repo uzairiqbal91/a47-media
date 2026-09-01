@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import type { User } from '@supabase/supabase-js'
-import { KeyRound, Mail, ShieldCheck } from 'lucide-react'
+import { Fingerprint, KeyRound, Mail, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ChangePasswordModal } from './ChangePasswordModal'
 
@@ -23,7 +23,7 @@ export function AccountSecurityTab({ user }: { user: User }) {
     <div className="max-w-2xl space-y-4">
       <section aria-labelledby="sign-in-heading" className="rounded-xl border border-border bg-card p-5 sm:p-6">
         <div className="flex items-start gap-3">
-          <Mail className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
+          <Fingerprint className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
           <div>
             <h3 id="sign-in-heading" className="font-display text-xl font-medium">Sign-in methods</h3>
             <p className="mt-1 text-sm text-muted-foreground">These methods come directly from your account identity.</p>
@@ -31,12 +31,28 @@ export function AccountSecurityTab({ user }: { user: User }) {
         </div>
         <dl className="mt-5 divide-y divide-border">
           <div className="flex flex-wrap items-center justify-between gap-2 py-4 first:pt-0">
-            <dt className="text-sm font-medium text-foreground">Email</dt>
+            <div className="flex items-center gap-2">
+              <Mail className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+              <dt className="text-sm font-medium text-foreground">Email</dt>
+            </div>
             <dd className="break-all text-sm text-muted-foreground">{user.email ?? 'No email address available'}</dd>
           </div>
           {providers.length > 0 ? providers.map((provider) => (
             <div key={provider} className="flex items-center justify-between gap-4 py-4 last:pb-0">
-              <dt className="text-sm font-medium text-foreground">{providerName(provider)}</dt>
+              <div className="flex items-center gap-2">
+                {provider === 'google' ? (
+                  <span
+                    data-testid="google-g-mark"
+                    className="inline-flex h-5 w-5 items-center justify-center bg-[conic-gradient(from_45deg,#4285f4_0_25%,#34a853_25%_50%,#fbbc05_50%_75%,#ea4335_75%_100%)] bg-clip-text text-base font-bold leading-none text-transparent"
+                    aria-hidden="true"
+                  >
+                    G
+                  </span>
+                ) : provider === 'email' ? (
+                  <Mail className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                ) : null}
+                <dt className="text-sm font-medium text-foreground">{providerName(provider)}</dt>
+              </div>
               <dd className="text-sm text-muted-foreground">Connected</dd>
             </div>
           )) : (
