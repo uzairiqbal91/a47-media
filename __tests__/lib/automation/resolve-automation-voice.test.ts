@@ -17,7 +17,12 @@ interface MockConfig {
   kitById?: Record<string, { cloned_voice_id?: string | null }>
   /** brand_kits keyed by publisher_id (personal arm) */
   kitByPublisher?: Record<string, { cloned_voice_id?: string | null }>
-  clonedVoices?: Record<string, { dashscope_voice_id?: string; dashscope_model?: string; status?: string }>
+  clonedVoices?: Record<string, {
+    dashscope_voice_id?: string
+    dashscope_model?: string
+    provider_adapter?: string
+    status?: string
+  }>
 }
 
 function makeClient(config: MockConfig) {
@@ -65,10 +70,22 @@ describe('resolveAutomationVoice — workspace arm (#343)', () => {
     const { client, calls } = makeClient({
       workspace: { brand_kit_id: 'kit-ws' },
       kitById: { 'kit-ws': { cloned_voice_id: 'cv-1' } },
-      clonedVoices: { 'cv-1': { dashscope_voice_id: 'ds-client', dashscope_model: 'qwen', status: 'ready' } },
+      clonedVoices: {
+        'cv-1': {
+          dashscope_voice_id: 'ds-client',
+          dashscope_model: 'qwen-audio-3.0-tts-flash',
+          provider_adapter: 'qwen_audio',
+          status: 'ready',
+        },
+      },
     })
     const cfg = await resolveAutomationVoice('ws-1', 'staff-99', client)
-    expect(cfg).toEqual({ type: 'clone', dashscopeVoiceId: 'ds-client', model: 'qwen' })
+    expect(cfg).toEqual({
+      type: 'clone',
+      dashscopeVoiceId: 'ds-client',
+      model: 'qwen-audio-3.0-tts-flash',
+      providerAdapter: 'qwen_audio',
+    })
     expect(queriedPublisherKit(calls)).toBe(false) // NEVER the triggerer's personal kit
   })
 
@@ -95,6 +112,24 @@ describe('resolveAutomationVoice — workspace arm (#343)', () => {
     expect(cfg).toEqual({ type: 'stock', voiceId: 'Aiden' })
   })
 
+  it('falls back to STOCK when the workspace clone adapter and model do not match', async () => {
+    const { client } = makeClient({
+      workspace: { brand_kit_id: 'kit-ws' },
+      kitById: { 'kit-ws': { cloned_voice_id: 'cv-1' } },
+      clonedVoices: {
+        'cv-1': {
+          dashscope_voice_id: 'ds-x',
+          dashscope_model: 'qwen3-tts-vc-2026-01-22',
+          provider_adapter: 'qwen_audio',
+          status: 'ready',
+        },
+      },
+    })
+
+    await expect(resolveAutomationVoice('ws-1', 'staff-99', client))
+      .resolves.toEqual({ type: 'stock', voiceId: 'Aiden' })
+  })
+
   it('falls back to STOCK when the workspace has no brand kit', async () => {
     const { client } = makeClient({ workspace: { brand_kit_id: null } })
     const cfg = await resolveAutomationVoice('ws-1', 'staff-99', client)
@@ -106,10 +141,22 @@ describe('resolveAutomationVoice — personal arm (legacy, unchanged)', () => {
   it('resolves the PUBLISHER’s own kit clone on a personal run (null workspace)', async () => {
     const { client, calls } = makeClient({
       kitByPublisher: { 'user-1': { cloned_voice_id: 'cv-own' } },
-      clonedVoices: { 'cv-own': { dashscope_voice_id: 'ds-own', dashscope_model: 'qwen', status: 'ready' } },
+      clonedVoices: {
+        'cv-own': {
+          dashscope_voice_id: 'ds-own',
+          dashscope_model: 'qwen3-tts-vc-2026-01-22',
+          provider_adapter: 'qwen_tts_legacy',
+          status: 'ready',
+        },
+      },
     })
     const cfg = await resolveAutomationVoice(null, 'user-1', client)
-    expect(cfg).toEqual({ type: 'clone', dashscopeVoiceId: 'ds-own', model: 'qwen' })
+    expect(cfg).toEqual({
+      type: 'clone',
+      dashscopeVoiceId: 'ds-own',
+      model: 'qwen3-tts-vc-2026-01-22',
+      providerAdapter: 'qwen_tts_legacy',
+    })
     expect(queriedPublisherKit(calls)).toBe(true) // personal arm DOES use the publisher kit
   })
 

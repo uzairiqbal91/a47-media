@@ -17,6 +17,9 @@ export interface CarouselSlideAssetDecision {
     | 'real_image_fetch_failed'
     | 'rights_review_required'
     | 'ai_generation_failed'
+    // ENG-409 — the subject/event gate refused every candidate for this slide.
+    | 'exact_person_photo_unavailable'
+    | 'exact_event_photo_unavailable'
   sourceUrl?: string
   credit?: string
   candidateId?: string
@@ -24,6 +27,10 @@ export interface CarouselSlideAssetDecision {
   reasonCodes?: string[]
   rationale?: string
   matcherModel?: string
+  /** Subject-gate verdict for the candidate that won this slide, or for why none did. */
+  subjectGate?: { kind: string; passed: boolean; reasonCodes: string[] }
+  /** Sanitized record of the references actually carried into the image model. */
+  referenceTrace?: Array<{ index: number; label?: string; host?: string; status: string; reason?: string }>
   generationModel?: string
   generationPrompt?: string
   fellBackFrom?: Array<{ model: string; error: string }>
@@ -62,6 +69,8 @@ export interface CarouselRenderTheme {
   fontProvenance?: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', CarouselFontProvenance>>
   brandName: string
   brandMarkUrl?: string
+  /** Durable private-storage identity used by server-side exports after signed display URLs expire. */
+  brandMarkStoragePath?: string
 }
 
 export interface CarouselFontProvenance {

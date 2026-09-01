@@ -243,6 +243,14 @@ function isValueShapeValid(value: unknown, control: FieldControlKind): boolean {
         Array.isArray(value) && value.every(v => typeof v === 'string')
       )
 
+    case 'fact_list':
+      // ENG-404 U10 — ALWAYS false, deliberately. The transcript extractor reads what a client SAID
+      // in an interview; company facts come from cited web research and carry a source URL the
+      // extractor has no way to produce. Accepting a value here would let interview prose land in
+      // the fact sheet with a fabricated or absent citation, which is the one thing §20 must not
+      // contain. Facts reach the payload only through the research engine.
+      return false
+
     default: {
       const _exhaustive: never = control
       void _exhaustive

@@ -8,6 +8,9 @@ export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 // Shared fast multimodal Gemini model. Keep this centralized: the previous 2.0 Flash pin was
 // removed from OpenRouter, and hardcoded callers silently drifted onto a model with zero endpoints.
 export const GEMINI_FLASH_MODEL = 'google/gemini-3.6-flash'
+// OpenRouter's moving alias for the newest model in the Gemini Flash family. Use only where
+// automatic upgrades are intentional; measurement-sensitive paths remain pinned above.
+export const GEMINI_FLASH_LATEST_MODEL = '~google/gemini-flash-latest'
 // For native video analysis ("watch this video"). Kept on the provider-routing-probed 2.5 model
 // until the AI Studio/Vertex compatibility matrix is revalidated for the newer Gemini generation.
 // Flash is served by BOTH google-ai-studio and google-vertex with video input. See
@@ -58,6 +61,8 @@ interface OpenRouterVisionMessage {
   role: 'system' | 'user' | 'assistant'
   content: string | VisionContentPart[]
 }
+
+type OpenRouterResponseFormat = { type: 'json_object' }
 
 interface OpenRouterRequest {
   model: string
@@ -337,7 +342,7 @@ export async function callOpenRouterWithMessages(
     maxTokens?: number
     model?: string
     timeout?: number
-    responseFormat?: { type: 'json_object' }
+    responseFormat?: OpenRouterResponseFormat
     provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<string> {
@@ -367,14 +372,14 @@ export async function callOpenRouter(
     maxTokens?: number
     model?: string
     timeout?: number
-    responseFormat?: { type: 'json_object' }
+    responseFormat?: OpenRouterResponseFormat
     maxRetries?: number
     provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<string> {
   const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
 
-  const payload: OpenRouterRequest & { response_format?: { type: string }; provider?: OpenRouterProviderRouting } = {
+  const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
@@ -405,13 +410,13 @@ export async function callOpenRouterWithFinishReason(
     maxTokens?: number
     model?: string
     timeout?: number
-    responseFormat?: { type: 'json_object' }
+    responseFormat?: OpenRouterResponseFormat
     maxRetries?: number
     provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<OpenRouterCompletion> {
   const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
-  const payload: OpenRouterRequest & { response_format?: { type: string }; provider?: OpenRouterProviderRouting } = {
+  const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
@@ -535,20 +540,7 @@ export async function callOpenRouterStream(
   )
 }
 
-/**
- * Call OpenRouter API for image generation.
- * Supports Gemini 3 Pro Image (default) through chat completions and GPT Image 2 through
- * OpenRouter's dedicated Images API.
- */
-const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
 export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-image-2'
-
-/**
- * Nano Banana Pro — the GA id, not the `-preview` one {@link IMAGE_MODEL} still pins for its existing
- * callers. Verified present in OpenRouter's live model list on 2026-07-26. Second rung of the
- * generated-graphics ladder (see `generate-graphic-image.ts`).
- */
-export const NANO_BANANA_PRO_MODEL = 'google/gemini-3-pro-image'
 
 const GPT_IMAGE_SUPPORTED_ASPECT_RATIOS = new Set([
   '1:1',
@@ -574,7 +566,15 @@ function gptImageAspectRatio(aspectRatio: string): string {
 }
 
 export interface ImageGenOptions {
-  model?: string
+  /**
+   * REQUIRED, deliberately. This function serves two different vendors on two different request
+   * contracts — GPT Image 2 through the dedicated Images API, and chat-completions image models
+   * through `messages` + `modalities`. They differ in price, default timeout, retry count and
+   * aspect-ratio handling (`gptImageAspectRatio` silently rewrites 4:5 to 3:4 for GPT and nothing
+   * for the others). A default here decides all of that on a caller's behalf without it saying so,
+   * which is how a fallback ends up quietly billing a different vendor. Name the model.
+   */
+  model: string
   aspectRatio?: string     // Both Gemini and GPT Image 2: '9:16' | '1:1' | '16:9' etc.
   quality?: 'low' | 'medium' | 'high'  // GPT Image 2 only
   /** Dedicated Images API resolution tier. Defaults to 2K to preserve existing studio quality. */
@@ -596,19 +596,14 @@ export interface ImageGenOptions {
 
 export async function callOpenRouterImageGen(
   prompt: string,
-  optionsOrAspectRatio: ImageGenOptions | string = {},
+  options: ImageGenOptions,
 ): Promise<{
   base64Data: string
   mimeType: string
   textResponse?: string
 }> {
-  // Backwards compat: accept string for aspectRatio (existing callers)
-  const options: ImageGenOptions = typeof optionsOrAspectRatio === 'string'
-    ? { aspectRatio: optionsOrAspectRatio }
-    : optionsOrAspectRatio
-
   const {
-    model = IMAGE_MODEL,
+    model,
     aspectRatio = '9:16',
     quality,
     resolution = '2K',
@@ -624,6 +619,13 @@ export async function callOpenRouterImageGen(
   // by the dedicated Images API, whose request contract is prompt + input_references rather than
   // messages + modalities. Mixing those two shapes caused the provider request to sit until our
   // 180-second abort instead of reaching the intended GPT Image 2 endpoint.
+  //
+  // NO IN-REPO CALLER takes the non-GPT branch today: Nano Banana Pro moved to a direct Google call
+  // (`gemini-image.ts`) on 2026-08-26, leaving GPT Image 2 as the only model routed here. The branch
+  // is kept because it is the whole of this function's multi-vendor contract and re-deriving it
+  // costs more than keeping it — but it is held honest ONLY by
+  // `__tests__/openrouter-image-gen.test.ts`'s chat-completions case. Delete that test and this
+  // becomes sixty lines of live-looking dead code. Delete the branch and delete the test with it.
   const imageConfig = { aspect_ratio: aspectRatio }
 
   // Build message content: reference images (as base64 data URIs) + text prompt
@@ -882,9 +884,17 @@ export async function callOpenRouterVision(
     model?: string
     timeout?: number
     provider?: OpenRouterProviderRouting
+    responseFormat?: OpenRouterResponseFormat
   } = {}
 ): Promise<string> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 180_000, provider } = options
+  const {
+    temperature = 0.3,
+    maxTokens = 4096,
+    model,
+    timeout = 180_000,
+    provider,
+    responseFormat,
+  } = options
 
   const contentParts: VisionContentPart[] = images.map((img) => {
     if ('url' in img) {
@@ -908,6 +918,7 @@ export async function callOpenRouterVision(
     max_tokens: maxTokens,
     stream: false,
     ...(provider && { provider }),
+    ...(responseFormat && { response_format: responseFormat }),
   }
 
   return callOpenRouterBase(payload, timeout, 'Vision API')

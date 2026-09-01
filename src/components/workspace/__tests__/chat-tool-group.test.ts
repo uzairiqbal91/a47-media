@@ -201,12 +201,6 @@ describe('toolStepDetail', () => {
     )
   })
 
-  it('truncates a long subject to one line', () => {
-    const detail = toolStepDetail('generate_avatar', { script: 'x'.repeat(200) })
-    expect(detail).toHaveLength(60)
-    expect(detail?.endsWith('…')).toBe(true)
-  })
-
   // An unmapped tool must lose detail, never gain a JSON dump — ids tell the operator nothing.
   it('returns nothing for an unmapped tool or a missing argument', () => {
     expect(toolStepDetail('get_workspace_status', {})).toBeUndefined()

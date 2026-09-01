@@ -7,6 +7,7 @@ import type {
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
+  resolveCarouselReferenceEntry,
   resolveCarouselSlideTextSlots,
   type CarouselNormalizedBox,
   type CarouselReferenceLayout,
@@ -14,8 +15,9 @@ import {
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v5'
-export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 1
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v7'
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v2'
+export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 3
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
 
@@ -36,6 +38,7 @@ interface CarouselAiTextSlotGuidance {
   minWords: number
   maxWords: number
   typography?: CarouselTextSlotContract['typography']
+  colorSemantics?: CarouselTextSlotContract['colorSemantics']
 }
 
 interface CarouselAiFontGuidance {
@@ -78,6 +81,15 @@ export interface CarouselAiGuidanceContract {
     overlays: Array<CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['overlayTreatments']>[number]>>
     dateBadge?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['dateBadge']>>
     sourceFooter?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['sourceFooter']>>
+    semanticElements?: CarouselAiGuidanceValue<Array<{
+      componentId: string
+      role: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['role']
+      box: CarouselNormalizedBox
+      kind: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['kind']
+      intent?: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['intent']
+      entityType?: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['entityType']
+      relations: NonNullable<CarouselReferenceLayout['semanticElements']>[number]['relations']
+    }>>
     logo: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['logoSlot']>>
       | { source: 'layout_reference'; enforcement: 'visual_only' }
   }
@@ -167,6 +179,7 @@ function textSlotGuidance(slot: CarouselTextSlotContract): CarouselAiTextSlotGui
     minWords: slot.minWords,
     maxWords: slot.maxWords,
     ...(slot.typography ? { typography: slot.typography } : {}),
+    ...(slot.colorSemantics ? { colorSemantics: slot.colorSemantics } : {}),
   }
 }
 
@@ -193,16 +206,17 @@ export function buildCarouselAiGuidanceContract(params: {
   const { input, slide } = params
   const profile = input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE
   const resolvedSlots = resolveCarouselSlideTextSlots(profile, slide)
-  const referenceLayout = profile.referenceSequence.find(
-    (entry) => entry.position === slide.position,
-  )?.layout
+  const referenceLayout = resolveCarouselReferenceEntry(profile, slide)?.layout
   const layoutSource = referenceLayout ? 'reference_layout' : 'archetype_fallback'
   const layoutConfidence = boundedConfidence(referenceLayout?.confidence)
   const copyFields = Object.fromEntries([
     ['dateBadge', slide.dateLabel],
     ['eyebrow', slide.eyebrow],
     ['headline', slide.headline],
-    ['highlightedPhrase', referenceLayout?.headlineHighlightMode && referenceLayout.headlineHighlightMode !== 'none'
+    ['highlightedPhrase', (
+      resolvedSlots.headline.colorSemantics?.emphasisColor ||
+      (referenceLayout?.headlineHighlightMode && referenceLayout.headlineHighlightMode !== 'none')
+    )
       ? slide.highlightPhrase
       : undefined],
     ['body', slide.body],
@@ -314,6 +328,23 @@ export function buildCarouselAiGuidanceContract(params: {
             }),
           }
         : {}),
+      ...(referenceLayout?.semanticElements?.length
+        ? {
+            semanticElements: guidanceValue({
+              value: referenceLayout.semanticElements.map((element) => ({
+                componentId: element.componentId,
+                role: element.role,
+                box: element.box,
+                kind: element.kind,
+                ...(element.intent ? { intent: element.intent } : {}),
+                ...(element.entityType ? { entityType: element.entityType } : {}),
+                relations: element.relations,
+              })),
+              source: 'reference_layout.content_semantics',
+              confidence: Math.min(...referenceLayout.semanticElements.map((element) => element.confidence)),
+            }),
+          }
+        : {}),
       logo: referenceLayout?.logoSlot
         ? guidanceValue({
             value: referenceLayout.logoSlot,
@@ -401,6 +432,11 @@ REFERENCE-LED AUTHORITY POLICY:
 
 Detected measurements never replace the attached layout reference. When a detected value visibly conflicts with the layout reference, follow the reference unless that value is marked hard. Values marked strong should be followed closely, soft values are approximate anchors, and visual_only values must be inferred from the reference rather than enforced numerically.
 
+CONTENT SEMANTICS describe the reference's information pattern, not reusable facts. Preserve useful
+relationships such as portrait + person name + title, or event + date + time + CTA, only when the
+VISIBLE COPY supplies equivalent facts. Never copy, infer, or recreate the reference's people,
+organizations, dates, claims, or calls to action.
+
 The references are role-labelled below. Reproduce the LAYOUT reference's composition, spacing, typography hierarchy, color treatment, overlays, gradients, dividers, logo SLOT placement, and copy density for this exact slide position. STYLE references may clarify recurring visual language. The CONTENT reference is the hard source of truth for the photograph and every depicted person.
 
 CONTENT IMAGE FIDELITY — HARD CONSTRAINT:
@@ -441,6 +477,58 @@ Hard constraints:
 - STRUCTURED GUIDANCE fonts.heading is the only font-family authority for the headline. Do not combine it with another reference or theme font.
 - Follow fonts.heading.style exactly. When it is normal, keep the headline upright and do not invent italic styling. Do not introduce cursive, script, brush, or handwritten styling unless fonts.heading.family explicitly names such a family.
 - Preserve the detected font size, weight, line height, letter spacing, target line count, and text box. Reduce size only as much as required to fit the exact copy safely.
-- Colour a headline phrase with the accent only when copy.fields.highlightedPhrase is present. Otherwise keep the headline in its specified base colour.
+- Colour a headline phrase only when copy.fields.highlightedPhrase is present. Use layout.headline.value.colorSemantics.emphasisColor when supplied, otherwise use colors.accent. Keep all remaining headline words in colorSemantics.baseColor (or the specified base text colour). Never recolour the whole headline merely because an emphasis colour exists.
+- Return only the image.`
+}
+
+export function buildCarouselAiRawReferencePrompt(params: {
+  input: CarouselRenderInput
+  slide: CarouselRenderSlide
+  manifest: CarouselReferenceManifest
+}): string {
+  const { input, slide, manifest } = params
+  const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
+  const roleGuide = manifest.entries.length > 0
+    ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
+    : 'No image references are available.'
+  const visibleCopy = [
+    ['Date badge', slide.dateLabel],
+    ['Eyebrow', slide.eyebrow],
+    ['Headline', slide.headline],
+    ['Highlighted phrase', slide.highlightPhrase],
+    ['Body', slide.body],
+    ['Attribution', slide.attribution],
+    ['Source footer', slide.sourceLine],
+  ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
+
+  return `Create one finished editorial Instagram carousel slide at 1080 x 1350 pixels (4:5 portrait).
+
+Use the attached references according to their labels:
+${roleGuide}
+
+REFERENCE AUTHORITY — HARD RULES:
+- STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.
+- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.
+- LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
+- Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
+- If no LOGO reference exists, leave the logo area empty. Never invent one.
+${hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
+
+Slide position: ${slide.position} of ${input.slides.length}
+Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
+Brand: ${clean(input.theme.brandName)}
+
+VISIBLE COPY — EXACT:
+Render only the populated fields below. Spell them exactly. Do not add any other words, labels, dates, CTA text, source names, slide counters, or decorative copy.
+${visibleCopy || '(No visible copy supplied.)'}
+
+OUTPUT RULES:
+- Return one complete flat social graphic, not a mockup, screenshot, UI, contact sheet, or poster in a room.
+- Closely follow STYLE's overall visual rhythm and proportions, but adapt the layout naturally to this new copy rather than tracing approximate detection boxes.
+- Keep all required copy legible at mobile size and inside safe margins.
+- Preserve intentional empty space. Do not fill gaps with invented elements.
+- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.
+- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.
+- If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
 - Return only the image.`
 }

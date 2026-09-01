@@ -7,6 +7,17 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 /**
  * The roster's writer-constraints state, one per LIVE client workspace (U15 · R45, KD18).
  *
+ * ─── NO PRODUCTION CALLER SINCE 2026-08-28 (ENG-436) ───
+ *
+ * The Mission Control roster this fed was replaced by the launchpad, whose tiles deliberately carry
+ * no warning flags, so the page stopped calling this. It is kept, not deleted, because the plan
+ * lists re-surfacing the state on Mission Control as deferred work and this is the loader that
+ * would do it — deleting it would mean rebuilding the five-state discipline below from scratch.
+ *
+ * Read that as: this file is CORRECT and UNUSED. It is not evidence that the launchpad measures
+ * writer-constraints adoption, and adding a call to it does not by itself put the state on a screen.
+ * The live surfaces for that state are the onboarding completion banner and the Brand Book.
+ *
  * This is the adoption measurement surface: production shipped the confirmation mechanism (#529)
  * with 0 of 126 lens versions confirmed, which means every client generates on house defaults and
  * nobody can see that from anywhere but a SQL console. The roster row is where an operator looks at

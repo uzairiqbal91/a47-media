@@ -41,6 +41,12 @@ PR #222 shipped `promote_master_to_definitive(p_lens_id, p_version_id, p_user_id
 2. **Forged audit attribution.** `client_workspace_audit_log.changed_by` is written from the `p_user_id` parameter, not `auth.uid()`. The attacker passes any UUID — a staff user's, a peer's, `'00000000-...'` — and the audit row attributes the mutation to that identity.
 3. **Cross-workspace state corruption from a single call.** The function targets `lens_id`, not `workspace_id`. Step 2 (`UPDATE lens_versions SET is_definitive = false WHERE lens_id = p_lens_id`) clears prior Definitive across every workspace using that lens; step 4 re-points one workspace's `client_workspaces.lens_id`. One unauthorized RPC can flip Definitive state in multiple tenants.
 4. **Route-layer staff gate bypassed.** `createStaffWorkspaceSession` is enforced in `/api/clients/[workspaceId]/master-lens/[lensId]/definitive` — but `.rpc(...)` over PostgREST never touches that route. The gate exists; the attack path doesn't go through it.
+
+   > **2026-08-26 (ENG-421 U10):** that route no longer exists. `promote_master_to_definitive` is
+   > now reached from exactly two places — the onboarding receipt
+   > (`/api/clients/[workspaceId]/onboarding/receipt`, staff-gated) and the lens-saved workflow
+   > (service-role). The finding is unchanged and so is the fix: the REVOKE is what holds, because
+   > a route gate never was the thing standing between `authenticated` and this function.
 5. **RLS on `lens_versions`, `client_workspaces`, and `client_workspace_audit_log` does not fire.** `SECURITY DEFINER` runs the body as the function owner (migration owner / postgres), which has all-table privileges. Per-row policies — including B5's `changed_by = auth.uid()` policy on the audit table — are not consulted inside the function body.
 
 ## What Didn't Work

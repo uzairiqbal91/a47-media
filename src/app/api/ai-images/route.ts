@@ -1,10 +1,15 @@
 /**
  * AI Image Generation API
- * POST: Generate 1-4 images via BytePlus Seedream 5.0 or GPT Image 2 (OpenRouter)
+ * POST: Generate 1-4 images via BytePlus Seedream, GPT Image 2, or direct Gemini Nano Banana Pro
  * GET:  Fetch user's image history
  */
 
-export const maxDuration = 300 // GPT Image 2 via OpenRouter takes 60-130s per image
+// 300s is the whole request: references download → generate → upload → DB write → refund path.
+// Both slow models are capped at ONE image per request (`maxBatchFor`) precisely so this ceiling
+// holds — GPT Image 2 aborts at 270s (openrouter.ts) and Gemini at 240s (below), each leaving
+// headroom for the rest. A batch of these would not fit, and overrunning strands rows in
+// `processing` with the credits kept: there is no reaper for `ai_image_generations`.
+export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
@@ -22,10 +27,12 @@ import {
   SEEDREAM_PRO_MODEL,
   maxReferenceImagesFor,
   overCapMessage,
+  NANO_BANANA_PRO_MODEL,
 } from '@/lib/ai/ai-image-models'
 import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
 import { generateGptImage2 } from '@/lib/ai/gpt-image'
+import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
@@ -77,27 +84,35 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid model' }, { status: 400 })
     }
 
-    // GPT Image 2 specific validation
-    if (model === 'gpt-image-2') {
+    const isGpt = model === 'gpt-image-2'
+    const isGemini = model === 'nano-banana-pro'
+    const usesAspectRatio = isGpt || isGemini
+
+    // GPT quality is unique; GPT and Gemini share the studio's aspect-ratio vocabulary.
+    if (isGpt) {
       if (!(VALID_GPT_QUALITIES as readonly string[]).includes(quality)) {
         return NextResponse.json({ error: 'Invalid quality' }, { status: 400 })
       }
+    }
+    if (usesAspectRatio) {
       if (!(VALID_GPT_SIZES as readonly string[]).includes(gpt_size)) {
         return NextResponse.json({ error: 'Invalid size' }, { status: 400 })
       }
     }
 
-    const isGpt = model === 'gpt-image-2'
     const isPro = model === 'seedream-pro'
-    const effectiveSize = isGpt ? gpt_size : size
+    const effectiveSize = usesAspectRatio ? gpt_size : size
 
     // Seedream only accepts '2K' — reject aspect ratio values intended for GPT Image 2
-    if (!isGpt && effectiveSize !== '2K') {
+    if (!usesAspectRatio && effectiveSize !== '2K') {
       return NextResponse.json({ error: 'Invalid size for model' }, { status: 400 })
     }
 
     // Check provider is configured
-    if (!isGpt && !isSeedreamConfigured()) {
+    if (isGemini && !process.env.GEMINI_API_KEY) {
+      return NextResponse.json({ error: 'Gemini image generation not configured' }, { status: 503 })
+    }
+    if (!usesAspectRatio && !isSeedreamConfigured()) {
       return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
     }
 
@@ -126,7 +141,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate count — GPT Image 2 limited to 1 per request (takes 60-200s per image)
+    // Validate count — see `maxBatchFor`: GPT Image 2 and Nano Banana Pro are 1 per request
     const maxBatch = maxBatchFor(model as ImageModelId)
     const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
 
@@ -183,7 +198,11 @@ export async function POST(request: NextRequest) {
       prompt: prompt.trim(),
       negative_prompt: negative_prompt?.trim() || null,
       size: effectiveSize,
-      model: isGpt ? 'gpt-image-2' : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL,
+      model: isGpt
+        ? 'gpt-image-2'
+        : isGemini
+          ? NANO_BANANA_PRO_MODEL
+          : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL,
       quality: isGpt ? quality : null,
       status: 'pending' as const,
       reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
@@ -224,6 +243,33 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
     }
 
+    // Download and inline the references ONCE for the whole batch. Every row in a batch is the
+    // same prompt against the same references, so doing this inside the per-row map re-fetched the
+    // identical objects N times and held N copies of every base64 string live in one function.
+    // Hoisting it also means a broken reference fails the batch before any provider call is paid for.
+    let sharedRefBase64s: Array<{ base64: string; mimeType: string }> | undefined
+    let referenceLoadError: string | undefined
+    if (usesAspectRatio && refUrls.length > 0) {
+      try {
+        sharedRefBase64s = await Promise.all(
+          refUrls.map(async (url) => {
+            const res = await fetch(url)
+            if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
+            const buf = Buffer.from(await res.arrayBuffer())
+            if (buf.byteLength > MAX_REFERENCE_IMAGE_SIZE) {
+              throw new Error(`Reference image exceeds ${MAX_REFERENCE_IMAGE_SIZE} bytes`)
+            }
+            const ct = res.headers.get('content-type') || 'image/png'
+            return { base64: buf.toString('base64'), mimeType: ct }
+          })
+        )
+      } catch (err) {
+        // Recorded, not thrown: every row still runs the per-row catch below, which marks it
+        // `failed` and feeds the refund. Throwing here would leave the rows in `pending`.
+        referenceLoadError = err instanceof Error ? err.message : 'Failed to load reference images'
+      }
+    }
+
     // Fire all API calls in parallel
     let failedCount = 0
     const results = await Promise.allSettled(
@@ -237,30 +283,31 @@ export async function POST(request: NextRequest) {
 
           let permanentUrl: string
 
-          if (isGpt) {
-            // GPT Image 2 path: download refs → base64 → generate → validate → upload
-            let refBase64s: Array<{ base64: string; mimeType: string }> | undefined
-            if (refUrls.length > 0) {
-              refBase64s = await Promise.all(
-                refUrls.map(async (url) => {
-                  const res = await fetch(url)
-                  if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
-                  const buf = Buffer.from(await res.arrayBuffer())
-                  if (buf.byteLength > MAX_REFERENCE_IMAGE_SIZE) {
-                    throw new Error(`Reference image exceeds ${MAX_REFERENCE_IMAGE_SIZE} bytes`)
-                  }
-                  const ct = res.headers.get('content-type') || 'image/png'
-                  return { base64: buf.toString('base64'), mimeType: ct }
-                })
-              )
+          if (usesAspectRatio) {
+            // GPT/Gemini path: shared base64 references → generate → upload.
+            if (referenceLoadError) throw new Error(referenceLoadError)
+
+            let buffer: Buffer
+            let contentType: string
+            if (isGpt) {
+              ({ buffer, contentType } = await generateGptImage2(
+                prompt.trim(),
+                quality as GptImage2Quality,
+                gpt_size as GptImage2Size,
+                sharedRefBase64s,
+              ))
+            } else {
+              const { base64Data, mimeType } = await callGeminiImageGen(prompt.trim(), {
+                aspectRatio: gpt_size,
+                referenceImageBase64s: sharedRefBase64s,
+                // Leaves ~60s of the 300s ceiling for the upload, DB write and refund path.
+                timeoutMs: 240_000,
+                maxRetries: 1,
+              })
+              buffer = Buffer.from(base64Data, 'base64')
+              contentType = mimeType
             }
 
-            const { buffer, contentType } = await generateGptImage2(
-              prompt.trim(),
-              quality as GptImage2Quality,
-              gpt_size as GptImage2Size,
-              refBase64s,
-            )
             const ext = contentType.includes('png') ? 'png' : 'jpg'
             permanentUrl = await uploadImageToStorage(
               buffer, contentType, `${user.id}/${row.id}.${ext}`, serviceClient, STORAGE_BUCKET,

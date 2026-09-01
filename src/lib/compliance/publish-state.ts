@@ -1,6 +1,6 @@
 /**
  * Per-channel → piece-level publish rollup (U6 / R9). content_output_posts stays the per-platform
- * source of truth (docs/SOCIAL-POSTING.md); this derives the piece-level rollup
+ * source of truth (the publishing route and gate implementations); this derives the piece-level rollup
  * (published / partially_published / publish_failed) and applies it through the gate RPC, so the
  * rollup transition is itself audited. Retry re-posts only the failed channels and re-rolls up
  * WITHOUT re-approval (the approval + artifact hash are unchanged).

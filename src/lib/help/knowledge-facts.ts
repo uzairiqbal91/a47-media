@@ -156,6 +156,7 @@ export function renderImageCosts(): string {
 /** Selectable voice models and cost rules, derived from the same registry as Voice Studio. */
 export function renderVoiceModels(): string {
   return Object.values(AI_VOICE_MODELS)
+    .filter((model) => model.available)
     .map(
       (model) =>
         `- ${model.name} — Voices: ${model.voices.map((voice) => voice.label).join(', ')}`
@@ -165,9 +166,12 @@ export function renderVoiceModels(): string {
 
 export function renderVoiceCosts(): string {
   return Object.values(AI_VOICE_MODELS)
+    .filter((model) => model.available)
     .map((model) => {
-      const example = calculateVoiceCreditCost(model.id, model.wordsPerCredit)
-      return `- AI Voice (${model.name}): ${model.wordsPerCredit} words per credit (${model.wordsPerCredit} words cost ${example} ${example === 1 ? 'credit' : 'credits'})`
+      const rate = model.charsPerCredit
+      if (rate === null) throw new Error(`Selectable voice model has no credit rate: ${model.id}`)
+      const example = calculateVoiceCreditCost(model.id, rate)
+      return `- AI Voice (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
     })
     .join('\n')
 }

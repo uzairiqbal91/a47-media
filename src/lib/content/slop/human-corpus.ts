@@ -26,8 +26,8 @@
  * detect-and-record only. A rate computed from three blog posts would look like a measurement and
  * decide which rules edit a masthead's voice.
  *
- * Pure logic only — the fetching lives in `scripts/corpus/build-human-reference.ts`, so the
- * dating rule, the floor and the host check are testable without a production credential.
+ * Pure logic only, so the dating rule, the floor and the host check are testable without a
+ * production credential or corpus-fetching machinery.
  */
 
 import { validateExternalURL } from '../../net/safe-fetch'

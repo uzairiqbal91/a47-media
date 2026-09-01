@@ -1,6 +1,6 @@
 /**
  * Brand Kit Video config — the per-workspace defaults that steer the agent's native video tool
- * (`generate_video`): which presenter/avatar to front, which voice narrates, the house visual
+ * (`generate_video`): which voice narrates, the house visual
  * style + aspect ratio, and the preferred model / quality tier.
  *
  * Stored as `brand_kits.video_config` (jsonb, default `{}`) and surfaced through
@@ -27,9 +27,6 @@ export const VIDEO_QUALITY_TIERS = ['720p', '1080p'] as const
 export type VideoQualityTier = (typeof VIDEO_QUALITY_TIERS)[number]
 
 export interface VideoConfig {
-  /** An AI-avatar preset id or a previously-generated portrait reference the agent fronts for a
-   *  talking-head clip. `null` → no configured presenter (agent routes to scene-based). */
-  presenterAvatarId: string | null
   /** The narration voice SLUG (a `video_voices.slug`) — NOT a resolved VoiceConfig. The raw
    *  `elevenlabs_voice_id`/dashscope id is server-only (voice-id security rule); the agent resolves
    *  the slug → VoiceConfig at render time. `null` → native TTS default. This is the
@@ -45,10 +42,9 @@ export interface VideoConfig {
   qualityTier: VideoQualityTier | null
 }
 
-/** The native-default video config: vertical, no presenter, everything else native. */
+/** The native-default video config: vertical, with everything else native. */
 export function defaultVideoConfig(): VideoConfig {
   return {
-    presenterAvatarId: null,
     voiceSlug: null,
     visualStyle: null,
     aspectRatio: DEFAULT_ASPECT_RATIO,
@@ -72,12 +68,6 @@ export function resolveVideoConfig(raw: unknown): VideoConfig {
 
   const drop = (field: string, err: unknown) =>
     console.warn(`[video-config] dropping malformed "${field}" to native default:`, err)
-
-  if (obj.presenterAvatarId != null) {
-    const r = nonEmptyString.safeParse(obj.presenterAvatarId)
-    if (r.success) resolved.presenterAvatarId = r.data
-    else drop('presenterAvatarId', r.error)
-  }
 
   if (obj.voiceSlug != null) {
     const r = nonEmptyString.safeParse(obj.voiceSlug)
@@ -119,7 +109,6 @@ export function resolveVideoConfig(raw: unknown): VideoConfig {
  */
 export function serializeVideoConfig(config: Partial<VideoConfig>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  if (config.presenterAvatarId) out.presenterAvatarId = config.presenterAvatarId
   if (config.voiceSlug) out.voiceSlug = config.voiceSlug
   if (config.visualStyle) out.visualStyle = config.visualStyle
   // aspectRatio is stored only when it diverges from the vertical default.

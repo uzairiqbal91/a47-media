@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   callOpenRouterImageGen,
   GPT_IMAGE_2_OPENROUTER_MODEL,
-  NANO_BANANA_PRO_MODEL,
 } from '@/lib/ai/openrouter'
 
 type FetchCall = [RequestInfo | URL, RequestInit?]
@@ -82,7 +81,11 @@ describe('callOpenRouterImageGen', () => {
     expect(firstPayload(fetchMock)).toHaveProperty('aspect_ratio', '2:3')
   })
 
-  it('keeps Gemini image models on the existing chat-completions contract', async () => {
+  // The non-GPT branch has NO in-repo caller since Nano Banana Pro moved to a direct Google call
+  // (2026-08-26). This test is the only thing keeping that branch honest — the repo's recurring
+  // shape is live-looking code nothing exercises. If the branch is ever deleted, delete this too.
+  it('keeps chat-completions image models on the messages/modalities contract', async () => {
+    const CHAT_IMAGE_MODEL = 'google/gemini-3-pro-image'
     const fetchMock = vi.fn(async () => Response.json({
       choices: [{
         message: {
@@ -94,7 +97,7 @@ describe('callOpenRouterImageGen', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await callOpenRouterImageGen('make an image', {
-      model: NANO_BANANA_PRO_MODEL,
+      model: CHAT_IMAGE_MODEL,
       aspectRatio: '4:5',
       referenceImageBase64s: [{ base64: 'UkVG', mimeType: 'image/png' }],
       maxRetries: 1,
@@ -105,9 +108,10 @@ describe('callOpenRouterImageGen', () => {
     expect(callsOf(fetchMock)[0][0]).toBe('https://openrouter.ai/api/v1/chat/completions')
 
     const payload = firstPayload(fetchMock)
-    expect(payload.model).toBe(NANO_BANANA_PRO_MODEL)
+    expect(payload.model).toBe(CHAT_IMAGE_MODEL)
     expect(payload).toHaveProperty('messages')
     expect(payload).toHaveProperty('modalities', ['image', 'text'])
+    // 4:5 reaches a chat model unchanged; only the GPT branch rewrites it to 3:4.
     expect(payload).toHaveProperty('image_config', { aspect_ratio: '4:5' })
     expect(payload).not.toHaveProperty('input_references')
   })

@@ -8,12 +8,17 @@ import {
 } from './lens-persistence'
 import { validateMasterLensStructure } from './master-lens-validator'
 import { parseMasterMarkdown } from './master-lens-parser'
+import { targetToCarryForward } from './lens-target-carry-forward'
+import {
+  WRITER_CONSTRAINT_SELECT,
+  constraintsToCarryForward,
+} from './lens-writer-constraints'
 
 /**
  * Business logic for `POST /api/clients/[workspaceId]/master-lens/generate` (U7).
  *
  * Synthesises the final Master House Lens from the previously-generated
- * Sample Lens + Q&A Lens. Per docs/master-lens-sysprompt.md, this is the
+ * Sample Lens + Q&A Lens. Per src/lib/ai/prompt-assets/master-lens.md, this is the
  * writer agent's voice anchor for autonomous publishing — the AM reviews +
  * marks it Definitive before any autonomous output ships.
  *
@@ -129,7 +134,47 @@ export async function generateMasterLensForClient(
     createdByUserId: params.createdByUserId,
   })
 
+  // ENG-317 R9 / KTD6 — read the version being superseded BEFORE it is superseded, so the writer
+  // constraints this publication agreed to survive a regeneration.
+  //
+  // Without this, every regenerate silently reverted the workspace to "no stated length" and the
+  // storyboard went back to inventing one — the pre-ENG-310 behaviour, returning at the moment the
+  // new lens was promoted, with nothing on screen saying so.
+  //
+  // ─── ENG-404: the band and the attestation now carry too, reversing a deliberate decision ───
+  //
+  // This comment used to end "the band and the confirmation columns are deliberately NOT carried:
+  // they are attestations about prose this row does not contain." The reasoning reads as the
+  // cautious choice and is the opposite: `HOUSE_DEFAULT_CONSTRAINTS` has `forbidBodyQuestions` and
+  // `forbidBodyExclamations` set to FALSE and no article band at all, so dropping the attestation
+  // does not withhold a rule — it DISARMS one. A client who agreed to "no questions in the body"
+  // silently stopped having it enforced the moment anyone regenerated their lens.
+  //
+  // Observed end to end on prod 2026-08-25 (andre-trungphan): v1 carried a 500-700 band confirmed
+  // by a named person; a regenerate produced v2 with none; a lens review applied onto v2 produced
+  // v3; promoting v3 made the constraint-free version live. Three ordinary actions, no warning at
+  // any step.
+  //
+  // The distinction that settles it: these attestations are about the client's CONTENT, not about
+  // the lens document. "Articles run 500-700 words" does not stop being the agreement because the
+  // voice guide was re-synthesised. Same conclusion the save path reached (KD19), for the same
+  // reason, and the two paths now behave alike.
+  const superseded = await readCurrentMasterVersionRow(client, lensId)
+
   await supersedeInFlightDraft(client, lensId)
+
+  const carriedTarget = await targetToCarryForward(client, {
+    lensId,
+    replacedVersion: superseded,
+  })
+
+  // All fourteen move together, or none does. A band without its attestation is a band the resolver
+  // ignores (it keys on `writer_constraints_confirmed_at`); an attestation without its band claims
+  // somebody agreed to nothing.
+  const carriedConstraints = await constraintsToCarryForward(client, {
+    lensId,
+    replacedVersion: superseded,
+  })
 
   // ─── Step 6: build hybrid json_payload + insert ───
   const jsonPayload: Record<string, unknown> = {
@@ -159,6 +204,7 @@ export async function generateMasterLensForClient(
     jsonPayload,
     createdByUserId: params.createdByUserId,
     lensType: 'master',
+    columns: { ...carriedConstraints, writer_target_article_words: carriedTarget },
   })
 
   return {
@@ -169,6 +215,31 @@ export async function generateMasterLensForClient(
     jsonPayload: version.jsonPayload,
     masterLensMd: aiOutput,
   }
+}
+
+/**
+ * The current master version's writer columns, or null when the lens has none yet.
+ *
+ * Best-effort by contract: a failed read resolves to null and the carry-forward then falls back to
+ * the in-force version. Raising here would fail a whole lens generation over a convenience.
+ */
+async function readCurrentMasterVersionRow(
+  client: SupabaseClient,
+  lensId: string,
+): Promise<Record<string, unknown> | null> {
+  const { data, error } = await client
+    .from('lens_versions')
+    .select(WRITER_CONSTRAINT_SELECT)
+    .eq('lens_id', lensId)
+    .eq('lens_type', 'master')
+    .eq('is_current', true)
+    .maybeSingle()
+
+  if (error) {
+    console.error('[master-lens-generator] current-version read failed', { lensId, error: error.message })
+    return null
+  }
+  return (data as Record<string, unknown> | null) ?? null
 }
 
 /**

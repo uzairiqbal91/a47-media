@@ -1,10 +1,23 @@
 import { redirect, notFound } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { getCurrentLensVersion, getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
 import { getCurrentInterview } from '@/lib/clients/interview-persistence'
 import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
-import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
+import { DesktopHandoffNote } from '@/components/workspace/DesktopHandoffNote'
+import { OnboardingIntake } from '@/components/mission-control/OnboardingIntake'
+import { OnboardingBoard } from '@/components/mission-control/OnboardingBoard'
+import { OnboardingReceipt } from '@/components/mission-control/OnboardingReceipt'
+import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
+import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQuestionsCard'
+import { SampleLensCards } from '@/components/clients/SampleLensCards'
+import {
+  OnboardingLensEditors,
+  OnboardingRulesEditors,
+} from '@/components/mission-control/OnboardingBoardEditors'
+import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
+import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 import { loadClientConfirmation } from '@/lib/clients/lens-client-confirmation'
@@ -15,6 +28,7 @@ import {
   type AppliedWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
 import { countableLimitsFromGuideline } from '@/lib/clients/guideline-countable-limits'
+import { resolveRulesReviewState } from '@/lib/clients/rules-review-state'
 import { classifyEditorialGuidelineApproval } from '@/lib/brand/brand-identity'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
@@ -24,20 +38,41 @@ import {
 } from '@/lib/lens/approved-lens'
 import {
   deriveConstraintsFromLens,
+  seedTargetFromSampleAverage,
   NO_LENS_SENTINEL,
   type DerivedConstraints,
 } from '@/lib/lens/writer-constraints'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import type { ClientConfirmationState } from '@/components/clients/ClientConfirmationCard'
-import type { WriterConstraintsState } from '@/components/clients/WriterConstraintsCard'
+import type {
+  ArticleTargetState,
+  WriterConstraintsState,
+} from '@/components/clients/WriterConstraintsCard'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
- * `/mission-control/onboard/[workspaceId]` — the client onboarding flow (O4).
+ * `/mission-control/onboard/[workspaceId]` — ENG-421 (KD2): intake, then the build board.
  *
- * Staff-only. Fetches the SAME pipeline reads the (retiring) Clients detail page fetched — a move,
- * not a rebuild — plus the onboarding-basics initial values (content_language + compliance config),
- * and hands them to `OnboardingFlow`, which re-mounts `PipelineStepper` as the guideline spine.
+ * Staff-only. Two surfaces, one route, and the fork is `sample_inputs`:
+ *
+ *   nothing submitted yet → `OnboardingIntake`  — about two minutes of typing, one button
+ *   otherwise             → `OnboardingBoard`   — one row per step, honest about each, and the
+ *                                                 receipt once every row is terminal
+ *
+ * ─── What this replaced ───
+ *
+ * `OnboardingFlow`: ten sections down one page, four of them numbered wizard steps, three standing
+ * tools most useful on day 90, and three duplicated on the workspace Brand tab. It is deleted, with
+ * `PipelineStepper` and the five step components under it (ENG-421 U10). The editors that were
+ * genuinely useful — the Master Lens cards, the guideline editor, the writing limits, the client
+ * sign-off — are mounted by `OnboardingBoardEditors` under the row each belongs to, and by the
+ * Brand Book's chapters after go-live. Same components, not copies.
+ *
+ * ─── Onboarding is done once (KD9) ───
+ *
+ * After the receipt takes a workspace live, everything here has a home in the Brand Book. Nothing
+ * routes a live client back to this page except the locked-workspace redirect, which by definition
+ * only fires for one that is not live.
  */
 
 type Params = {
@@ -89,6 +124,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     editorialGuidelineState,
     compliance,
     guidelineApproval,
+    rulesReview,
   ] = await Promise.all([
       getCurrentLensVersion(service, { workspaceId, lensType: 'sample' }),
       getCurrentLensVersion(service, { workspaceId, lensType: 'qa' }),
@@ -107,6 +143,10 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       // so it must never raise the "generating without the guideline" alert. Its result is a
       // superset of the old read, so the constraints card below consumes this same answer.
       classifyEditorialGuidelineApproval(workspaceId, service),
+      // ENG-421 U4 (R15, R16) — the two review states, resolved once for the notice above the fold.
+      // Never throws: its own catch answers `unknown`, which the notice renders as "we could not
+      // check" rather than as either good or bad news.
+      resolveRulesReviewState(service, workspaceId),
     ])
 
   // Master Lens Definitive lookup — Step 5 gate (R1) + stale-badge timestamp.
@@ -144,7 +184,26 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   } else if (masterLensRef.lensId) {
     approvedResolution = await resolveApprovedLensVersion(service, masterLensRef.lensId)
     if (approvedResolution.outcome === 'definitive') {
-      masterLensDefinitiveSet = true
+      // ENG-404 — the flag must describe the version the operator is LOOKING AT, which is what its
+      // prop contract in `MasterLensStep` says it does ("whether the CURRENT master version is
+      // Definitive"). It used to be set from the mere EXISTENCE of a promoted version anywhere on
+      // the lens, and those two readings only agree while the promoted version and the current one
+      // are the same row.
+      //
+      // U13 made them diverge as a matter of routine: applying a lens review writes a new current
+      // version that inherits `is_definitive` from the version it replaced, so a lens whose current
+      // draft is unpromoted while an older version holds the flag is now an ordinary state.
+      //
+      // Observed on prod (andre-trungphan, 2026-08-25): v1 Definitive, v3 current. The header
+      // badged v3 "Definitive" — the label that means the writer agent may publish it autonomously
+      // — while the writer was in fact still reading v1. Worse, the badge HIDES the "Mark as
+      // Definitive" block, so the operator could not promote v3 at all: the screen claimed the job
+      // was done and removed the control that would have done it. The writer-inputs panel, 200px
+      // further down the same page, was correctly showing "Not live".
+      //
+      // The lookup stays currency-free on purpose (the saver's stranding window can leave a
+      // Definitive version with no current row); only the COMPARISON is keyed on identity.
+      masterLensDefinitiveSet = masterLens?.versionId === approvedResolution.version.id
       masterLensDefinitiveAt = approvedResolution.version.created_at ?? null
     }
   }
@@ -270,6 +329,31 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // write is an unconditional UPDATE, so a failed read rendered as "not confirmed" would offer to
   // replace values a person already chose with numbers a regex guessed. `loadConfirmedConstraints`
   // never throws, so the page cannot be lost to it either.
+  /**
+   * ENG-317 R3 / KTD3 — the SEED, recomputed here from the sample lens already in hand.
+   *
+   * Server-side because the numbers live on the SAMPLE lens's payload, a row the writer-constraints
+   * card has no business fetching, and because the equality that drives the provenance label must
+   * be computed against the same arithmetic the 2026-08-16 backfill used — one helper, shared with
+   * the migration's band, rather than a second definition in a component.
+   *
+   * Null-safe on every step: a workspace with no sample lens, a payload with no measured average,
+   * or an average outside the plausibility band all resolve to "no seed", which renders as no
+   * provenance line and no target prefill rather than an invented number (AE5).
+   */
+  const sampleTargetSeed: ArticleTargetState['seed'] = (() => {
+    const payload = sampleLens?.jsonPayload
+    if (!payload) return null
+    const avgWords = seedTargetFromSampleAverage(
+      typeof payload.avg_words_per_sample === 'number' ? payload.avg_words_per_sample : null,
+    )
+    const sampleCount = typeof payload.sample_count === 'number' ? payload.sample_count : null
+    // BOTH numbers or neither: the label names a sample count, and "derived from null onboarding
+    // samples" is worse than saying nothing.
+    if (avgWords === null || sampleCount === null || sampleCount <= 0) return null
+    return { sampleCount, avgWords }
+  })()
+
   let writerConstraints: WriterConstraintsState = { ok: false }
   if (masterLens) {
     // `assembleLensText` THROWS `LensBudgetExceededError` for an over-budget lens document
@@ -340,6 +424,19 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         suggestion: prefillFromExtraction(suggestionSource, statedLimits),
         suggestedFields: suggestionSource?.derivedFields ?? [],
         statedLimits,
+        // ENG-317 R1/R3 — the stored target, its seed, and whether the two still agree.
+        //
+        // Threaded only on this arm, which is the arm where the read WORKED. The card keys its
+        // whole target surface on the presence of this prop: absent means it posts no
+        // `target_article_words` at all, so a failed read can never wipe a seeded value.
+        articleTarget: {
+          stored: read.targetArticleWords,
+          seed: sampleTargetSeed,
+          derivedFromSeed:
+            read.targetArticleWords !== null
+            && sampleTargetSeed !== null
+            && read.targetArticleWords === sampleTargetSeed.avgWords,
+        },
       }
     }
   } else {
@@ -416,62 +513,160 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       applied = {
         versionId: approved.version?.id ?? null,
         confirmationCoverage: resolved.confirmationCoverage,
+        // ENG-317 KTD4 — the band on the version generation actually judges against, so the
+        // band-arming warning describes what would really happen rather than what the draft says.
+        articleBand: resolved.articleLength ?? null,
       }
     }
   }
 
   const regulated = Boolean(compliance.jurisdiction || compliance.regulator)
 
+  // There is no `instagram_handle` COLUMN — the handle has only ever been an ingest input. The most
+  // recent Instagram run's `source_ref` is therefore the only record of it, and reading it back is
+  // what stops the intake re-rendering blank for a client who already has one.
+  const { data: lastInstagramRun } = await service
+    .from('brand_kit_ingest_runs')
+    .select('source_ref')
+    .eq('source_type', 'instagram')
+    .eq('client_workspace_id', workspaceId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  const lastInstagramHandle =
+    (lastInstagramRun as { source_ref?: string | null } | null)?.source_ref ?? null
+
+  // ─── ENG-421 U5 — the intake, for a client nothing has been typed for yet ───
+  //
+  // The signal is `sample_inputs`, because the intake is what writes it: a workspace with samples
+  // on file has been through this screen, whatever happened to the generation afterwards. Keying on
+  // the sample LENS instead would put a client whose first voice generation failed back at the
+  // intake, asking them to retype three articles the system already has.
+  const intakeSubmitted = (workspace.sample_inputs ?? []).length > 0
+  if (!intakeSubmitted) {
+    return (
+      <OnboardingIntake
+        workspaceId={workspaceId}
+        workspaceName={workspace.name}
+        initialContentLanguage={workspace.content_language}
+        initialContentLanguages={workspace.content_languages ?? null}
+        initialWebsiteUrl={workspace.website_url ?? null}
+        initialInstagramHandle={lastInstagramHandle}
+        initialRegulated={regulated}
+        initialJurisdiction={compliance.jurisdiction}
+        approverCount={compliance.approvers.length}
+      />
+    )
+  }
+
+  // ─── ENG-421 U6/U7 — the build board, and the receipt it becomes ───
+  //
+  // Everything between the intake and go-live happens here. The board reports; it never starts
+  // work, which is what makes AE2's resume free: a returning operator sees stored state, and
+  // nothing re-fires on mount.
+  const [board, receiptSummary] = await Promise.all([
+    resolveOnboardingBoard(service, workspaceId),
+    buildReceiptSummary(service, workspaceId),
+  ])
+  const live = isWorkspaceUnlocked(workspace.onboarding_status)
+
+  const questionSections = readQuestionSections(interview?.interview_question_set)
+  const sampleLensMarkdown =
+    (sampleLens?.jsonPayload as { sample_lens_md?: string } | undefined)?.sample_lens_md ?? null
+  const masterLensMarkdown = masterLens
+    ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterLens.jsonPayload })
+    : null
+
   return (
-    <OnboardingFlow
-      showLockedNotice={locked === 'master_lens'}
-      guidelineNeverApproved={guidelineApproval.state === 'never_approved'}
-      workspaceName={workspace.name}
-      basics={{
-        workspaceId,
-        initialContentLanguage: workspace.content_language,
-        initialRegulated: regulated,
-        initialJurisdiction: compliance.jurisdiction,
-        initialRegulator: compliance.regulator,
-      }}
-      completion={{
-        state: completion.state,
-        liveSince: completion.liveSince,
-        liveBy: completion.liveBy,
-        lensId: workspace.lens_id ?? null,
-        currentVersionId: masterLens?.versionId ?? null,
-      }}
-      clientConfirmation={{
-        state: clientConfirmation,
-        currentVersionNumber: masterLens?.versionNumber ?? null,
-      }}
-      writerConstraints={{
-        state: writerConstraints,
-        currentVersionNumber: masterLens?.versionNumber ?? null,
-        // The master lens's OWN id, from the same read that produced the version — not
-        // `workspace.lens_id`, which is a denormalised pointer resolved separately. Posting a
-        // version id with a lens id from a different read is a pair that can disagree, and the
-        // write refuses a mismatched pair with a 404 the operator cannot act on.
-        lensId: masterLens?.lensId ?? null,
-        applied,
-      }}
-      pipeline={{
-        workspaceId,
-        workspaceName: workspace.name,
-        amName,
-        sampleLens,
-        qaLens,
-        masterLens,
-        interview,
-        initialSampleInputs: workspace.sample_inputs ?? [],
-        currentGuidelineVersion: editorialGuidelineState?.currentVersion ?? null,
-        guidelineVersions: editorialGuidelineState?.versionHistory ?? [],
-        masterLensDefinitiveSet,
-        masterLensDefinitiveAt,
-        sampleInputsUpdatedAt,
-        currentUserId: user.id,
-        currentUserDisplayName,
-      }}
-    />
+    <>
+      {/* R21 — a note, not a wall. The board stays readable on a phone; only the editing is
+          better at a desk, and taking the reading away to protect the writing would be worse. */}
+      <DesktopHandoffNote>
+        You can read the build board here. Filling in a brand, editing the lens or approving
+        the rules is much easier on a computer — open this same page there when you are ready.
+      </DesktopHandoffNote>
+      <>
+        <OnboardingBoard
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          initial={{ ...board, rulesReview }}
+          sampleLensSlot={
+            // R9 — READ-ONLY. Voice editing happens on the Master Lens, and later in the Brand Book;
+            // an edit here never survived, because the Master Lens re-derives from it.
+            sampleLensMarkdown ? <SampleLensCards initialMd={sampleLensMarkdown} /> : undefined
+          }
+          questionsSlot={
+            <InterviewQuestionsCard sections={questionSections} clientName={workspace.name} />
+          }
+          transcriptSlot={
+            <OnboardingTranscriptStep
+              workspaceId={workspaceId}
+              interviewId={interview?.id ?? null}
+              initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
+            />
+          }
+          masterLensSlot={
+            // R12/R13 — the SAME editors the Brand Book mounts. A workspace mid-onboarding has no
+            // Book to send the operator to, so the row carries them; after go-live the Book does.
+            masterLens ? (
+              <OnboardingLensEditors
+                workspaceId={workspaceId}
+                lensId={masterLens.lensId}
+                versionId={masterLens.versionId}
+                versionNumber={masterLens.versionNumber}
+                markdown={masterLensMarkdown ?? ''}
+                isDefinitive={masterLensDefinitiveSet}
+                clientConfirmation={clientConfirmation}
+                live={live}
+              />
+            ) : undefined
+          }
+          rulebookSlot={
+            <OnboardingRulesEditors
+              workspaceId={workspaceId}
+              rulesReview={rulesReview}
+              guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
+              currentUserDisplayName={currentUserDisplayName}
+              lensId={masterLens?.lensId ?? null}
+              currentVersionId={masterLens?.versionId ?? null}
+              currentVersionNumber={masterLens?.versionNumber ?? null}
+              writerConstraints={writerConstraints}
+              applied={applied}
+            />
+          }
+          receiptSlot={
+            <OnboardingReceipt
+              workspaceId={workspaceId}
+              workspaceName={workspace.name}
+              summary={receiptSummary}
+              live={live}
+            />
+          }
+        />
+      </>
+    </>
   )
+}
+
+/**
+ * The question set's sections, or nothing.
+ *
+ * Tolerant on purpose: the column is jsonb and has held two shapes over its life. A malformed set
+ * renders the card's empty state, which is honest — it is not a reason to fail the page.
+ */
+function readQuestionSections(
+  set: Record<string, unknown> | null | undefined,
+): Array<{ section: string; questions: string[] }> {
+  const sections = (set as { sections?: unknown } | null | undefined)?.sections
+  if (!Array.isArray(sections)) return []
+  return sections.flatMap((entry) => {
+    const row = entry as { section?: unknown; questions?: unknown }
+    if (typeof row?.section !== 'string' || !Array.isArray(row.questions)) return []
+    return [
+      {
+        section: row.section,
+        questions: row.questions.filter((q): q is string => typeof q === 'string'),
+      },
+    ]
+  })
 }

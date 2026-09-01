@@ -16,6 +16,7 @@ vi.mock('@/components/workspace/WorkspaceProvider', () => ({
     workspace: { id: 'workspace-1', name: 'Acme' },
     viewerName: 'Ada',
     bumpFeedRefresh: mocks.bumpFeedRefresh,
+    feedRefreshKey: 0,
     setPendingGeneration: mocks.setPendingGeneration,
     setActiveConversationId: mocks.setActiveConversationId,
   }),
@@ -28,7 +29,7 @@ vi.mock('@/app/w/[workspaceId]/actions', () => ({
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
 
-import { ChatPanel } from '@/components/workspace/ChatPanel'
+import { ChatPanel, ACTIVE_TASK_POLL_MS, ACTIVE_TASK_GONE_POLLS } from '@/components/workspace/ChatPanel'
 
 let activeTaskPayload: unknown
 let cancelStatus: 'cancelling' | 'failed'
@@ -648,6 +649,67 @@ describe('ChatPanel durable workflow integration', () => {
   })
 
   /**
+   * ENG-424 — WHAT THIS SUITE USED TO MEASURE.
+   *
+   * The happy-path fixture above sends `{ type: 'finish', finishReason: 'stop' }`, and production
+   * never sent that. `createModelCallToUIChunkTransform()` flushes a BARE `{ type: 'finish' }`, and
+   * the AI SDK sets `state.finishReason` only inside `if (chunk.finishReason != null)` — so every
+   * real turn reached `handleTurnFinish` with no reason and took the re-attach branch, healthy or
+   * not. On a short turn that is invisible (the re-attach finds no active task and tidies up); on a
+   * long one it spent the whole five-reconnect allowance and showed "This turn is taking too long"
+   * on a turn that had already finished. The fixture was measuring itself.
+   *
+   * These two pin BOTH sides of that seam, so removing `stampFinishReason()` from the routes turns
+   * one of them red rather than staying green on a shape production does not emit.
+   */
+  it('re-attaches on a BARE finish chunk, which is why the routes must stamp a reason', async () => {
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onConversationId?.('conversation-1')
+      return chunkStream([
+        { type: 'text-start', id: 'text-1' },
+        { type: 'text-delta', id: 'text-1', delta: 'Done, actually.' },
+        // The pre-ENG-424 production shape: the stream closed, but said nothing about why.
+        { type: 'finish' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write an article' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+    // A finished turn, read as a dropped one.
+    await waitFor(() => expect(mocks.reconnectToStream).toHaveBeenCalled())
+  })
+
+  it('accepts the reason the routes actually stamp, and does not re-attach', async () => {
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onConversationId?.('conversation-1')
+      return chunkStream([
+        { type: 'text-start', id: 'text-1' },
+        { type: 'text-delta', id: 'text-1', delta: 'Done, actually.' },
+        // Exactly what `stampFinishReason()` puts on the wire — not a friendlier stand-in.
+        { type: 'finish', finishReason: 'other' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write an article' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+    // A reason present means the turn ENDED, so the panel hands over to the persisted rows
+    // instead of going back to listen. (It does not keep the streamed copy — that handover is
+    // what stops the reply rendering twice.)
+    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/conversations/conversation-1/messages',
+    ))
+    expect(mocks.reconnectToStream).not.toHaveBeenCalled()
+  })
+
+  /**
    * The same drop, but the turn finished during the gap. There is nothing left to reconnect to, so
    * the panel owes the operator the messages the turn produced while nobody was listening — which
    * is precisely what the refresh was doing by hand.
@@ -790,5 +852,63 @@ describe('ChatPanel durable workflow integration', () => {
       await Promise.resolve()
     })
     expect(screen.getByTitle('Stop')).toBeInTheDocument()
+  })
+
+  it('stops Thinking when the durable task dies under a hung stream', async () => {
+    // Only fake setInterval — faking Date/Promise timers hangs the chat SDK.
+    vi.useFakeTimers({ toFake: ['setInterval'] })
+    try {
+      mocks.sendMessages.mockImplementation(async () => {
+        transportOptions().onConversationId?.('conversation-1')
+        transportOptions().onTaskId?.('task-zombie')
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'text-start', id: 'hang' })
+            controller.enqueue({ type: 'text-delta', id: 'hang', delta: 'Creating the content' })
+          },
+        })
+      })
+      let polls = 0
+      vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+        if (url.endsWith('/conversations/conversation-1/messages')) {
+          return jsonResponse({ messages: [] })
+        }
+        if (url.endsWith('/conversations/conversation-1/active-task')) {
+          polls += 1
+          if (polls === 1) {
+            return jsonResponse({
+              task: { id: 'task-zombie', status: 'running', currentStage: 'running', waitSequence: 0, pendingApprovals: [] },
+            })
+          }
+          return jsonResponse({
+            task: null,
+            latest: { id: 'task-zombie', status: 'failed', errorCode: 'workflow_run_not_found' },
+          })
+        }
+        return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+      }) as never)
+
+      render(<ChatPanel />)
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      fireEvent.change(input, { target: { value: 'Write an article' } })
+      fireEvent.click(screen.getByTitle('Send'))
+
+      expect(await screen.findByText('Creating the content')).toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS * ACTIVE_TASK_GONE_POLLS)
+        await Promise.resolve()
+      })
+
+      expect(screen.getAllByText(/This turn stopped before it finished/).length).toBeGreaterThan(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

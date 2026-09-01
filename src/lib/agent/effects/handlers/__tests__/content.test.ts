@@ -17,10 +17,6 @@ import {
 import { PrepareRunReadError } from '@/lib/automation/orchestrator'
 import { INTENT_BOUNDS } from '@/lib/content/format-intent'
 
-/**
- * ENG-276 — a run whose quality gate removed nothing. The ordinary case, so it is the shared default;
- * a test about the gate's own reporting overrides it.
- */
 const CLEAN_SOURCE_QUALITY = {
   dropped_count: 0,
   reasons: [] as const,
@@ -124,7 +120,6 @@ function capabilities(): ContentEffectCapabilities {
           runId: RUN_ID,
           format: 'Text',
           reviewStatus: 'pending_review',
-          confidenceScore: 88,
           article: 'Article',
           gatedForApproval: false,
         },
@@ -154,7 +149,6 @@ function capabilities(): ContentEffectCapabilities {
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'current_news' as const,
-      // ENG-335 — every successful research now returns the window it searched under.
       recency: {
         requested_days: 7,
         effective_days: 7,
@@ -163,7 +157,6 @@ function capabilities(): ContentEffectCapabilities {
         posture: 'current_news' as const,
         forced_news: false,
       },
-      // ENG-276 — every successful research now also returns what the quality gate removed.
       sourceQuality: CLEAN_SOURCE_QUALITY,
       searchFillTarget: 5,
     })),
@@ -284,9 +277,6 @@ describe('content effect handlers', () => {
   })
 
   it('ENG-343: carries the operator craft direction into the run intent, clamped', async () => {
-    // The field the model kept inventing. Two production runs proved the cost of not having it:
-    // the direction was dropped to make a call validate, and the stored `format_intent` held one
-    // line of "what to make" with nothing about how to write it.
     const caps = capabilities()
 
     await createContentEffectHandlers(caps).generate_full_pipeline!(context(
@@ -335,8 +325,6 @@ describe('content effect handlers', () => {
   })
 
   it('ENG-343: omits the key entirely when no direction was given', async () => {
-    // An empty-string key would render an empty "OPERATOR DIRECTION" heading into the writer prompt,
-    // which reads as an instruction the operator never gave.
     const caps = capabilities()
 
     await createContentEffectHandlers(caps).generate_full_pipeline!(context(
@@ -376,6 +364,32 @@ describe('content effect handlers', () => {
     ))
 
     expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).not.toHaveProperty('textKind')
+  })
+
+  it('pins durable chat carousels to the AI whole-slide default despite stale arguments', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'carousel-id',
+        modality: 'carousel',
+        format_description: 'Use the selected image as the carousel style',
+        carousel_render_method: 'ai_reference',
+        carousel_image_model: 'seedream-pro',
+      },
+      api,
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'Use the selected image as the carousel style',
+      carouselRenderMethod: 'ai_reference',
+    })
   })
 
   it('lets an explicit posture win without reading workspace defaults', async () => {
@@ -679,8 +693,6 @@ describe('content effect handlers', () => {
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'current_news',
-      // ENG-335 — the checkpoint now also carries the window, so `persist_article` can rebuild the
-      // report on replay rather than re-deriving one nothing ran under.
       recency: expect.objectContaining({ effective_days: 7, widened: false }),
     }))
 
@@ -785,15 +797,6 @@ describe('content effect handlers', () => {
   })
 })
 
-/**
- * The durable path's missing half.
- *
- * Before this, a refused generation left `runs.status` at `generating` (the direct tool path has
- * settled it since March; this path never inherited that) and left NO record of why, because tool
- * results are not persisted and `historyToModelMessages` drops every row that is not
- * `role in (user, agent) AND message_type = 'text'`. One turn later the agent had nothing to read
- * and invented an error that does not exist in this repo.
- */
 describe('settleFailedPipelineRun', () => {
   function stubClient() {
     const runUpdates: Array<Record<string, unknown>> = []
@@ -844,8 +847,7 @@ describe('settleFailedPipelineRun', () => {
       status: 'failed',
       skip_reason: 'Final content contained an unverified Sources block; no content was saved.',
     }])
-    // The CAS matters as much as the write: a run the success path already settled must not be
-    // reopened as a failure by a later, slower error.
+    // CAS: do not overwrite a terminal status a success path already wrote.
     expect(runFilters.at(-1)).toEqual({ id: RUN_ID, status: 'generating' })
 
     expect(inserts).toHaveLength(1)
@@ -854,10 +856,36 @@ describe('settleFailedPipelineRun', () => {
       message_type: 'text',
       conversation_id: '70000000-0000-4000-8000-000000000007',
     })
-    // `message_type: 'text'` on an `agent` row is the ONLY shape `historyToModelMessages` keeps.
-    // A `system`/`error` row would be written, rendered, and then silently dropped from the next
-    // turn's context — which is the exact failure this exists to end.
     expect(String(inserts[0].content)).toContain('unverified Sources block')
+    expect(String(inserts[0].content)).toContain('nothing was saved')
+  })
+
+  it('records a saved-piece notice when generate-content checkpoint exists', async () => {
+    const { client, inserts } = stubClient()
+    const api = effects({
+      prepare: { runId: RUN_ID },
+      'generate-content': { runId: RUN_ID, contentOutputId: 'output-1' },
+    })
+
+    await settleFailedPipelineRun(
+      context('generate_full_pipeline', 'render-carousel', {}, api),
+      client as never,
+      new Error('Carousel render timed out'),
+    )
+
+    expect(inserts).toHaveLength(1)
+    const content = String(inserts[0].content)
+    expect(content).not.toContain('nothing was saved')
+    expect(content).toContain('output-1')
+    expect(content).toMatch(/Do NOT call generate_full_pipeline again/i)
+    expect(content).toContain('Carousel render timed out')
+    expect(inserts[0].metadata).toMatchObject({
+      generation_failure: {
+        run_id: RUN_ID,
+        tool: 'generate_full_pipeline',
+        content_output_id: 'output-1',
+      },
+    })
   })
 
   it('still records the reason when prepare itself failed and there is no run', async () => {
@@ -891,16 +919,82 @@ describe('settleFailedPipelineRun', () => {
   })
 })
 
-/**
- * The wiring, not the function.
- *
- * The tests above would all have passed while `settleFailedPipelineRun` sat uncalled — which is the
- * precise shape of the original defect: the direct tool path HAD this behaviour, the durable path
- * did not call it, and no test asserted a caller. `serviceClientFromContext` yields no client in a
- * unit test, so the database writes are unobservable here; the observable proof that the settle path
- * ran is the extra `getPriorCheckpoint('prepare')` it makes to find the run.
- */
 describe('a failing pipeline operation routes through the settle path', () => {
+  it('settles a carousel render exception against the saved draft without retrying the pipeline', async () => {
+    const logged: string[] = []
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const caps = capabilities()
+    caps.renderCarousel = vi.fn(async () => {
+      throw new RangeError('Maximum call stack size exceeded')
+    })
+    const api = effects({
+      'generate-content': { runId: RUN_ID, contentOutputId: OUTPUT_ID },
+    })
+
+    try {
+      await expect(
+        createContentEffectHandlers(caps).generate_full_pipeline!(
+          context('generate_full_pipeline', 'render-carousel', {
+            modality: 'carousel',
+            target_slides: 5,
+          }, api),
+        ),
+      ).resolves.toMatchObject({
+        state: 'succeeded',
+        result: {
+          runId: RUN_ID,
+          contentOutputId: OUTPUT_ID,
+          skipped: true,
+          qa: {
+            status: 'failed',
+            renderedCount: 0,
+            expectedCount: 5,
+            reasonCodes: ['render_failed'],
+            safeSummary: expect.stringContaining('Maximum call stack size exceeded'),
+          },
+        },
+      })
+
+      expect(api.markSucceeded).toHaveBeenCalledOnce()
+      expect(api.markFailed).not.toHaveBeenCalled()
+      expect(logged).toEqual(expect.arrayContaining([
+        expect.stringContaining('carousel render threw after the draft was saved'),
+      ]))
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('clamps a non-numeric target_slides instead of writing NaN expectedCount', async () => {
+    const caps = capabilities()
+    caps.renderCarousel = vi.fn(async () => {
+      throw new RangeError('Maximum call stack size exceeded')
+    })
+    const api = effects({
+      'generate-content': { runId: RUN_ID, contentOutputId: OUTPUT_ID },
+    })
+
+    await expect(
+      createContentEffectHandlers(caps).generate_full_pipeline!(
+        context('generate_full_pipeline', 'render-carousel', {
+          modality: 'carousel',
+          target_slides: 'six',
+        }, api),
+      ),
+    ).resolves.toMatchObject({
+      state: 'succeeded',
+      result: {
+        qa: {
+          status: 'failed',
+          expectedCount: 0,
+          reasonCodes: ['render_failed'],
+        },
+      },
+    })
+  })
+
   it('settles after generate-content throws, and still rethrows the pipeline error', async () => {
     const caps = capabilities()
     caps.generateContent = vi.fn(async () => {
@@ -917,9 +1011,7 @@ describe('a failing pipeline operation routes through the settle path', () => {
     expect(api.markFailed).toHaveBeenCalledOnce()
     const prepareLookups = (api.getPriorCheckpoint as ReturnType<typeof vi.fn>).mock.calls
       .filter(([key]) => key === 'prepare')
-    // Three, and the count is still what discriminates: the operation's own runId read, ENG-334's
-    // rescue-disclosure read in the failure path, and the settle path's read. Without the settle
-    // call it would be two.
+    // Own runId read + ENG-334 rescue read + settle read.
     expect(prepareLookups).toHaveLength(3)
   })
 
@@ -942,13 +1034,6 @@ describe('a failing pipeline operation routes through the settle path', () => {
 })
 
 
-/**
- * §15 R15 / KTD15 — the operator notice.
- *
- * Best-effort ALWAYS: the piece is persisted before this runs, and the plan is explicit that a lost
- * notice never undoes a saved piece. The other property under test is what it stays SILENT about —
- * announcing a compliant verdict would train the operator to ignore the one message that matters.
- */
 describe('postGuidelineNotice', () => {
   function stubClient(failInsert = false) {
     const inserts: Array<Record<string, unknown>> = []
@@ -989,15 +1074,10 @@ describe('postGuidelineNotice', () => {
     expect(content).toContain('Never name a minor.')
     expect(content).toContain('red lines')
     expect(content).toContain('things we never do')
-    // The countable rule no judge ruled on is announced too, with its numbers.
     expect(content).toContain('1100 words')
     expect(content).toContain('800-word maximum')
-    // And whether the repair resolved it — the operator acts differently on each of the three.
     expect(content).toMatch(/rejected because it would have changed a fact/i)
-    // It says the piece was SAVED. A notice that reads like a failure sends the operator looking
-    // for content that is sitting right there, blocked.
     expect(content).toMatch(/saved/i)
-    // The workspace and task ids come from the trusted context, never from the model.
     expect(inserts[0].workspace_id).toBeDefined()
     expect(inserts[0].task_id).toBeDefined()
   })

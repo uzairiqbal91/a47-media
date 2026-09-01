@@ -1,16 +1,18 @@
 /**
- * Tests for `/mission-control/page.tsx` (U2).
+ * Tests for `/mission-control/page.tsx` — the launchpad's data loading (ENG-436 U3).
  *
- * Verifies the page-level gate that surfaces ONLY workspaces with a current
- * Definitive Master Lens version, fetched via a service client AFTER an
- * `is_staff` check. The RLS-bound user client would bifurcate visibility by
- * `created_by = auth.uid()` — these tests assert that bifurcation regression
- * cannot recur (staff A sees workspaces created by staff B).
+ * This file used to guard the Definitive-lens gate. That gate is GONE: a tile now keys on the same
+ * "unlocked" predicate the workspace layout's front door enforces, so a tile always opens, where a
+ * Definitive-lens tile could belong to a workspace the layout bounces. The assertions below are the
+ * ones that replaced it, and each guards something this page has actually got wrong before:
  *
- * The empty-state render path is covered by a separate component test
- * (`__tests__/components/mission-control/DashboardEmptyState.test.tsx`) so the
- * page test stays focused on data-shape assertions and doesn't need a full
- * React render harness.
+ *  - The service client is used AFTER the `is_staff` check. RLS on `client_workspaces` is
+ *    single-owner, so a user-bound client would bifurcate visibility across staff — staff A could
+ *    not see workspaces created by staff B.
+ *  - The select carries every column the launchpad reads. A select naming a column production does
+ *    not have returns a PostgREST 400, and this page has silently rendered empty from exactly that.
+ *  - A query error becomes a FAILURE state, not an empty client list. Same incident, other half.
+ *  - `lens_versions` is not queried at all. Re-adding that read would be the old gate creeping back.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -26,39 +28,43 @@ vi.mock('next/navigation', () => ({
 }))
 
 vi.mock('@/components/mission-control/MissionControlDashboard', () => ({
-  // The page returns `<MissionControlDashboard workspaces={...} />` which is a
-  // React element; we never actually render it in these tests. Pull the
-  // workspaces prop out of the returned element via `element.props`.
-  MissionControlDashboard: (props: { workspaces: unknown[] }) => props,
+  // The page returns a React element we never render; read the props off it.
+  MissionControlDashboard: (props: unknown) => props,
+}))
+
+// Each of these has its own suite and its own service-client calls. Stubbing them keeps this file
+// about the page's own query rather than teaching the mock three more query shapes.
+vi.mock('@/lib/mission-control/exceptions', () => ({
+  listExceptions: vi.fn(async () => ({ exceptions: [], total: 0, partial: false })),
+}))
+vi.mock('@/lib/mission-control/ops-alerts', () => ({
+  listOpsAlerts: vi.fn(async () => ({ alerts: [], totals: { open: 0, acked: 0, resolved: 0 } })),
+}))
+vi.mock('@/lib/mission-control/roster-compliance', () => ({
+  loadRosterComplianceStates: vi.fn(async () => new Map()),
+  MIN_HEALTHY_APPROVERS: 2,
 }))
 
 import type { ReactElement } from 'react'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { listExceptions } from '@/lib/mission-control/exceptions'
 import MissionControlPage from '@/app/mission-control/page'
+import type { LaunchpadModel } from '@/lib/mission-control/launchpad'
 
-function workspacesFromElement(el: ReactElement | null): unknown[] {
-  if (!el) return []
-  const props = (el as { props?: { workspaces?: unknown[] } }).props
-  return props?.workspaces ?? []
+type PageProps = {
+  isStaff: boolean
+  userId: string
+  model?: LaunchpadModel
 }
 
-// The exception stream has its own suite (`__tests__/lib/mission-control/exceptions.test.ts`)
-// and its own service-client calls. This file is about the Definitive-lens filter, so stub it
-// out rather than teach this mock a second query shape it does not test.
-vi.mock('@/lib/mission-control/exceptions', () => ({
-  listExceptions: vi.fn(async () => []),
-}))
-
-// Same reasoning for the ops-alerts panel loader (U14): it has its own suite
-// (`__tests__/lib/mission-control/ops-alerts.test.ts`) and its own service-client call.
-vi.mock('@/lib/mission-control/ops-alerts', () => ({
-  listOpsAlerts: vi.fn(async () => ({ alerts: [], totals: { open: 0, acked: 0, resolved: 0 } })),
-}))
+function propsOf(el: ReactElement | null): PageProps {
+  return (el as unknown as { props: PageProps }).props
+}
 
 const getUser = vi.fn()
 const userRpc = vi.fn()
-const lensVersionsTerminal = vi.fn()
 const workspacesTerminal = vi.fn()
+const publishersTerminal = vi.fn()
 
 const workspacesChain = {
   select: vi.fn().mockReturnThis(),
@@ -66,36 +72,19 @@ const workspacesChain = {
   order: vi.fn().mockImplementation(() => workspacesTerminal()),
 }
 
-// The lens_versions gate (getDefinitiveLensIds) is `.select().in().eq().eq().eq()` then AWAIT —
-// there is deliberately NO `.is('archived_at', null)` (lens_versions has no archived_at column;
-// filtering it 400s the query — see the note in staff-client-list.ts, fixed in db8a22bf). A
-// PostgREST builder is thenable, so the chain object itself is awaited: `then` resolves it to
-// lensVersionsTerminal() after the .eq discriminators.
-const lensVersionsChain = {
+const publishersChain = {
   select: vi.fn().mockReturnThis(),
-  in: vi.fn().mockReturnThis(),
-  eq: vi.fn().mockImplementation(function (this: typeof lensVersionsChain, _col: string, _val: unknown) {
-    eqCallCount += 1
-    return this
-  }),
-  // Present (chainable) ONLY so a regression that re-adds `.is('archived_at', null)` here is
-  // caught by the `.not.toHaveBeenCalled()` guard below rather than throwing an opaque error.
-  is: vi.fn().mockReturnThis(),
-  then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
-    Promise.resolve(lensVersionsTerminal()).then(resolve, reject),
+  in: vi.fn().mockImplementation(() => publishersTerminal()),
 }
 
-let eqCallCount = 0
-
-const userClient = {
-  auth: { getUser },
-  rpc: userRpc,
-}
+const userClient = { auth: { getUser }, rpc: userRpc }
 
 const serviceClient = {
   from: vi.fn((table: string) => {
     if (table === 'client_workspaces') return workspacesChain
-    if (table === 'lens_versions') return lensVersionsChain
+    if (table === 'publishers') return publishersChain
+    // A `lens_versions` read here would be the retired Definitive gate coming back. Throwing names
+    // it loudly instead of quietly returning an empty set that looks like a passing test.
     throw new Error(`Unexpected table in service client: ${table}`)
   }),
 }
@@ -104,176 +93,225 @@ const STAFF_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const STAFF_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 const NON_STAFF = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
 
-const LENS_DEFINITIVE = 'deadbeef-dead-beef-dead-beefdeadbeef'
-const LENS_DRAFT_ONLY = 'cafebabe-cafe-babe-cafe-babecafebabe'
+function workspace(overrides: Record<string, unknown> & { id: string }) {
+  return {
+    name: `Client ${overrides.id}`,
+    onboarding_status: 'onboarded',
+    am_user_id: null,
+    updated_at: '2026-08-01T00:00:00Z',
+    is_personal: false,
+    is_test: false,
+    workspace_content_stats: null,
+    ...overrides,
+  }
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
-  eqCallCount = 0
   vi.mocked(createClient).mockResolvedValue(userClient as never)
   vi.mocked(createServiceClient).mockResolvedValue(serviceClient as never)
+  publishersTerminal.mockResolvedValue({ data: [], error: null })
+  vi.mocked(listExceptions).mockResolvedValue({ exceptions: [], total: 0, partial: false })
 })
 
-describe('/mission-control page filter (U2)', () => {
-  it('uses the service client and applies the Definitive-Master EXISTS filter for staff', async () => {
-    getUser.mockResolvedValue({ data: { user: { id: STAFF_A } } })
-    userRpc.mockResolvedValue({ data: true, error: null })
+function asStaff(id = STAFF_A) {
+  getUser.mockResolvedValue({ data: { user: { id } } })
+  userRpc.mockResolvedValue({ data: true, error: null })
+}
 
-    workspacesTerminal.mockResolvedValue({
-      data: [
-        // Excluded: lens_id is null
-        { id: 'w-null', name: 'No Lens', slug: 'no-lens', lens_id: null },
-        // Excluded: lens points to a draft-only lens
-        { id: 'w-draft', name: 'Draft', slug: 'draft', lens_id: LENS_DRAFT_ONLY },
-        // Included: lens has a current Definitive Master version
-        { id: 'w-def', name: 'Definitive', slug: 'definitive', lens_id: LENS_DEFINITIVE },
-      ],
-      error: null,
-    })
-    lensVersionsTerminal.mockResolvedValue({
-      data: [{ lens_id: LENS_DEFINITIVE }],
-      error: null,
-    })
-
-    const result = await MissionControlPage()
-
-    // Service client was used (not the user client) for the workspaces fetch
-    expect(createServiceClient).toHaveBeenCalledOnce()
-    expect(userRpc).toHaveBeenCalledWith('is_staff', { uid: STAFF_A })
-
-    // archived_at filter applied
-    expect(workspacesChain.is).toHaveBeenCalledWith('archived_at', null)
-
-    // lens_versions query uses the correct discriminators
-    expect(lensVersionsChain.in).toHaveBeenCalledWith('lens_id', [
-      LENS_DRAFT_ONLY,
-      LENS_DEFINITIVE,
-    ])
-    const eqArgs = lensVersionsChain.eq.mock.calls.map((c) => c.slice(0, 2))
-    expect(eqArgs).toContainEqual(['lens_type', 'master'])
-    expect(eqArgs).toContainEqual(['is_definitive', true])
-    expect(eqArgs).toContainEqual(['is_current', true])
-    // The lens_versions gate has EXACTLY these three discriminators — no
-    // `.is('archived_at', null)`. lens_versions is not soft-deleted (no such
-    // column); the earlier "defensive" archived_at filter 400'd the query and
-    // silently passed nobody, and was dropped in db8a22bf. Guard the regression:
-    expect(lensVersionsChain.is).not.toHaveBeenCalled()
-
-    const passed = workspacesFromElement(result as ReactElement)
-    expect(passed).toHaveLength(1)
-    expect((passed[0] as { id: string }).id).toBe('w-def')
-  })
-
-  it('excludes workspaces whose lens has no current Definitive Master version', async () => {
-    getUser.mockResolvedValue({ data: { user: { id: STAFF_A } } })
-    userRpc.mockResolvedValue({ data: true, error: null })
-
-    workspacesTerminal.mockResolvedValue({
-      data: [
-        { id: 'w-draft', name: 'Draft Only', slug: 'draft', lens_id: LENS_DRAFT_ONLY },
-      ],
-      error: null,
-    })
-    // No definitive versions returned — the EXISTS subquery would yield false.
-    lensVersionsTerminal.mockResolvedValue({ data: [], error: null })
-
-    const result = await MissionControlPage()
-
-    expect(workspacesFromElement(result as ReactElement)).toEqual([])
-  })
-
-  it('excludes workspaces whose lens_id is null even though Definitive Masters exist elsewhere', async () => {
-    getUser.mockResolvedValue({ data: { user: { id: STAFF_A } } })
-    userRpc.mockResolvedValue({ data: true, error: null })
-
-    workspacesTerminal.mockResolvedValue({
-      data: [
-        { id: 'w-null', name: 'Sample-only', slug: 'sample-only', lens_id: null },
-      ],
-      error: null,
-    })
-    lensVersionsTerminal.mockResolvedValue({
-      data: [{ lens_id: LENS_DEFINITIVE }],
-      error: null,
-    })
-
-    const result = await MissionControlPage()
-
-    expect(workspacesFromElement(result as ReactElement)).toEqual([])
-    // Skip the lens_versions roundtrip when there are no candidate IDs
-    expect(lensVersionsChain.in).not.toHaveBeenCalled()
-  })
-
-  it('still excludes archived workspaces — the .is(archived_at, null) filter is preserved', async () => {
-    getUser.mockResolvedValue({ data: { user: { id: STAFF_A } } })
-    userRpc.mockResolvedValue({ data: true, error: null })
-
-    // The driver enforces archived_at filtering server-side; here we just
-    // verify the page asks for it (Supabase will not return archived rows).
+describe('/mission-control — the launchpad query', () => {
+  it('uses the service client after the is_staff check, and excludes archived rows', async () => {
+    asStaff()
     workspacesTerminal.mockResolvedValue({ data: [], error: null })
 
     await MissionControlPage()
 
+    expect(userRpc).toHaveBeenCalledWith('is_staff', { uid: STAFF_A })
+    expect(createServiceClient).toHaveBeenCalledOnce()
     expect(workspacesChain.is).toHaveBeenCalledWith('archived_at', null)
   })
 
-  it('bifurcation regression: staff A sees Definitive workspaces created by staff B', async () => {
-    getUser.mockResolvedValue({ data: { user: { id: STAFF_A } } })
-    userRpc.mockResolvedValue({ data: true, error: null })
+  it('selects every column the launchpad reads', async () => {
+    // A missing column here is a PostgREST 400 that used to render as "no clients".
+    asStaff()
+    workspacesTerminal.mockResolvedValue({ data: [], error: null })
 
-    // The service client bypasses RLS, so `created_by` does not filter the
-    // result set. Staff A sees workspaces created by both staff A and staff B.
+    await MissionControlPage()
+
+    const select = workspacesChain.select.mock.calls[0][0] as string
+    for (const column of [
+      'id',
+      'name',
+      'onboarding_status',
+      'am_user_id',
+      'updated_at',
+      'is_personal',
+      'is_test',
+      'workspace_content_stats',
+      'draft_count',
+      'pending_review_count',
+      'approved_count',
+      'published_count',
+    ]) {
+      expect(select).toContain(column)
+    }
+  })
+
+  it('does NOT read lens_versions — the Definitive gate is retired', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({
+      data: [workspace({ id: 'w-1' })],
+      error: null,
+    })
+
+    // The service mock throws on any table but these two, so reaching the end proves it.
+    await MissionControlPage()
+
+    const tables = serviceClient.from.mock.calls.map((c) => c[0])
+    expect(tables).not.toContain('lens_versions')
+  })
+
+  it('AE12 — an unlocked client gets a tile whether or not it has a Definitive lens', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({
+      data: [workspace({ id: 'w-1', onboarding_status: 'onboarded' })],
+      error: null,
+    })
+
+    const model = propsOf(await MissionControlPage()).model!
+    expect(model.live.map((c) => c.id)).toEqual(['w-1'])
+    expect(model.onboarding).toEqual([])
+  })
+
+  it('partitions the result into live, onboarding and test, and drops personal workspaces', async () => {
+    asStaff()
     workspacesTerminal.mockResolvedValue({
       data: [
-        {
-          id: 'w-by-a',
-          name: 'Owned by A',
-          slug: 'a',
-          lens_id: LENS_DEFINITIVE,
-          created_by: STAFF_A,
-        },
-        {
-          id: 'w-by-b',
-          name: 'Owned by B',
-          slug: 'b',
-          lens_id: LENS_DEFINITIVE,
-          created_by: STAFF_B,
-        },
+        workspace({ id: 'live', onboarding_status: 'onboarded' }),
+        workspace({ id: 'onb', onboarding_status: 'onboarding' }),
+        workspace({ id: 'sandbox', is_test: true }),
+        workspace({ id: 'scratch', is_personal: true }),
       ],
       error: null,
     })
-    lensVersionsTerminal.mockResolvedValue({
-      data: [{ lens_id: LENS_DEFINITIVE }],
+
+    const model = propsOf(await MissionControlPage()).model!
+    expect(model.live.map((c) => c.id)).toEqual(['live'])
+    expect(model.onboarding.map((c) => c.id)).toEqual(['onb'])
+    expect(model.test.map((c) => c.id)).toEqual(['sandbox'])
+    // The set-level assertion: the personal workspace is in none of them.
+    expect([...model.live, ...model.onboarding, ...model.test].map((c) => c.id)).not.toContain(
+      'scratch',
+    )
+  })
+
+  it('AE16 — a query error becomes a failure state, not an empty client list', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({
+      data: null,
+      error: { message: 'column client_workspaces.is_test does not exist', code: '42703' },
+    })
+
+    const model = propsOf(await MissionControlPage()).model!
+    expect(model.queryFailed).toBe(true)
+    expect(model.live).toEqual([])
+  })
+
+  it('reports queryFailed: false for a genuinely empty client list', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({ data: [], error: null })
+
+    const model = propsOf(await MissionControlPage()).model!
+    expect(model.queryFailed).toBe(false)
+  })
+
+  it('bifurcation regression: staff A sees workspaces created by staff B', async () => {
+    asStaff(STAFF_A)
+    workspacesTerminal.mockResolvedValue({
+      data: [
+        workspace({ id: 'w-by-a', created_by: STAFF_A }),
+        workspace({ id: 'w-by-b', created_by: STAFF_B }),
+      ],
       error: null,
     })
 
-    const result = await MissionControlPage()
-    const passed = workspacesFromElement(result as ReactElement)
-
-    expect(passed).toHaveLength(2)
-    const ids = (passed as Array<{ id: string }>).map((w) => w.id)
-    expect(ids).toContain('w-by-a')
-    expect(ids).toContain('w-by-b')
+    const model = propsOf(await MissionControlPage()).model!
+    expect(model.live.map((c) => c.id).sort()).toEqual(['w-by-a', 'w-by-b'])
   })
 
-  it('non-staff user gets an empty workspaces list — no service-client lookup, no leak', async () => {
+  it('resolves AM display names in ONE batch, never per row', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({
+      data: [
+        workspace({ id: 'w-1', am_user_id: 'am-1' }),
+        workspace({ id: 'w-2', am_user_id: 'am-1' }),
+        workspace({ id: 'w-3', am_user_id: 'am-2' }),
+      ],
+      error: null,
+    })
+    publishersTerminal.mockResolvedValue({
+      data: [
+        { id: 'am-1', name: 'asad', display_name: 'Asad' },
+        { id: 'am-2', name: 'amna', display_name: null },
+      ],
+      error: null,
+    })
+
+    const model = propsOf(await MissionControlPage()).model!
+
+    expect(publishersChain.in).toHaveBeenCalledTimes(1)
+    expect(publishersChain.in.mock.calls[0][1]).toEqual(['am-1', 'am-2'])
+    const byId = new Map(model.live.map((c) => [c.id, c.amName]))
+    expect(byId.get('w-1')).toBe('Asad')
+    expect(byId.get('w-3')).toBe('amna')
+  })
+
+  it('skips the publishers roundtrip when no client has an AM', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({
+      data: [workspace({ id: 'w-1', am_user_id: null })],
+      error: null,
+    })
+
+    await MissionControlPage()
+    expect(publishersChain.in).not.toHaveBeenCalled()
+  })
+
+  it('carries the exception queue\'s partial flag into the model', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({ data: [], error: null })
+    vi.mocked(listExceptions).mockResolvedValue({ exceptions: [], total: 0, partial: true })
+
+    const model = propsOf(await MissionControlPage()).model!
+    expect(model.needsYou.partial).toBe(true)
+  })
+})
+
+describe('/mission-control — access', () => {
+  it('R23 — a non-staff user gets the staff-only note and no service-client lookup', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: false, error: null })
 
-    const result = await MissionControlPage()
+    const props = propsOf(await MissionControlPage())
 
-    expect(workspacesFromElement(result as ReactElement)).toEqual([])
-    // Critical: never construct the service client for non-staff
+    expect(props.isStaff).toBe(false)
+    expect(props.model).toBeUndefined()
+    // No client data is even fetched for them — the gate is before the read, not after it.
     expect(createServiceClient).not.toHaveBeenCalled()
-    expect(workspacesTerminal).not.toHaveBeenCalled()
-    expect(lensVersionsTerminal).not.toHaveBeenCalled()
   })
 
-  it('redirects unauthenticated users to /auth/login', async () => {
-    getUser.mockResolvedValue({ data: { user: null } })
+  it('treats an is_staff RPC failure as not-staff — the gate fails closed', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
+    userRpc.mockResolvedValue({ data: null, error: { message: 'connection reset' } })
 
-    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/auth/login')
+    const props = propsOf(await MissionControlPage())
+
+    expect(props.isStaff).toBe(false)
     expect(createServiceClient).not.toHaveBeenCalled()
-    expect(userRpc).not.toHaveBeenCalled()
+  })
+
+  it('redirects a signed-out visitor to login', async () => {
+    getUser.mockResolvedValue({ data: { user: null } })
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/auth/login')
   })
 })

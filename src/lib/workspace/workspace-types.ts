@@ -7,7 +7,8 @@ export const agentConfigSchema = z.object({
   // `determineReviewStatus`, which could write `review_status: 'approved'` with no human — the
   // value `blockedByApprovalGate` clears on across all six publish surfaces. A human always
   // approves, so there is nothing for a threshold to mean. Do not reintroduce them; the reasoning
-  // in full lives at the top of `src/lib/agent/confidence-scorer.ts`.
+  // in full lives in the docblock of `src/lib/agent/__tests__/auto-approve-removed.test.ts` — the
+  // surviving guard over this very schema, and now the only place that record exists.
   //
   // Removing them from the schema is safe for stored blobs: this is a non-strict zod object, so a
   // workspace whose `agent_config` still carries the keys parses fine and the keys are dropped.
@@ -97,6 +98,16 @@ export interface WorkspaceRow {
   // Content language (ISO code, e.g. 'ms', 'en'); captured in the onboarding basics step and
   // injected into the agent prompt (O7). Grandfathered rows stay null (agent unchanged).
   content_language: string | null
+  // ENG-404 — the MENU of languages this workspace's pieces may be written in (R1/R2). NULL for a
+  // workspace whose language was never set: that is directive-free, NOT English. `content_language`
+  // above keeps its meaning as the MAIN language and must be a member of this menu.
+  content_languages: string[] | null
+  // ENG-404 R16/KD9 — the client's website, owned by the Basics step. Read by the brand-kit colours
+  // ingest and the company-fact research. Server-managed, like the two columns above it.
+  website_url: string | null
+  // ENG-436 — the staff-set "test client" switch. NOT server-managed, unlike the three columns
+  // above: it carries no authority, so it is deliberately outside client_workspaces_block_client_writes.
+  is_test: boolean
 }
 
 // ─── API Input Types ───

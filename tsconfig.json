@@ -39,10 +39,6 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules",
-    "design-ref",
-    "worker",
-    "stitch-worker",
-    "hyperframes"
+    "node_modules"
   ]
 }

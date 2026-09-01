@@ -28,7 +28,7 @@ export interface BuildPersistedVideoDecisionInput {
 
 export function buildVideoRouteDecision(
   input: BuildPersistedVideoDecisionInput,
-): { decision: RouteDecision; policy: VideoRoutingResult; productionRoute: 'avatar' | 'single_scene' | 'multi_scene' | null } {
+): { decision: RouteDecision; policy: VideoRoutingResult; productionRoute: 'single_scene' | 'multi_scene' | null } {
   const policy = evaluateVideoRoute(input.routingInput)
   const productionRoute = toProductionVideoRoute(policy.selectedRoute)
   const decision = routeDecisionSchema.parse({
@@ -58,38 +58,11 @@ export function buildVideoRouteDecision(
 
 export function decideVideoRoutingInputFromToolArgs(input: {
   prompt: string
-  script?: string | null
   requestedSeconds?: number | null
-  explicitFormat?: 'auto' | 'avatar' | 'scene' | null
-  wantsAvatar?: boolean
-  presenterConfigured: boolean
 }): VideoRoutingInput {
-  const scriptLength = input.script?.trim().length ?? 0
-  const scriptWithinAvatarCap = scriptLength > 0 && scriptLength <= 900
-  // Match production decideVideoRoute: an avatar ask with an over-cap script falls through to
-  // length-based scene routing. Marking presenterRequested=true would make Ken's policy skip
-  // single_scene forever and disagree with production on short-length over-cap requests.
-  const avatarAsk = input.wantsAvatar === true || input.explicitFormat === 'avatar'
-  const explicitRoute =
-    input.explicitFormat === 'avatar' && scriptWithinAvatarCap
-      ? 'avatar'
-      : input.explicitFormat === 'scene'
-        ? (
-            input.requestedSeconds != null
-            && input.requestedSeconds > 0
-            && input.requestedSeconds <= 10
-              ? 'single_scene'
-              : 'multi_scene_storyboard'
-          )
-        : undefined
-
   return {
     subject: input.prompt,
     sourceKind: 'article',
-    explicitRoute,
-    presenterRequested: avatarAsk && scriptWithinAvatarCap,
-    presenterConfigured: input.presenterConfigured,
-    scriptCharacterCount: scriptLength,
     durationSeconds: input.requestedSeconds ?? undefined,
   }
 }

@@ -49,6 +49,7 @@ export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard',
   '/dashboard/ai-images',
   '/dashboard/library',
+  '/mission-control',
 ]
 
 export function partitionNavItems(isStaff: boolean): {
@@ -65,4 +66,26 @@ export function partitionNavItems(isStaff: boolean): {
     ),
     overflow: all.filter((item) => !PINNED_NAV_HREFS.includes(item.href)),
   }
+}
+
+/**
+ * Is the Mission Control TAB the active one?
+ *
+ * Deliberately local to the tab bar rather than folded into the shared `isDashboardRouteActive`.
+ * The tab covers two route trees — `/mission-control/*` and `/w/*` — because from a phone the
+ * launchpad and the client workspace you launched into are one place: a tab that goes dark the
+ * moment you arrive somewhere reads as "you have left the app".
+ *
+ * `/w/*` is NOT a Mission Control route in any other sense, so teaching the generic matcher about it
+ * would light the desktop sidebar's Mission Control entry on every workspace page too. Keeping the
+ * rule here is what confines the change to the bar.
+ */
+export function isMissionControlTabActive(pathname: string | null): boolean {
+  if (!pathname) return false
+  return (
+    pathname === '/mission-control' ||
+    pathname.startsWith('/mission-control/') ||
+    pathname === '/w' ||
+    pathname.startsWith('/w/')
+  )
 }

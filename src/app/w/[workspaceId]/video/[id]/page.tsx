@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { SmartAssembly } from '@/components/video-assembly/SmartAssembly'
+import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export default async function VideoAssemblyPage({
@@ -84,18 +85,24 @@ export default async function VideoAssemblyPage({
       ?.agent_video?.partialAccept ?? null)
 
   return (
-    <SmartAssembly
-      contentOutputId={id}
-      initialVersion={Number(storyboard.assembly_version)}
-      workspaceId={workspaceId}
-      title={contentTitle ?? news?.title ?? 'Untitled Video'}
-      scenes={scenes}
-      videoUrl={contentOutput.video_url}
-      videoStatus={contentOutput.video_status}
-      videoStage={(contentOutput as { video_stage?: string | null }).video_stage ?? null}
-      reviewStatus={contentOutput.review_status}
-      totalDuration={currentTime || 60}
-      partialAccept={partialAccept}
-    />
+    <DesktopOnly
+      title="Reviewing a storyboard needs a bigger screen"
+      body="A storyboard is reviewed shot by shot — reordering scenes, retiming them and checking each against the last. It is a drag-and-drop surface built for a mouse, and it is the one thing in this client a phone genuinely cannot do yet."
+      resumeHref={`/w/${workspaceId}/video/${id}`}
+    >
+      <SmartAssembly
+        contentOutputId={id}
+        initialVersion={Number(storyboard.assembly_version)}
+        workspaceId={workspaceId}
+        title={contentTitle ?? news?.title ?? 'Untitled Video'}
+        scenes={scenes}
+        videoUrl={contentOutput.video_url}
+        videoStatus={contentOutput.video_status}
+        videoStage={(contentOutput as { video_stage?: string | null }).video_stage ?? null}
+        reviewStatus={contentOutput.review_status}
+        totalDuration={currentTime || 60}
+        partialAccept={partialAccept}
+      />
+    </DesktopOnly>
   )
 }

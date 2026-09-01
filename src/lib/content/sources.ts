@@ -9,7 +9,7 @@
  *
  * Sources originate on `news.sources` (written by researchTopicToArticle) and are persisted onto
  * `content_outputs.sources` at generation time. See
- * docs/plans/2026-07-21-001-feat-research-source-provenance-plan.md.
+ * historical implementation record in Git
  */
 
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'

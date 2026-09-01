@@ -182,4 +182,12 @@ describe('provider routing plumbed through existing helpers', () => {
     await callOpenRouterVision('sys', [{ url: 'https://example.com/i.jpg' }], 'go')
     expect('provider' in firstPayload(fetchMock)).toBe(false)
   })
+
+  it('callOpenRouterVision requests a JSON object when specified', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterVision('sys', [{ url: 'https://example.com/i.jpg' }], 'go', {
+      responseFormat: { type: 'json_object' },
+    })
+    expect(firstPayload(fetchMock).response_format).toEqual({ type: 'json_object' })
+  })
 })

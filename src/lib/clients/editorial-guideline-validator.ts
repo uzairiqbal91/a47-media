@@ -27,6 +27,7 @@
  *   - Whether NEEDS_INTERVIEW markers are resolved (soft gate — AM judgment)
  *   - Marker transitions (handled by transitionMarkerOnEdit in U2)
  */
+import { isCompanyFact } from './company-facts'
 import {
   EDITORIAL_GUIDELINE_SECTION_SPEC,
   type FieldControlKind,
@@ -176,6 +177,21 @@ function checkFieldValueShape(
       }
       return null
 
+    case 'fact_list': {
+      // ENG-404 U10 — an array of well-formed facts. A malformed entry is a SHAPE error rather than
+      // something to coerce: a fact missing its citation must never be stored, and silently
+      // repairing one here would defeat the engine's no-citation-no-fact rule from the other side.
+      if (!Array.isArray(value)) {
+        return { key: field.key, expected: field.control, got: typeof value }
+      }
+      for (const entry of value) {
+        if (!isCompanyFact(entry)) {
+          return { key: field.key, expected: field.control, got: 'array<malformed-fact>' }
+        }
+      }
+      return null
+    }
+
     default: {
       // Exhaustiveness — if a new control kind lands, the type-checker should
       // catch this. At runtime we accept anything.
@@ -249,7 +265,11 @@ export function validateGuidelinePayload(
       | { fields?: unknown }
       | undefined
     if (!sectionPayload || typeof sectionPayload !== 'object') {
-      missing.push(section.id)
+      // A section added after this payload was written is not missing — it never existed here. The
+      // allowance is declared per-section (`optionalInLegacyPayloads`) rather than inferred, so this
+      // stays a deliberate carve-out for newly-added sections and not a general softening: a
+      // payload that has LOST §3 is still invalid.
+      if (!section.optionalInLegacyPayloads) missing.push(section.id)
       continue
     }
 

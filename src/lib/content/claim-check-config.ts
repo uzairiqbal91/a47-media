@@ -27,7 +27,7 @@
  * KTD1 is a CONSTRAINT, not a weighted preference: a configuration that misses one broken twin is
  * rejected however good its false-flag number. Nothing in this file may be used to relax that.
  *
- * Plan: docs/plans/2026-07-25-005-fix-eng171-claim-check-calibration-plan.md (U1, U5, U6).
+ * Plan: historical implementation record in Git (U1, U5, U6).
  */
 
 /**
@@ -285,7 +285,7 @@ function balancedInstruction(): string {
  * and stops being asked an editorial one it has no standing to answer.
  *
  * WHERE THE TEST COMES FROM. Not from theory — from ENG-274's blind read
- * (`docs/analysis/2026-08-09-eng274-blind-read-result.md`). A human editor read 18 production articles
+ * (`scripts/evidence/2026-08-09-eng274-blind-read-result.md`). A human editor read 18 production articles
  * blind to the gate's verdict and marked 50 claims. Of the 7 articles carrying a confirmed unsupported
  * claim, the split below reproduces all 7 of the editor's publish/block calls with no second
  * dimension: precise-and-dated blocked (an AED 50,000 renovation, a named institution's July 2026

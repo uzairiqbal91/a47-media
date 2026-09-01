@@ -359,7 +359,6 @@ describe('rewrite-selection caller guard (KTD8, R10)', () => {
     'dist',
     'build',
     'coverage',
-    'design-ref',
     '.vercel',
     '.worktrees',
     'worktrees',

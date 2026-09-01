@@ -50,7 +50,7 @@
 //
 // SCHEMA STABILITY:
 //   This endpoint is the contract surface for the internal consumer app.
-//   Body content matches the OUTPUT STRUCTURE in docs/master-lens-sysprompt.md.
+//   Body content matches the OUTPUT STRUCTURE in src/lib/ai/prompt-assets/master-lens.md.
 //   Legacy lenses generated before May 2026 still contain a `## Metadata`
 //   block; new lenses do not. Consumers must tolerate both shapes.
 // ============================================================================

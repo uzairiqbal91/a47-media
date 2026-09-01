@@ -18,6 +18,10 @@ const nextConfig = {
     'mammoth',
     '@volcengine/tos-sdk',
     '@vercel/oidc',
+    // Tesseract launches its Node worker from a package-relative script. Bundling rewrites
+    // __dirname to .next/dev and leaves worker_threads pointing at a file that does not exist.
+    'tesseract.js',
+    'tesseract.js-core',
   ],
   experimental: {
     serverActions: {
@@ -27,7 +31,7 @@ const nextConfig = {
   },
   async redirects() {
     // Marketing site IA migration (May 2026). All old URLs 301 to their new
-    // equivalents per docs/A47_Website_Implementation_Brief.md §3.4.
+    // equivalents per the deployed security-header contract
     return [
       { source: '/about', destination: '/company', permanent: true },
       // Old /platform/* tree → consolidated /how-it-works tree. (Point straight at
@@ -72,7 +76,7 @@ const nextConfig = {
               // observed; docs show other numbers) so both Kling-operated domains ride wildcards —
               // keep in lockstep with ALLOWED_VIDEO_HOSTS in ai-video-providers.ts.
               "media-src 'self' blob: https://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai https://storage.googleapis.com https://*.klingai.com https://*.kechuangai.com",
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://api.heygen.com https://upload.heygen.com https://*.klingai.com https://*.kechuangai.com",
+              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://*.klingai.com https://*.kechuangai.com",
               "frame-src 'self' https://app.cal.com https://www.youtube.com https://a47news.ai https://www.a47news.ai",
               "frame-ancestors 'none'",
             ].join('; '),

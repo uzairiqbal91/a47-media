@@ -12,6 +12,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MobileTabBar } from '../MobileTabBar'
 import {
+  isMissionControlTabActive,
   navItems,
   accountMenuItems,
   partitionNavItems,
@@ -46,9 +47,10 @@ describe('nav partition', () => {
     ])
   })
 
-  it('adds Mission Control to overflow for staff and withholds it otherwise', () => {
-    expect(partitionNavItems(true).overflow.map((i) => i.label)).toContain('Mission Control')
-    expect(partitionNavItems(false).overflow.map((i) => i.label)).not.toContain('Mission Control')
+  it('pins Mission Control for staff and withholds it otherwise', () => {
+    expect(partitionNavItems(true).pinned.map((i) => i.label)).toContain('Mission Control')
+    expect(partitionNavItems(true).overflow.map((i) => i.label)).not.toContain('Mission Control')
+    expect(partitionNavItems(false).pinned.map((i) => i.label)).not.toContain('Mission Control')
   })
 
   it('loses no destination in the split', () => {
@@ -104,7 +106,7 @@ describe('MobileTabBar', () => {
     render(<MobileTabBar isStaff />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['Mission Control']) {
+    for (const label of ['Image', 'Video', 'Voice']) {
       expect(within(bar).queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
   })
@@ -130,35 +132,58 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('reports More as active for the staff-only overflow destination', () => {
+  it('ENG-436 — marks the Mission Control TAB active on /mission-control, and leaves More alone', () => {
     mockPathname = '/mission-control'
     render(<MobileTabBar isStaff />)
-    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('ENG-436 — the Mission Control tab stays active inside a client workspace', () => {
+    // From a phone the launchpad and the workspace you launched into are one place. A tab that goes
+    // dark the moment you arrive reads as "you have left the app".
+    mockPathname = '/w/abc/brand'
+    render(<MobileTabBar isStaff />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+  })
+
+  it('does not mark Mission Control active on a dashboard route', () => {
+    mockPathname = '/dashboard/library'
+    render(<MobileTabBar isStaff />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
   })
 
   it('reports More as inactive when the route is a pinned destination for staff', () => {
+    mockPathname = '/dashboard/library'
     render(<MobileTabBar isStaff />)
     expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
   })
 
-  it('opens a sheet holding the overflow destinations', async () => {
+  it('opens a sheet holding the account destinations', async () => {
     render(<MobileTabBar isStaff />)
 
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
 
     const sheet = await screen.findByRole('dialog')
-    for (const label of ['Mission Control']) {
+    for (const label of ['Settings', 'Help & docs']) {
       expect(within(sheet).getByRole('link', { name: new RegExp(label) })).toBeInTheDocument()
     }
   })
 
-  it('shows Settings and Help in More for everyone, with Mission Control for staff only', async () => {
+  it('shows Settings and Help in More while keeping Mission Control in the staff tab bar', async () => {
     const { unmount } = render(<MobileTabBar isStaff />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     const staffSheet = await screen.findByRole('dialog')
     expect(within(staffSheet).getByRole('link', { name: /Settings/ })).toBeInTheDocument()
     expect(within(staffSheet).getByRole('link', { name: /Help & docs/ })).toBeInTheDocument()
-    expect(within(staffSheet).getByRole('link', { name: /Mission Control/ })).toBeInTheDocument()
+    expect(within(staffSheet).queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
     unmount()
 
     render(<MobileTabBar isStaff={false} />)
@@ -188,4 +213,22 @@ describe('MobileTabBar', () => {
     render(<MobileTabBar />)
     expect(screen.queryByRole('navigation', { name: 'Primary' })).not.toBeInTheDocument()
   })
+})
+
+describe('isMissionControlTabActive (ENG-436 KTD7)', () => {
+  it.each(['/mission-control', '/mission-control/archived', '/mission-control/onboard/abc', '/w', '/w/abc', '/w/abc/brand'])(
+    'is active on %s',
+    (path) => {
+      expect(isMissionControlTabActive(path)).toBe(true)
+    },
+  )
+
+  it.each(['/dashboard', '/dashboard/library', '/auth/login', '/mission-controlx', '/workspace/abc', null])(
+    'is not active on %s',
+    (path) => {
+      // `/mission-controlx` and `/workspace/abc` are the prefix traps: a bare `startsWith` on
+      // '/mission-control' or '/w' would light the tab on both.
+      expect(isMissionControlTabActive(path)).toBe(false)
+    },
+  )
 })

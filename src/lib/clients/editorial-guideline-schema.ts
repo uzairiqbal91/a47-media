@@ -8,7 +8,7 @@
  * ENG-241 — WHY THIS FILE IS 15 FIELDS AND NOT 122
  * ------------------------------------------------
  * The spec used to carry 23 sections and ~122 fields, authored verbatim from
- * `docs/editorial_guidelines_template.md`. An operator filled in a form that long once per client.
+ * `src/lib/clients/editorial-guideline-schema.ts`. An operator filled in a form that long once per client.
  * Of those ~122 fields, only a handful were read by anything — the rest were written, stored,
  * rendered, and never consulted by a prompt or a gate. They are deleted here, and the operator
  * form shrinks to the fields that change what the system does.
@@ -93,7 +93,7 @@
  * So the deleted content survives as DATA and stops existing as a DOCUMENT. That is the accepted
  * price of the reduction, not an oversight — but it is a one-way step, so migrate before it is
  * taken on a client whose signed-off document matters:
- * `docs/analysis/2026-08-09-eng241-guideline-migration-table.md`.
+ * `scripts/evidence/2026-08-09-eng241-guideline-migration-table.md`.
  */
 import type { StatusMarker } from './editorial-guideline-types'
 
@@ -117,6 +117,13 @@ export type FieldControlKind =
   | 'multi_select'
   | 'free_text'
   | 'read_only_static'
+  /**
+   * ENG-404 U10 — a list of individually addressable FACTS, each with its own citation and its own
+   * status marker (`CompanyFact`). Distinct from `multi_string_list`, which carries ONE marker for
+   * the whole field: confirming two of five researched names must not confirm the other three, and
+   * a single-marker control forces exactly that.
+   */
+  | 'fact_list'
   | 'needs_tech_only'
 
 export interface FieldDescriptor {
@@ -141,6 +148,21 @@ export interface FieldDescriptor {
 }
 
 export interface SectionDescriptor {
+  /**
+   * ENG-404 U10 — this section was added AFTER guidelines already existed, so a stored payload that
+   * predates it is valid without it.
+   *
+   * The validator otherwise requires every spec section to be present, which is a good rule: it is
+   * what stops a payload quietly losing one. But a new section cannot retroactively appear in
+   * documents written before it, and without this flag adding one would make every existing
+   * guideline invalid and un-saveable the moment it deployed — 13 live clients, in this case. The
+   * seeder test caught it.
+   *
+   * A DECLARED property rather than a hardcoded exception inside the validator, so the next person
+   * adding a section has to decide this consciously. Omitting it keeps the strict rule: a payload
+   * that has LOST §3 is still invalid.
+   */
+  optionalInLegacyPayloads?: true
   /** Stable id used as the key in `EditorialGuidelinePayload.sections`. */
   id: string
   /** Human-facing section number (e.g. '3', '16'). Gapped — see the file header. */
@@ -433,6 +455,84 @@ const SECTION_17: SectionDescriptor = {
       helperText: 'Who the client is measured against, whether or not they would say so.',
       defaultMarker: 'INFERRED_NEEDS_VALIDATION',
     },
+    {
+      // ENG-421 U11 (R17a) — how those competitors publish: topics, formats, rough cadence.
+      //
+      // ABSENT from `GENERATION_VIEW_FIELD_KEYS`, on purpose, and for the reason §20 is absent:
+      // these are unverified claims about OTHER companies, and the generation view is
+      // marker-blind. A writer handed "Gulf News runs two explainers a week" would restate it as
+      // fact. It belongs in the document a human reads and confirms — which the full
+      // `rendered_markdown` render and the Brand Book's Rules chapter both are.
+      key: 'section_17.competitor_patterns',
+      label: 'How competitors publish',
+      control: 'multi_string_list',
+      helperText:
+        'Recurring topics, formats and rough cadence — one line per outlet, each naming the outlet '
+        + 'it describes so it can be checked.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
+  ],
+}
+
+/**
+ * ENG-404 U10 (R17; KD8, KTD8) — the company fact sheet.
+ *
+ * What deep research learned about the client's own business, as individually cited, individually
+ * confirmable claims. Every other section here holds EDITORIAL POLICY — what the client wants
+ * written and how. This one holds FACTS about them, which is a different kind of thing and fails in
+ * a different way: a wrong policy produces off-brand copy, a wrong fact produces a false statement
+ * about a real company in published work.
+ *
+ * That is why nothing here reaches the writer until a human confirms it, and why the section is
+ * deliberately absent from `GENERATION_VIEW_FIELD_KEYS` — see the note beside that list.
+ */
+const SECTION_20: SectionDescriptor = {
+  // ─── NUMBER 20, NOT 18, AND THE REASON IS DATA THAT STILL EXISTS ───
+  //
+  // §18 was "Audience research", deleted by ENG-241 for being read by nothing. Its KEY is still in
+  // production: 13 stored guideline versions carry a `section_18` entry (and 12 carry `section_16`
+  // and `section_19`). Re-using 18 would have made this section read that stale audience-research
+  // payload as company FACTS about the client — silently, on first load, for 13 clients.
+  //
+  // The gaps in this spec's numbering are not cosmetic: they are the record of what was removed, and
+  // a removed number is not a free one while any payload still holds it. Checked against prod before
+  // choosing — `section_20` appears in zero rows.
+  id: 'section_20',
+  number: '20',
+  title: 'Company facts',
+  kind: 'editable',
+  // Guidelines existed long before this section did, so theirs are valid without it. Declared
+  // per-section rather than relaxed validator-wide — see the flag on SectionDescriptor.
+  optionalInLegacyPayloads: true,
+  fields: [
+    {
+      key: 'section_20.products',
+      label: 'Products and services',
+      control: 'fact_list',
+      helperText: 'What the client actually sells or offers. Each fact carries its own source.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
+    {
+      key: 'section_20.key_people',
+      label: 'Key people',
+      control: 'fact_list',
+      helperText: 'Named people and their roles. Confirm each one — a wrong title is a correction.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
+    {
+      key: 'section_20.history',
+      label: 'History',
+      control: 'fact_list',
+      helperText: 'Founding, ownership, structure — the background a writer needs to get right.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
+    {
+      key: 'section_20.milestones',
+      label: 'Milestones',
+      control: 'fact_list',
+      helperText: 'Funding, launches, awards, expansions, with dates.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
   ],
 }
 
@@ -448,6 +548,7 @@ export const EDITORIAL_GUIDELINE_SECTION_SPEC: ReadonlyArray<SectionDescriptor> 
   SECTION_14,
   SECTION_15,
   SECTION_17,
+  SECTION_20,
 ]
 
 // ────────────────────────────────────────────────────────────
@@ -473,8 +574,21 @@ export const EDITORIAL_GUIDELINE_SECTION_SPEC: ReadonlyArray<SectionDescriptor> 
  * had no caller — a read site inside unshipped code looks identical to a live one in a grep.
  */
 export interface WiredFieldEvidence {
-  /** Which consumer reads it. */
-  readonly via: 'generation_view'
+  /**
+   * Which consumer reads it.
+   *
+   * ENG-404 U10 added `confirmed_facts` — the second consumer this docblock anticipated. It is a
+   * genuinely different read: the generation view is marker-BLIND (it renders whatever the field
+   * holds), while the confirmed-facts resolver filters on each fact's own marker so an unconfirmed
+   * claim reaches nothing. A fact field routed through `generation_view` would put every researched
+   * claim, confirmed or not, straight into the writer's prompt.
+   *
+   * ENG-421 U11 added `human_review` — a field that reaches NO model, only the document a person
+   * reads. It is a real reader and it is listed here for exactly the reason this table exists: a
+   * field whose only justification is "an operator might look at it one day" is the shape of the
+   * unread §16, and naming the render site is what makes the difference checkable.
+   */
+  readonly via: 'generation_view' | 'confirmed_facts' | 'human_review'
   /** `file:symbol` of the code that performs the read. */
   readonly readBy: string
 }
@@ -497,5 +611,14 @@ export const WIRED_FIELD_EVIDENCE: Readonly<Record<string, WiredFieldEvidence>> 
   'section_15.recurring_operational_rules': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_15.red_lines': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_17.competitors': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  // ENG-421 U11 — the HUMAN document only. Deliberately not in the generation view (see the field).
+  'section_17.competitor_patterns': { via: 'human_review', readBy: 'editorial-guideline-markdown-renderer.ts:renderGuidelineMarkdown' },
+  // ENG-404 U10/U11 — read through `resolveConfirmedFacts`, NOT the generation view. Each fact
+  // carries its own marker and only a human-confirmed one reaches a prompt; the generation view is
+  // marker-blind and would render every researched claim regardless.
+  'section_20.products': { via: 'confirmed_facts', readBy: 'confirmed-facts-resolver.ts:resolveConfirmedFacts' },
+  'section_20.key_people': { via: 'confirmed_facts', readBy: 'confirmed-facts-resolver.ts:resolveConfirmedFacts' },
+  'section_20.history': { via: 'confirmed_facts', readBy: 'confirmed-facts-resolver.ts:resolveConfirmedFacts' },
+  'section_20.milestones': { via: 'confirmed_facts', readBy: 'confirmed-facts-resolver.ts:resolveConfirmedFacts' },
 
 }

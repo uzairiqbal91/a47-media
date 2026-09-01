@@ -8,14 +8,16 @@ import {
   AGENT_TOOL_REGISTRY,
   EXPECTED_AGENT_TOOLS,
   getAgentToolRegistration,
+  HEADLESS_FORBIDDEN_TOOLS,
+  offeredAgentTools,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
-import {
-  calculateAvatarCreditCost,
-  MAX_AVATAR_DURATION_SECONDS,
-} from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
+import {
+  CAROUSEL_STYLE_CONTRACT_REASONS,
+  resolveCarouselStyleContract,
+} from '@/lib/content/carousel-style-contract'
 
 const SAFE_SUCCESS_DATA: Record<string, unknown> = {
   research_topic: {
@@ -65,7 +67,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     runId: 'r',
     format: 'text',
     reviewStatus: 'draft',
-    confidenceScore: 1,
     article: 'a',
     gatedForApproval: false,
   },
@@ -90,10 +91,43 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       title: 't',
       format: 'text',
       status: 'draft',
-      confidenceScore: 0.9,
       createdAt: '2026-07-23T00:00:00.000Z',
       creator: { id: 'publisher-1', name: 'Publisher' },
     }],
+  },
+  get_writer_inputs: {
+    inputs: [{
+      section: 'house_lens',
+      label: 'House Lens',
+      present: true,
+      state: 'not_live',
+      stateReason: 'A newer Master Lens draft (v5) is saved.',
+      version: 3,
+      savedAt: '2026-08-01T00:00:00.000Z',
+      sourceId: 'lv-1',
+      sourceTable: 'lens_versions',
+      contentHash: null,
+    }],
+    lastGeneration: {
+      runId: '00000000-0000-4000-8000-000000000009',
+      contentOutputId: 'co-1',
+      surface: 'pipeline_writer',
+      recordedAt: '2026-08-02T00:00:00.000Z',
+      entries: [{
+        section: 'editorial_guideline',
+        label: 'Editorial guideline',
+        present: true,
+        version: null,
+        savedAt: null,
+        contentHash: 'abc123def456',
+        sourceId: 'gv-1',
+        sourceTable: 'editorial_guideline_versions',
+      }],
+    },
+    hasNotLiveInput: true,
+    // null until U10 ships the company-fact sheet — NOT zero, which would assert a fact about an
+    // unbuilt feature.
+    pendingFactsAwaitingConfirmation: null,
   },
   review_content: {
     contentOutputId: 'c',
@@ -108,7 +142,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       summary: 's',
       format: 'text',
       status: 'draft',
-      confidenceScore: 0.9,
       createdAt: '2026-07-23T00:00:00.000Z',
       creator: { id: 'publisher-1', name: 'Publisher' },
     }],
@@ -164,10 +197,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     durationSec: 5,
     model: 'seedance-2-0',
   },
-  generate_avatar: { id: 'a', status: 'pending' },
-  get_avatar_status: { id: 'a', status: 'pending' },
-  list_avatars: { avatars: [{ id: 'a', status: 'pending' }], count: 1 },
-  delete_avatar: { id: 'a', deleted: true },
   resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
   reframe_as_opinion: {
     reframed: true,
@@ -219,6 +248,20 @@ describe('production agent tool registry', () => {
     expect(new Set(names).size).toBe(EXPECTED_AGENT_TOOLS.length)
   })
 
+  it('does not register retired avatar tools', () => {
+    for (const name of ['generate_avatar', 'get_avatar_status', 'list_avatars', 'delete_avatar'] as const) {
+      expect(getAgentToolRegistration(name)).toBeUndefined()
+    }
+    expect(offeredAgentTools()).not.toContain('generate_avatar')
+    expect(offeredAgentTools()).toContain('research_topic')
+    expect(offeredAgentTools()).toContain('complete_task')
+    expect(HEADLESS_FORBIDDEN_TOOLS).toEqual([
+      'publish_content',
+      'reframe_as_opinion',
+      'remember_desk_habit',
+    ])
+  })
+
   it('declares versioned validation, approval, effect, retry, limits, and redaction metadata', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       expect(tool.version).toBeGreaterThanOrEqual(1)
@@ -229,6 +272,9 @@ describe('production agent tool registry', () => {
       expect(['read', 'local_cas', 'external_effect', 'async_effect', 'control']).toContain(tool.executionClass)
       expect(['never', 'publish_exact_action', 'destructive_external', 'accept_partial']).toContain(tool.approval)
       expect(['bounded_read', 'proven_pre_submit_only', 'observe_existing', 'none']).toContain(tool.retry)
+      expect(['active', 'hidden', 'retired']).toContain(tool.catalogStatus)
+      expect(['allowed', 'forbidden']).toContain(tool.headless)
+      expect(tool.label.trim().length).toBeGreaterThan(0)
       expect(tool.maxCredits).toBeGreaterThanOrEqual(0)
       expect(tool.timeoutMs).toBeGreaterThan(0)
       expect(Array.isArray(tool.operationKeys)).toBe(true)
@@ -488,7 +534,6 @@ describe('production agent tool registry', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 1,
         article: 'article',
         gatedForApproval: false,
       },
@@ -554,16 +599,6 @@ describe('production agent tool registry', () => {
         submit_generation: { resourceId: 'video-1' },
         observe_generation: { resourceId: 'video-1' },
       },
-      generate_avatar: {
-        synthesize_voice: { resourceId: 'audio-1' },
-        submit_avatar: { resourceId: 'avatar-1' },
-        observe_avatar: { resourceId: 'avatar-1' },
-      },
-      delete_avatar: {
-        cancel_provider: { resourceId: 'avatar-1', cancelled: true },
-        refund: { resourceId: 'avatar-1', refundedCredits: 1 },
-        delete_asset: { resourceId: 'avatar-1', deleted: true },
-      },
       resolve_partial_video: {
         retry_failed_scenes: {
           contentOutputId: 'content-1',
@@ -625,10 +660,185 @@ describe('production agent tool registry', () => {
         runId: 'run-1',
         format: 'Text',
         reviewStatus: 'pending_review',
-        confidenceScore: 88,
         article: 'DAP convention',
         gatedForApproval: false,
         articleIdRescue,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  /**
+   * ENG-217 — carousel QA must survive BOTH output-contract layers, same pairing rule as
+   * `articleIdRescue` and the queued-graphic markers above.
+   */
+  it('lets carousel QA disclosure through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const carouselQa = {
+      status: 'unknown' as const,
+      renderedCount: 0,
+      expectedCount: 5,
+      reasonCodes: ['qa_snapshot_unavailable'],
+      safeSummary: 'Carousel QA evidence is unavailable; manual review is required.',
+    }
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselQa,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  /**
+   * ENG-427 — EVERY carousel style-contract reason must survive both layers, not just the ones
+   * someone remembered. The strict layer enumerates `reasonCode`; the safe layer types it as a
+   * plain status string. So a code that exists in `CarouselStyleContractReason` but not in the
+   * strict enum fails the whole output union, and the agent is handed `INVALID_TOOL_RESULT`
+   * instead of the contract — with no partial degradation to notice.
+   *
+   * `single_image_seed_adapted` was in exactly that state when this test was written: shipped in
+   * the resolver, absent from the strict enum. Iterating the exported reason set rather than a
+   * hand-written list is the point — a reason added to the resolver alone reds this test.
+   */
+  it.each([...CAROUSEL_STYLE_CONTRACT_REASONS])(
+    'lets a carousel style contract with reasonCode %s through both pipeline output layers',
+    (reasonCode) => {
+      const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+      const result = {
+        success: true,
+        data: {
+          runId: 'run-1',
+          format: 'Carousel',
+          reviewStatus: 'pending_review',
+          article: 'DAP convention',
+          gatedForApproval: false,
+          carouselStyleContract: {
+            slideCount: 10,
+            requestedSlideCount: 10,
+            requestedSlideCountSource: 'operator_request',
+            selectedReferenceCount: 0,
+            referenceSlideCount: 0,
+            referenceComplete: null,
+            source: 'request_or_preset',
+            fidelityMode: 'exact_reference',
+            countMismatch: false,
+            exactPositionMapping: false,
+            reasonCode,
+            warning: null,
+          },
+        },
+      }
+
+      expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+      expect(pipeline.renderSafeResult(result)).toEqual(result)
+    },
+  )
+
+  /**
+   * ENG-427 — the production shape, end to end: a 13-slide request resolves to 10 and the sentence
+   * that says so reaches the model. The agent is told to relay `carouselStyleContract.warning`
+   * verbatim, so a warning stripped by either layer is a silently different deck.
+   */
+  it('carries the slide-ceiling notice for a 13-slide request through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const carouselStyleContract = resolveCarouselStyleContract({ requestedSlideCount: 13 })
+    expect(carouselStyleContract.slideCount).toBe(10)
+
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselStyleContract,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+    const rendered = pipeline.renderSafeResult(result) as {
+      data: { carouselStyleContract: { warning: string | null } }
+    }
+    expect(rendered.data.carouselStyleContract.warning).toContain('13-slide carousel was requested')
+  })
+
+  /**
+   * ENG-427 Defect 2 — the authorship flag must survive BOTH output layers.
+   *
+   * `renderSafeResult` projects and then re-validates strictly, so a field declared in only one of
+   * `TOOL_OUTPUT_SCHEMAS` / `TOOL_SAFE_OUTPUT_CONTRACTS` is deleted before the model sees it. The
+   * prompt now forbids claiming authorship of a row unless `fromThisConversation` is true — a rule
+   * that is not merely useless but ACTIVELY HARMFUL if the field is stripped, because every row
+   * would read as unowned while the agent is told to look for the flag.
+   */
+  it('lets the feed authorship flag through both list_content_feed output layers', () => {
+    const feed = getAgentToolRegistration('list_content_feed')!
+    const result = {
+      success: true,
+      data: {
+        items: [
+          {
+            id: 'co-1',
+            title: 'Mine',
+            summary: 'produced by this turn',
+            format: 'Carousel',
+            status: 'draft',
+            createdAt: '2026-08-27T15:42:00Z',
+            creator: null,
+            fromThisConversation: true,
+          },
+          {
+            id: 'co-2',
+            title: 'Theirs',
+            summary: 'a neighbouring chat',
+            format: 'Carousel',
+            status: 'pending_review',
+            createdAt: '2026-08-27T15:31:05Z',
+            creator: null,
+            fromThisConversation: false,
+          },
+        ],
+        count: 2,
+      },
+    }
+
+    expect(feed.outputSchema.safeParse(result).success).toBe(true)
+    const rendered = feed.renderSafeResult(result) as {
+      data: { items: Array<{ id: string; fromThisConversation?: boolean }> }
+    }
+    expect(rendered.data.items.map((i) => i.fromThisConversation)).toEqual([true, false])
+  })
+
+  it('lets real checkpoint carousel QA through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const carouselQa = {
+      status: 'pass' as const,
+      renderedCount: 4,
+      expectedCount: 4,
+      reasonCodes: [] as string[],
+      safeSummary: 'All 4 slides rendered and passed QA.',
+    }
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselQa,
       },
     }
 
@@ -644,7 +854,6 @@ describe('production agent tool registry', () => {
         runId: 'run-1',
         format: 'Text',
         reviewStatus: 'pending_review',
-        confidenceScore: 88,
         article: 'DAP convention',
         gatedForApproval: false,
         articleIdRescue: {
@@ -661,10 +870,91 @@ describe('production agent tool registry', () => {
     expect(pipeline.renderSafeResult(result)).toEqual(result)
   })
 
-  it('lets the rescue disclosure through on EVERY generate_video route, and on generate_avatar', () => {
-    // `generate_video` picks its route at runtime and the safe contract REBUILDS the avatar payload
-    // in a transform, so a field that survives on two routes of three is one the operator sometimes
-    // never hears about.
+  /**
+   * ENG-365 — the confidence score is gone from the pipeline result, and the contract is what
+   * enforces that, not the producer.
+   *
+   * The pipeline layers are the ones that fail loudly: `confidenceScore` was REQUIRED in both
+   * `TOOL_OUTPUT_SCHEMAS` and `TOOL_SAFE_OUTPUT_CONTRACTS`, so a producer that stopped emitting it
+   * while either declaration stood would have been handed `INVALID_TOOL_RESULT` on every
+   * generation — `renderSafeResult` substitutes rather than throws.
+   */
+  it('accepts a pipeline result with no confidenceScore, and never projects one', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Text',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+    const rendered = pipeline.renderSafeResult(result) as { data: Record<string, unknown> }
+    expect(Object.keys(rendered.data)).not.toContain('confidenceScore')
+  })
+
+  /**
+   * ENG-365 KTD2 — assert the STRIP, not mere absence.
+   *
+   * `get_workspace_status` and `list_content_feed` declare their items as `z.looseObject` on layer 1
+   * and their fields as optional on layer 2, so neither a forgotten producer edit nor a forgotten
+   * contract edit reds anything here. Asserting that a fixture which never supplied the field comes
+   * back without it is vacuous. Feeding an adversarial item that still carries it is not: the item
+   * only comes back clean because the safe projection no longer declares the key.
+   */
+  it('strips confidenceScore off the feed and workspace-status items even when a producer still sends it', () => {
+    const status = getAgentToolRegistration('get_workspace_status')!
+    const statusResult = {
+      success: true,
+      data: {
+        stats: { draft_count: 1, pending_review_count: 2, approved_count: 3, published_count: 4 },
+        recentContent: [{
+          id: 'c',
+          title: 't',
+          format: 'text',
+          status: 'draft',
+          confidenceScore: 45,
+          createdAt: '2026-08-20T00:00:00.000Z',
+          creator: { id: 'publisher-1', name: 'Publisher' },
+        }],
+      },
+    }
+    const renderedStatus = status.renderSafeResult(statusResult) as {
+      data: { recentContent: Array<Record<string, unknown>> }
+    }
+    expect(renderedStatus.data.recentContent[0]).not.toHaveProperty('confidenceScore')
+    expect(renderedStatus.data.recentContent[0].status).toBe('draft')
+
+    const feed = getAgentToolRegistration('list_content_feed')!
+    const feedResult = {
+      success: true,
+      data: {
+        items: [{
+          id: 'c',
+          title: 't',
+          summary: 's',
+          format: 'text',
+          status: 'draft',
+          confidenceScore: 45,
+          createdAt: '2026-08-20T00:00:00.000Z',
+          creator: { id: 'publisher-1', name: 'Publisher' },
+        }],
+        count: 1,
+      },
+    }
+    const renderedFeed = feed.renderSafeResult(feedResult) as {
+      data: { items: Array<Record<string, unknown>> }
+    }
+    expect(renderedFeed.data.items[0]).not.toHaveProperty('confidenceScore')
+    expect(renderedFeed.data.items[0].summary).toBe('s')
+  })
+
+  it('lets the rescue disclosure through on every supported generate_video route', () => {
     const articleIdRescue = {
       corrected: true,
       reason: 'omitted_id',
@@ -674,7 +964,6 @@ describe('production agent tool registry', () => {
     }
     const video = getAgentToolRegistration('generate_video')!
     const routes: Array<Record<string, unknown>> = [
-      { route: 'avatar', id: 'gen-1', status: 'processing', articleIdRescue },
       { route: 'single_scene', generationId: 'gen-1', articleIdRescue },
       {
         route: 'multi_scene',
@@ -693,12 +982,6 @@ describe('production agent tool registry', () => {
       const rendered = video.renderSafeResult(result) as { data: Record<string, unknown> }
       expect(rendered.data.articleIdRescue, String(data.route)).toEqual(articleIdRescue)
     }
-
-    const avatar = getAgentToolRegistration('generate_avatar')!
-    const avatarResult = { success: true, data: { id: 'gen-1', status: 'processing', articleIdRescue } }
-    expect(avatar.outputSchema.safeParse(avatarResult).success).toBe(true)
-    expect((avatar.renderSafeResult(avatarResult) as { data: Record<string, unknown> }).data.articleIdRescue)
-      .toEqual(articleIdRescue)
   })
 
   it('keeps version-1 research checkpoints compatible with pre-posture ledger rows', () => {
@@ -938,30 +1221,6 @@ describe('production agent tool registry', () => {
     const registration = getAgentToolRegistration('generate_video')!
     const safeOutputSchema = registration.safeOutputSchema
 
-    const avatar = registration.renderSafeResult({
-      success: true,
-      data: {
-        route: 'avatar',
-        id: 'avatar-generation-1',
-        status: 'processing',
-        output: { provider: 'private' },
-        usage: { credits: 5 },
-      },
-    })
-    expect(avatar).toEqual({
-      success: true,
-      data: {
-        route: 'avatar',
-        generationId: 'avatar-generation-1',
-        status: 'processing',
-      },
-    })
-    expect(safeOutputSchema.safeParse(avatar).success).toBe(true)
-    expect(safeOutputSchema.safeParse({
-      success: true,
-      data: { route: 'avatar', id: 'avatar-generation-1', status: 'processing' },
-    }).success).toBe(false)
-
     const singleScene = registration.renderSafeResult({
       success: true,
       data: {
@@ -1018,46 +1277,24 @@ describe('production agent tool registry', () => {
     expect(safeOutputSchema.safeParse(multiScene).success).toBe(true)
     expect(JSON.stringify([singleScene, multiScene])).not.toContain('injected-provider-id')
     expect(JSON.stringify([singleScene, multiScene])).not.toContain('"status"')
-    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"output"')
-    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"usage"')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"output"')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"usage"')
   })
 
-  it('allows only bounded avatar statuses in the generate_video handoff', () => {
-    const registration = getAgentToolRegistration('generate_video')!
-    const statuses = ['pending', 'processing', 'downloading', 'completed', 'failed', 'cancelled']
-
-    for (const status of statuses) {
-      expect(registration.renderSafeResult({
-        success: true,
-        data: { route: 'avatar', id: 'avatar-generation-1', status },
-      })).toEqual({
-        success: true,
-        data: { route: 'avatar', generationId: 'avatar-generation-1', status },
-      })
-    }
-    expect(registration.renderSafeResult({
-      success: true,
-      data: {
-        route: 'avatar',
-        id: 'avatar-generation-1',
-        status: 'provider-private-state',
-      },
-    })).toEqual({
-      success: false,
-      error: 'Tool result did not match its registered output contract.',
-    })
-  })
-
-  it('documents how the avatar route generationId feeds get_avatar_status', () => {
+  it('publishes only supported scene-based video generation capabilities', () => {
     const generateVideo = getAgentToolRegistration('generate_video')!
-    const getAvatarStatus = getAgentToolRegistration('get_avatar_status')!
-    const statusInput = z.toJSONSchema(getAvatarStatus.inputSchema) as {
-      properties?: { avatar_id?: { description?: string } }
+    const input = z.toJSONSchema(generateVideo.inputSchema) as {
+      properties?: {
+        format?: { enum?: string[] }
+        use_avatar?: unknown
+      }
     }
 
-    expect(generateVideo.description).toMatch(/avatar.*generationId.*get_avatar_status/i)
-    expect(statusInput.properties?.avatar_id?.description)
-      .toMatch(/generationId.*generate_video/i)
+    expect(input.properties?.format?.enum).toEqual(['auto', 'scene'])
+    expect(input.properties).not.toHaveProperty('use_avatar')
+    for (const retiredTool of ['generate_avatar', 'get_avatar_status', 'list_avatars', 'delete_avatar']) {
+      expect(getAgentToolRegistration(retiredTool)).toBeUndefined()
+    }
   })
 
   it('keeps only intended citation fields in nested research sources', () => {
@@ -1091,16 +1328,12 @@ describe('production agent tool registry', () => {
   })
 
   it('derives media credit ceilings from enforced domain constants', () => {
-    const avatarCap = calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS)
     const storyboardCap = calculateVideoCreditCost(
       'seedance-2-0',
       MAX_SCENES * MAX_SCENE_SECONDS,
       '720p',
     )
-    expect(getAgentToolRegistration('generate_avatar')?.maxCredits).toBe(avatarCap)
-    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(
-      Math.max(avatarCap, storyboardCap),
-    )
+    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(storyboardCap)
     expect(getAgentToolRegistration('resolve_partial_video')?.maxCredits).toBe(
       storyboardCap,
     )

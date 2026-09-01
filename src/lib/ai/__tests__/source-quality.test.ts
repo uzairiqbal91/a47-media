@@ -5,7 +5,7 @@
  * half are proven against the text that actually shipped junk into a client's article rather than
  * against a paraphrase of it.
  *
- * Plan: docs/plans/2026-08-18-2354-feat-eng276-source-quality-gate-plan.md (U1).
+ * Historical plan: ENG-276 in Linear and git history (U1).
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'

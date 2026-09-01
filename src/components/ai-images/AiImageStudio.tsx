@@ -82,7 +82,9 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
     setIsGenerating(true)
 
-    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' ? modelOpts.gpt_size : opts.size
+    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro'
+      ? modelOpts.gpt_size
+      : opts.size
 
     // Optimistic: prepend shimmer placeholders
     const placeholders: AiImageGeneration[] = Array.from({ length: opts.count }, (_, i) => ({
@@ -297,8 +299,8 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   // `hidden lg:flex` — see AiVideoStudio: the hook reports desktop for the first render,
   // and a phone must not paint the split-pane while waiting for it.
   return (
-    <div className="hidden lg:block bg-background px-6 py-6 text-foreground">
-      <div className="mx-auto flex min-h-[calc(100vh-12rem)] w-full max-w-7xl border border-border bg-card">
+    <div className="hidden h-[calc(100vh-105px)] overflow-hidden bg-background px-6 py-6 text-foreground lg:block">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl border border-border bg-card">
       {/* ── LEFT PANEL ── */}
       <div className="flex w-[340px] flex-shrink-0 flex-col border-r border-border bg-background">
         {/* Model selector dropdown */}

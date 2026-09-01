@@ -83,16 +83,23 @@ beforeEach(() => {
     rendered: 1,
     total: 1,
     imageUrls: aiVariant.imageUrls,
-    variant: aiVariant,
+    variant: {
+      ...aiVariant,
+      qaSnapshot: {
+        status: 'needs_review',
+        renderedCount: 1,
+        expectedCount: 1,
+        reasonCodes: ['ai_generated_whole_slide'],
+        safeSummary: 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.',
+      },
+    },
   })
   listVariantsMock.mockResolvedValue([htmlVariant, aiVariant])
   selectVariantMock.mockResolvedValue(undefined)
 })
 
 describe('carousel render variants', () => {
-  it('an omitted method defaults to the LAYERED renderer (plan U5) — AI whole-slide stays opt-in', async () => {
-    // Browser-free since U3, so the layered path is safe as the implicit default again; the
-    // 2026-08-13 missing-Chrome failure cannot recur.
+  it('an omitted method defaults to the AI whole-slide renderer', async () => {
     const result = await renderCarouselVariantsForRun({
       runId: 'run-1',
       client: serviceClient(),
@@ -100,12 +107,17 @@ describe('carousel render variants', () => {
     })
 
     expect(result.ok).toBe(true)
-    expect(renderHtmlMock).toHaveBeenCalledTimes(1)
-    expect(renderAiMock).not.toHaveBeenCalled()
-    // U4 export contract: the variant record must carry the per-slide metrics.
-    expect(completeVariantMock.mock.calls[0][0].renderMetadata.layout_metrics).toEqual([
-      expect.objectContaining({ backgroundUrl: 'https://example.com/bg-1.png' }),
-    ])
+    expect(result.method).toBe('ai_reference')
+    expect(result.qa).toMatchObject({
+      status: 'needs_review',
+      renderedCount: 1,
+      expectedCount: 1,
+      reasonCodes: ['ai_generated_whole_slide'],
+      safeSummary: 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.',
+    })
+    expect(renderAiMock).toHaveBeenCalledTimes(1)
+    expect(renderHtmlMock).not.toHaveBeenCalled()
+    expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'ai-1' }))
   })
 
   it('preserves the legacy HTML renderer before the hand-run variants migration exists', async () => {
@@ -138,6 +150,7 @@ describe('carousel render variants', () => {
       actorUserId: 'user-1',
       imageModel: 'nano-banana-pro',
       typographyMode: 'match_reference',
+      referenceMode: 'raw',
     })
 
     expect(result.ok).toBe(true)
@@ -146,6 +159,7 @@ describe('carousel render variants', () => {
     expect(renderAiMock).toHaveBeenCalledWith(expect.objectContaining({
       imageModel: 'nano-banana-pro',
       typographyMode: 'match_reference',
+      referenceMode: 'raw',
     }))
     expect(selectVariantMock).toHaveBeenCalledTimes(1)
     expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'html-1' }))
@@ -153,8 +167,6 @@ describe('carousel render variants', () => {
   })
 
   it('a renderer CRASH settles the html variant as failed instead of leaving it rendering forever', async () => {
-    // QA-021 aftermath: Puppeteer's "Could not find Chrome" crash left variant rows frozen at
-    // 'rendering'. A crash must settle the row before the error propagates.
     renderHtmlMock.mockRejectedValue(new Error('Could not find Chrome (ver. 146.0.7680.153).'))
 
     await expect(renderCarouselVariantsForRun({

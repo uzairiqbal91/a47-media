@@ -1,7 +1,14 @@
 import JSZip from 'jszip'
 import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
-import { createSafeCarouselAssetResolver, exportEditableCarouselPptx } from './export-editable-carousel-pptx'
+import {
+  CarouselAssetResolutionError,
+  CarouselAssetValidationError,
+  createSafeCarouselAssetResolver,
+  createWorkspaceCarouselAssetResolver,
+  exportEditableCarouselPptx,
+  validateEditableCarouselAssets,
+} from './export-editable-carousel-pptx'
 import { parseEditableCarouselDocument } from './editable-carousel-manifest'
 
 const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
@@ -27,6 +34,58 @@ const document = parseEditableCarouselDocument({
 })
 
 describe('exportEditableCarouselPptx', () => {
+  it('writes an outlined native shape for Canva imports', async () => {
+    const outlined = parseEditableCarouselDocument({
+      ...document,
+      slides: [{
+        ...document.slides[0],
+        elements: [{
+          id: 'pill', name: 'Date pill', type: 'rectangle',
+          box: { x: 0.08, y: 0.08, width: 0.28, height: 0.055 }, zIndex: 1,
+          locked: false, origin: 'detected', warnings: [], strokeColor: '#e6bd32',
+          strokeWidthPx: 3, borderRadiusPx: 28,
+        }],
+      }],
+    })
+    const buffer = await exportEditableCarouselPptx({ document: outlined, resolveAsset: async () => image })
+    const zip = await JSZip.loadAsync(buffer)
+    const xml = await zip.file('ppt/slides/slide1.xml')!.async('string')
+    expect(xml).toContain('E6BD32')
+    expect(xml).toContain('Date pill')
+    expect(xml).toMatch(/<a:gd name="adj" fmla="val \d+"\/>/)
+  })
+
+  it('preserves an alpha-matted Primary media layer in the embedded PPTX asset', async () => {
+    const alphaPng = await sharp({ create: { width: 100, height: 100, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite([{ input: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><circle cx="50" cy="50" r="40" fill="#1769d2"/></svg>') }])
+      .png()
+      .toBuffer()
+    const alphaDocument = parseEditableCarouselDocument({
+      ...document,
+      slides: [{
+        ...document.slides[0],
+        elements: [{
+          id: 'primary-media', name: 'Primary media', type: 'image', src: 'alpha-media',
+          box: { x: 0.2, y: 0.2, width: 0.6, height: 0.48 }, zIndex: 10, locked: false,
+          origin: 'detected', warnings: [], fit: 'contain', objectPosition: '50% 50%', alt: 'Cutout',
+        }],
+      }],
+    })
+    const buffer = await exportEditableCarouselPptx({
+      document: alphaDocument,
+      resolveAsset: async () => `data:image/png;base64,${alphaPng.toString('base64')}`,
+    })
+    const zip = await JSZip.loadAsync(buffer)
+    const mediaPath = Object.keys(zip.files).find((path) => path.startsWith('ppt/media/') && !path.endsWith('/'))
+    expect(mediaPath).toBeTruthy()
+    const embedded = await zip.file(mediaPath!)!.async('nodebuffer')
+    const metadata = await sharp(embedded).metadata()
+    expect(metadata.hasAlpha).toBe(true)
+    const stats = await sharp(embedded).ensureAlpha().stats()
+    expect(stats.channels[3].min).toBe(0)
+    expect(stats.channels[3].max).toBe(255)
+  })
+
   it('writes separate named image, shape, and rich-text objects', async () => {
     const buffer = await exportEditableCarouselPptx({ document, resolveAsset: async () => image })
     expect(buffer.subarray(0, 2).toString()).toBe('PK')
@@ -94,5 +153,98 @@ describe('exportEditableCarouselPptx', () => {
       .resolves.toMatch(/^data:image\/png;base64,/)
     await expect(resolveAsset('data:image/svg+xml;base64,PHN2Zz48aW1hZ2UgaHJlZj0iaHR0cHM6Ly9ldmlsLmV4YW1wbGUvYS5wbmciLz48L3N2Zz4='))
       .rejects.toThrow('not a valid image')
+  })
+
+  it('retries transient asset validation failures before marking export unavailable', async () => {
+    const resolveAsset = vi.fn()
+      .mockRejectedValueOnce(new CarouselAssetResolutionError(
+        'external_asset_fetch_failed',
+        'Carousel export asset could not be fetched safely',
+        true,
+      ))
+      .mockResolvedValue(image)
+
+    await expect(validateEditableCarouselAssets(document, resolveAsset, {
+      concurrency: 1,
+      retries: 1,
+      retryDelayMs: 0,
+    })).resolves.toBeUndefined()
+    expect(resolveAsset).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not retry permanent asset validation failures', async () => {
+    const resolveAsset = vi.fn(async () => {
+      throw new CarouselAssetResolutionError('malformed_data_image', 'Carousel export asset data is malformed')
+    })
+
+    await expect(validateEditableCarouselAssets(document, resolveAsset, {
+      concurrency: 1,
+      retries: 2,
+      retryDelayMs: 0,
+    })).rejects.toMatchObject({
+      sourceIndex: 0,
+      attempts: 1,
+      retryable: false,
+    } satisfies Partial<CarouselAssetValidationError>)
+    expect(resolveAsset).toHaveBeenCalledTimes(1)
+  })
+
+  it('validates assets with bounded concurrency', async () => {
+    const imageElement = document.slides[0].elements.find((element) => element.type === 'image')!
+    const manyImages = {
+      ...document,
+      slides: [{
+        ...document.slides[0],
+        elements: Array.from({ length: 7 }, (_value, index) => ({
+          ...imageElement,
+          id: `image-${index}`,
+          name: `Image ${index}`,
+          src: `image-${index}`,
+        })),
+      }],
+    }
+    let active = 0
+    let maxActive = 0
+    const resolveAsset = vi.fn(async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active -= 1
+      return image
+    })
+
+    await validateEditableCarouselAssets(manyImages, resolveAsset, { concurrency: 3, retries: 0 })
+    expect(maxActive).toBeLessThanOrEqual(3)
+    expect(resolveAsset).toHaveBeenCalledTimes(7)
+  })
+
+  it('refreshes legacy signed logos from the authorized workspace private bucket', async () => {
+    const png = Buffer.from(image.split(',')[1], 'base64')
+    const download = vi.fn(async () => ({ data: new Blob([png], { type: 'image/png' }), error: null }))
+    const serviceClient = { storage: { from: vi.fn(() => ({ download })) } }
+    const resolveAsset = createWorkspaceCarouselAssetResolver({
+      serviceClient: serviceClient as never,
+      workspaceId: 'workspace-1',
+      supabaseUrl: 'https://project.supabase.co',
+    })
+    await expect(resolveAsset(
+      'https://project.supabase.co/storage/v1/object/sign/brand-kit-assets/workspace-1/kit/logo.png?token=expired',
+    )).resolves.toMatch(/^data:image\/png;base64,/)
+    expect(download).toHaveBeenCalledWith('workspace-1/kit/logo.png')
+  })
+
+  it('rejects private logo references outside the authorized workspace', async () => {
+    const serviceClient = { storage: { from: vi.fn() } }
+    const resolveAsset = createWorkspaceCarouselAssetResolver({
+      serviceClient: serviceClient as never,
+      workspaceId: 'workspace-1',
+      supabaseUrl: 'https://project.supabase.co',
+    })
+    await expect(resolveAsset('a47-brand-asset:workspace-2%2Fkit%2Flogo.png'))
+      .rejects.toThrow('private asset is not available')
+    await expect(resolveAsset(
+      'https://project.supabase.co/storage/v1/object/sign/brand-kit-assets/workspace-2/kit/logo.png?token=valid',
+    )).rejects.toThrow('private asset is not available')
+    expect(serviceClient.storage.from).not.toHaveBeenCalled()
   })
 })

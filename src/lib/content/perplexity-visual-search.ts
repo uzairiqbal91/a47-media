@@ -18,6 +18,8 @@ export interface VisualSearchCandidate {
   pageUrl: string
   pageTitle?: string
   imageUrl?: string
+  /** Publisher host, kept so provenance survives dedup and reaches the audit record. */
+  outlet?: string
   status: 'usable' | 'no_share_image' | 'unusable_image'
 }
 
@@ -38,23 +40,50 @@ homepages, tag pages, social profiles, stock-photo libraries, logos, charts, and
 Do not invent URLs. Cite every recommended page using the web sources returned by search.
 Respond concisely; downstream code uses the URL citations, not prose.`
 
-function buildPrompt(articleTitle: string, slides: VisualSearchSlide[], requestedImages: number): string {
-  return `Find up to ${Math.min(MAX_VISUAL_SEARCH_RESULTS, Math.max(requestedImages * 3, requestedImages))} image-rich article pages for this exact event.
-
-Article title:
-${articleTitle}
-
-Carousel slides:
-${JSON.stringify(slides)}
-
-We need ${requestedImages} additional distinct editorial photos. Favor different relevant visual
-angles for the individual slides while staying on the same confirmed event.`
+export function buildVisualSearchPrompt(params: {
+  articleTitle: string
+  slides: VisualSearchSlide[]
+  requestedImages: number
+  protectedEntities?: string[]
+  eventLabel?: string
+  sourceOutlets?: string[]
+}): string {
+  const { articleTitle, slides, requestedImages } = params
+  // The named people, organizations, and places are what the photo has to DEPICT, so they lead the
+  // query. Searching the headline alone returned pages about the topic whose photographs showed
+  // someone else entirely — on topic, wrong subject.
+  const entities = (params.protectedEntities ?? []).filter(Boolean)
+  return [
+    `Find up to ${Math.min(MAX_VISUAL_SEARCH_RESULTS, Math.max(requestedImages * 3, requestedImages))} image-rich article pages for this exact event.`,
+    '',
+    entities.length
+      ? `The photographs must depict these named subjects: ${entities.join(', ')}.`
+      : '',
+    params.eventLabel
+      ? `They must show the specific ${params.eventLabel} described below, not the general topic.`
+      : '',
+    params.sourceOutlets?.length
+      ? `Reporting already verified for this story came from: ${params.sourceOutlets.join(', ')}. Prefer comparably reputable outlets covering the same occurrence.`
+      : '',
+    '',
+    'Article title:',
+    articleTitle,
+    '',
+    'Carousel slides:',
+    JSON.stringify(slides),
+    '',
+    `We need ${requestedImages} additional distinct editorial photos. Favor different relevant visual`,
+    'angles for the individual slides while staying on the same confirmed event.',
+  ].filter((line) => line !== '').join('\n')
 }
 
 function citationToCandidate(citation: OpenRouterUrlCitation): VisualSearchCandidate {
   return {
     pageUrl: citation.url,
     pageTitle: citation.title,
+    outlet: (() => {
+      try { return new URL(citation.url).hostname.replace(/^www\./, '') } catch { return undefined }
+    })(),
     status: 'no_share_image',
   }
 }
@@ -63,6 +92,11 @@ export async function discoverPerplexityVisualSources(params: {
   articleTitle: string
   slides: VisualSearchSlide[]
   requestedImages: number
+  /** Named subjects the returned photographs must depict (ENG-409). */
+  protectedEntities?: string[]
+  eventLabel?: string
+  /** Outlets already verified for this story, used to steer toward comparable reporting. */
+  sourceOutlets?: string[]
 }): Promise<PerplexityVisualSearchResult> {
   const requestedImages = Math.max(0, Math.floor(params.requestedImages))
   if (requestedImages === 0 || !process.env.OPENROUTER_API_KEY) {
@@ -79,7 +113,14 @@ export async function discoverPerplexityVisualSources(params: {
   try {
     const response = await callOpenRouterWithCitations(
       SYSTEM_PROMPT,
-      buildPrompt(params.articleTitle, params.slides, requestedImages),
+      buildVisualSearchPrompt({
+        articleTitle: params.articleTitle,
+        slides: params.slides,
+        requestedImages,
+        protectedEntities: params.protectedEntities,
+        eventLabel: params.eventLabel,
+        sourceOutlets: params.sourceOutlets,
+      }),
       {
         model: PERPLEXITY_SONAR_MODEL,
         maxResults: Math.min(MAX_VISUAL_SEARCH_RESULTS, Math.max(requestedImages * 3, requestedImages)),

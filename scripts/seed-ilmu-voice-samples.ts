@@ -4,16 +4,16 @@
  * Generates one sample per ILMU voice (bilingual line that exercises the
  * Malaysian accent), uploads to the public `voice-samples` bucket, and upserts
  * a `voice_samples` row per voice. Idempotent: re-running regenerates the audio
- * and updates the rows in place (`onConflict: voice_id`; storage upsert).
+ * and updates the rows in place (`onConflict: provider,model,voice_id`; storage upsert).
  *
- * voice_id/slug are GLOBALLY UNIQUE in this table (probed 2026-08-03, no
- * per-provider scoping) — ILMU's native voice_1/2/3 verified collision-free.
+ * Voice IDs are provider/model scoped. Slugs remain globally unique, and ILMU's
+ * provider-prefixed slugs are verified collision-free.
  *
  * Usage:
  *   npx tsx scripts/seed-ilmu-voice-samples.ts          # staging (SUPABASE_STAGING_*)
  *   npx tsx scripts/seed-ilmu-voice-samples.ts --prod   # production
  *
- * Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U5)
+ * Plan: historical implementation record in Git (U5)
  */
 
 import { config } from 'dotenv'
@@ -96,7 +96,7 @@ async function main() {
           generated_at: now,
           updated_at: now,
         },
-        { onConflict: 'voice_id' }
+        { onConflict: 'provider,model,voice_id' }
       )
     if (upsertError) throw new Error(`upsert failed for ${voice.id}: ${upsertError.message}`)
 

@@ -67,6 +67,16 @@ export const GENERATION_VIEW_FIELD_KEYS: ReadonlyArray<string> = [
   'section_15.recurring_operational_rules',
   'section_15.red_lines',
   'section_17.competitors',
+  // ─── §18 (company facts) is DELIBERATELY ABSENT, and this note is the exception KTD8 forces ───
+  //
+  // Adding `section_20.*` here would look like completing the list. It would put every researched
+  // claim about the client — products, people, history, milestones — into the writer's prompt the
+  // moment research finished, confirmed or not. This view is MARKER-BLIND: it renders what a field
+  // holds and cannot tell a human-confirmed fact from an unverified one.
+  //
+  // Facts reach prompts through `resolveConfirmedFacts` instead, which filters on each fact's own
+  // marker and wraps the text in the untrusted-content delimiters. KD8: a wrong fact about a client
+  // is worse than a missing one.
 ]
 
 /**

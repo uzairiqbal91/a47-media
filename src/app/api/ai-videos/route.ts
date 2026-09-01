@@ -8,7 +8,7 @@ import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-vide
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -673,8 +673,13 @@ export async function POST(req: NextRequest) {
   if (provider === 'byteplus' && isSeedance2Model) {
     // Seedance 2.0 — content array format
     const validRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive']
+    const requestedRatio = validRatios.includes(safeOptions.ratio as string) ? safeOptions.ratio as string : 'adaptive'
     const seedance2Opts: Seedance2Options = {
-      ratio: validRatios.includes(safeOptions.ratio as string) ? safeOptions.ratio as string : 'adaptive',
+      // Resolved HERE, not only at the provider, because this object is what gets persisted as
+      // `ai_video_generations.options`. Storing the caller's 9:16 while `adaptive` goes over the
+      // wire makes the row lie about its own request: the history card badge renders
+      // options.ratio verbatim, and "Try Again" prefills a ratio that was never used.
+      ratio: resolveStrictFrameRatio(model, requestedRatio, validatedReferences),
       duration,
       resolution,
       generate_audio: generateAudio,

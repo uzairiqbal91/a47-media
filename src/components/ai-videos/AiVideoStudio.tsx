@@ -450,7 +450,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   // removes — for however long hydration takes. The class hides it from a phone before
   // the hook has spoken; `lg:flex` leaves desktop identical.
   return (
-    <div className="hidden lg:flex h-[calc(100vh-80px)] bg-background text-foreground">
+    <div className="hidden lg:flex h-[calc(100vh-105px)] bg-background text-foreground">
       {/* ── LEFT PANEL ── */}
       <div className="w-[380px] flex-shrink-0 border-r border-border flex flex-col bg-card">
         {isRefining && refinementVideo ? (

@@ -12,13 +12,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
 import { createTaskStore } from '@/lib/agent/durable/task-store'
+import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
-export const HEADLESS_FORBIDDEN_TOOLS: readonly string[] = [
-  'publish_content',
-  'reframe_as_opinion',
-  'remember_desk_habit',
-]
+export { HEADLESS_FORBIDDEN_TOOLS }
 
 export interface AgentTurnCaps {
   maxWallClockMs: number

@@ -25,6 +25,7 @@ import { describe, expect, it } from 'vitest'
 import { AGENT_TOOL_REGISTRY, getAgentToolRegistration } from '@/lib/agent/tool-registry'
 import {
   RECORDED_PIPELINE_ACCEPTED,
+  RECORDED_PIPELINE_NARROWED,
   RECORDED_PIPELINE_REJECTIONS,
 } from './fixtures/eng343-recorded-pipeline-calls'
 
@@ -209,6 +210,30 @@ describe('tool schema wire contract', () => {
       }
     })
 
+    it('rejects the ONE shape R7 was deliberately broken for, and nothing else (ENG-398)', () => {
+      // `c4b01a0f` narrowed the schema on 2026-08-20 — the render method stopped being the model's
+      // choice — and left no record, so this suite went red against
+      // `generate-pipeline-format-intent.test.ts`, which asserted the same removal. Both were right.
+      //
+      // The exception is asserted rather than merely commented: if someone restores those fields,
+      // this fails and they are made to decide, instead of the fixture quietly drifting back. The
+      // narrowing is checked in BOTH directions — still rejected here, still absent from the schema
+      // over in the format-intent suite.
+      const validate = compile(wireSchema('generate_full_pipeline'))
+
+      expect(RECORDED_PIPELINE_NARROWED.length).toBeGreaterThan(0)
+      for (const call of RECORDED_PIPELINE_NARROWED) {
+        expect(validate(call).ok, `${JSON.stringify(call)} should no longer validate`).toBe(false)
+      }
+
+      // The narrowing is exactly those two fields: strip them and the same call validates again, so
+      // nothing else about the carousel shape was lost when they went.
+      for (const call of RECORDED_PIPELINE_NARROWED) {
+        const { carousel_render_method: _m, carousel_image_model: _i, ...rest } = call
+        expect(validate(rest).ok, `${JSON.stringify(rest)}: ${validate(rest).errorText}`).toBe(true)
+      }
+    })
+
     it('keeps accepting a quoted numeric count, and a bare one', () => {
       const validate = compile(wireSchema('generate_full_pipeline'))
       const base = { modality: 'text', text_kind: 'article', format_description: 'x' }
@@ -252,42 +277,6 @@ describe('tool schema wire contract', () => {
       const result = validate({ content_output_id: 'c1', action: 'reject' })
       expect(result.ok).toBe(false)
       expect(result.errorText).toContain('reason')
-    })
-
-    it('names the source-dependent field generate_avatar is missing', () => {
-      const validate = compile(wireSchema('generate_avatar'))
-      const base = { script: 'Hello there.', voice_slug: 'narrator' }
-
-      expect(validate({ ...base, avatar_source: 'preset', preset_id: 'p1' }).ok).toBe(true)
-      expect(validate({ ...base, avatar_source: 'generated', portrait_url: 'https://example.com/p.png' }).ok).toBe(true)
-
-      const preset = validate({ ...base, avatar_source: 'preset' })
-      expect(preset.ok).toBe(false)
-      expect(preset.errorText).toContain('preset_id')
-
-      const generated = validate({ ...base, avatar_source: 'generated' })
-      expect(generated.ok).toBe(false)
-      expect(generated.errorText).toContain('portrait_url')
-      expect(preset.errorText).not.toContain('portrait_url')
-    })
-
-    it('names avatar_source — not a coordinate of one branch — when the source is missing', () => {
-      // This is what the NESTED `if`/`then` inside `else` buys. A call that omits `avatar_source`
-      // falls into the `else`, and a FLAT `else: { required: ['portrait_url'] }` would answer it
-      // with advice about a source it never chose. Nested, the inner `if` does not match either,
-      // so the only thing reported is the `avatar_source` the call is actually missing.
-      //
-      // An earlier revision expressed this as a top-level `allOf` of two if/thens, which reads as
-      // equivalent and is not: Anthropic refuses top-level composition keywords and the tool set
-      // ships as one payload, so that shape took chat down in every workspace (PR #609, reverted
-      // in `81a9f85a`). The guard above is what now catches it.
-      const validate = compile(wireSchema('generate_avatar'))
-      const result = validate({ script: 'Hello there.', voice_slug: 'narrator' })
-
-      expect(result.ok).toBe(false)
-      expect(result.errorText).toContain('avatar_source')
-      expect(result.errorText).not.toContain('portrait_url')
-      expect(result.errorText).not.toContain('preset_id')
     })
 
     it('names the missing coordinate on an edit_carousel_image selection', () => {

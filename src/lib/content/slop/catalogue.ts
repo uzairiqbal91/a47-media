@@ -35,7 +35,7 @@
  * noun in finance copy; `showcase` is a noun in events copy; `delve into` swaps register, not just
  * words. Those are recorded, not repaired. The honest split is small, exactly as R25 predicted.
  *
- * Plan: docs/plans/2026-08-03-003-feat-anti-slop-output-filter-plan.md (U1, R1–R3, R25).
+ * Plan: historical implementation record in Git (U1, R1–R3, R25).
  */
 
 // ── axes ────────────────────────────────────────────────────────────────────────────────────────

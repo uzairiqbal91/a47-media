@@ -211,8 +211,10 @@ export async function linkGenerationToWorkspace(params: {
    *  Absent only on the reconciler backfill leg, which has no research context (lands NULL → the gate
    *  treats a post-migration NULL as unverified, the safe/blocking direction). */
   contentClass?: ContentClass | null
+  /** ENG-404 U3 (R3) — the resolved language for this piece; omitted leaves the column NULL. */
+  language?: string | null
 }): Promise<LinkGenerationResult> {
-  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title, sources, researchDerived, contentClass } = params
+  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title, sources, researchDerived, contentClass, language } = params
   const genId = generationRef.id
 
   // 1. Stamp the workspace id on the generation row (idempotent, best-effort). A stamp miss leaves
@@ -307,6 +309,10 @@ export async function linkGenerationToWorkspace(params: {
       },
       video_status: videoStatus,
       ...(videoUrl ? { video_url: videoUrl } : {}),
+      // ENG-404 U3 (R3) — one language per piece, recorded where the piece is created. Chat-origin
+      // media is English unless the operator named an allowed language; the caller resolves it
+      // through `resolveGenerationLanguage` and passes the result, so nothing here guesses.
+      ...(language ? { language } : {}),
       ...(researchDerived ? { sources: sources ?? [], research_derived: true } : {}),
       // Every new row carries an explicit class (U5 / R18) — from server-side turn state, not source
       // length. Always written (null on the context-less backfill leg) so a missed site can't slip.

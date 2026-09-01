@@ -13,7 +13,6 @@ export const routingCapabilitySchema = z.object({
     'infographic',
     'audio',
     'video',
-    'avatar',
   ]),
   route: z.string().trim().min(1).max(100),
   lifecycle: z.enum(['synchronous', 'asynchronous']),
@@ -106,4 +105,3 @@ function normalizeEffectClass(
       return 'control'
   }
 }
-

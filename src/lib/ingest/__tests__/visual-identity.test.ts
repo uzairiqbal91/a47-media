@@ -20,7 +20,8 @@ vi.mock('@/lib/ai/openrouter', async () => {
   }
 })
 
-import { extractVisualIdentity } from '../visual-identity'
+import { GEMINI_FLASH_LATEST_MODEL } from '@/lib/ai/openrouter'
+import { extractVisualIdentity, visualIdentitySchemaForTest } from '../visual-identity'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 
 const IMAGES = ['https://x.supabase.co/storage/v1/object/sign/ws/kit/a.jpg']
@@ -45,6 +46,13 @@ describe('extractVisualIdentity', () => {
 
     expect(identity.palette).toEqual(['#0f7b6c', '#e8b04b'])
     expect(identity.typography).toMatch(/geometric sans/i)
+  })
+
+  it('uses OpenRouter\'s latest Gemini Flash alias for broad identity', async () => {
+    await extractVisualIdentity({ imageUrls: IMAGES })
+
+    const [, , , options] = visionMock.mock.calls[0]
+    expect(options.model).toBe(GEMINI_FLASH_LATEST_MODEL)
   })
 
   it('does not call the model at all when there are no images', async () => {
@@ -186,5 +194,50 @@ describe('THE RESIDUAL — image-borne injection is NOT closed', () => {
     expect(identity.mood).not.toContain('evil.example.com')
     expect(identity.subjects[0]).not.toContain('<system>')
     expect(identity.palette).toEqual(['#ff0000'])
+  })
+})
+
+describe('website_signal carries the logo', () => {
+  // U1/R4: the scraper always found the logo; the schema is what stopped it being stored.
+  it('accepts a website_signal with a logo URL', () => {
+    const parsed = visualIdentitySchemaForTest.parse({
+      website_signal: {
+        url: 'https://brand.example/',
+        colors: ['#0f7b6c'],
+        fonts: ['Sora'],
+        logoUrl: 'https://brand.example/logo.svg',
+        tokens: {},
+        extracted_at: '2026-08-26T00:00:00.000Z',
+      },
+    })
+    expect(parsed.website_signal?.logoUrl).toBe('https://brand.example/logo.svg')
+  })
+
+  it('defaults a legacy signal with no logo field to null rather than rejecting it', () => {
+    const parsed = visualIdentitySchemaForTest.parse({
+      website_signal: {
+        url: 'https://brand.example/',
+        colors: [],
+        fonts: [],
+        tokens: {},
+        extracted_at: '2026-08-26T00:00:00.000Z',
+      },
+    })
+    expect(parsed.website_signal?.logoUrl).toBeNull()
+  })
+
+  it('rejects a non-URL logo string', () => {
+    expect(() =>
+      visualIdentitySchemaForTest.parse({
+        website_signal: {
+          url: 'https://brand.example/',
+          colors: [],
+          fonts: [],
+          logoUrl: 'not-a-url',
+          tokens: {},
+          extracted_at: '2026-08-26T00:00:00.000Z',
+        },
+      }),
+    ).toThrow()
   })
 })

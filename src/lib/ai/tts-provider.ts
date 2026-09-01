@@ -7,21 +7,65 @@
  */
 
 import type { QwenTTSVoice } from './dashscope-tts'
-import { DashScopeProvider } from './dashscope-tts'
+import { DashScopeProvider, getDashScopeVoiceCloneAdapter } from './dashscope-tts'
 import { ElevenLabsProvider } from './elevenlabs-tts'
 import { IlmuProvider } from './ilmu-tts'
 import { isValidVoiceForModel, ILMU_TTS_MODEL } from './ai-voice-models'
+import {
+  isVoiceCloneProviderBinding,
+  type VoiceCloneProviderAdapter,
+} from './voice-clones'
 
 // ============================================
 // VOICE CONFIG (provider-neutral)
 // ============================================
 
+export type VoiceCloneConfig = {
+  type: 'clone'
+  dashscopeVoiceId: string
+  model: string
+  providerAdapter: VoiceCloneProviderAdapter
+}
+
 export type VoiceConfig =
   | { type: 'stock'; voiceId: QwenTTSVoice }
   | { type: 'design'; dashscopeVoiceId: string; model?: string }
-  | { type: 'clone'; dashscopeVoiceId: string; model?: string }
+  | VoiceCloneConfig
   | { type: 'elevenlabs'; voiceId: string }
   | { type: 'ilmu'; voiceId: string }
+
+/**
+ * Returning null here is SILENT everywhere it is called: the caller falls back to a stock voice and
+ * the piece narrates in the wrong voice with no error. A row that has a provider voice id but whose
+ * (adapter, model) pair does not bind is therefore not "no clone" — it is a clone we can no longer
+ * address, and the operator has to be told. `registerVoiceClone` stores `data.output.target_model`
+ * verbatim, so a provider-side model rename lands here rather than at enrollment.
+ */
+export function voiceCloneConfigFromStoredRow(row: {
+  dashscope_voice_id?: unknown
+  dashscope_model?: unknown
+  provider_adapter?: unknown
+} | null): VoiceCloneConfig | null {
+  if (typeof row?.dashscope_voice_id !== 'string' || row.dashscope_voice_id.length === 0) return null
+
+  if (
+    typeof row.dashscope_model !== 'string'
+    || !isVoiceCloneProviderBinding(row.provider_adapter, row.dashscope_model)
+  ) {
+    console.error(
+      '[tts-provider] cloned voice has an unbindable provider pairing — falling back to a stock voice:',
+      { providerAdapter: row.provider_adapter, dashscopeModel: row.dashscope_model },
+    )
+    return null
+  }
+
+  return {
+    type: 'clone',
+    dashscopeVoiceId: row.dashscope_voice_id,
+    model: row.dashscope_model,
+    providerAdapter: row.provider_adapter,
+  }
+}
 
 // ============================================
 // PROVIDER INTERFACE
@@ -70,7 +114,38 @@ export function getProvider(config: VoiceConfig): TTSProvider {
     )
   }
 
-  // DashScope handles 'stock', 'design', and 'clone' types
+  // A clone provider captures the complete server-resolved row binding. The
+  // public voice-id string remains an identifier only; adapter and model are
+  // never encoded into it or reconstructed from it later.
+  if (config.type === 'clone') {
+    if (!isVoiceCloneProviderBinding(config.providerAdapter, config.model)) {
+      throw new Error('Unsupported cloned voice adapter/model binding')
+    }
+    const provider = getDashScopeVoiceCloneAdapter(config.providerAdapter)
+    const dashScopeProvider = getDashScopeProvider()
+    return {
+      name: 'dashscope',
+      modelName: config.model,
+      defaultChunkSize: dashScopeProvider.defaultChunkSize,
+      prepareText: (text) => dashScopeProvider.prepareText(text),
+      synthesize: async (text, voiceId) => {
+        if (voiceId !== getVoiceIdFromConfig(config)) {
+          throw new Error('Clone provider received a different voice ID')
+        }
+        return (await provider.synthesize({
+          text,
+          voiceId: config.dashscopeVoiceId,
+          deadlineMs: undefined,
+        })).audioBuffer
+      },
+    }
+  }
+
+  // DashScope handles stock and design types.
+  return getDashScopeProvider()
+}
+
+function getDashScopeProvider(): TTSProvider {
   if (!dashScopeProviderInstance) {
     dashScopeProviderInstance = new DashScopeProvider()
   }
@@ -172,6 +247,9 @@ export function validateVoiceConfig(config: unknown): string | null {
   if (c.type === 'clone') {
     if (!c.dashscopeVoiceId || typeof c.dashscopeVoiceId !== 'string') {
       return 'Clone voice config must include a dashscopeVoiceId string'
+    }
+    if (!isVoiceCloneProviderBinding(c.providerAdapter, c.model)) {
+      return 'Clone voice config must include a supported providerAdapter and model binding'
     }
   }
 

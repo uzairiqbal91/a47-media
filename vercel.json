@@ -17,10 +17,6 @@
       "schedule": "* * * * *"
     },
     {
-      "path": "/api/cron/ai-avatar-reupload",
-      "schedule": "* * * * *"
-    },
-    {
       "path": "/api/cron/poll-dashscope",
       "schedule": "* * * * *"
     },
@@ -33,15 +29,7 @@
       "schedule": "* * * * *"
     },
     {
-      "path": "/api/cron/story-shot-queue",
-      "schedule": "* * * * *"
-    },
-    {
       "path": "/api/cron/graphics-queue",
-      "schedule": "* * * * *"
-    },
-    {
-      "path": "/api/cron/reels-drain",
       "schedule": "* * * * *"
     },
     {
@@ -67,6 +55,10 @@
     {
       "path": "/api/cron/chat-attachments-cleanup",
       "schedule": "17 4 * * *"
+    },
+    {
+      "path": "/api/cron/content-exports-cleanup",
+      "schedule": "37 4 * * *"
     },
     {
       "path": "/api/cron/compliance-audit-anchor",
@@ -95,6 +87,14 @@
     {
       "path": "/api/cron/editorial-source-watchdog",
       "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/cron/preference-dream",
+      "schedule": "0 */4 * * *"
+    },
+    {
+      "path": "/api/cron/lens-review-maintenance",
+      "schedule": "17 * * * *"
     }
   ]
 }

@@ -32,13 +32,14 @@ import {
   resolveApprovedLensVersion,
   type ApprovedLensVersion,
 } from '@/lib/lens/approved-lens'
+import { renderGuidelineGenerationMarkdown } from '@/lib/clients/editorial-guideline-generation-view'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 import { reportGuidelineNeverApproved } from '@/lib/ops/report-guideline-never-approved'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
-import type { VoiceConfig } from '@/lib/ai/tts-provider'
+import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
 import {
   parseBrandColorOverrides,
@@ -61,14 +62,35 @@ export interface BrandVoice {
 export interface EditorialGuidelineSnapshot {
   versionId: string
   markdown: string
+  /**
+   * ENG-404 U11 — the version's structured payload, carried so the CONFIRMED COMPANY FACTS can be
+   * resolved from the SAME version whose markdown this is.
+   *
+   * Read here rather than fetched again by each consumer. A second read is a second version: the
+   * chat prompt and the writer would be able to serve a guideline and a fact sheet from different
+   * versions of the same document, which is precisely the drift the writer-inputs panel exists to
+   * expose. `null` for a row whose payload could not be read — never an empty object, which would
+   * be indistinguishable from a guideline with no facts.
+   */
+  payload: unknown | null
 }
 
 export type MasterLensLoadResult =
   | { outcome: 'resolved' | 'none' }
   | { outcome: 'error' }
 
+/**
+ * ENG-404 U9 — `resolved`, not `approved`.
+ *
+ * This member used to be called `approved`, and after KD7 that name would be a lie: the writer now
+ * reads the latest SAVED version, so a resolved guideline may never have been signed off by anyone.
+ * The approval fact lives in `state` (`'approved'` vs `'never_approved'`), which is where a caller
+ * that genuinely cares about sign-off must look. A predicate reading `outcome === 'approved'` to
+ * mean "a human approved this" would have been quietly wrong from the day liveness shipped — the
+ * exact class of bug this codebase keeps paying for.
+ */
 export type EditorialGuidelineLoadResult =
-  | { outcome: 'approved'; guideline: EditorialGuidelineSnapshot }
+  | { outcome: 'resolved'; guideline: EditorialGuidelineSnapshot }
   | { outcome: 'none'; guideline: null }
   | { outcome: 'error'; guideline: null }
 
@@ -155,6 +177,26 @@ export interface BrandIdentity {
   /** The client's voice, both families, resolved from the WORKSPACE kit (#343). ALWAYS present;
    *  `{ tts: null, narrationSlug: null }` when nothing is configured. */
   voice: BrandVoice
+  /**
+   * ENG-404 U6 (KTD5) — WHICH versioned rows this identity was assembled from.
+   *
+   * References only, never copies. The resolution already happens above; without this the writer-
+   * inputs manifest would have to re-derive it, and a second derivation of "which lens version fed
+   * this piece" is exactly the drift the panel exists to expose. ALWAYS present; its fields are
+   * null when the corresponding source is absent.
+   */
+  provenance: BrandIdentityProvenance
+}
+
+/** ENG-404 U6 — the versioned identities behind a {@link BrandIdentity}. */
+export interface BrandIdentityProvenance {
+  lensVersionId: string | null
+  lensVersionNumber: number | null
+  /** The lens version row's creation time — what the panel shows as "saved at". */
+  lensVersionSavedAt: string | null
+  /** The guideline version the prompt used. Its row mutates in place, so the panel pairs this with
+   *  a content hash rather than treating the id as a content anchor. */
+  guidelineVersionId: string | null
 }
 
 function emptyIdentity(workspaceId: string): BrandIdentity {
@@ -174,6 +216,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     guidelines: null,
     editorialGuideline: null,
     editorialGuidelineResult: { outcome: 'none', guideline: null },
+    provenance: { lensVersionId: null, lensVersionNumber: null, lensVersionSavedAt: null, guidelineVersionId: null },
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',
@@ -195,14 +238,11 @@ export async function resolveClonedVoiceConfig(
   try {
     const { data: voice } = await client
       .from('cloned_voices')
-      .select('dashscope_voice_id, dashscope_model, status')
+      .select('dashscope_voice_id, dashscope_model, provider_adapter, status')
       .eq('id', clonedVoiceId)
       .eq('status', 'ready')
       .maybeSingle()
-    const v = voice as { dashscope_voice_id?: string; dashscope_model?: string } | null
-    return v?.dashscope_voice_id
-      ? { type: 'clone', dashscopeVoiceId: v.dashscope_voice_id, model: v.dashscope_model }
-      : null
+    return voiceCloneConfigFromStoredRow(voice)
   } catch {
     return null
   }
@@ -456,12 +496,21 @@ async function readApprovedEditorialGuideline(
   // NOTE: `rendered_generation_markdown` ships in
   // `supabase/migrations/20260807_guideline_rendered_generation_markdown.sql` — hand-run on prod
   // BEFORE this deploys, or this select 400s and every brand document loses its guideline.
+  // ENG-404 U9 (R13, R14; KD7, KTD7) — the CURRENT SAVED version, approved or not.
+  //
+  // The `.eq('is_approved', true)` that used to sit here is the line that made an operator's edit
+  // reach no model until somebody re-approved it. Approval is now a recorded milestone, not a
+  // precondition for being read; the publish-time compliance gate is the backstop it was standing
+  // in for. Every current version's rendered columns were recomputed from `json_payload` before
+  // this shipped, so what is served here is the payload as it stands, not an approval-time snapshot.
   const v = await client
     .from('editorial_guideline_versions')
-    .select('id, rendered_markdown, rendered_generation_markdown')
+    // `json_payload` joins the ONE select literal (ENG-404 U11) — the confirmed company facts are
+    // resolved from it, and resolving them from a second read would let the facts and the markdown
+    // come from different versions of the same guideline.
+    .select('id, rendered_markdown, rendered_generation_markdown, is_approved, json_payload')
     .eq('editorial_guideline_id', id)
     .eq('is_current', true)
-    .eq('is_approved', true)
     .is('archived_at', null)
     .maybeSingle()
   if (v.error) {
@@ -476,43 +525,166 @@ async function readApprovedEditorialGuideline(
     return { outcome: 'error', guideline: null, state: 'unknown' }
   }
   const row = v.data as
-    | { id?: string; rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
+    | {
+        id?: string
+        rendered_markdown?: string | null
+        rendered_generation_markdown?: string | null
+        is_approved?: boolean | null
+        json_payload?: unknown
+      }
     | null
   if (!row) {
-    // ENG-316 (R1 - KTD3) - the never-approved exit. THIS is where `south asian desk` sat silently
-    // for eight days with 21,053 characters of its own policy one click from live. Classify what is
-    // actually here, and alert only on the alertable answer.
+    // No CURRENT version at all — nothing was ever drafted, or every version is archived. After
+    // ENG-404 U9 this is the only way to reach here: an unapproved current version now RESOLVES
+    // (see below), where before it fell through to this branch.
     //
     // The extra query runs ONLY here, after the two existing lookups have already answered "no
-    // approved guideline": a healthy workspace pays nothing new on any of its several reads per
-    // run. And it can never hurt - its own failure leaves `outcome` at `none` (never `error`, which
-    // would escalate an observability query into a run-blocking outcome), raises no new-kind alert,
-    // and reports `unknown` so every banner goes ABSENT instead of asserting health.
+    // version": a healthy workspace pays nothing new on any of its several reads per run. And it
+    // can never hurt — its own failure leaves `outcome` at `none` (never `error`, which would
+    // escalate an observability query into a run-blocking outcome), raises no alert, and reports
+    // `unknown` so every banner goes ABSENT instead of asserting health.
     const classified = await classifyUnapprovedGuideline(workspaceId, client, id)
-    if (classified.state === 'never_approved' && opts.alertNeverApproved) {
-      await reportGuidelineNeverApproved(client, {
-        workspaceId,
-        context: {
-          surface: 'loadApprovedEditorialGuideline',
-          guidelineId: id,
-          draftVersionId: classified.versionId,
-        },
-      }).catch(() => {})
-    }
     return { outcome: 'none', guideline: null, state: classified.state }
   }
   const generation = row.rendered_generation_markdown
   // A post-U16 approval whose view is blank asserts no rules; it must never fall back to the full
-  // render. NULL remains the compatibility path for approvals created before the generation view.
-  const markdown = generation != null ? generation.trim() : row.rendered_markdown?.trim()
-  // An approved current version whose view renders blank ASSERTS no rules (U16). Deliberate, so it
-  // stays silent everywhere (R4) - no banner, no alert.
-  if (!markdown) return { outcome: 'none', guideline: null, state: 'approved_empty_view' }
+  // render. NULL is the compatibility path for approvals created before the generation view — and
+  // it now COMPUTES the generation view from `json_payload` rather than serving
+  // `rendered_markdown`.
+  //
+  // ─── Why the raw-column fallback had to go (ENG-404 R18) ───
+  //
+  // `rendered_markdown` is the HUMAN review document. It renders every company fact, confirmed or
+  // not, with nothing but a ` [NEEDS CONFIRMATION]` suffix to mark the difference — correct for a
+  // person reading the document, catastrophic in a writer's prompt, where a suffix is not a filter.
+  // R18's whole point is that an unvalidated claim about a real client cannot reach the writer, and
+  // resting that on "no current row has a NULL generation render" made it an untested coupling: one
+  // row restored from a backup, one missed by the census, one future write path that sets only
+  // `rendered_markdown`, and unconfirmed claims are in the prompt. Recomputing the view instead
+  // makes the exclusion structural — §20 is not in `GENERATION_VIEW_FIELD_KEYS`, so it cannot
+  // appear. It also drops the §6 voice/style entries the same fallback used to smuggle in, which
+  // the paragraph above already calls a contradiction of the lens constraints block.
+  let markdown: string | undefined
+  if (generation != null) {
+    markdown = generation.trim()
+  } else {
+    try {
+      markdown = renderGuidelineGenerationMarkdown(
+        (row.json_payload ?? {}) as Parameters<typeof renderGuidelineGenerationMarkdown>[0],
+      ).trim()
+    } catch (err) {
+      // Falling back to `rendered_markdown` on a throw would reopen the hole this closes. No
+      // guideline is the safe answer; the alert makes it visible rather than quiet.
+      console.error('[brand-identity] generation view could not be computed for a legacy row', {
+        workspaceId,
+        versionId: row.id,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return { outcome: 'error', guideline: null, state: 'unknown' }
+    }
+  }
+  if (!markdown) {
+    // Nothing renders. WHY that is depends on approval, and the two answers are not the same fact:
+    //
+    //   - APPROVED and blank — a deliberate assertion of no rules (U16). Silent everywhere (R4).
+    //   - UNAPPROVED and blank — an untouched skeleton, or a draft nobody has written yet. Calling
+    //     that `approved_empty_view` would report a deliberate editorial choice where there was
+    //     none, so the classifier answers instead (it distinguishes never_seeded from a real draft).
+    //
+    // Either way there is no content steering anything, so neither raises the never-approved
+    // signal: that signal is about rules governing output, and blank rules govern nothing.
+    if (row.is_approved === true) {
+      return { outcome: 'none', guideline: null, state: 'approved_empty_view' }
+    }
+    const classified = await classifyUnapprovedGuideline(workspaceId, client, id)
+    return { outcome: 'none', guideline: null, state: classified.state }
+  }
   if (!row.id) {
-    console.error('[brand-identity] approved editorial guideline version is missing its id', { workspaceId })
+    console.error('[brand-identity] current editorial guideline version is missing its id', { workspaceId })
     return { outcome: 'error', guideline: null, state: 'unknown' }
   }
-  return { outcome: 'approved', guideline: { versionId: row.id, markdown }, state: 'approved' }
+
+  // ─── ENG-404 U9 — the alert changes MEANING, and keeping it unchanged would have been worse ───
+  //
+  // ENG-316 raised this when a drafted, unapproved guideline meant the agent ran with NO guideline
+  // at all — `south asian desk` sat for eight days with 21,053 characters of its own policy one
+  // click from live and nothing said so.
+  //
+  // After KD7 that is no longer what the state means: the guideline IS live and IS steering
+  // content. What is missing is the SIGN-OFF, not the guideline. So the signal stays — a client's
+  // rules governing its output with nobody having approved them is worth a staff member knowing —
+  // but it now fires on the RESOLVED row rather than on the absence of one. Left where it was, it
+  // would have gone silent on the day liveness shipped, which is the quietest kind of regression:
+  // an alert that stops firing looks exactly like a problem that stopped happening.
+  //
+  // ─── ENG-421 U4 / KTD9 narrows it again, and this narrowing is not optional ───
+  //
+  // Under U3 every Master Lens save inserts a fresh, unapproved guideline version. So `!isApproved`
+  // became the STEADY STATE for every actively-maintained client: the alert would fire on every
+  // generation, for every workspace whose operator edits their voice, forever. An alert that fires
+  // for everyone is an alert nobody reads, and it would have buried the one client it exists for.
+  //
+  // What is genuinely worth waking someone for is unchanged: a client whose rules NO HUMAN HAS
+  // EVER reviewed. A client who reviewed last month and has since regenerated has a person in the
+  // loop; that state is the Rules chapter's re-confirm notice (R15), which is on the screen of the
+  // person who can act on it, not an ops row.
+  const isApproved = row.is_approved === true
+  if (!isApproved && opts.alertNeverApproved && !(await hasEverBeenApproved(client, id))) {
+    await reportGuidelineNeverApproved(client, {
+      workspaceId,
+      context: {
+        surface: 'loadApprovedEditorialGuideline',
+        guidelineId: id,
+        draftVersionId: row.id,
+      },
+    }).catch(() => {})
+  }
+
+  return {
+    outcome: 'resolved',
+    guideline: { versionId: row.id, markdown, payload: row.json_payload ?? null },
+    state: isApproved ? 'approved' : 'never_approved',
+  }
+}
+
+/**
+ * Has ANY version of this guideline ever been approved?
+ *
+ * Deliberately a question about the version LOG, not about the current row. The current row is
+ * unapproved after every regeneration; the log is what says whether a human has ever been in the
+ * loop at all. Fails CLOSED — a read we could not complete answers "yes, someone has", so a
+ * transient database error cannot manufacture a "nobody has ever reviewed this client" alarm.
+ */
+async function hasEverBeenApproved(client: SupabaseClient, guidelineId: string): Promise<boolean> {
+  // Its own try/catch, and that is not belt-and-braces. This lookup exists ONLY to decide whether
+  // to raise an ops alert; the caller is in the middle of resolving the guideline a writer is about
+  // to be handed. Letting a throw here reach the caller's outer catch would turn "we could not
+  // decide whether to page someone" into "this client has no editorial guideline" — a decoration
+  // taking down the thing it decorates.
+  try {
+    const { data, error } = await client
+      .from('editorial_guideline_versions')
+      .select('id')
+      .eq('editorial_guideline_id', guidelineId)
+      .eq('is_approved', true)
+      .limit(1)
+      .maybeSingle()
+
+    if (error) {
+      console.error('[brand-identity] ever-approved lookup failed', {
+        guidelineId,
+        error: error.message,
+      })
+      return true
+    }
+    return data != null
+  } catch (err) {
+    console.error('[brand-identity] ever-approved lookup threw', {
+      guidelineId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return true
+  }
 }
 
 async function runEditorialGuidelineApprovalRead(
@@ -558,8 +730,8 @@ export async function loadApprovedEditorialGuideline(
   const read = await runEditorialGuidelineApprovalRead(workspaceId, client, {
     alertNeverApproved: opts?.alertNeverApproved ?? true,
   })
-  return read.outcome === 'approved' && read.guideline
-    ? { outcome: 'approved', guideline: read.guideline }
+  return read.outcome === 'resolved' && read.guideline
+    ? { outcome: 'resolved', guideline: read.guideline }
     : { outcome: read.outcome === 'error' ? 'error' : 'none', guideline: null }
 }
 
@@ -726,6 +898,14 @@ export async function loadBrandIdentity(
       guidelines: kit?.guidelines ?? null,
       editorialGuideline: editorialGuidelineResult.guideline?.markdown ?? null,
       editorialGuidelineResult,
+      // ENG-404 U6 — taken from the SAME `version` the markdown above was assembled from, not a
+      // second lookup: that is the whole point of recording it here rather than in the recorder.
+      provenance: {
+        lensVersionId: version?.id ?? null,
+        lensVersionNumber: version?.version_number ?? null,
+        lensVersionSavedAt: version?.created_at ?? null,
+        guidelineVersionId: editorialGuidelineResult.guideline?.versionId ?? null,
+      },
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
       referenceTier: imageBranding.refTier,
@@ -768,6 +948,7 @@ export async function loadBrandIdentity(
           ...fallback,
           masterLensResult: { outcome: 'error' },
           editorialGuidelineResult: { outcome: 'error', guideline: null },
+          provenance: { lensVersionId: null, lensVersionNumber: null, lensVersionSavedAt: null, guidelineVersionId: null },
         }
       : fallback
   }

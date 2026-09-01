@@ -131,6 +131,17 @@
        desktop positioning is unchanged. */
     --toaster-offset-bottom: 24px;
 
+    /* The pinned decision bar's height (rung 4). ONE number: the bar's own clearance and the
+       raised toaster offset both derive from it, so they cannot drift apart the way a hardcoded
+       `4rem` in the component already had.
+
+       This is the DEFAULT, not the truth. The bar has four taller states — a refusal alert, the
+       approve-blocked line, the regulated two-line branch, and any of them wrapped at 320px — and
+       no stylesheet can measure them, so `PhoneDecisionBar` overwrites this with its own measured
+       height while it is mounted and hands it back on unmount. 4.5rem is what applies before that
+       first measurement, and on desktop where the bar never mounts. */
+    --phone-decision-bar-h: 4.5rem;
+
     /* Sidebar — ink rail, cream text, rust active (the editorial sidebar). */
     --sidebar-background: 0 0% 10%;     /* #1A1A1A ink */
     --sidebar-foreground: 40 30% 96%;   /* cream */
@@ -303,6 +314,20 @@
 }
 
 @layer utilities {
+  /*
+    A strip that scrolls sideways without showing a scrollbar over its own content.
+    ENG-436: the workspace tab strip below `lg`. The scrollbar is the point of failure here, not the
+    scrolling — a phone overlays it anyway, but a tablet at 768px paints a permanent grey bar across
+    the tabs. Scrolling itself is untouched, including by keyboard and by a trackpad swipe.
+  */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
   /* Reduced motion support */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -429,6 +454,18 @@
     /* `bottom` for a fixed control floating clear of the tab bar. */
     .above-mobile-nav {
       bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 1rem);
+    }
+
+    /* A full-width decision bar sits flush above the mobile tab bar. Unlike
+       floating controls, it deliberately has no extra 1rem gap beneath it. */
+    .above-mobile-nav-flush {
+      bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom));
+    }
+
+    /* The decision bar is fixed, so reserve its height in the detail scroller.
+       The ancestor already accounts for the tab bar and safe-area inset. */
+    .phone-decision-bar-clearance {
+      padding-bottom: var(--phone-decision-bar-h);
     }
 
     /* The height of the band between the mobile header and the tab bar. A studio

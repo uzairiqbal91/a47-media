@@ -29,7 +29,18 @@ export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
  * be separated: adding a `source_type` without adding it here is a fail-open, and it is a quiet one,
  * because the row looks perfectly normal.
  */
-const RESEARCH_SOURCE_TYPES: ReadonlySet<string> = new Set(['user_topic', 'user_search', 'user_url'])
+const RESEARCH_SOURCE_TYPES: ReadonlySet<string> = new Set([
+  'user_topic',
+  'user_search',
+  'user_url',
+  // ENG-336. `library_url` is `user_url` by another name — a research run whose sources were pinned
+  // rather than searched — and is registered HERE, in the same change that introduces it, exactly as
+  // the warning above requires. It differs from `user_url` only in WHERE the pinned links came from
+  // (a library article the agent chose, rather than a link the operator pasted), which is a
+  // provenance question, never a gating one. Both must gate identically: a pinned run that ends with
+  // no surviving sources is unverified, not creative.
+  'library_url',
+])
 
 /**
  * Derive the class for the AUTOMATION / cron pipeline path (`generateContentForRun`). This path is NOT
@@ -105,7 +116,7 @@ function isCorroboratingUrl(url: string | null | undefined): boolean {
 }
 
 /**
- * Derive the class for the AGENT media path (`generate_video` / `generate_avatar`), from U10's
+ * Derive the class for the AGENT media path (`generate_video`), from U10's
  * server-side per-turn research outcome — never from a model-supplied `article_id`:
  *
  *  - outcome `'factual'`    → `factual`

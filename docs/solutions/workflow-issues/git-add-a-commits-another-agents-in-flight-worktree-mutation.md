@@ -138,8 +138,13 @@ the lucky case.
 
 ## Guidance
 
-- **Never `git add -A` (or `git add .`) while subagents may be touching the worktree.** Stage
+- **Never `git add -A` (or `git add .`) while anything else may be touching the worktree.** Stage
   explicit paths: `git add <path> <path>`. This is the whole fix for the contamination half.
+  *"Anything else" is broader than this incident's subagents:* a peer top-level agent session
+  sharing the same directory is invisible to you, gets no notification when you commit, and sends
+  none when it does — see
+  [`git checkout -b` branches from live HEAD](git-checkout-b-branches-from-live-head-not-the-session-banner.md).
+  Scope the rule to the directory, not to the actors you happen to know about.
 - **If reviewers must mutate, isolate them** — one worktree per mutating actor — or forbid mutation
   outright and require static analysis instead. A later round in this same session did the latter,
   instructing reviewers: *"DO NOT MUTATE THE WORKING TREE … `git status --porcelain` must be empty
@@ -158,10 +163,19 @@ fix that had to be re-applied, and it is the failure
 [a mutation probe must vouch for the tree it measured](../conventions/a-mutation-probe-must-vouch-for-the-tree-it-measured.md)
 was written for.
 
-Both directions are one fact: **the working tree is shared, unversioned state that several actors
-write to concurrently.** `git add -A` reads all of it; `git checkout --` overwrites part of it.
-Neither command has any notion of which agent owns which hunk, and neither will ever tell you it
-crossed a boundary.
+Both directions are one fact: **a checkout is shared state that several actors write to
+concurrently.** `git add -A` reads all of it; `git checkout --` overwrites part of it. Neither
+command has any notion of which agent owns which hunk, and neither will ever tell you it crossed a
+boundary.
+
+**That fact is not limited to the *unversioned* half, which is how this doc originally stated it.**
+A checkout also has exactly one `HEAD`, and `HEAD` is versioned state that any actor in the
+directory can move. `git checkout -b` then creates a branch at whatever the last mover left behind —
+silently, because nothing is wrong from git's point of view — and the inherited commit rides into
+`main` inside your squash merge. That is
+[a third command with no notion of actor ownership](git-checkout-b-branches-from-live-head-not-the-session-banner.md),
+and it happened here on 2026-08-22. Read this doc's rules as covering the tree; read that one for
+the refs.
 
 Per-PR worktree isolation — one worktree per review — is coarser than per-actor isolation. The
 orchestrator's own background verification jobs and its dispatched subagents all read and write the

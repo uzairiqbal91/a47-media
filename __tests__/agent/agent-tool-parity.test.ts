@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   AGENT_TOOL_REGISTRY,
   EXPECTED_AGENT_TOOLS,
+  offeredAgentTools,
   type AgentToolName,
 } from '@/lib/agent/tool-registry'
 import { DEFAULT_AGENT_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/default'
@@ -19,7 +20,7 @@ describe('WorkflowAgent tool parity', () => {
     )
   })
 
-  it('builds one Workflow adapter for every registry tool and no extras', () => {
+  it('builds one Workflow adapter for every catalog-active tool and no extras', () => {
     const adapters = createWorkflowToolAdapters({
       task: {
         id: 'task-1',
@@ -38,7 +39,8 @@ describe('WorkflowAgent tool parity', () => {
       }),
     })
 
-    expect(Object.keys(adapters).sort()).toEqual([...EXPECTED_AGENT_TOOLS].sort())
+    expect(Object.keys(adapters).sort()).toEqual([...offeredAgentTools()].sort())
+    expect(Object.keys(adapters)).not.toContain('generate_avatar')
   })
 
   it('has executor handlers for every effect tool and only effect tools', () => {

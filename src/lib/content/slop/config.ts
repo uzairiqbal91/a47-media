@@ -64,9 +64,7 @@ export interface SlopFilterConfig {
  *
  * So the filter detects and records at every seam and edits nothing, until a real corpus exists.
  * Rebuilding it needs BOTH gates to hold: `isBeforeFirstGenerated` (now fail-closed on an unknown
- * generation history) and `looksPlatformGenerated`. Re-run
- * `scripts/corpus/build-human-reference.ts` when more clients connect a site — it now refuses to
- * overwrite an existing fixture without `--rebuild`.
+ * generation history) and `looksPlatformGenerated`, plus a representative multi-site source set.
  */
 export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',
@@ -80,6 +78,21 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
    * LEARNED CLASSIFICATION, and that a rule which COUNTS — words in a sentence, sentences in a
    * paragraph — has no corpus and so no false-positive rate to inherit. That argument stood, and
    * these four became the enforcement candidate.
+   *
+   * ⚠ THAT ARGUMENT WAS FALSIFIED ON 2026-08-21 (ENG-377). A counting rule has no LEARNED corpus,
+   * but it inherits the false-positive rate of the primitive it counts over. `splitSentences` used
+   * to end a sentence only where the terminator was followed by whitespace, so a house style that
+   * puts a citation marker after the full stop had several compliant sentences measured as one long
+   * violation — and the live rewriter edited real client prose on that measurement.
+   *
+   * THAT PARTICULAR DEFECT IS FIXED (ENG-377, 2026-08-22): the splitter now consumes a superscript
+   * marker run as part of its closing-delimiter run, measured across production first in ENG-377.
+   * THE GENERAL POINT STANDS AND IS
+   * WHY THIS NOTE REMAINS — what was falsified is the CLASS of argument, not one splitter bug. A
+   * counting rule is exactly as trustworthy as the unit it counts, and the next wrong boundary buys
+   * the same wrong edits. The withdrawal below still stands on its own reasoning; this records that
+   * the argument FOR the exemption does not hold either. See
+   * `docs/solutions/conventions/an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md`.
    *
    * The exemption was withdrawn because THIS list controls routing into the span-rewriter, and
    * that path could not deliver: `lens-paragraph-too-long` is not containable in one sentence

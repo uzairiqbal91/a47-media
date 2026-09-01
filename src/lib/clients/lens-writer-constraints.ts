@@ -48,6 +48,7 @@
  * UPDATE itself — is the ONLY control on this path. Review it as if the trigger did not exist.
  */
 
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   HOUSE_DEFAULT_CONSTRAINTS,
@@ -156,6 +157,44 @@ export type WriterConstraintsConfirmation =
 export interface AppliedWriterConstraints {
   versionId: string | null
   confirmationCoverage: WriterConstraintsConfirmation['confirmationCoverage'] | null
+  /**
+   * The article word band on the PROMOTED version — the one generation actually judges against.
+   *
+   * Its own field rather than a re-read of `confirmationCoverage`, because the band is its own
+   * group: a legacy confirmation has `coverage: 'legacy'` and may still carry a band, and a
+   * `complete` one may carry none. The band-arming question (ENG-317 KTD4) is "would confirming
+   * put a cap on a client who has none in force", and only this field answers it.
+   *
+   * `null` means no band, or that we could not find out — the card treats both as "ask", on the
+   * same fail-toward-consent discipline as {@link confirmingWouldArmRequirements}.
+   */
+  articleBand?: { min: number | null; max: number | null } | null
+}
+
+/**
+ * Would confirming ARM a length cap for this client? (ENG-317 R7, KTD4)
+ *
+ * A SECOND predicate beside {@link confirmingWouldArmRequirements}, never a widening of it. They
+ * ask about different behaviours: that one is the paragraph/summary structure checker, this one is
+ * the word band the length check counts against. Folding the band into that predicate would make
+ * one tick cover two consequences, which is how a consent prompt becomes a formality.
+ *
+ * Reads the PROMOTED version's band (the version generation reads), not the draft the card shows —
+ * the warning must describe what generation would actually judge. `applied` null or missing means
+ * the promoted-version read failed, which resolves TRUE: arming a cap on the strength of a read
+ * that did not work is the outcome the prompt exists to prevent.
+ *
+ * `bandBeingWritten` is the draft: a confirm that writes no band arms nothing, so there is nothing
+ * to disclose.
+ */
+export function confirmingWouldArmArticleBand(
+  applied: AppliedWriterConstraints | null | undefined,
+  bandBeingWritten: { min: number | null; max: number | null },
+): boolean {
+  if (bandBeingWritten.min === null && bandBeingWritten.max === null) return false
+  if (!applied) return true
+  const band = applied.articleBand
+  return !band || (band.min === null && band.max === null)
 }
 
 /**
@@ -194,10 +233,25 @@ export function confirmingWouldArmRequirements(
  * confirmed" beside an action whose write is an unconditional UPDATE offers the operator a button
  * that would overwrite a real record the page merely failed to load.
  */
+/**
+ * The stored target length on the row that was read, on EVERY arm (ENG-317 R1 read side).
+ *
+ * On every arm because the target has nothing to do with confirmation: it is seeded from the
+ * client's own samples, so an `unconfirmed` version carries one just as often as a `confirmed` one.
+ * Putting it only on the confirmed arm would leave the card's target box empty for exactly the 8 of
+ * 9 clients this feature exists for.
+ *
+ * `read_failed` carries `null` and means nothing — the caller must not render a target from a read
+ * that did not work.
+ */
 export type LoadConfirmedConstraintsResult =
-  | { status: 'confirmed'; constraints: WriterConstraintsConfirmation }
-  | { status: 'unconfirmed' }
-  | { status: 'read_failed'; error: string }
+  | {
+      status: 'confirmed'
+      constraints: WriterConstraintsConfirmation
+      targetArticleWords: number | null
+    }
+  | { status: 'unconfirmed'; targetArticleWords: number | null }
+  | { status: 'read_failed'; error: string; targetArticleWords: null }
 
 export type RecordConfirmedConstraintsResult =
   | { status: 'ok'; constraints: ConfirmedWriterConstraints }
@@ -534,25 +588,32 @@ export async function loadConfirmedConstraints(
       .select(WRITER_CONSTRAINT_SELECT)
       .eq('id', versionId)
       .maybeSingle()
-    if (res.error) return { status: 'read_failed', error: res.error.message }
+    if (res.error) return { status: 'read_failed', error: res.error.message, targetArticleWords: null }
     data = res.data
   } catch (err) {
-    return { status: 'read_failed', error: (err as Error).message }
+    return { status: 'read_failed', error: (err as Error).message, targetArticleWords: null }
   }
 
   // A missing ROW is not a failed read: the caller asked about a version id, and "no such version"
   // is an answer. It is also not a confirmation, which is all the caller needs from it.
-  if (!data) return { status: 'unconfirmed' }
+  if (!data) return { status: 'unconfirmed', targetArticleWords: null }
+
+  // Read BEFORE the confirmation decode, and re-band-checked by the same reader the pipeline uses.
+  // The select already fetched the column (`WRITER_CONSTRAINT_COLUMNS` names it); until now the
+  // decode simply dropped it, which is why the card had nothing to show.
+  const targetArticleWords = readTargetArticleWords(data as Record<string, unknown>)
 
   try {
     const parsed = readConfirmationFromRow(data as Record<string, unknown>)
-    return parsed ? { status: 'confirmed', constraints: parsed } : { status: 'unconfirmed' }
+    return parsed
+      ? { status: 'confirmed', constraints: parsed, targetArticleWords }
+      : { status: 'unconfirmed', targetArticleWords }
   } catch (err) {
     console.error('[writer-constraints] confirmation row could not be decoded', {
       versionId,
       error: (err as Error).message,
     })
-    return { status: 'read_failed', error: (err as Error).message }
+    return { status: 'read_failed', error: (err as Error).message, targetArticleWords: null }
   }
 }
 
@@ -863,4 +924,78 @@ export function prefillFromExtraction(
     articleMinWords: stated?.articleMinWords?.value ?? null,
     articleMaxWords: stated?.articleMaxWords?.value ?? null,
   }
+}
+
+/**
+ * ENG-404 — the writer constraints a REGENERATED master version inherits.
+ *
+ * Sibling of `targetToCarryForward`, and deliberately the same shape: prefer the row being
+ * superseded, fall back to the version currently in force, answer "nothing" rather than raise.
+ *
+ * ─── Why a regenerate carries these at all ───
+ *
+ * It did not, by an explicit decision recorded in `master-lens-generator.ts`: the band and the
+ * attestation were "attestations about prose this row does not contain". That reads as the cautious
+ * choice and is the opposite of one. `HOUSE_DEFAULT_CONSTRAINTS` sets `forbidBodyQuestions` and
+ * `forbidBodyExclamations` to FALSE and states no band, so dropping the attestation does not
+ * withhold a rule — it DISARMS one, silently, for a client who had agreed to it.
+ *
+ * The distinction: these attestations are about the client's CONTENT, not about the lens document.
+ * "Articles run 500-700 words" does not stop being the agreement because the voice guide was
+ * re-synthesised.
+ *
+ * ─── All fourteen move together ───
+ *
+ * `resolveWriterConstraints` keys on `writer_constraints_confirmed_at`. Carrying a band without its
+ * attestation yields a band nothing enforces; carrying an attestation without its band claims
+ * somebody agreed to nothing. `writer_target_article_words` is NOT in here — it has its own
+ * resolver (`targetToCarryForward`) with its own fallback, and the caller merges the two.
+ */
+export async function constraintsToCarryForward(
+  client: SupabaseClient,
+  params: {
+    lensId: string
+    /** The row being superseded, as already read by the producer — no extra query in the common case. */
+    replacedVersion: Record<string, unknown> | null | undefined
+  },
+): Promise<Record<string, unknown>> {
+  const fromReplaced = pickConstraintColumns(params.replacedVersion)
+  if (fromReplaced) return fromReplaced
+
+  // Never throws: a failed read here must not take down a lens generation. The resolver's own
+  // contract is to answer `error` rather than raise, and no constraints is the honest answer —
+  // the alternative is inventing an attestation, which is the thing this must never do.
+  try {
+    const approved = await resolveApprovedLensVersion(client, params.lensId)
+    if (approved.outcome === 'definitive' || approved.outcome === 'newest_current') {
+      return pickConstraintColumns(approved.version as unknown as Record<string, unknown>) ?? {}
+    }
+  } catch (err) {
+    console.error('[lens-writer-constraints] carry-forward fallback failed', {
+      lensId: params.lensId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+  return {}
+}
+
+/**
+ * The carried columns from one row, or null when that row carries no confirmation.
+ *
+ * Gated on the attestation rather than on any single value being present: a row with a stray band
+ * and no `confirmed_at` was never agreed to by anyone, and copying it forward would manufacture an
+ * agreement out of a leftover.
+ */
+function pickConstraintColumns(
+  row: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!row) return null
+  if (row.writer_constraints_confirmed_at == null) return null
+
+  const out: Record<string, unknown> = {}
+  for (const col of WRITER_CONSTRAINT_COLUMNS) {
+    if (COLUMNS_NOT_WRITTEN_BY_CONFIRMATION.includes(col as never)) continue
+    out[col] = row[col] ?? null
+  }
+  return out
 }

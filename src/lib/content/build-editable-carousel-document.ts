@@ -1,12 +1,17 @@
 import type { CarouselRenderInput } from './carousel-render-contract'
 import type { CarouselRenderVariant } from './carousel-render-variants'
 import type { CarouselTypographyResolution } from './carousel-typography-resolution'
-import { resolveCarouselSlideTextSlots } from './carousel-style-profile'
+import {
+  resolveCarouselReferenceEntry,
+  resolveCarouselSlideTextSlots,
+} from './carousel-style-profile'
 import {
   parseEditableCarouselDocument,
+  parseEditableCarouselManifest,
   type EditableCarouselDocument,
   type EditableCarouselElement,
 } from './editable-carousel-manifest'
+import { readCarouselEditableReconstruction } from './carousel-editable-reconstruction'
 
 const DEFAULT_MEDIA_BOX = { x: 0, y: 0, width: 1, height: 0.67 }
 const DEFAULT_PANEL_BOX = { x: 0, y: 0.62, width: 1, height: 0.38 }
@@ -22,8 +27,11 @@ function highlightSpans(text: string, phrase: string | undefined, accent: string
   ].filter((span) => span.text.length > 0)
 }
 
-function selectedReferenceLayout(input: CarouselRenderInput, position: number) {
-  return input.styleProfile.referenceSequence.find((entry) => entry.position === position)?.layout
+function selectedReferenceLayout(
+  input: CarouselRenderInput,
+  slide: CarouselRenderInput['slides'][number],
+) {
+  return resolveCarouselReferenceEntry(input.styleProfile, slide)?.layout
 }
 
 function primaryFontFamily(value: string): string {
@@ -84,8 +92,24 @@ export function buildEditableCarouselDocument(params: {
   const { input, variant } = params
   const reasonCodes = new Set<string>()
   const warnings = new Set<string>()
+  const reconstruction = variant.method === 'ai_reference'
+    ? readCarouselEditableReconstruction(variant.renderMetadata)
+    : null
   const slides = input.slides.map((slide, index) => {
-    const layout = selectedReferenceLayout(input, slide.position)
+    const reconstructed = reconstruction?.slides.find((candidate) => candidate.position === slide.position)
+    if ((reconstructed?.status === 'ready' || reconstructed?.status === 'partial') && reconstructed.manifest) {
+      try {
+        const manifest = parseEditableCarouselManifest(reconstructed.manifest)
+        if (reconstructed.status === 'partial') {
+          reasonCodes.add('post_render_reconstruction_partial')
+          for (const reason of reconstructed.reasonCodes) warnings.add(reason)
+        }
+        return manifest
+      } catch {
+        reasonCodes.add('post_render_reconstruction_invalid')
+      }
+    }
+    const layout = selectedReferenceLayout(input, slide)
     const { headline, body } = resolveCarouselSlideTextSlots(input.styleProfile, slide)
     const variantSlides = Array.isArray(variant.renderMetadata?.slides) ? variant.renderMetadata.slides : []
     const storedSlide = variantSlides[index] && typeof variantSlides[index] === 'object'
@@ -121,17 +145,21 @@ export function buildEditableCarouselDocument(params: {
     for (const warning of layout?.warnings ?? []) warnings.add(warning)
 
     const mediaBox = layout?.mediaBox ?? DEFAULT_MEDIA_BOX
-    const detectedPanel = layout?.backgroundTreatment?.box
-      ? { box: layout.backgroundTreatment.box, fill: layout.backgroundTreatment.color ?? input.theme.background }
-      : { box: DEFAULT_PANEL_BOX, fill: input.theme.background }
+    const detectedPanel = layout?.backgroundTreatment?.type === 'none'
+      ? null
+      : layout?.backgroundTreatment?.box
+        ? { box: layout.backgroundTreatment.box, fill: layout.backgroundTreatment.color ?? input.theme.background }
+        : { box: DEFAULT_PANEL_BOX, fill: input.theme.background }
     // A selected AI slide is flattened and can contain baked date/logo/text near the photo-panel
     // boundary. Extend the opaque editable panel slightly upward so those pixels cannot duplicate
     // the clean editable layers placed above it.
-    const artworkMaskStart = Number(Math.max(
-      0,
-      Math.min(detectedPanel.box.y, layout?.dateBadge?.box.y ?? detectedPanel.box.y) - 0.04,
-    ).toFixed(6))
-    const panel = useFlattenedFallback
+    const artworkMaskStart = detectedPanel
+      ? Number(Math.max(
+          0,
+          Math.min(detectedPanel.box.y, layout?.dateBadge?.box.y ?? detectedPanel.box.y) - 0.04,
+        ).toFixed(6))
+      : null
+    const panel = useFlattenedFallback && detectedPanel && artworkMaskStart != null
       ? {
           ...detectedPanel,
           box: {
@@ -168,12 +196,14 @@ export function buildEditableCarouselDocument(params: {
       reasonCodes.add('slide_asset_missing')
     }
 
-    elements.push({
-      id: `slide-${slide.position}-panel`, name: 'Text panel', type: 'rectangle',
-      box: panel.box, zIndex: 10, locked: false, origin: layout ? 'detected' : 'inferred',
-      confidence: layout?.confidence, warnings: layout?.warnings ?? [], fill: panel.fill,
-      borderRadiusPx: 0,
-    })
+    if (panel) {
+      elements.push({
+        id: `slide-${slide.position}-panel`, name: 'Text panel', type: 'rectangle',
+        box: panel.box, zIndex: 10, locked: false, origin: layout ? 'detected' : 'inferred',
+        confidence: layout?.confidence, warnings: layout?.warnings ?? [], fill: panel.fill,
+        borderRadiusPx: 0,
+      })
+    }
 
     const badge = layout?.dateBadge
     if (slide.dateLabel && badge) {
@@ -211,10 +241,14 @@ export function buildEditableCarouselDocument(params: {
       id: `slide-${slide.position}-headline`, name: 'Headline', type: 'text',
       box: headline.box, zIndex: 30, locked: false, origin: 'operator', warnings: [],
       text: slide.headline,
-      spans: layout?.headlineHighlightMode && layout.headlineHighlightMode !== 'none'
-        ? highlightSpans(slide.headline, slide.highlightPhrase, input.theme.accent)
+      spans: (headline.colorSemantics?.emphasisColor || (layout?.headlineHighlightMode && layout.headlineHighlightMode !== 'none'))
+        ? highlightSpans(
+            slide.headline,
+            slide.highlightPhrase,
+            headline.colorSemantics?.emphasisColor ?? input.theme.accent,
+          )
         : [],
-      color: headline.typography?.color ?? input.theme.foreground,
+      color: headline.colorSemantics?.baseColor ?? headline.typography?.color ?? input.theme.foreground,
       fontFamily: selectedHeadingFont, detectedFontFamily: detectedHeadingFont,
       fontSelection: headingSubstituted ? 'substituted' : 'exact',
       requestedFontSizePx: headlineRequestedSize, fontSizePx: headlineSize,
@@ -237,7 +271,7 @@ export function buildEditableCarouselDocument(params: {
       elements.push({
         id: `slide-${slide.position}-body`, name: 'Body', type: 'text', box: body.box,
         zIndex: 31, locked: false, origin: 'operator', warnings: [], text: slide.body, spans: [],
-        color: body.typography?.color ?? input.theme.foreground, fontFamily: input.theme.bodyFont,
+        color: body.colorSemantics?.baseColor ?? body.typography?.color ?? input.theme.foreground, fontFamily: input.theme.bodyFont,
         fontSizePx: body.typography?.sizePx ?? 32,
         fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
         lineHeight: body.typography?.lineHeight ?? 1.25, align: body.align, paddingPx: 0,
@@ -293,7 +327,14 @@ export function buildEditableCarouselDocument(params: {
   // blocking here made every empty-brand-kit workspace unexportable (found live 2026-08-17 on the
   // first layered export: Daman has no logo, so 'unavailable' fired despite 7/7 clean backgrounds).
   // Both codes stay REPORTED on the document; neither blocks.
-  const NON_BLOCKING_REASONS = new Set(['clean_source_photo_missing', 'workspace_logo_missing'])
+  const NON_BLOCKING_REASONS = new Set([
+    'clean_source_photo_missing',
+    'workspace_logo_missing',
+    // A partial post-render reconstruction deliberately keeps the affected slide as flattened
+    // artwork while preserving the other editable layers. It must remain downloadable as a
+    // partial PPTX instead of being mislabeled as unsafe/unavailable.
+    'post_render_reconstruction_partial',
+  ])
   const unavailableReasons = [...reasonCodes].some((reason) => !NON_BLOCKING_REASONS.has(reason))
   // 'layered' may carry ZERO reason codes (manifest schema refinement) — any surviving
   // non-blocking code (missing photo, missing logo) downgrades to 'partial', which exports.

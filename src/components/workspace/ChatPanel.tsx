@@ -2,8 +2,9 @@
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
-import { getToolName, isToolUIPart } from 'ai'
 import { useWorkspace } from './WorkspaceProvider'
+import { BottomSheet } from '@/components/dashboard/BottomSheet'
+import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
 import {
   Bot,
@@ -41,6 +42,8 @@ import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
 import {
   uiMessagesToChatMessages,
+  CONTENT_PRODUCING_TOOLS,
+  settleRunningToolParts,
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
@@ -131,8 +134,12 @@ function formatRelativeTime(dateStr: string): string {
  */
 const MAX_STREAM_REATTACHES = 5
 
-/** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
-const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
+export const ACTIVE_TASK_POLL_MS = 8_000
+export const ACTIVE_TASK_GONE_POLLS = 2
+const DEAD_TURN_NOTICE =
+  "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
+const SLOW_TURN_NOTICE =
+  "This turn is taking too long. If the article already appeared in the feed, it's saved — you can keep going."
 
 interface PendingAttachment {
   id: string
@@ -180,7 +187,7 @@ function ConversationRow({
     }`}>
       <button
         onClick={() => onSelect(conv)}
-        className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left text-foreground"
+        className="flex min-h-[44px] lg:min-h-0 min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left text-foreground"
       >
         <MessageSquare className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
@@ -212,7 +219,13 @@ function ConversationRow({
           event.stopPropagation()
           onAction(conv)
         }}
-        className="mr-1.5 mt-1.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-black/5 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-50"
+        /**
+         * ENG-439 U15 (R11) — 24px and hover-only is a desktop affordance twice over: a thumb
+         * cannot hit it and a touch screen has no hover to reveal it with. Below `lg` it is a
+         * normal 44px control that is simply THERE; the reveal-on-hover behaviour is kept, scoped
+         * to `lg`, where a pointer exists to trigger it.
+         */
+        className="mr-1.5 mt-0 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-black/5 hover:text-foreground disabled:opacity-50 lg:mt-1.5 lg:h-6 lg:w-6 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
       >
         {busy
           ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -293,7 +306,8 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
 }
 
 export function ChatPanel() {
-  const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const isPhone = useIsPhoneViewport()
+  const { workspace, viewerName, bumpFeedRefresh, feedRefreshKey, setPendingGeneration, setActiveConversationId } = useWorkspace()
   /**
    * ENG-214 — the rendered list is composed, not owned:
    *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
@@ -315,6 +329,8 @@ export function ChatPanel() {
   const [jumpNote, setJumpNote] = useState<string | null>(null)
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
+  const activeTaskRef = useRef(activeTask)
+  activeTaskRef.current = activeTask
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   /**
@@ -363,6 +379,7 @@ export function ChatPanel() {
   const reattachCountRef = useRef(0)
   /** `handleTurnFinish` is defined above `loadActiveTask` and needs to call it. */
   const loadActiveTaskRef = useRef<((conversationId: string) => Promise<void>) | null>(null)
+  const deadTurnHandledRef = useRef(false)
 
   const transport = useMemo(() => {
     // Captured, then compared against the ref: a response for a chat the operator has already
@@ -450,6 +467,22 @@ export function ChatPanel() {
     }
   }, [workspace.id])
 
+  const settleDeadTurn = useCallback((notice: string) => {
+    if (deadTurnHandledRef.current) return
+    deadTurnHandledRef.current = true
+    const chat = chatRef.current
+    if (chat) {
+      const next = settleRunningToolParts(chat.messages, 'all-failed')
+      if (next !== chat.messages) chat.setMessages(next)
+      void chat.stop()
+    }
+    resumeAbortRef.current?.abort()
+    resumeAbortRef.current = null
+    setActiveTask(null)
+    setPendingGeneration(false)
+    appendNote(notice)
+  }, [appendNote, setPendingGeneration])
+
   const handleTurnFinish = useCallback(async (
     { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
   ) => {
@@ -473,9 +506,14 @@ export function ChatPanel() {
       // So re-attach. If the task is still running we get a fresh stream for its remaining time; if
       // it finished while we were disconnected, `loadActiveTask` finds no active task, clears the
       // spinner, and pulls the persisted messages in. Bounded, because a re-attach that cannot stop
-      // is a poll: five reconnections cover ~25 minutes, far past any real turn, and a task stuck
-      // beyond that is the reaper's problem rather than this component's.
-      if (reattachCountRef.current >= MAX_STREAM_REATTACHES) return
+      // is a poll: five reconnections cover ~25 minutes, far past any real turn. Past that bound a
+      // still-running spinner is the hang. A `waiting` turn ending its stream is the wait-card path.
+      if (reattachCountRef.current >= MAX_STREAM_REATTACHES) {
+        if (activeTaskRef.current?.status !== 'waiting') {
+          settleDeadTurn(SLOW_TURN_NOTICE)
+        }
+        return
+      }
       reattachCountRef.current += 1
       const conversation = conversationIdRef.current
       if (conversation) void loadActiveTaskRef.current?.(conversation)
@@ -485,7 +523,7 @@ export function ChatPanel() {
     bumpFeedRefresh()
     refreshConversationsRef.current?.()
     await refreshPersistedMessages()
-  }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration])
+  }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
   const chat = useChat({
     id: chatKey,
@@ -519,7 +557,7 @@ export function ChatPanel() {
   /**
    * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
    * (Thinking… → TOOL_LABELS → Writing…). Mid-stream client retry stays deferred;
-   * see docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md § ENG-24.
+   * see ENG-188 / ENG-24 in Linear and git history.
    */
   const activityLabel = useMemo(() => {
     let runningToolLabel: string | null = null
@@ -550,15 +588,82 @@ export function ChatPanel() {
     if (chat.status === 'streaming') setActiveTask(promoteDispatchingTask)
   }, [chat.status])
 
-  // Feed placeholder, derived rather than toggled: true exactly while a content-producing tool runs.
+  // Feed placeholder follows the visible steps, not the SDK's leftover `input-available` parts.
   useEffect(() => {
-    const generating = chat.messages.some((message) => message.parts.some((part) => (
-      isToolUIPart(part)
-      && CONTENT_PRODUCING_TOOLS.has(getToolName(part))
-      && (part.state === 'input-streaming' || part.state === 'input-available')
-    )))
+    const generating = messages.some((message) => {
+      if (message.messageType !== 'tool_group') return false
+      const steps = (message.metadata?.steps as ToolGroupStep[] | undefined) ?? []
+      return steps.some((step) => (
+        step.status === 'running' && CONTENT_PRODUCING_TOOLS.has(step.toolName)
+      ))
+    })
     setPendingGeneration(generating)
-  }, [chat.messages, setPendingGeneration])
+  }, [messages, setPendingGeneration])
+
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
+
+  // Hung open streams never fire onFinish. Do not call loadActiveTask here — that aborts a live resume.
+  useEffect(() => {
+    if (!conversationId) return
+    let cancelled = false
+    let misses = 0
+    let seenTaskId: string | null = null
+    const poll = async () => {
+      if (cancelled) return
+      if (!streamingRef.current && !activeTaskRef.current) return
+      try {
+        const response = await fetch(
+          `/api/agent/${workspace.id}/conversations/${conversationId}/active-task`,
+        )
+        if (!response.ok || cancelled) return
+        const body = await response.json() as {
+          task?: unknown
+          latest?: { id?: string; status?: string } | null
+        }
+        const snapshot = snapshotFromActiveTask(body)
+        if (snapshot) {
+          misses = 0
+          seenTaskId = snapshot.taskId
+          return
+        }
+        if (!seenTaskId && !activeTaskRef.current?.taskId) return
+        misses += 1
+        if (misses < ACTIVE_TASK_GONE_POLLS) return
+        const latestStatus = body.latest?.status
+        if (latestStatus === 'completed' || latestStatus === 'cancelled') {
+          cancelled = true
+          resumeAbortRef.current?.abort()
+          resumeAbortRef.current = null
+          void chatRef.current?.stop()
+          setActiveTask(null)
+          setPendingGeneration(false)
+          void refreshPersistedMessages()
+          return
+        }
+        cancelled = true
+        settleDeadTurn(DEAD_TURN_NOTICE)
+      } catch {
+        // Next tick retries.
+      }
+    }
+    const timer = setInterval(() => { void poll() }, ACTIVE_TASK_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [conversationId, workspace.id, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
+
+  // A feed INSERT while a producing tool is still spinning: the piece landed, the stream never said so.
+  const seenFeedKeyRef = useRef(feedRefreshKey)
+  useEffect(() => {
+    if (feedRefreshKey === seenFeedKeyRef.current) return
+    seenFeedKeyRef.current = feedRefreshKey
+    const chat = chatRef.current
+    if (!chat) return
+    const next = settleRunningToolParts(chat.messages, 'oldest-content-done')
+    if (next !== chat.messages) chat.setMessages(next)
+  }, [feedRefreshKey])
 
   const detachCurrentStream = useCallback(() => {
     streamScopeRef.current += 1
@@ -579,7 +684,15 @@ export function ChatPanel() {
     streamScopeRef.current += 1
     resumeAbortRef.current?.abort()
     void chatRef.current?.stop()
-  }, [])
+    // ENG-439 U5 — clearing the pending pair is part of detaching, not an extra.
+    //
+    // Below `lg` this component now UNMOUNTS on a route change (it used to be CSS-hidden and stay
+    // mounted), so this cleanup runs mid-generation for the first time. Aborting the stream without
+    // clearing `pendingGeneration` strands the Feed's "Creating content…" placeholder for the rest
+    // of the session: nothing else can clear it, because `useInFlightRunWatcher`'s clear arm is
+    // claim-checked against its own ADOPTED_RUN_GENERATION sentinel and will not touch a chat's.
+    setPendingGeneration(false)
+  }, [setPendingGeneration])
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -639,6 +752,7 @@ export function ChatPanel() {
     // Opening a conversation is a human deciding to watch it — a fresh allowance, including after
     // `detachCurrentStream` spent the previous one on the way out of the last conversation.
     reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
     void loadActiveTask(conversationId)
   }, [conversationId, loadActiveTask])
 
@@ -664,6 +778,8 @@ export function ChatPanel() {
       current.forEach(revokeBlobPreview)
       return []
     })
+    reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
 
     try {
       const res = await fetch(
@@ -937,6 +1053,7 @@ export function ChatPanel() {
 
     // A new turn gets its own re-attach allowance; the previous turn's spend must not shorten it.
     reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
   }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
 
@@ -969,11 +1086,141 @@ export function ChatPanel() {
   }, [activeTask?.taskId, chat, setPendingGeneration, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // ENG-439 U16 (R25) — Enter SENDS on a desktop and inserts a NEWLINE on a phone.
+    //
+    // On a soft keyboard Enter is the newline key: it is where a thumb goes to start the next
+    // sentence, and it carries no modifier to distinguish it with. Sending on it meant a
+    // two-sentence instruction fired after the first — and dictation, which the phone keyboard
+    // inserts as ordinary text, hit it constantly. The send arrow is the deliberate action there.
+    //
+    // Desktop is untouched: Enter sends, Shift+Enter breaks the line, as it always has.
+    if (isPhone) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend()
     }
   }
+
+  /**
+   * The switcher's contents, rendered in exactly one place and shown two ways (ENG-439 U15, R11).
+   *
+   * Search, the active list, the archived tab, restore and New chat all already exist — what a
+   * phone needed was a different container, not a second switcher. Extracting this rather than
+   * copying it is what keeps the two from drifting about which chats are reachable.
+   */
+  const switcherPanel = (
+    <>
+          <div className="border-b border-black/10 p-2">
+            <div className="flex items-center gap-2 rounded-md border border-black/10 px-2 py-1.5">
+              {searching
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                : <Search className="h-3.5 w-3.5 text-muted-foreground" />}
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="Search chats…"
+                aria-label="Search chats"
+                className="min-w-0 flex-1 bg-transparent font-sans text-xs outline-none placeholder:text-muted-foreground"
+              />
+              {searchQuery && (
+                <button type="button" onClick={() => setSearchQuery('')} aria-label="Clear search" className="flex h-11 w-11 lg:h-auto lg:w-auto flex-shrink-0 items-center justify-center">
+                  <X className="h-3 w-3 text-muted-foreground" />
+                </button>
+              )}
+            </div>
+          </div>
+          {searchQuery.trim() ? (
+            searching && searchResults === null ? (
+              <SwitcherNote>Searching…</SwitcherNote>
+            ) : searchError ? (
+              <SwitcherNote>
+                Couldn’t search your chats.{' '}
+                <button onClick={retrySearch} className="text-primary underline">Retry</button>
+              </SwitcherNote>
+            ) : (searchResults?.length ?? 0) === 0 ? (
+              <SwitcherNote>No matches in this workspace.</SwitcherNote>
+            ) : (
+              <div className="p-1.5">
+                {searchResults?.map((result) => (
+                  <SearchResultRow
+                    key={`${result.conversationId}:${result.messageId ?? 'title'}`}
+                    result={result}
+                    onSelect={handleSelectResult}
+                  />
+                ))}
+              </div>
+            )
+          ) : (
+            <>
+              <div className="flex border-b border-black/10 font-sans text-[11px] font-medium">
+                {(['active', 'archived'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setSwitcherTab(tab)}
+                    className={`flex-1 px-3 py-2 capitalize ${
+                      switcherTab === tab
+                        ? '-mb-px border-b-2 border-primary text-primary'
+                        : 'text-muted-foreground'
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+              {switcherTab === 'active' ? (
+                loadingList && conversations.length === 0 ? (
+                  <SwitcherNote><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading chats…</SwitcherNote>
+                ) : listError && conversations.length === 0 ? (
+                  <SwitcherNote>
+                    Couldn’t load your chats.{' '}
+                    <button onClick={retryLoadList} className="text-primary underline">Retry</button>
+                  </SwitcherNote>
+                ) : conversations.length === 0 ? (
+                  <SwitcherNote>No previous chats yet.</SwitcherNote>
+                ) : (
+                  <div className="p-1.5">
+                    {conversations.map((conv) => (
+                      <ConversationRow
+                        key={conv.id}
+                        conv={conv}
+                        isCurrent={conv.id === conversationId}
+                        onSelect={switchConversation}
+                        action="archive"
+                        onAction={handleArchive}
+                        busy={archivingIds.has(conv.id)}
+                      />
+                    ))}
+                  </div>
+                )
+              ) : loadingArchived && archivedConversations.length === 0 ? (
+                <SwitcherNote><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading archived chats…</SwitcherNote>
+              ) : archivedError && archivedConversations.length === 0 ? (
+                <SwitcherNote>
+                  Couldn’t load your archived chats.{' '}
+                  <button onClick={refreshArchived} className="text-primary underline">Retry</button>
+                </SwitcherNote>
+              ) : archivedConversations.length === 0 ? (
+                <SwitcherNote>No archived chats.</SwitcherNote>
+              ) : (
+                <div className="p-1.5">
+                  {archivedConversations.map((conv) => (
+                    <ConversationRow
+                      key={conv.id}
+                      conv={conv}
+                      isCurrent={conv.id === conversationId}
+                      onSelect={switchConversation}
+                      action="restore"
+                      onAction={handleUnarchive}
+                      busy={archivingIds.has(conv.id)}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+    </>
+  )
 
   return (
     <div
@@ -998,7 +1245,7 @@ export function ChatPanel() {
         <div className="relative flex-1 min-w-0" ref={dropdownRef}>
           <button
             onClick={() => setDropdownOpen(!dropdownOpen)}
-            className="flex items-center gap-1.5 text-left w-full min-w-0 hover:bg-muted/50 rounded-lg px-2 py-1 -mx-2 transition-colors"
+            className="flex min-h-[44px] lg:min-h-0 items-center gap-1.5 text-left w-full min-w-0 hover:bg-muted/50 rounded-lg px-2 py-1 -mx-2 transition-colors"
           >
             <Bot className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
             <span className="font-display text-sm font-semibold truncate">
@@ -1010,126 +1257,32 @@ export function ChatPanel() {
             </span>
           </button>
 
-          {/* Dropdown */}
-          {dropdownOpen && (
+          {/* Dropdown — DESKTOP only. Below `lg` the same contents render in a sheet (U15):
+              this box is `absolute … max-h-[300px]`, which at phone width clips the list to about
+              four rows and leaves the archived tab unreachable. */}
+          {dropdownOpen && !isPhone && (
             <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[300px] overflow-y-auto">
-              <div className="border-b border-black/10 p-2">
-                <div className="flex items-center gap-2 rounded-md border border-black/10 px-2 py-1.5">
-                  {searching
-                    ? <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                    : <Search className="h-3.5 w-3.5 text-muted-foreground" />}
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Search chats…"
-                    aria-label="Search chats"
-                    className="min-w-0 flex-1 bg-transparent font-sans text-xs outline-none placeholder:text-muted-foreground"
-                  />
-                  {searchQuery && (
-                    <button type="button" onClick={() => setSearchQuery('')} aria-label="Clear search">
-                      <X className="h-3 w-3 text-muted-foreground" />
-                    </button>
-                  )}
-                </div>
-              </div>
-              {searchQuery.trim() ? (
-                searching && searchResults === null ? (
-                  <SwitcherNote>Searching…</SwitcherNote>
-                ) : searchError ? (
-                  <SwitcherNote>
-                    Couldn’t search your chats.{' '}
-                    <button onClick={retrySearch} className="text-primary underline">Retry</button>
-                  </SwitcherNote>
-                ) : (searchResults?.length ?? 0) === 0 ? (
-                  <SwitcherNote>No matches in this workspace.</SwitcherNote>
-                ) : (
-                  <div className="p-1.5">
-                    {searchResults?.map((result) => (
-                      <SearchResultRow
-                        key={`${result.conversationId}:${result.messageId ?? 'title'}`}
-                        result={result}
-                        onSelect={handleSelectResult}
-                      />
-                    ))}
-                  </div>
-                )
-              ) : (
-                <>
-                  <div className="flex border-b border-black/10 font-sans text-[11px] font-medium">
-                    {(['active', 'archived'] as const).map((tab) => (
-                      <button
-                        key={tab}
-                        onClick={() => setSwitcherTab(tab)}
-                        className={`flex-1 px-3 py-2 capitalize ${
-                          switcherTab === tab
-                            ? '-mb-px border-b-2 border-primary text-primary'
-                            : 'text-muted-foreground'
-                        }`}
-                      >
-                        {tab}
-                      </button>
-                    ))}
-                  </div>
-                  {switcherTab === 'active' ? (
-                    loadingList && conversations.length === 0 ? (
-                      <SwitcherNote><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading chats…</SwitcherNote>
-                    ) : listError && conversations.length === 0 ? (
-                      <SwitcherNote>
-                        Couldn’t load your chats.{' '}
-                        <button onClick={retryLoadList} className="text-primary underline">Retry</button>
-                      </SwitcherNote>
-                    ) : conversations.length === 0 ? (
-                      <SwitcherNote>No previous chats yet.</SwitcherNote>
-                    ) : (
-                      <div className="p-1.5">
-                        {conversations.map((conv) => (
-                          <ConversationRow
-                            key={conv.id}
-                            conv={conv}
-                            isCurrent={conv.id === conversationId}
-                            onSelect={switchConversation}
-                            action="archive"
-                            onAction={handleArchive}
-                            busy={archivingIds.has(conv.id)}
-                          />
-                        ))}
-                      </div>
-                    )
-                  ) : loadingArchived && archivedConversations.length === 0 ? (
-                    <SwitcherNote><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading archived chats…</SwitcherNote>
-                  ) : archivedError && archivedConversations.length === 0 ? (
-                    <SwitcherNote>
-                      Couldn’t load your archived chats.{' '}
-                      <button onClick={refreshArchived} className="text-primary underline">Retry</button>
-                    </SwitcherNote>
-                  ) : archivedConversations.length === 0 ? (
-                    <SwitcherNote>No archived chats.</SwitcherNote>
-                  ) : (
-                    <div className="p-1.5">
-                      {archivedConversations.map((conv) => (
-                        <ConversationRow
-                          key={conv.id}
-                          conv={conv}
-                          isCurrent={conv.id === conversationId}
-                          onSelect={switchConversation}
-                          action="restore"
-                          onAction={handleUnarchive}
-                          busy={archivingIds.has(conv.id)}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
+              {switcherPanel}
             </div>
           )}
         </div>
 
+        {/* Below `lg`: the same state, in a sheet with room for the whole list. */}
+        {isPhone && (
+          <BottomSheet
+            open={dropdownOpen}
+            onOpenChange={setDropdownOpen}
+            title="Chats with this client"
+            description="Search, pick up an old thread, or start a new one."
+          >
+            <div className="px-4 pb-3">{switcherPanel}</div>
+          </BottomSheet>
+        )}
+
         {/* New Chat button (always visible) */}
         <button
           onClick={handleNewChat}
-          className="h-7 w-7 rounded-md flex items-center justify-center hover:bg-muted/50 transition-colors flex-shrink-0"
+          className="h-11 w-11 lg:h-7 lg:w-7 rounded-md flex items-center justify-center hover:bg-muted/50 transition-colors flex-shrink-0"
           title="New Chat"
         >
           <Plus className="h-4 w-4 text-muted-foreground" />
@@ -1276,7 +1429,7 @@ export function ChatPanel() {
               || loadingMessages
               || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
             }
-            className="w-9 h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
+            className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
             title={`Attach an image (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
             <Paperclip className="h-4 w-4" />
@@ -1314,7 +1467,7 @@ export function ChatPanel() {
           {streaming || activeTask ? (
             <button
               onClick={handleStop}
-              className="w-9 h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
+              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
               title="Stop"
             >
               <Square className="h-3.5 w-3.5" />
@@ -1332,7 +1485,7 @@ export function ChatPanel() {
                 || attachments.some((attachment) => attachment.uploading)
               }
               title="Send"
-              className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
+              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
             >
               <Send className="h-4 w-4" />
             </button>

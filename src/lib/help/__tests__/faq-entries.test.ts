@@ -103,6 +103,14 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(allText).not.toMatch(/avatar|story studio|reels|house lens|content workflow/i)
   })
 
+  it('uses navigation-neutral wording for the Library', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.question === 'Where can I find past generations?')
+    const text = faqEntryText(entry!)
+
+    expect(text).toMatch(/open Library from navigation/i)
+    expect(text).not.toMatch(/sidebar|delete/i)
+  })
+
   it('describes credits using only the three visible media types', () => {
     const entry = FAQ_ENTRIES.find((item) => item.question === 'What are credits and how do they work?')
     expect(entry?.answer).toMatch(/images, videos, and voiceovers/i)

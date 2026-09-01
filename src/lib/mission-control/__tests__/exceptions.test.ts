@@ -37,6 +37,12 @@ function makeService(opts: {
     queried.push(table)
     const result = opts.tables[table] ?? empty
     let rows = [...result.data] as Array<Record<string, unknown>>
+    // ENG-436 — `listExceptions` now filters `is_personal = false`, so the workspace lookup drops
+    // any row that does not carry the column. Defaulting it keeps every fixture here meaning what it
+    // always meant (a CLIENT workspace, not someone's personal scratchpad).
+    if (table === 'client_workspaces') {
+      rows = rows.map((row) => ({ is_personal: false, ...row }))
+    }
     const b: Record<string, unknown> = {}
     const chain = () => b
     b.select = chain
@@ -174,7 +180,8 @@ describe('listExceptions — failed_task lane (U6 Half B)', () => {
     const { service, queried } = makeService({ isStaff: false, tables: {} })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
     const out = await listExceptions('nobody')
-    expect(out).toEqual({ exceptions: [], total: 0 })
+    // ENG-436 added `partial`. A non-staff caller is a TRUE zero, not an uncounted one.
+    expect(out).toEqual({ exceptions: [], total: 0, partial: false })
     expect(queried).not.toContain('agent_tasks')
   })
 

@@ -42,7 +42,7 @@ vi.mock('@/components/clients/EditorialGuidelineStep', () => ({
   EditorialGuidelineStep: () => <div />,
 }))
 vi.mock('@/components/workspace/BrandSources', () => ({ BrandSources: () => <div /> }))
-vi.mock('@/components/clients/BrandResearchPanel', () => ({ BrandResearchPanel: () => <div /> }))
+vi.mock('@/components/clients/GuidelineRefreshControl', () => ({ GuidelineRefreshControl: () => <div /> }))
 vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({
   WorkspaceCompletionBanner: () => <div />,
 }))
@@ -63,6 +63,8 @@ afterEach(() => {
 
 import {
   WriterConstraintsCard,
+  articleTargetProvenanceLabel,
+  BAND_ARMING_CONSEQUENCE,
   type WriterConstraintsState,
 } from '@/components/clients/WriterConstraintsCard'
 import type { ConfirmedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
@@ -166,10 +168,22 @@ const armingAcknowledgment = () =>
     | HTMLInputElement
     | null
 
-/** Tick the arming acknowledgment if the card asks for one, then confirm. */
+/**
+ * The ENG-317 band-arming tick, when the card is asking for one.
+ *
+ * A SECOND checkbox beside the structure one, and the tests treat it that way: `renderCard`'s
+ * default `applied` carries no band, so any test that types a band into the form gets this prompt
+ * — which is the point. One tick covering two behaviours is what this split exists to prevent.
+ */
+const bandArmingAcknowledgment = () =>
+  screen.queryByRole('checkbox', { name: /first word band/i }) as HTMLInputElement | null
+
+/** Tick whichever arming acknowledgments the card asks for, then confirm. */
 function confirmConstraints() {
   const acknowledgment = armingAcknowledgment()
   if (acknowledgment) fireEvent.click(acknowledgment)
+  const bandAcknowledgment = bandArmingAcknowledgment()
+  if (bandAcknowledgment) fireEvent.click(bandAcknowledgment)
   fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
 }
 
@@ -733,51 +747,20 @@ describe('confirming posts exactly the approved values', () => {
   })
 })
 
-describe('the onboarding flow actually renders it (KTD2)', () => {
-  it('mounts the card beside the client-confirmation card, outside the lens step', async () => {
-    // A source-text grep for `<WriterConstraintsCard` cannot tell a rendered component from an
-    // unused import, and it cannot see the early `return null`. Rendering the flow can.
-    //
-    // The placement claim is the point: `WizardAccordion` renders a step's content only while that
-    // step is ACTIVE, so a card inside `PipelineStepper` would vanish the moment the operator
-    // navigated away — and the "come back later" visit is the whole use case (R2). Here the stepper
-    // is mocked to an empty div, so the card can only be visible if it sits OUTSIDE it.
-    const { OnboardingFlow } = await import('@/components/mission-control/OnboardingFlow')
-
-    render(
-      <OnboardingFlow
-        workspaceName="Client Co"
-        basics={{
-          workspaceId: 'w1',
-          initialContentLanguage: 'en',
-          initialRegulated: false,
-          initialJurisdiction: null,
-          initialRegulator: null,
-        }}
-        pipeline={{} as never}
-        completion={{
-          state: 'live',
-          lensId: 'lens-1',
-          currentVersionId: 'ver-1',
-          liveSince: null,
-          liveBy: null,
-        }}
-        clientConfirmation={{ state: { ok: true, confirmation: null }, currentVersionNumber: 2 }}
-        writerConstraints={{
-          state: UNCONFIRMED,
-          currentVersionNumber: 2,
-          // The MASTER LENS's own id, which is what the flow must hand the card — not
-          // `completion.lensId`, which comes from the denormalised workspace pointer.
-          lensId: 'lens-1',
-          applied: { versionId: 'ver-1', confirmationCoverage: null },
-        }}
-      />,
-    )
-
-    expect(screen.getByText('Writing constraints')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /review and confirm constraints/i })).toBeTruthy()
-  })
-})
+/*
+ * The "the onboarding flow actually renders it (KTD2)" block was DELETED with `OnboardingFlow`
+ * itself (ENG-421 U10).
+ *
+ * Its claim — that the card sits OUTSIDE `PipelineStepper`, so it survives navigating between
+ * wizard steps — is about a wizard that no longer exists. The board replaced it, and the card is
+ * mounted by `OnboardingBoardEditors` under the rules row and by the Brand Book's Rules chapter;
+ * `__tests__/components/workspace/BrandBook.test.tsx` asserts the Book half, including that the
+ * `#writer-constraints` anchor three live links point at still resolves.
+ *
+ * Rewriting the placement assertion against the board would have re-asserted nothing: the board
+ * renders a row's slot unconditionally once the row is done, so there is no vanishing state left
+ * to guard against.
+ */
 
 describe('the card re-syncs when the version underneath it changes (R4)', () => {
   it('drops the previous version’s confirmation when a re-generate lands a new version', () => {
@@ -850,7 +833,7 @@ describe('the card re-syncs when the version underneath it changes (R4)', () => 
  *
  * The incident this closes: on 2026-08-17 one click on this button wrote five numbers AND switched on
  * a checker that had never run for that client, whose repair then destroyed three finished articles.
- * Nothing on the card said the button did the second thing. `CONCEPTS.md`'s "Capability switch" entry
+ * Nothing on the card said the button did the second thing. The capability-switch contract
  * names the rule — a field whose PRESENCE selects a code path gets its own consent.
  */
 describe('the enforcement notice and the arming consent (ENG-326)', () => {
@@ -863,7 +846,11 @@ describe('the enforcement notice and the arming consent (ENG-326)', () => {
     // The sentence nobody could have guessed from a form full of numbers — and the one that says the
     // work is never lost (R1).
     expect(screen.getByText(/saved as written and flagged for a human to read/i)).toBeTruthy()
-    expect(screen.getByText(/nothing is blocked from publishing/i)).toBeTruthy()
+    // ENG-317 R7 — the blanket "nothing is blocked from publishing" claim was REMOVED, not
+    // softened: a confirmed word band makes it false once the length check runs, and the two claims
+    // must never render together. This is the one wording pin the convention allows, and it is
+    // negative on purpose — if the sentence comes back, the card is lying beside the band tick.
+    expect(screen.queryByText(/nothing is blocked from publishing/i)).toBeNull()
   })
 
   it.each([
@@ -989,5 +976,413 @@ describe('the enforcement notice and the arming consent (ENG-326)', () => {
       'research_posture',
       'version_id',
     ])
+  })
+})
+
+/**
+ * ENG-317 — the article-length TARGET, its provenance, and the derived band suggestion.
+ *
+ * The starvation this closes: `writer_target_article_words` was stored, seeded from each client's
+ * own samples and honoured by the writer, and the card had no input for it — so an operator could
+ * not change it by clicking. One level down, 8 of 9 live client lenses carried no word BAND at all,
+ * so the length check had nothing to judge on any workspace but one.
+ *
+ * Every negative assertion here imports the production string rather than re-spelling it: a
+ * re-spelled needle keeps passing after the copy changes, which is how a label leaks onto every
+ * edited target with a green suite.
+ */
+const SEED = { sampleCount: 6, avgWords: 198 }
+
+/** The UNCONFIRMED state plus a threaded target — the shape the page hands down (U2). */
+function withTarget(
+  articleTarget: {
+    stored: number | null
+    seed: { sampleCount: number; avgWords: number } | null
+    derivedFromSeed: boolean
+  },
+  overrides: Partial<Extract<WriterConstraintsState, { ok: true }>> = {},
+): WriterConstraintsState {
+  return { ...(UNCONFIRMED as Extract<WriterConstraintsState, { ok: true }>), ...overrides, articleTarget }
+}
+
+const targetInput = () => screen.getByLabelText(/target article words/i) as HTMLInputElement
+const minInput = () => screen.getByLabelText(/minimum article words/i) as HTMLInputElement
+const maxInput = () => screen.getByLabelText(/maximum article words/i) as HTMLInputElement
+const openEditor = () =>
+  fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+describe('the article-length target (R1, R2, R3)', () => {
+  it('shows the stored target in an editable box (AE1)', () => {
+    renderCard({ state: withTarget({ stored: 198, seed: SEED, derivedFromSeed: true }) })
+    openEditor()
+
+    expect(targetInput().value).toBe('198')
+  })
+
+  it('names the derivation with the real stored numbers while the seed still agrees (AE1)', () => {
+    renderCard({ state: withTarget({ stored: 198, seed: SEED, derivedFromSeed: true }) })
+
+    // Asserted through the production builder, not a re-spelled sentence.
+    expect(screen.getAllByText(new RegExp(articleTargetProvenanceLabel(SEED), 'i')).length)
+      .toBeGreaterThan(0)
+  })
+
+  it('goes silent once the stored value and the seed differ (AE1, second half)', () => {
+    // An operator saved 250 over the seeded 198. The label deliberately claims nothing rather than
+    // calling an edited number derived — the target carries no attribution columns by design.
+    renderCard({ state: withTarget({ stored: 250, seed: SEED, derivedFromSeed: false }) })
+    openEditor()
+
+    expect(screen.queryByText(new RegExp(articleTargetProvenanceLabel(SEED), 'i'))).toBeNull()
+    expect(targetInput().value).toBe('250')
+  })
+
+  it('renders an EMPTY box, never a house number, when the lens states no length (AE5)', () => {
+    // There is no house article length and there must not be one: it would be this system
+    // inventing the same figure the storyboard used to invent, earlier and with more authority.
+    renderCard({ state: withTarget({ stored: null, seed: null, derivedFromSeed: false }) })
+    openEditor()
+
+    expect(targetInput().value).toBe('')
+    expect(screen.getByText(/no target article length/i)).toBeTruthy()
+  })
+
+  it('offers the seed as a one-click prefill for a workspace whose target was lost', () => {
+    // A lens regenerated before R9 landed dropped its seeded target. The authoritative number is a
+    // click away rather than a database query — applied by the operator, never auto-saved.
+    renderCard({ state: withTarget({ stored: null, seed: SEED, derivedFromSeed: false }) })
+    openEditor()
+    expect(targetInput().value).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: /use 198/i }))
+
+    expect(targetInput().value).toBe('198')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('refuses a fractional target and a target outside the plausibility bounds (R2)', () => {
+    renderCard({ state: withTarget({ stored: 198, seed: SEED, derivedFromSeed: true }) })
+    openEditor()
+
+    fireEvent.change(targetInput(), { target: { value: '250.5' } })
+    expect(screen.getByText(/target article words must be a whole number/i)).toBeTruthy()
+    expect(confirmButton().disabled).toBe(true)
+
+    for (const bad of ['79', '3001']) {
+      fireEvent.change(targetInput(), { target: { value: bad } })
+      // The bounds are STATED, not merely refused — an error that does not name the band leaves
+      // the operator guessing which direction to move.
+      expect(screen.getByText(/target article words must be between 80 and 3000/i), bad).toBeTruthy()
+      expect(confirmButton().disabled, bad).toBe(true)
+    }
+  })
+
+  it('posts an emptied box as null — a cleared target is a real answer', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard({ state: withTarget({ stored: 198, seed: SEED, derivedFromSeed: true }) })
+    openEditor()
+
+    fireEvent.change(targetInput(), { target: { value: '' } })
+    confirmConstraints()
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string).target_article_words).toBeNull()
+  })
+
+  it('posts the edited target alongside the confirmation, in ONE request (KTD1)', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard({ state: withTarget({ stored: 198, seed: SEED, derivedFromSeed: true }) })
+    openEditor()
+
+    fireEvent.change(targetInput(), { target: { value: '250' } })
+    confirmConstraints()
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect(vi.mocked(fetch).mock.calls.length).toBe(1)
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string).target_article_words).toBe(250)
+  })
+
+  it('omits the field ENTIRELY when the prop was never threaded', async () => {
+    // A mis-threaded prop must never post null and wipe a seeded value. Absent means "this page did
+    // not tell the card what the stored target is", which is not the same as "there is none".
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard()
+    openEditor()
+    confirmConstraints()
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    expect(Object.keys(JSON.parse(init.body as string))).not.toContain('target_article_words')
+    // …and no box is offered either, so nothing on screen implies a value the card cannot post.
+    expect(screen.queryByLabelText(/target article words/i)).toBeNull()
+  })
+
+  it('shows the SAVED value and a matching provenance state between save and refresh (U3.7)', async () => {
+    // `router.refresh()` is what delivers the new target — the response cannot echo it back, since
+    // the route returns the CONFIRMATION and the target is deliberately not part of one. Without a
+    // local bridge the card settles out of edit mode showing 198 with "derived from 6 onboarding
+    // samples" beside it, for as long as the refetch takes.
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard({ state: withTarget({ stored: 198, seed: SEED, derivedFromSeed: true }) })
+    openEditor()
+
+    fireEvent.change(targetInput(), { target: { value: '250' } })
+    confirmConstraints()
+
+    await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
+    expect(screen.getByText(/250 words/i)).toBeTruthy()
+    expect(screen.queryByText(new RegExp(articleTargetProvenanceLabel(SEED), 'i'))).toBeNull()
+  })
+})
+
+describe('the just-saved target is a bridge, not a second store', () => {
+  it('releases the local value once the refreshed prop agrees with it', async () => {
+    // Round 1's stale-prop bug inverted: a local override that never releases hides another
+    // operator's later change behind this operator's own cache for as long as the card is mounted.
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    const { rerender } = renderCard({
+      state: withTarget({ stored: 198, seed: SEED, derivedFromSeed: true }),
+    })
+    openEditor()
+    fireEvent.change(targetInput(), { target: { value: '250' } })
+    confirmConstraints()
+    await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
+    expect(screen.getByText(/250 words/i)).toBeTruthy()
+
+    // The refetch lands with 250 — the bridge is released…
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={withTarget({ stored: 250, seed: SEED, derivedFromSeed: false })}
+        applied={{ versionId: 'ver-1', confirmationCoverage: null }}
+      />,
+    )
+    expect(screen.getByText(/250 words/i)).toBeTruthy()
+
+    // …so a LATER server value (another operator's edit) is shown, not swallowed.
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={withTarget({ stored: 320, seed: SEED, derivedFromSeed: false })}
+        applied={{ versionId: 'ver-1', confirmationCoverage: null }}
+      />,
+    )
+    expect(screen.getByText(/320 words/i)).toBeTruthy()
+  })
+})
+
+describe('the target’s promotion-state narration (U3.5)', () => {
+  it('says the target is in force when this version IS the promoted one', () => {
+    renderCard({
+      state: withTarget({ stored: 198, seed: null, derivedFromSeed: false }),
+      applied: { versionId: 'ver-1', confirmationCoverage: null },
+    })
+
+    expect(screen.getByText(/in force now/i)).toBeTruthy()
+  })
+
+  it('says a DRAFT version’s target waits for promotion', () => {
+    // The open question this settles: the target gets its own copy table rather than a branch of
+    // the confirmation narration, because the target is deliberately part of no confirmation.
+    renderCard({
+      state: withTarget({ stored: 198, seed: null, derivedFromSeed: false }),
+      applied: { versionId: 'ver-definitive', confirmationCoverage: 'complete' },
+    })
+
+    expect(screen.getByText(/in force after promotion/i)).toBeTruthy()
+  })
+
+  it('claims nothing about the writer when the promoted-version read failed', () => {
+    renderCard({ state: withTarget({ stored: 198, seed: null, derivedFromSeed: false }), applied: null })
+
+    expect(screen.getByText(/could not check which version the writer generates from/i)).toBeTruthy()
+    expect(screen.queryByText(/in force now/i)).toBeNull()
+  })
+})
+
+describe('the derived band suggestion (R4, R5, R6)', () => {
+  const suggestionBlock = () => screen.queryByText(/suggested from the target/i)
+
+  it('suggests target ±15% rounded to 25 into empty band boxes, and applies on click (AE2, F2)', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard({ state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }) })
+    openEditor()
+
+    expect(suggestionBlock()).toBeTruthy()
+    expect(screen.getByText(/600–800 words/)).toBeTruthy()
+    // Inert until clicked: the boxes are still empty, so nothing has been chosen.
+    expect(minInput().value).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: /use this band/i }))
+    expect(minInput().value).toBe('600')
+    expect(maxInput().value).toBe('800')
+
+    confirmConstraints()
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    const body = JSON.parse(init.body as string)
+    expect(body.article_min_words).toBe(600)
+    expect(body.article_max_words).toBe(800)
+  })
+
+  it('re-derives live from the DRAFT target, before any save (KTD3)', () => {
+    // This is the whole reason the band formula is imported into the browser: a freshly typed
+    // target produces its suggestion in one sitting instead of a save-reload-re-enter loop.
+    renderCard({ state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }) })
+    openEditor()
+    expect(screen.getByText(/600–800 words/)).toBeTruthy()
+
+    fireEvent.change(targetInput(), { target: { value: '1000' } })
+    expect(screen.getByText(/850–1150 words/)).toBeTruthy()
+  })
+
+  it('writes NOTHING when the suggestion is rendered and never applied (AE4)', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard({ state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }) })
+    openEditor()
+    expect(suggestionBlock()).toBeTruthy()
+
+    confirmConstraints()
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    const body = JSON.parse(init.body as string)
+    expect(body.article_min_words).toBeNull()
+    expect(body.article_max_words).toBeNull()
+  })
+
+  it('does not render beside a SAVED band value (AE3)', () => {
+    // A saved max with no min is still a value somebody chose. Suggesting over it would offer to
+    // replace half a confirmed rule with a number derived from an average.
+    renderCard({
+      state: withTarget(
+        { stored: 700, seed: null, derivedFromSeed: false },
+        { confirmed: { ...CONFIRMED, articleMaxWords: 800 } },
+      ),
+    })
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+
+    expect(maxInput().value).toBe('800')
+    expect(suggestionBlock()).toBeNull()
+  })
+
+  it('does not render beside a §15-stated prefill (AE8)', () => {
+    // The client writing their own rule in their own document outranks a number derived from an
+    // average — the same precedence the card already gives §15 over the lens regex.
+    renderCard({
+      state: withTarget(
+        { stored: 700, seed: null, derivedFromSeed: false },
+        {
+          suggestion: { ...SUGGESTION, articleMinWords: 400, articleMaxWords: 500 },
+          statedLimits: {
+            maxSentenceWords: null,
+            maxParagraphWords: null,
+            maxParagraphSentences: null,
+            openingSummaryMaxWordsPerBullet: null,
+            articleMinWords: { value: 400, line: 'Articles run 400-500 words.' },
+            articleMaxWords: { value: 500, line: 'Articles run 400-500 words.' },
+          },
+        },
+      ),
+    })
+    openEditor()
+
+    expect(minInput().value).toBe('400')
+    expect(suggestionBlock()).toBeNull()
+  })
+
+  it('does not come back after the operator types a band and clears it', () => {
+    // Emptiness alone cannot tell "never filled in" from "just deleted", and only the first should
+    // be offered a suggestion — otherwise the card re-offers a number the operator just rejected.
+    renderCard({ state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }) })
+    openEditor()
+    expect(suggestionBlock()).toBeTruthy()
+
+    fireEvent.change(minInput(), { target: { value: '500' } })
+    expect(suggestionBlock()).toBeNull()
+    fireEvent.change(minInput(), { target: { value: '' } })
+    expect(suggestionBlock()).toBeNull()
+  })
+
+  it('suggests nothing for a workspace with no target (AE5)', () => {
+    renderCard({ state: withTarget({ stored: null, seed: null, derivedFromSeed: false }) })
+    openEditor()
+
+    expect(suggestionBlock()).toBeNull()
+  })
+})
+
+describe('the band-arming acknowledgment and the R10 conflict notice', () => {
+  it('names what confirming a first band ARMS, and blocks the save until it is ticked (R7)', () => {
+    renderCard({ state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }) })
+    openEditor()
+    // No band typed yet: nothing is being armed, so nothing is asked.
+    expect(bandArmingAcknowledgment()).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /use this band/i }))
+
+    expect(bandArmingAcknowledgment()).toBeTruthy()
+    // The consequence sentence itself, imported rather than re-spelled.
+    expect(screen.getByText(new RegExp(BAND_ARMING_CONSEQUENCE.slice(0, 60), 'i'))).toBeTruthy()
+    expect(confirmButton().disabled).toBe(true)
+
+    // Ticking the BAND box alone is not enough: this client's structure checker is unarmed too,
+    // and the two consequences are separate. One tick covering both is what the split prevents.
+    fireEvent.click(bandArmingAcknowledgment()!)
+    expect(confirmButton().disabled).toBe(true)
+    fireEvent.click(armingAcknowledgment()!)
+    expect(confirmButton().disabled).toBe(false)
+  })
+
+  it('does not ask again when the PROMOTED version already carries a band', () => {
+    // Re-confirming an already-banded client does not re-ask: the behaviour is already on, and a
+    // second tick trains people to click through the one that matters (the ENG-326 lesson).
+    // It reads the PROMOTED version, not this draft — that is the version generation judges against.
+    renderCard({
+      state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }),
+      applied: {
+        versionId: 'ver-1',
+        confirmationCoverage: 'complete',
+        articleBand: { min: 600, max: 800 },
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.click(screen.getByRole('button', { name: /use this band/i }))
+
+    expect(bandArmingAcknowledgment()).toBeNull()
+    // `coverage: 'complete'` also means the structure checker is already armed, so neither tick is
+    // asked for and the button is live.
+    expect(confirmButton().disabled).toBe(false)
+  })
+
+  it('asks when the promoted-version read FAILED — arming on a read that did not work is the risk', () => {
+    renderCard({ state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }), applied: null })
+    openEditor()
+    fireEvent.click(screen.getByRole('button', { name: /use this band/i }))
+
+    expect(bandArmingAcknowledgment()).toBeTruthy()
+  })
+
+  it('warns when the target sits outside the typed band, without blocking the save (AE9)', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard({ state: withTarget({ stored: 700, seed: null, derivedFromSeed: false }) })
+    openEditor()
+
+    fireEvent.change(minInput(), { target: { value: '200' } })
+    fireEvent.change(maxInput(), { target: { value: '400' } })
+
+    expect(screen.getByText(/every article would violate the band/i)).toBeTruthy()
+    // Surfaced, never resolved: whichever number the operator meant, the other is stale, and only
+    // they know which. A refusal here would make the form impossible to fill in natural order.
+    confirmConstraints()
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
   })
 })

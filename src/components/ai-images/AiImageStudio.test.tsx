@@ -62,8 +62,8 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[]} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A single portrait')
     await user.click(screen.getByRole('button', { name: '4' }))
-    await user.click(screen.getByRole('button', { name: /Seedream 5.0/ }))
-    await user.click(screen.getByRole('button', { name: /GPT Image 2/ }))
+    await user.click(screen.getByRole('button', { name: 'Choose image model' }))
+    await user.click(screen.getByRole('option', { name: /GPT Image 2/ }))
     await user.click(screen.getByRole('button', { name: 'Generate images' }))
 
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({

@@ -122,7 +122,7 @@ export interface EditorialGuidelineFieldValueWithMarker {
  * Operational question set produced by the Question Generator (U4).
  *
  * Six fixed blocks corresponding to the six interview categories in
- * `docs/ops_interview_framework.md`. Block IDs are stable strings so the
+ * `src/lib/clients/editorial-guideline-types.ts`. Block IDs are stable strings so the
  * extractor (U4) and the merge UI (U6/U7) can reason about block-to-section
  * mapping without depending on positional ordering.
  */

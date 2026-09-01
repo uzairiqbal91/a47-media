@@ -1,6 +1,7 @@
 'use client'
 
 import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import type { WorkspaceWithRelations, WorkspaceContentStats } from '@/lib/workspace/workspace-types'
 import { useInFlightRunWatcher } from './useInFlightRunWatcher'
@@ -10,6 +11,15 @@ export interface WorkspaceContextValue {
   stats: WorkspaceContentStats | null
   /** The current viewer's display name — labels their own optimistic chat bubble (R11). */
   viewerName?: string | null
+  /**
+   * Is this viewer staff? Resolved once by the workspace layout's `is_staff` RPC.
+   *
+   * Required rather than optional on purpose: the layout admits a workspace OWNER through the
+   * owner-bound RLS fast path, and an owner is frequently not staff. An optional flag reads as
+   * `undefined` at any call site that forgets it, which is falsy here but silently unchecked at the
+   * type level — a required boolean makes every render site state the answer.
+   */
+  isStaffViewer: boolean
   /** Bumped by the chat when the agent finishes a turn so the feed refetches without a page refresh. */
   feedRefreshKey: number
   bumpFeedRefresh: () => void
@@ -31,6 +41,27 @@ export interface WorkspaceContextValue {
   /** The open chat conversation — the Chat+Feed panel scopes to it; null until one exists. */
   activeConversationId: string | null
   setActiveConversationId: (id: string | null) => void
+  /**
+   * Pieces awaiting review in this workspace — the number on the phone pill's Feed segment (R3).
+   *
+   * Read straight from the server's `stats` rather than held as local state that a decision
+   * decrements. A local delta has to be reconciled against every later server value, and the
+   * reconciliation is wrong in exactly the case that matters: a new piece landing in the window
+   * between a decision and the server reflecting it leaves the two numbers equal and the delta
+   * still applied, so the badge under-counts and never self-corrects. Refreshing instead costs one
+   * round trip after a decision and cannot drift.
+   */
+  awaitingReviewCount: number
+  /**
+   * Re-run the server layout so `stats` — and therefore the count above — reflects the database
+   * again (KTD3). Call after any action that changes a piece's review status.
+   *
+   * `router.refresh()` rather than a fetch: `pending_review_count` is read only by the layout's
+   * Server Component, through a service client, because `workspace_content_stats` carries
+   * owner-only RLS. The two candidate API routes are both staff-gated and 403 for the non-staff
+   * workspace owners the layout admits, so a client-side read would return nothing for them.
+   */
+  refreshWorkspaceStats: () => void
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
@@ -38,6 +69,12 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
 /** Trailing-edge debounce on realtime INSERT bumps — a burst of content_outputs inserts
  *  (cron automation cycle) collapses to one feed refetch instead of one per event per tab. */
 const LIVE_BUMP_DEBOUNCE_MS = 400
+
+/** How often the awaiting-review count re-reads the server while the tab is visible. */
+const AWAITING_REVIEW_POLL_MS = 60_000
+
+/** Trailing edge, matching the realtime bump's own coalescing window. */
+const STATS_REFRESH_DEBOUNCE_MS = 400
 
 /**
  * Pending-generation key for work adopted from an in-flight RUN rather than a chat send.
@@ -61,11 +98,13 @@ export function WorkspaceProvider({
   workspace,
   stats,
   viewerName,
+  isStaffViewer,
   children,
 }: {
   workspace: WorkspaceWithRelations
   stats: WorkspaceContentStats | null
   viewerName?: string | null
+  isStaffViewer: boolean
   children: React.ReactNode
 }) {
   const [feedRefreshKey, setFeedRefreshKey] = useState(0)
@@ -73,6 +112,26 @@ export function WorkspaceProvider({
   const [pendingGenerationConversationId, setPendingGenerationConversationId] = useState<string | null>(null)
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const bumpFeedRefresh = useCallback(() => setFeedRefreshKey((k) => k + 1), [])
+  const router = useRouter()
+  /**
+   * Coalesced, for the same reason the realtime INSERT bump four lines below is (KTD3).
+   *
+   * `router.refresh()` re-runs the whole workspace layout — an auth call plus seven Supabase reads
+   * — so a burst of triggers (a cron dropping several outputs, or an operator clearing a backlog)
+   * fired that load once per trigger. The realtime path had always debounced for exactly this; the
+   * review path shipped without it.
+   */
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refreshWorkspaceStats = useCallback(() => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null
+      router.refresh()
+    }, STATS_REFRESH_DEBOUNCE_MS)
+  }, [router])
+  useEffect(() => () => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+  }, [])
   const supabase = useMemo(() => createClient(), [])
   const workspaceId = workspace.id
 
@@ -160,6 +219,52 @@ export function WorkspaceProvider({
     setPendingGenerationConversationId(pendingIdRef.current)
   }, [])
 
+  // ─── Keeping the awaiting-review count honest (R4) ───
+  //
+  // Three signals already bump `feedRefreshKey` — the chat's SSE turn end, the debounced realtime
+  // content_outputs INSERT, and useInFlightRunWatcher's adoption. All three mean WORK ARRIVED. None
+  // of them observes a DECISION: the realtime subscription is INSERT-only by deliberate design
+  // (see the channel above) and a review is an UPDATE. So arrivals are covered here, the viewer's
+  // own decisions are covered by ContentFeed calling refreshWorkspaceStats directly, and what is
+  // left — a decision taken in another tab, by a colleague, or on desktop — is covered by the
+  // interval below. That interval is the MECHANISM for those, not a backstop; deleting it as
+  // redundant would leave the count wrong until the next arrival.
+  useEffect(() => {
+    if (feedRefreshKey === 0) return
+    refreshWorkspaceStats()
+  }, [feedRefreshKey, refreshWorkspaceStats])
+
+  useEffect(() => {
+    // Paused while the tab is hidden, and refreshed once on return. The release's own success walk
+    // is "send an instruction, put the phone down, come back" — polling a backgrounded tab spends
+    // the operator's battery to keep a number nobody is looking at correct, and the one refresh on
+    // return is what they actually need.
+    let timer: ReturnType<typeof setInterval> | null = null
+    const start = () => {
+      if (timer) return
+      timer = setInterval(refreshWorkspaceStats, AWAITING_REVIEW_POLL_MS)
+    }
+    const stop = () => {
+      if (!timer) return
+      clearInterval(timer)
+      timer = null
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshWorkspaceStats()
+        start()
+      } else {
+        stop()
+      }
+    }
+    if (document.visibilityState === 'visible') start()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [refreshWorkspaceStats])
+
   useInFlightRunWatcher({
     workspaceId: workspace.id,
     onGenerationLanded: bumpFeedRefresh,
@@ -172,6 +277,7 @@ export function WorkspaceProvider({
         workspace,
         stats,
         viewerName,
+        isStaffViewer,
         feedRefreshKey,
         bumpFeedRefresh,
         pendingGeneration,
@@ -182,6 +288,8 @@ export function WorkspaceProvider({
         setPendingGenerationConversationId: setPendingGenerationConversationIdTracked,
         activeConversationId,
         setActiveConversationId,
+        awaitingReviewCount: stats?.pending_review_count ?? 0,
+        refreshWorkspaceStats,
       }}
     >
       {children}

@@ -97,8 +97,11 @@ reports/
 
 # Local one-off scripts and render output (may contain secrets/media)
 output/
+audit-output/
 scripts/gen-cat-dog.mjs
 cat-dog-seedream.png
 .probe-seedream/
 /.swc
 .cursor/
+
+.superpowers/ is a local-only directory for the Superpowers tool, which is not part of the project codebase. It may contain temporary files, logs, or other artifacts that should not be committed to version control.

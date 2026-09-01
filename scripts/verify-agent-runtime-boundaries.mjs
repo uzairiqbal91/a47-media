@@ -31,7 +31,6 @@ const ignoreDirs = new Set([
   '.next',
   'node_modules',
   'coverage',
-  'design-ref',
 ])
 
 function walk(dir) {

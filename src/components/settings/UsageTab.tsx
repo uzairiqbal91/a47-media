@@ -17,6 +17,8 @@ const transactionTypeLabel: Record<CreditTransaction['type'], string> = {
   deduction: 'Credits used',
   bonus: 'Bonus credits',
   refund: 'Credit refund',
+  reservation: 'Credits reserved',
+  reservation_release: 'Reserved credits released',
 }
 
 const internalParenthetical = /\s*\((?=[^)]*(?:\/|qwen|gpt|ilmu|voice[_-]|[0-9a-f]{8}-[0-9a-f-]{27,}))[^)]*\)/gi

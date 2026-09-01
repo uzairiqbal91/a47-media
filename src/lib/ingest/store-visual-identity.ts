@@ -76,17 +76,25 @@ export async function storeVisualIdentityFromIngest(
           style_reference_asset_ids?: unknown
           style_reference_slide_count?: unknown
           style_reference_complete?: unknown
+          style_reference_kind?: unknown
           carousel_style_profile?: unknown
+          website_signal?: unknown
         } | null
       } | null
     )?.visual_identity
     const selectedIds = currentVisualIdentity?.style_reference_asset_ids
     const selectedSlideCount = currentVisualIdentity?.style_reference_slide_count
     const selectedReferenceComplete = currentVisualIdentity?.style_reference_complete
+    const selectedReferenceKind = currentVisualIdentity?.style_reference_kind
     const selectedProfile = currentVisualIdentity?.carousel_style_profile
+    const websiteSignal = currentVisualIdentity?.website_signal
+    const refreshedIdentity = {
+      ...identity,
+      ...(websiteSignal !== undefined ? { website_signal: websiteSignal } : {}),
+    }
     const nextIdentity = Array.isArray(selectedIds)
       ? {
-          ...identity,
+          ...refreshedIdentity,
           style_reference_asset_ids: selectedIds,
           ...(typeof selectedSlideCount === 'number'
             ? { style_reference_slide_count: selectedSlideCount }
@@ -94,9 +102,12 @@ export async function storeVisualIdentityFromIngest(
           ...(typeof selectedReferenceComplete === 'boolean'
             ? { style_reference_complete: selectedReferenceComplete }
             : {}),
+          ...(typeof selectedReferenceKind === 'string'
+            ? { style_reference_kind: selectedReferenceKind }
+            : {}),
           ...(selectedProfile ? { carousel_style_profile: selectedProfile } : {}),
         }
-      : identity
+      : refreshedIdentity
 
     await service
       .from('brand_kits')

@@ -204,7 +204,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'Where can I find past generations?',
     summary: 'Find completed images, videos, and voiceovers in one place.',
     answer:
-      'Open Library from the sidebar to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
+      'Open Library from navigation to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
     action: { label: 'Open Library', href: '/dashboard/library' },
   },
   {

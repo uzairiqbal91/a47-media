@@ -66,7 +66,7 @@ export function closingCarveOutStart(text: string): number | null {
 ```
 
 Two independent mechanisms honour it. The loop drops length flags at or after that offset
-(`enforce-constraints.ts:685-692`), and the question/exclamation rules never *emit* inside it at all,
+(`enforce-constraints.ts:832-840`), and the question/exclamation rules never *emit* inside it at all,
 because they only walk `outsideClosingCarveOut(paras)` (`lens-constraints-rules.ts:358`, helper at
 `:250-252` — `paras.slice(0, Math.max(0, paras.length - 2))`).
 
@@ -79,7 +79,7 @@ same furniture gate a converged one passes — so the discard protected nothing.
 **best** gate-clean candidate that **strictly improves**:
 
 ```ts
-// enforce-constraints.ts:1091
+// enforce-constraints.ts:1337
 if (bestCandidate !== null && bestCandidate.enforceable.length < before.enforceable.length) {
 ```
 
@@ -113,7 +113,7 @@ scan measures — so paragraph segmentation cannot drift between the boundary an
 measured against it:
 
 ```ts
-// enforce-constraints.ts:706
+// enforce-constraints.ts:854
 function closingBlockOf(
   text: string,
   disclaimerTexts: readonly string[],
@@ -125,8 +125,8 @@ function closingBlockOf(
 }
 ```
 
-It is captured **once** from the original (`:873-874`), then every candidate is compared against it
-(`:990-992`):
+It is captured **once** from the original (`:1093`), then every candidate is compared against it
+(`:1235-1236`):
 
 ```ts
 if (closingBlockOf(candidate, input.disclaimerTexts, input.outletNames) !== originalClosingBlock) {
@@ -168,17 +168,17 @@ keep saying HOLDS. Five instruments here were written under the old rule and sil
 (all verified at HEAD):
 
 - **GATE C′** charged an `improved` row its *pre-repair* count and excluded it from `enforced`
-  (`scripts/enforcement-parity-recheck.ts:379-387`), inflating `ratio` toward its failure bound — so a
+  (`scripts/enforcement-parity-recheck.ts:412`), inflating `ratio` toward its failure bound — so a
   strictly better loop reported a worse, possibly failing, pre-registered result.
-- **GATE B** sampled fidelity only from `enforced` rows (`:1113`), so the entire new population of
+- **GATE B** sampled fidelity only from `enforced` rows (`:1182-1185`), so the entire new population of
   edited-and-shipped pieces went unmeasured while the harness printed "GATE B: HOLDS" — and the
   operator would have widened the rollout on it.
 - **The loop fingerprint** did not cover the ship rule, so pre-change results files would hash-match
   and silently **RESUME as current**. `shipRule` and `recordVersion` are now part of the material
-  (`:311-312`), and `LOOP_FINGERPRINT_PIN` was moved deliberately so old files refuse to resume and
-  print as STALE instead (`:332`). Those pins are content hashes of the loop's own configuration —
+  (`:348-349`), and `LOOP_FINGERPRINT_PIN` was moved deliberately so old files refuse to resume and
+  print as STALE instead (`:393`). Those pins are content hashes of the loop's own configuration —
   not commit SHAs, despite the shape.
-- **`CONSTRAINT_ENFORCEMENT_VERSION` moved 1 → 2** (`enforce-constraints.ts:163`): the record gained a
+- **`CONSTRAINT_ENFORCEMENT_VERSION` moved 1 → 2** (it has since moved twice more — **3** at ENG-270, a behaviour bump with the same fields, and **4** today, so never read "2" as current; the module comment at `enforce-constraints.ts:155-171` is the register) (`enforce-constraints.ts:163`): the record gained a
   required `bestAchieved`, so a v1 row deserializes with `undefined`, which is neither documented
   value.
 - **`scripts/eng262-real-corpus.ts`** printed "66%" for a batch in which 86% of pieces were repaired,
@@ -196,7 +196,7 @@ Reach for this whenever a decision rule moves from absolute to relative:
 3. **Compute the window from the same string the scan measures**, or the two drift.
 4. **Prove the gate does not refuse the repair it exists to permit** — one test per direction.
    The unswept counter-example, found 2026-08-17: the confirmed-article-requirements arm
-   (`src/lib/automation/pipeline.ts:1704`) has **no** test of a repair surviving the arm, and its
+   (`src/lib/automation/pipeline.ts:1811`) has **no** test of a repair surviving the arm, and its
    acceptance predicate is satisfiable only by a paragraph split — a strategy its repair prompt never
    asks for. In production it went 0 for 3, and the penalty for failing it is a destroyed article.
    Note also that byte-identity is a correct thing to demand only of a region the repair must **not**
@@ -213,11 +213,11 @@ optimising against the counter and does not need intent to find the cheap path.
 **The gate, both directions** (`src/lib/content/slop/enforce-constraints.test.ts`):
 
 - `'REFUSES a candidate that merely joins the closing paragraphs — identical prose is not improvement'`
-  (`:625`) builds the exploit from the fixture —
+  (`:682`) builds the exploit from the fixture —
   `[...paras.slice(0, -2), \`${paras.at(-2)}\n${paras.at(-1)}\`].join('\n\n')` — and asserts
   `original-kept`, `text === PIECE`, `changed === false`, `bestAchieved === null`, and that **every**
   pass carries `'closing-block'`.
-- `'still ACCEPTS a repair that splits a body paragraph'` (`:637`) proves the gate does not refuse the
+- `'still ACCEPTS a repair that splits a body paragraph'` (`:694`) proves the gate does not refuse the
   repair it exists to want, asserting the fixture's own shape first
   (`bodyOf(FIXED) !== bodyOf(PIECE)`, `closeOf(FIXED) === closeOf(PIECE)`).
 
@@ -231,7 +231,7 @@ mutated it gets `6 < 7` and ships an identical piece as `improved`.
 **A fixture self-check catches a vacuous replacement test.** One new test was itself vacuous at first:
 the "worse" fixture accidentally introduced the word-numbers "twelve" and a repeated "twenty", which
 changed the article's number census, so the fact-diff comparator rejected the candidate, `accepted`
-never advanced past pass 1, and the test passed while asserting nothing. The fix (`:606`):
+never advanced past pass 1, and the test passed while asserting nothing. The fix (`:663`):
 
 ```ts
 it('the fixtures are what this suite claims — 6 before, 1 for ONE_OVER, 3 for WORSE', () => {
@@ -283,11 +283,11 @@ them into a controlled before/after that was never run.
 
 ## Known gaps at time of writing
 
-- **`docs/analysis/2026-08-07-enforcement-parity-recheck.md` is stale in two places** and has not been
-  amended: line 20 describes the loop as having "a converge-or-ship-original rule", and line 256
-  asserts that rule "is untouched". Every `original-kept` count in that document was produced under
-  the old rule and is not comparable to post-#546 runs. Its line 176 names this exact work as future
-  work, so the loop wants closing.
+- **`docs/analysis/2026-08-07-enforcement-parity-recheck.md` HAS since been amended** (closed by the
+  same change that captured this learning). It now opens with a `SUPERSEDED IN PART — 2026-08-08
+  (ENG-268, PR #546)` banner at `:13`, stating that every `original-kept` count below it was produced
+  under the old rule and is not comparable to a post-#546 run. The gap this section recorded is shut;
+  the entry is kept because a closed gap is evidence the loop works.
 - **The carve-out's other edges are unaudited.** This learning pins the *closing block*. Nothing yet
   pins the degenerate cases the 2026-08-05 spike review already named — a one- or two-paragraph piece,
   where the carve-out swallows the entire body.

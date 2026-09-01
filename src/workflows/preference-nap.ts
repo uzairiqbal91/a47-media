@@ -1,12 +1,14 @@
 import { z } from 'zod'
 
 import { runPreferenceNap } from '@/lib/chat-preferences/run-nap'
+import { CHAT_PREFERENCE_NAP_KINDS } from '@/lib/chat-preferences/types'
 
 const preferenceNapInputSchema = z.strictObject({
   workspaceId: z.string().uuid(),
   actorUserId: z.string().uuid(),
   userMessage: z.string().min(1).max(10_000),
   conversationId: z.string().uuid().nullable(),
+  kind: z.enum(CHAT_PREFERENCE_NAP_KINDS).optional(),
 })
 
 export type PreferenceNapWorkflowInput = z.infer<typeof preferenceNapInputSchema>

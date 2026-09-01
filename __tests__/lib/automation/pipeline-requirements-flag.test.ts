@@ -101,6 +101,7 @@ function compliantPass(body: string) {
       preRepair: null,
       repair: null,
       unenforcedCountable: [],
+      lengthViolations: [],
       judgedAt: '2026-08-18T00:00:00.000Z',
     },
     body,

@@ -1,5 +1,5 @@
 /**
- * ENG-303 U8 / U9 — AI Images and AI Avatars results-first (R7, R9, R10, R12, R25).
+ * ENG-303 U8 — AI Images results-first (R7, R9, R10, R12, R25).
  *
  * `Test expectation`: the single-column-at-320px outcome is CSS-only and unassertable under
  * jsdom with `css: false` — the Verification Contract's viewport sweep covers it. What is
@@ -9,9 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
-import { AvatarStudio } from '@/components/ai-avatars/AvatarStudio'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import type { AiAvatarGeneration, PresetAvatar } from '@/lib/ai/ai-avatar-models'
 
 const toastError = vi.fn()
 vi.mock('sonner', () => ({
@@ -40,11 +38,6 @@ const processingImage = {
   size: '2K',
   created_at: new Date('2026-08-14T00:00:00Z').toISOString(),
 } as unknown as AiImageGeneration
-
-const presets: PresetAvatar[] = [
-  { id: 'p1', name: 'Amina', angle: 'front', previewUrl: 'https://example.com/p1.png' } as PresetAvatar,
-]
-const voices = [{ slug: 'v1', name: 'Warm' }]
 
 beforeEach(() => {
   toastError.mockClear()
@@ -125,96 +118,5 @@ describe('AI Images — U8', () => {
 
     const copy = screen.getByText(/generate AI images/i)
     expect(copy.textContent).not.toMatch(/\bbelow\b/i)
-  })
-})
-
-describe('AI Avatars — U9', () => {
-  const completedAvatar = {
-    id: 'av-1',
-    status: 'processing',
-    script: 'Good morning.',
-    thumbnail_url: 'https://example.com/a.png',
-    created_at: new Date('2026-08-14T00:00:00Z').toISOString(),
-  } as unknown as AiAvatarGeneration
-
-  it('opens on results with no generator form mounted at phone widths (R7)', () => {
-    setViewport(true)
-    render(<AvatarStudio presets={presets} voices={voices} initialAvatars={[completedAvatar]} />)
-
-    expect(screen.getByRole('button', { name: 'Create avatar video' })).toBeInTheDocument()
-    expect(screen.queryByLabelText('Script')).not.toBeInTheDocument()
-  })
-
-  it('mounts the desktop panel form when the hook reports desktop', () => {
-    setViewport(false)
-    render(<AvatarStudio presets={presets} voices={voices} initialAvatars={[completedAvatar]} />)
-
-    expect(screen.queryByRole('button', { name: 'Create avatar video' })).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Script')).toBeInTheDocument()
-  })
-
-  it('keeps the per-row status badge through the restructure (R10)', () => {
-    setViewport(true)
-    render(<AvatarStudio presets={presets} voices={voices} initialAvatars={[completedAvatar]} />)
-
-    expect(screen.getByText('processing')).toBeInTheDocument()
-  })
-
-  it('AE6 — a refused submission keeps the sheet open with the reason inside it', async () => {
-    setViewport(true)
-    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
-      ok: false,
-      status: 402,
-      json: async () => ({ error: 'Not enough credits' }),
-    })
-
-    render(<AvatarStudio presets={presets} voices={voices} initialAvatars={[]} />)
-
-    await userEvent.click(screen.getByRole('button', { name: 'Create avatar video' }))
-    await userEvent.type(await screen.findByLabelText('Script'), 'Good morning.')
-    await userEvent.click(screen.getByRole('button', { name: 'Generate avatar video' }))
-
-    const dialog = await screen.findByRole('dialog')
-    const alert = await screen.findByRole('alert')
-    expect(dialog).toContainElement(alert)
-    expect(alert).toHaveTextContent('Not enough credits')
-    expect(toastError).not.toHaveBeenCalled()
-  })
-
-  it('AE2 — an accepted submission closes the sheet and leaves the job pending', async () => {
-    setViewport(true)
-    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ id: 'av-new' }),
-    })
-
-    render(<AvatarStudio presets={presets} voices={voices} initialAvatars={[]} />)
-
-    await userEvent.click(screen.getByRole('button', { name: 'Create avatar video' }))
-    await userEvent.type(await screen.findByLabelText('Script'), 'Good morning.')
-    await userEvent.click(screen.getByRole('button', { name: 'Generate avatar video' }))
-
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByText('Good morning.')).toBeInTheDocument()
-    expect(screen.getByText('processing')).toBeInTheDocument()
-  })
-
-  it('the desktop panel still toasts a refusal — there is no sheet to render it into', async () => {
-    setViewport(false)
-    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
-      ok: false,
-      status: 402,
-      json: async () => ({ error: 'Not enough credits' }),
-    })
-
-    render(<AvatarStudio presets={presets} voices={voices} initialAvatars={[]} />)
-
-    await userEvent.type(screen.getByLabelText('Script'), 'Good morning.')
-    await userEvent.click(screen.getByRole('button', { name: 'Generate avatar video' }))
-
-    await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith('Not enough credits', { description: undefined })
-    )
   })
 })

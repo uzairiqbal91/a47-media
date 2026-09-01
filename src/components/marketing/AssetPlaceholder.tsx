@@ -14,7 +14,7 @@ export interface AssetPlaceholderProps {
  * Tasteful on-brand stand-in for a not-yet-supplied marketing asset. It uses a
  * flat, restrained treatment, renders at the slot's dimensions, and is
  * clearly labeled, so a missing asset never shows a broken image. Tracked in
- * docs/marketing-revamp-asset-punchlist.md.
+ * the adjacent marketing asset implementation.
  */
 export function AssetPlaceholder({
   label,

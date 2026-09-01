@@ -1,9 +1,9 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
-import { Toaster } from 'sonner'
+import { AppToaster } from '@/components/shell/AppToaster'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
-import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
+import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
@@ -100,14 +100,7 @@ export default async function DashboardLayout({
 
       <DashboardRouteGuard isUnlocked={isUnlocked} />
 
-      <Toaster
-        position="bottom-right"
-        richColors
-        closeButton
-        style={{ zIndex: 60 }}
-        offset={{ bottom: 'var(--toaster-offset-bottom)' }}
-        mobileOffset={{ bottom: 'var(--toaster-offset-bottom)' }}
-      />
+      <AppToaster />
     </div>
   )
 }

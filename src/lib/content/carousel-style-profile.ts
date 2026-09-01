@@ -1,7 +1,12 @@
 import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouterVision, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import {
+  callOpenRouterVision,
+  GEMINI_FLASH_LATEST_MODEL,
+  parseAIResponse,
+} from '@/lib/ai/openrouter'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
+import { detectedBrandColorRoles } from '@/lib/brand/brand-color-overrides'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
@@ -9,7 +14,10 @@ import {
   extractCarouselSemanticPalette,
   type CarouselSemanticPalette,
 } from '@/lib/content/carousel-semantic-palette'
-import { referenceBackgroundTreatmentSchema } from '@/lib/content/eval/carousel-reference-analysis'
+import {
+  referenceBackgroundTreatmentSchema,
+  referenceCarouselAnalysisSchema,
+} from '@/lib/content/eval/carousel-reference-analysis'
 
 async function compileDetailedReferenceLayouts(
   profile: CarouselStyleProfile,
@@ -18,15 +26,26 @@ async function compileDetailedReferenceLayouts(
 ): Promise<CarouselStyleProfile> {
   if (!process.env.OPENROUTER_API_KEY?.trim() || buffers.length === 0) return profile
   const { analyseReferenceSlide } = await import('@/lib/content/eval/carousel-reference-analysis')
+  const { createLazyCarouselOcrSession } = await import(
+    '@/lib/content/eval/carousel-ocr-worker'
+  )
+  const ocr = createLazyCarouselOcrSession()
   const slides = []
-  for (let index = 0; index < buffers.length; index += 2) {
-    slides.push(...await Promise.all(
-      buffers.slice(index, index + 2).map((buffer, offset) =>
-        analyseReferenceSlide({ buffer, position: index + offset + 1 }),
-      ),
-    ))
+  try {
+    for (let index = 0; index < buffers.length; index += 2) {
+      slides.push(...await Promise.all(
+        buffers.slice(index, index + 2).map((buffer, offset) =>
+          analyseReferenceSlide({
+            buffer,
+            position: index + offset + 1,
+            ocrWorker: ocr.worker,
+          }),
+        ),
+      ))
+    }
+  } finally {
+    await ocr.terminate().catch(() => undefined)
   }
-  if (!slides.some((slide) => slide.status === 'analysed')) return profile
   const { compileCarouselReferenceLayouts } = await import(
     '@/lib/content/compile-carousel-reference-layout'
   )
@@ -84,6 +103,92 @@ export const carouselArchetypeRoleSchema = z.enum([
   'close_cta',
 ])
 
+export const carouselReferenceSlideClassSchema = z.enum(['cover', 'content', 'closing'])
+export type CarouselReferenceSlideClass = z.infer<typeof carouselReferenceSlideClassSchema>
+
+export const carouselStyleReferenceAssignmentSchema = z.object({
+  assetId: z.string().uuid(),
+  slideClass: carouselReferenceSlideClassSchema,
+})
+export type CarouselStyleReferenceAssignment = z.infer<typeof carouselStyleReferenceAssignmentSchema>
+
+export function carouselSlideClassForArchetypeRole(
+  role: z.infer<typeof carouselArchetypeRoleSchema>,
+): CarouselReferenceSlideClass {
+  if (role === 'cover') return 'cover'
+  if (role === 'close_cta') return 'closing'
+  return 'content'
+}
+
+function isCarouselReferenceKind(value: unknown): value is CarouselStyleProfile['referenceKind'] {
+  return value === 'single_image_seed' ||
+    value === 'multi_seed_set' ||
+    value === 'complete_carousel' ||
+    value === 'partial_carousel'
+}
+
+function resolveCarouselReferenceKind(
+  visual: Record<string, unknown> | null,
+  selectedCount: number,
+): CarouselStyleProfile['referenceKind'] {
+  if (isCarouselReferenceKind(visual?.style_reference_kind)) {
+    return visual.style_reference_kind
+  }
+  if (selectedCount === 1) return 'single_image_seed'
+  if (visual?.style_reference_complete === false) return 'partial_carousel'
+  return 'complete_carousel'
+}
+
+function resolveStyleReferenceAssignments(
+  visual: Record<string, unknown> | null,
+  selectedIds: string[],
+): CarouselStyleReferenceAssignment[] {
+  if (!Array.isArray(visual?.style_reference_assignments)) return []
+  const parsed = visual.style_reference_assignments.flatMap((value) => {
+    if (!value || typeof value !== 'object') return []
+    const assignment = value as Record<string, unknown>
+    const result = carouselStyleReferenceAssignmentSchema.safeParse({
+      assetId: assignment.asset_id,
+      slideClass: assignment.slide_class,
+    })
+    return result.success && selectedIds.includes(result.data.assetId) ? [result.data] : []
+  })
+  const seenAssets = new Set<string>()
+  const seenClasses = new Set<CarouselReferenceSlideClass>()
+  return parsed.filter((assignment) => {
+    if (seenAssets.has(assignment.assetId) || seenClasses.has(assignment.slideClass)) return false
+    seenAssets.add(assignment.assetId)
+    seenClasses.add(assignment.slideClass)
+    return true
+  })
+}
+
+function resolveSlideClassForReferenceSlide(
+  profile: CarouselStyleProfile,
+  slide: {
+    kind: string
+    styleArchetypeId?: string
+    styleArchetypeRole?: CarouselArchetypeRole
+  },
+): CarouselReferenceSlideClass {
+  const slideRole = slide.styleArchetypeRole ?? profile.slideArchetypes.find(
+    (candidate) => candidate.id === slide.styleArchetypeId,
+  )?.role
+  if (slideRole) return carouselSlideClassForArchetypeRole(slideRole)
+  if (slide.kind === 'cover') return 'cover'
+  if (slide.kind === 'close') return 'closing'
+  return 'content'
+}
+
+function isSingleImageReferenceAnchor(
+  referenceClass: CarouselReferenceSlideClass,
+  slide: { position: number; kind: string },
+): boolean {
+  if (referenceClass === 'cover') return slide.position === 1
+  if (referenceClass === 'closing') return slide.kind === 'close'
+  return slide.position === 2
+}
+
 export const carouselNormalizedBoxSchema = z.object({
   x: z.number().min(0).max(1),
   y: z.number().min(0).max(1),
@@ -91,6 +196,19 @@ export const carouselNormalizedBoxSchema = z.object({
   height: z.number().positive().max(1),
 }).refine((box) => box.x + box.width <= 1.001 && box.y + box.height <= 1.001, {
   message: 'slot box must remain inside the canvas',
+})
+
+export const carouselTextColorSemanticsSchema = z.object({
+  baseColor: z.string().regex(/^#[0-9a-f]{6}$/i),
+  emphasisColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  emphasisMode: z.enum(['none', 'word', 'phrase', 'line', 'mixed']).default('none'),
+  confidence: z.number().min(0).max(1),
+  /** Pixel evidence only. These words are retained for audit and never reused as copy. */
+  observedRuns: z.array(z.object({
+    text: z.string().min(1).max(300),
+    color: z.string().regex(/^#[0-9a-f]{6}$/i),
+    role: z.enum(['base', 'emphasis']),
+  })).max(16).default([]),
 })
 
 const textSlotContractSchema = z.object({
@@ -113,6 +231,7 @@ const textSlotContractSchema = z.object({
     letterSpacingEm: z.number().min(-0.12).max(0.3).default(0),
     color: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
   }).optional(),
+  colorSemantics: carouselTextColorSemanticsSchema.optional(),
 }).refine((slot) => slot.minLines <= slot.targetLines && slot.targetLines <= slot.maxLines, {
   message: 'targetLines must be between minLines and maxLines',
 }).refine((slot) => slot.minWords <= slot.maxWords, {
@@ -210,6 +329,84 @@ const carouselLogoSlotSchema = z.object({
   confidence: z.number().min(0).max(1),
 })
 
+const carouselReferenceSemanticElementSchema = z.object({
+  componentId: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  role: z.enum(['media', 'headline', 'body', 'figure', 'screenshot', 'document', 'logo', 'pill', 'footer']),
+  box: carouselNormalizedBoxSchema,
+  kind: z.enum([
+    'person_portrait', 'person_name', 'job_title', 'organization_name', 'product_name',
+    'event_name', 'event_label', 'date', 'time', 'location', 'statistic', 'quotation',
+    'topic', 'cta_copy', 'source_attribution', 'legal_disclaimer', 'generic',
+  ]),
+  intent: z.enum(['identify', 'inform', 'qualify', 'promote', 'act', 'attribute']).optional(),
+  entityType: z.enum(['person', 'organization', 'product', 'event', 'place']).optional(),
+  observedText: z.string().max(500).optional(),
+  canonicalValue: z.string().max(300).optional(),
+  relations: z.array(z.object({
+    type: z.enum([
+      'depicts', 'identifies', 'has_title', 'title_of', 'belongs_to', 'qualifies',
+      'date_of', 'time_of', 'location_of', 'calls_to_action_for', 'attributed_to',
+    ]),
+    targetComponentId: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  })).max(6).default([]),
+  confidence: z.number().min(0).max(1),
+})
+
+const carouselSemanticColorRoleSchema = z.enum([
+  'background',
+  'surface',
+  'text',
+  'emphasis',
+  'cta_background',
+  'cta_text',
+])
+
+const carouselSemanticStyleSystemSchema = z.object({
+  version: z.literal(1),
+  paletteGroups: z.array(z.object({
+    id: z.string().min(1).max(64),
+    source: z.enum(['selected_reference', 'website']),
+    authorityWeight: z.number().min(0).max(1),
+    tokens: z.array(z.object({
+      id: z.string().min(1).max(64),
+      value: z.string().regex(/^#[0-9a-f]{6}$/i),
+      roles: z.array(carouselSemanticColorRoleSchema).min(1).max(6),
+      confidence: z.number().min(0).max(1),
+    })).max(16),
+  })).max(4).default([]),
+  textStyles: z.array(z.object({
+    id: z.string().min(1).max(96),
+    slideClass: carouselReferenceSlideClassSchema,
+    archetypeRole: carouselArchetypeRoleSchema.optional(),
+    visualRole: z.enum(['headline', 'body']),
+    contentKind: carouselReferenceSemanticElementSchema.shape.kind,
+    typography: textSlotContractSchema.shape.typography.optional(),
+    colorSemantics: carouselTextColorSemanticsSchema.optional(),
+    confidence: z.number().min(0).max(1),
+    evidenceComponentIds: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).max(8).default([]),
+  })).max(96).default([]),
+})
+
+/**
+ * The layout-warning limits, exported so PRODUCERS can clamp to the same numbers the schema
+ * enforces — ENG-427 hotfix, prod 2026-08-28.
+ *
+ * A warning that overflows does not degrade: `carouselStyleProfileSchema.parse` throws, and the
+ * whole `referenceSequence` — the carousel — dies with it. That happened in production when the
+ * OCR preflight's reason (which names missing runtime files) landed here at several hundred
+ * characters.
+ *
+ * The narrower fix was to clamp that one producer. But `warnings` is also filled from the VISION
+ * model's own free-form output (`carousel-reference-analysis.ts` parses it as bare
+ * `z.array(z.string())`, and the prompt asks for `"warnings": []` with no length or vocabulary
+ * constraint), so one English sentence over 120 characters reproduces the identical crash from a
+ * source no clamp on our own strings can reach. `compile-carousel-reference-layout.ts` therefore
+ * clamps at the funnel every warning passes through, using these constants rather than repeating
+ * the literals — a producer and a schema that each hardcode 120 are one edit from disagreeing.
+ */
+export const MAX_LAYOUT_WARNING_CHARS = 120
+export const MAX_LAYOUT_WARNING_COUNT = 12
+
 export const carouselReferenceLayoutSchema = z.object({
   mediaBox: carouselNormalizedBoxSchema.optional(),
   headlineSlot: textSlotContractSchema.optional(),
@@ -223,12 +420,71 @@ export const carouselReferenceLayoutSchema = z.object({
   dateBadge: carouselDateBadgeSchema.optional(),
   sourceFooter: carouselSourceFooterSchema.optional(),
   logoSlot: carouselLogoSlotSchema.optional(),
+  /** Meaning observed in the reference. Copy is audit evidence, never reusable generation copy. */
+  semanticElements: z.array(carouselReferenceSemanticElementSchema).max(32).optional(),
   source: z.literal('reconciled_component_analysis'),
   confidence: z.number().min(0).max(1),
-  warnings: z.array(z.string().max(120)).max(12).default([]),
+  warnings: z.array(z.string().max(MAX_LAYOUT_WARNING_CHARS)).max(MAX_LAYOUT_WARNING_COUNT).default([]),
 })
 
 export type CarouselReferenceLayout = z.infer<typeof carouselReferenceLayoutSchema>
+export type CarouselSemanticStyleSystem = z.infer<typeof carouselSemanticStyleSystemSchema>
+
+function semanticStyleForSlot(
+  profile: CarouselStyleProfile,
+  slideClass: CarouselReferenceSlideClass,
+  archetypeRole: CarouselArchetypeRole,
+  visualRole: 'headline' | 'body',
+): {
+  style: CarouselSemanticStyleSystem['textStyles'][number]
+  typographyReusable: boolean
+} | undefined {
+  const broadlyReusableKinds = new Set(['generic', 'topic', 'quotation'])
+  const styles = profile.semanticStyleSystem?.textStyles ?? []
+  const reusable = styles
+    .filter((style) =>
+      style.slideClass === slideClass &&
+      style.visualRole === visualRole &&
+      broadlyReusableKinds.has(style.contentKind) &&
+      (!style.archetypeRole || style.archetypeRole === archetypeRole)
+    )
+    .sort((left, right) => right.confidence - left.confidence)[0]
+  if (reusable) return { style: reusable, typographyReusable: true }
+
+  // A one-image seed often contains useful colour semantics but no middle/closing layout.
+  // Reuse those colours across categories without importing person-name/job-title sizing into
+  // unrelated copy. In particular, event headlines provide a safe white base + gold emphasis;
+  // person-name accent text is deliberately not treated as a universal headline colour.
+  const safeColorKinds = visualRole === 'headline'
+    ? new Set(['event_name', 'event_label', 'topic', 'quotation', 'generic'])
+    : new Set([
+        'job_title', 'generic', 'topic', 'quotation', 'date', 'time', 'location',
+        'source_attribution', 'legal_disclaimer',
+      ])
+  const colorFallback = styles
+    .filter((style) =>
+      style.visualRole === visualRole &&
+      safeColorKinds.has(style.contentKind) &&
+      style.colorSemantics != null
+    )
+    .sort((left, right) => right.confidence - left.confidence)[0]
+  return colorFallback ? { style: colorFallback, typographyReusable: false } : undefined
+}
+
+function applySemanticStyleToSlot(
+  slot: CarouselTextSlotContract,
+  match: ReturnType<typeof semanticStyleForSlot>,
+): CarouselTextSlotContract {
+  if (!match) return slot
+  const { style, typographyReusable } = match
+  return {
+    ...slot,
+    ...(typographyReusable && style.typography
+      ? { typography: { ...slot.typography, ...style.typography } }
+      : {}),
+    ...(style.colorSemantics ? { colorSemantics: style.colorSemantics } : {}),
+  }
+}
 
 export function resolveCarouselSlideArchetype(
   profile: CarouselStyleProfile,
@@ -255,6 +511,36 @@ export function resolveCarouselSlideArchetype(
   )
 }
 
+export function resolveCarouselReferenceEntry(
+  profile: CarouselStyleProfile,
+  slide: {
+    position: number
+    kind: string
+    styleArchetypeId?: string
+    styleArchetypeRole?: CarouselArchetypeRole
+  },
+): CarouselStyleProfile['referenceSequence'][number] | undefined {
+  if (profile.referenceKind === 'multi_seed_set') {
+    const slideClass = resolveSlideClassForReferenceSlide(profile, slide)
+    return profile.referenceSequence.find((entry) => entry.slideClass === slideClass)
+  }
+  if (profile.referenceKind !== 'single_image_seed') {
+    return profile.referenceSequence.find((entry) => entry.position === slide.position)
+  }
+
+  const reference = profile.referenceSequence[0]
+  if (!reference) return undefined
+  const referenceRole = profile.slideArchetypes.find(
+    (candidate) => candidate.id === reference.archetypeId,
+  )?.role
+  const referenceClass = reference.slideClass
+    ?? (referenceRole ? carouselSlideClassForArchetypeRole(referenceRole) : 'content')
+  const slideClass = resolveSlideClassForReferenceSlide(profile, slide)
+  if (slideClass !== referenceClass) return undefined
+
+  return isSingleImageReferenceAnchor(referenceClass, slide) ? reference : undefined
+}
+
 export function resolveCarouselSlideTextSlots(
   profile: CarouselStyleProfile,
   slide: {
@@ -270,20 +556,51 @@ export function resolveCarouselSlideTextSlots(
   body: CarouselTextSlotContract
   source: 'reference_layout' | 'archetype'
 } {
-  const referenceEntry = profile.referenceSequence.find(
-    (entry) => entry.position === slide.position,
-  )
+  const referenceEntry = resolveCarouselReferenceEntry(profile, slide)
   const referenceArchetype = referenceEntry
     ? profile.slideArchetypes.find((candidate) => candidate.id === referenceEntry.archetypeId)
     : undefined
   const archetype = referenceArchetype ?? resolveCarouselSlideArchetype(profile, slide)
   const referenceLayout = referenceEntry?.layout
+  const slideClass = referenceEntry?.slideClass ?? resolveSlideClassForReferenceSlide(profile, slide)
+  const headlineSemanticStyle = referenceLayout
+    ? undefined
+    : semanticStyleForSlot(profile, slideClass, archetype.role, 'headline')
+  const bodySemanticStyle = referenceLayout
+    ? undefined
+    : semanticStyleForSlot(profile, slideClass, archetype.role, 'body')
   return {
     archetype,
-    headline: referenceLayout?.headlineSlot ?? archetype.slots.headline,
-    body: referenceLayout?.bodySlot ?? archetype.slots.body,
+    headline: referenceLayout?.headlineSlot ??
+      applySemanticStyleToSlot(archetype.slots.headline, headlineSemanticStyle),
+    body: referenceLayout?.bodySlot ??
+      applySemanticStyleToSlot(archetype.slots.body, bodySemanticStyle),
     source: referenceLayout ? 'reference_layout' : 'archetype',
   }
+}
+
+export function resolveCarouselSemanticStyleHints(
+  profile: CarouselStyleProfile,
+  slide: {
+    position: number
+    kind: string
+    styleArchetypeId?: string
+    styleArchetypeRole?: CarouselArchetypeRole
+  },
+): CarouselSemanticStyleSystem['textStyles'] {
+  const styles = profile.semanticStyleSystem?.textStyles ?? []
+  if (styles.length === 0) return []
+
+  const referenceEntry = resolveCarouselReferenceEntry(profile, slide)
+  const referenceArchetype = referenceEntry
+    ? profile.slideArchetypes.find((candidate) => candidate.id === referenceEntry.archetypeId)
+    : undefined
+  const archetypeRole = referenceArchetype?.role ?? slide.styleArchetypeRole
+  const slideClass = referenceEntry?.slideClass ?? resolveSlideClassForReferenceSlide(profile, slide)
+  return styles.filter((style) =>
+    style.slideClass === slideClass &&
+    (!style.archetypeRole || !archetypeRole || style.archetypeRole === archetypeRole)
+  )
 }
 
 const defaultSlideArchetypes: CarouselSlideArchetype[] = [
@@ -445,8 +762,8 @@ const defaultSlideArchetypes: CarouselSlideArchetype[] = [
 ]
 
 export const carouselStyleProfileSchema = z.object({
-  version: z.literal(16).default(16),
-  layoutAnalysisVersion: z.number().int().min(0).max(5).default(0),
+  version: z.literal(17).default(17),
+  layoutAnalysisVersion: z.number().int().min(0).max(9).default(0),
   paletteAnalysisVersion: z.literal(2).default(2),
   paletteEvidence: carouselSemanticPaletteSchema.optional(),
   colors: z.object({
@@ -527,7 +844,7 @@ export const carouselStyleProfileSchema = z.object({
     },
   }),
   heading: z.object({
-    family: z.enum(['condensed_sans', 'heavy_sans', 'serif']).default('condensed_sans'),
+    family: z.enum(['body_sans', 'condensed_sans', 'heavy_sans', 'serif']).default('condensed_sans'),
     uppercase: z.boolean().default(true),
     sizePx: z.number().min(48).max(112).default(78),
     lineHeight: z.number().min(0.82).max(1.2).default(0.92),
@@ -585,16 +902,49 @@ export const carouselStyleProfileSchema = z.object({
   referenceSequence: z.array(z.object({
     position: z.number().int().min(1).max(64),
     archetypeId: z.string().min(1).max(64),
+    slideClass: carouselReferenceSlideClassSchema.optional(),
     layout: carouselReferenceLayoutSchema.optional(),
   })).max(64).default([]),
   referenceCount: z.number().int().min(0).max(64).default(0),
+  referenceKind: z.enum([
+    'none',
+    'single_image_seed',
+    'multi_seed_set',
+    'complete_carousel',
+    'partial_carousel',
+  ]).default('none'),
+  /** Exact selection fingerprint; prevents a slow stale scan from being reused for new assets. */
+  referenceAssetIds: z.array(z.string().uuid()).max(20).default([]),
+  /** Explicit operator assignments for independent cover/content/closing design seeds. */
+  referenceAssignments: z.array(carouselStyleReferenceAssignmentSchema).max(3).default([]),
+  /** Model/pixel evidence retained so the operator can audit what was actually detected. */
+  referenceAnalysis: referenceCarouselAnalysisSchema.optional(),
+  /** Normalized semantic style evidence derived from raw scan and website CSS provenance. */
+  semanticStyleSystem: carouselSemanticStyleSystemSchema.optional(),
 })
 
 export type CarouselStyleProfile = z.infer<typeof carouselStyleProfileSchema>
 
+export function isCarouselStyleProfileReady(
+  profile: CarouselStyleProfile,
+  selectedIds: string[],
+  assignments: CarouselStyleReferenceAssignment[] = [],
+): boolean {
+  return profile.layoutAnalysisVersion === 9
+    && profile.referenceAssetIds.length === selectedIds.length
+    && profile.referenceAssetIds.every((id, index) => id === selectedIds[index])
+    && profile.referenceSequence.length === selectedIds.length
+    && profile.referenceSequence.every((entry) => entry.layout != null)
+    && profile.referenceAssignments.length === assignments.length
+    && profile.referenceAssignments.every((entry, index) =>
+      entry.assetId === assignments[index]?.assetId &&
+      entry.slideClass === assignments[index]?.slideClass
+    )
+}
+
 export const DEFAULT_CAROUSEL_STYLE_PROFILE: CarouselStyleProfile =
   carouselStyleProfileSchema.parse({
-    version: 16,
+    version: 17,
     paletteAnalysisVersion: 2,
     colors: { background: '#050505', foreground: '#ffffff', accent: '#00b889' },
     cover: {
@@ -675,11 +1025,125 @@ export const DEFAULT_CAROUSEL_STYLE_PROFILE: CarouselStyleProfile =
     referenceCount: 0,
   })
 
+/**
+ * A scan may legitimately contain only a cover. Keep its measured design, but guarantee that
+ * generation still has role-correct middle and ending layouts instead of stretching cover
+ * geometry across every slide.
+ */
+export function ensureCarouselCategoryFallbacks(
+  profile: CarouselStyleProfile,
+): CarouselStyleProfile {
+  const roles = new Set(profile.slideArchetypes.map((archetype) => archetype.role))
+  const requiredRoles: CarouselArchetypeRole[] = [
+    'cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta',
+  ]
+  const additions = requiredRoles.flatMap((role) => {
+    if (roles.has(role)) return []
+    const fallback = defaultSlideArchetypes.find((candidate) => candidate.role === role)
+    return fallback ? [{ ...fallback, ...(profile.colors ? { colors: profile.colors } : {}) }] : []
+  })
+  return carouselStyleProfileSchema.parse({
+    ...profile,
+    slideArchetypes: [...profile.slideArchetypes, ...additions],
+  })
+}
+
+function validWebsiteSignalColors(visual: Record<string, unknown> | null): string[] {
+  const signal = visual?.website_signal as { colors?: unknown } | undefined
+  return Array.isArray(signal?.colors)
+    ? signal.colors
+      .filter((color): color is string => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color))
+      .slice(0, 8)
+    : []
+}
+
+export function withWebsitePaletteEvidence(
+  profile: CarouselStyleProfile,
+  visual: Record<string, unknown> | null,
+): CarouselStyleProfile {
+  const websiteColors = validWebsiteSignalColors(visual)
+  if (websiteColors.length === 0) return profile
+  const selectedIds = visual?.style_reference_asset_ids
+  const hasSelectedReference = Array.isArray(selectedIds) && selectedIds.length > 0
+  const websiteRoles = detectedBrandColorRoles(websiteColors)
+
+  const semanticStyleSystem: CarouselSemanticStyleSystem = profile.semanticStyleSystem ?? {
+    version: 1,
+    paletteGroups: [],
+    textStyles: [],
+  }
+  const selectedTokens = hasSelectedReference && profile.colors
+    ? [
+        {
+          id: 'selected-background',
+          value: profile.colors.background,
+          roles: ['background', 'surface'] as Array<z.infer<typeof carouselSemanticColorRoleSchema>>,
+          confidence: 0.9,
+        },
+        {
+          id: 'selected-foreground',
+          value: profile.colors.foreground,
+          roles: ['text'] as Array<z.infer<typeof carouselSemanticColorRoleSchema>>,
+          confidence: 0.9,
+        },
+        {
+          id: 'selected-accent',
+          value: profile.colors.accent,
+          roles: ['emphasis', 'cta_background'] as Array<z.infer<typeof carouselSemanticColorRoleSchema>>,
+          confidence: 0.9,
+        },
+      ]
+    : []
+  const paletteGroups: CarouselSemanticStyleSystem['paletteGroups'] = [
+    ...semanticStyleSystem.paletteGroups.filter((group) =>
+      group.source !== 'website' && group.source !== 'selected_reference'
+    ),
+    ...(selectedTokens.length
+      ? [{
+          id: 'selected-reference',
+          source: 'selected_reference' as const,
+          authorityWeight: 0.8,
+          tokens: selectedTokens,
+        }]
+      : []),
+    {
+      id: 'website-css',
+      source: 'website',
+      authorityWeight: hasSelectedReference ? 0.2 : 1,
+      tokens: websiteColors.map((color, index) => ({
+        id: `website-${index + 1}`,
+        value: color,
+        roles: Array.from(new Set([
+          ...(color.toLowerCase() === websiteRoles.background ? ['background', 'surface'] as const : []),
+          ...(color.toLowerCase() === websiteRoles.text ? ['text', 'cta_text'] as const : []),
+          ...(color.toLowerCase() === websiteRoles.accent ? ['emphasis', 'cta_background'] as const : []),
+        ])) as Array<z.infer<typeof carouselSemanticColorRoleSchema>>,
+        confidence: 0.65,
+      })).filter((token) => token.roles.length > 0),
+    },
+  ]
+
+  return carouselStyleProfileSchema.parse({
+    ...profile,
+    colors: hasSelectedReference
+      ? profile.colors
+      : {
+          background: websiteRoles.background,
+          foreground: websiteRoles.text,
+          accent: websiteRoles.accent,
+        },
+    semanticStyleSystem: {
+      ...semanticStyleSystem,
+      paletteGroups,
+    },
+  })
+}
+
 const STYLE_SYSTEM = `You analyze social carousel DESIGN SYSTEMS from reference slides.
 
 Return ONLY JSON matching this shape:
 {
-  "version": 16,
+  "version": 17,
   "colors": {
     "background": "#rrggbb",
     "foreground": "#rrggbb",
@@ -724,7 +1188,7 @@ Return ONLY JSON matching this shape:
     }
   },
   "heading": {
-    "family": "condensed_sans" | "heavy_sans" | "serif",
+    "family": "body_sans" | "condensed_sans" | "heavy_sans" | "serif",
     "uppercase": boolean,
     "sizePx": 48-112,
     "lineHeight": 0.82-1.2,
@@ -819,13 +1283,16 @@ Return ONLY JSON matching this shape:
   "referenceSequence": [
     {
       "position": 1,
-      "archetypeId": "id from slideArchetypes used by this exact reference slide"
+      "archetypeId": "id from slideArchetypes used by this exact reference slide",
+      "slideClass": "cover" | "content" | "closing"
     }
   ],
   "referenceCount": 1-64
 }
 
-Measure the repeated layout, not the subject matter. Infer proportions from the pixels. For the cover,
+Classify each reference by its visible purpose, not merely its position: cover introduces the topic,
+content explains or presents evidence, and closing is an outro or CTA. A last-position slide without
+visible outro or CTA evidence is content, not closing. Measure the repeated layout, not the subject matter. Infer proportions from the pixels. For the cover,
 explicitly compare the headline ink centre with the canvas centre before choosing left versus center.
 Determine headingUppercase from visible letter shapes, not from the meaning of the words. A small mark
 between two horizontal rules at the image/panel boundary is a signatureDivider, not an eyebrow. A short
@@ -851,17 +1318,57 @@ export function normalizeCarouselReferenceSequence(
   )
   const referenceSequence = Array.from({ length: referenceCount }, (_, index) => {
     const position = index + 1
+    const archetypeId = byPosition.get(position) ?? (position === 1 && cover ? cover.id : middle.id)
+    const archetype = profile.slideArchetypes.find((candidate) => candidate.id === archetypeId)
     return {
       position,
-      archetypeId:
-        byPosition.get(position) ??
-        (position === 1 && cover ? cover.id : middle.id),
+      archetypeId,
+      slideClass: carouselSlideClassForArchetypeRole(archetype?.role ?? middle.role),
     }
   })
   return carouselStyleProfileSchema.parse({
     ...profile,
     referenceCount,
     referenceSequence,
+  })
+}
+
+function applyExplicitReferenceAssignments(
+  profile: CarouselStyleProfile,
+  selectedIds: string[],
+  assignments: CarouselStyleReferenceAssignment[],
+): CarouselStyleProfile {
+  if (assignments.length === 0) return profile
+  const assignmentByPosition = new Map(
+    assignments.map((assignment) => [selectedIds.indexOf(assignment.assetId) + 1, assignment]),
+  )
+  const preferredArchetype = (slideClass: CarouselReferenceSlideClass) => {
+    if (slideClass === 'cover') {
+      return profile.slideArchetypes.find((candidate) => candidate.role === 'cover')
+    }
+    if (slideClass === 'closing') {
+      return profile.slideArchetypes.find((candidate) => candidate.role === 'close_cta')
+    }
+    return profile.slideArchetypes.find((candidate) => candidate.role === 'photo_explainer')
+      ?? profile.slideArchetypes.find((candidate) => candidate.role === 'text_editorial')
+  }
+  const referenceSequence = profile.referenceSequence.map((entry) => {
+    const assignment = assignmentByPosition.get(entry.position)
+    if (!assignment) return entry
+    const current = profile.slideArchetypes.find((candidate) => candidate.id === entry.archetypeId)
+    const archetype = current && carouselSlideClassForArchetypeRole(current.role) === assignment.slideClass
+      ? current
+      : preferredArchetype(assignment.slideClass)
+    return {
+      ...entry,
+      ...(archetype ? { archetypeId: archetype.id } : {}),
+      slideClass: assignment.slideClass,
+    }
+  })
+  return carouselStyleProfileSchema.parse({
+    ...profile,
+    referenceSequence,
+    referenceAssignments: assignments,
   })
 }
 
@@ -879,6 +1386,19 @@ function sanitizeNormalizedBox(input: unknown): unknown {
   const width = Number(clamp(box.width, 0.02, 1 - x))
   const height = Number(clamp(box.height, 0.02, 1 - y))
   return { x, y, width, height }
+}
+
+function sanitizeVisionTextSlot(
+  input: unknown,
+  fallback: typeof defaultHeadlineSlot | typeof defaultBodySlot,
+): unknown {
+  if (!input || typeof input !== 'object') return fallback
+  const slot = input as Record<string, unknown>
+  return {
+    ...slot,
+    verticalAlign: slot.verticalAlign === 'middle' ? 'center' : slot.verticalAlign,
+    box: sanitizeNormalizedBox(slot.box),
+  }
 }
 
 /** Keep model measurements inside the renderer's already-declared safe numeric contract. */
@@ -918,6 +1438,7 @@ export function sanitizeCarouselStyleVisionOutput(input: unknown): unknown {
   }
   const heading = value.heading
   if (heading) {
+    if (heading.family === 'sans') heading.family = 'body_sans'
     heading.sizePx = clamp(heading.sizePx, 48, 112)
     heading.lineHeight = clamp(heading.lineHeight, 0.82, 1.2)
     heading.horizontalScale = clamp(heading.horizontalScale, 0.68, 1)
@@ -965,18 +1486,14 @@ export function sanitizeCarouselStyleVisionOutput(input: unknown): unknown {
         slots: archetype.slots && typeof archetype.slots === 'object'
           ? {
               ...(archetype.slots as Record<string, unknown>),
-              headline: (archetype.slots as Record<string, any>).headline
-                ? {
-                    ...(archetype.slots as Record<string, any>).headline,
-                    box: sanitizeNormalizedBox((archetype.slots as Record<string, any>).headline.box),
-                  }
-                : defaultHeadlineSlot,
-              body: (archetype.slots as Record<string, any>).body
-                ? {
-                    ...(archetype.slots as Record<string, any>).body,
-                    box: sanitizeNormalizedBox((archetype.slots as Record<string, any>).body.box),
-                  }
-                : defaultBodySlot,
+              headline: sanitizeVisionTextSlot(
+                (archetype.slots as Record<string, unknown>).headline,
+                defaultHeadlineSlot,
+              ),
+              body: sanitizeVisionTextSlot(
+                (archetype.slots as Record<string, unknown>).body,
+                defaultBodySlot,
+              ),
             }
           : {
               headline: defaultHeadlineSlot,
@@ -1027,7 +1544,13 @@ export async function analyzeCarouselStyleReferenceBuffers(
         // Explicit Gemini for MEASUREMENT (2026-08-17): the vision default (Llama 4 Maverick) was
         // inherited from March's document-parsing work, never chosen for spatial precision — and
         // this file's own sanitizer records its mis-measurements ("full bleed", neon #00ff00).
-        { temperature: 0, maxTokens: 5000, timeout: 180_000, model: GEMINI_FLASH_MODEL },
+        {
+          temperature: 0,
+          maxTokens: 5000,
+          timeout: 180_000,
+          model: GEMINI_FLASH_LATEST_MODEL,
+          responseFormat: { type: 'json_object' },
+        },
       )
       const parsed = carouselStyleProfileSchema.safeParse(
         sanitizeCarouselStyleVisionOutput(parseAIResponse(raw)),
@@ -1156,60 +1679,107 @@ export async function analyzeCarouselStyleReferenceBuffers(
 export async function resolveCarouselStyleProfile(
   identity: BrandIdentity,
   serviceClient: SupabaseClient,
+  options: { force?: boolean; requireValidAnalysis?: boolean } = {},
 ): Promise<CarouselStyleProfile> {
   const visual = identity.visualIdentity as Record<string, unknown> | null
   const selectedIds = Array.isArray(visual?.style_reference_asset_ids)
     ? visual.style_reference_asset_ids
     : []
-  if (selectedIds.length === 0) return DEFAULT_CAROUSEL_STYLE_PROFILE
+  if (selectedIds.length === 0) {
+    if (options.requireValidAnalysis) throw new Error('No style reference is selected')
+    return withWebsitePaletteEvidence(DEFAULT_CAROUSEL_STYLE_PROFILE, visual)
+  }
+  const referenceKind = resolveCarouselReferenceKind(visual, selectedIds.length)
+  const referenceAssignments = resolveStyleReferenceAssignments(visual, selectedIds)
 
   const rawCached = visual?.carousel_style_profile as Record<string, unknown> | undefined
   const cached = carouselStyleProfileSchema.safeParse(rawCached)
   if (
+    !options.force &&
     cached.success &&
     rawCached?.paletteAnalysisVersion === 2 &&
     rawCached?.paletteEvidence &&
-    // v5 = measured under Gemini (2026-08-17). Any cached Maverick-derived profile (≤v4) is
-    // deliberately stale so every client re-derives ONCE under the measurement-chosen model.
-    rawCached?.layoutAnalysisVersion === 5
+    // v9 fingerprints explicit cover/content/closing assignments and guarantees category fallbacks.
+    rawCached?.layoutAnalysisVersion === 9
+    && cached.data.referenceKind === referenceKind
+    && isCarouselStyleProfileReady(cached.data, selectedIds, referenceAssignments)
   ) {
-    return cached.data
+    return withWebsitePaletteEvidence(cached.data, visual)
   }
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE
+  let styleVisionSucceeded = false
   const selectedReferenceUrls = await loadSelectedStyleReferenceUrls(
     selectedIds.filter((id): id is string => typeof id === 'string'),
     serviceClient,
   )
   if (selectedReferenceUrls.length > 0 && process.env.OPENROUTER_API_KEY) {
     try {
+      const assignmentInstruction = referenceAssignments.length > 0
+        ? ` Operator assignments are authoritative: ${referenceAssignments.map((assignment) =>
+            `image ${selectedIds.indexOf(assignment.assetId) + 1} = ${assignment.slideClass}`
+          ).join(', ')}.`
+        : ''
       const raw = await callOpenRouterVision(
         STYLE_SYSTEM,
         selectedReferenceUrls.map((url) => ({ url })),
-        'The images are ordered slides from one selected Instagram carousel. Extract the cover plus every visually distinct reusable slide archetype. Return referenceSequence with one entry per supplied image, preserving its 1-based position and the archetype id that image uses. A final slide is close_cta only when its pixels actually show a CTA or outro; a screenshot, document, or image on the final slide remains screenshot_card or photo_explainer. Treat screenshots and words as placeholder geometry only. Preserve alignment, case, typography category, media frames, gradients, spacing, and closing-slide patterns.',
+        `These are selected style references: either one design-seed image, independent category seeds, or ordered slides from one carousel.${assignmentInstruction} Classify every unassigned image from visible evidence as cover, content, or closing, then extract every visually distinct reusable archetype. Return referenceSequence with one entry per supplied image, preserving its 1-based position, slideClass, and archetype id. A final slide is close_cta only when its pixels actually show a CTA or outro; a screenshot, document, or image on the final slide remains content and uses screenshot_card or photo_explainer. Treat screenshots and words as placeholder geometry only. Preserve alignment, case, typography category, media frames, gradients, spacing, and closing-slide patterns.`,
         // Explicit Gemini for measurement — see the sibling call above.
-        { temperature: 0, maxTokens: 1800, timeout: 120_000, model: GEMINI_FLASH_MODEL },
+        {
+          temperature: 0,
+          maxTokens: 5000,
+          timeout: 120_000,
+          model: GEMINI_FLASH_LATEST_MODEL,
+          responseFormat: { type: 'json_object' },
+        },
       )
       const parsed = carouselStyleProfileSchema.safeParse(
         sanitizeCarouselStyleVisionOutput(parseAIResponse(raw)),
       )
-      if (parsed.success) profile = parsed.data
-      else console.warn('[carousel-style] vision profile invalid; using deterministic fallback')
+      if (parsed.success) {
+        profile = parsed.data
+        styleVisionSucceeded = true
+      } else {
+        console.warn(
+          '[carousel-style] vision profile invalid; using deterministic fallback',
+          parsed.error.issues.slice(0, 8).map((issue) => ({ path: issue.path, message: issue.message })),
+        )
+      }
     } catch (error) {
       console.warn('[carousel-style] vision analysis failed; using deterministic fallback:', error)
     }
   }
 
+  profile = ensureCarouselCategoryFallbacks(profile)
   profile = normalizeCarouselReferenceSequence(profile, selectedReferenceUrls.length)
+  profile = applyExplicitReferenceAssignments(
+    profile,
+    selectedIds,
+    referenceAssignments,
+  )
+  profile = carouselStyleProfileSchema.parse({
+    ...profile,
+    referenceKind,
+    referenceAssetIds: selectedIds,
+    referenceAssignments,
+  })
 
   // Geometry and palette are measurable pixel facts, so they outrank a vision model's impression.
   // The model repeatedly called a reference with a black lower panel "full bleed" and invented
-  // neon #00ff00 instead of reading the actual teal. Measure the first selected cover directly.
-  const measured = await measureSelectedCover(selectedReferenceUrls[0])
+  // neon #00ff00 instead of reading the actual teal. In a multi-seed set, only the explicitly
+  // assigned cover may control cover geometry; another seed may still supply palette evidence.
+  const assignedCoverIndex = referenceAssignments.findIndex(
+    (assignment) => assignment.slideClass === 'cover',
+  )
+  const measuredIndex = assignedCoverIndex >= 0
+    ? selectedIds.indexOf(referenceAssignments[assignedCoverIndex].assetId)
+    : 0
+  const measuredIsCover = referenceKind !== 'multi_seed_set' || assignedCoverIndex >= 0
+  const measured = await measureSelectedCover(selectedReferenceUrls[measuredIndex])
   if (measured) {
     const archetypePalettes = await Promise.all(
       selectedReferenceUrls.map((url, index) =>
-        index === 0 ? Promise.resolve(measured.semanticPalette) : measureSelectedPalette(url),
+        index === measuredIndex ? Promise.resolve(measured.semanticPalette) : measureSelectedPalette(url),
       ),
     )
     const slideArchetypes = profile.slideArchetypes.map((archetype) => {
@@ -1227,7 +1797,7 @@ export async function resolveCarouselStyleProfile(
             },
           }
         : archetype
-      return archetype.role === 'cover'
+      return measuredIsCover && archetype.role === 'cover'
         ? {
             ...withPalette,
             mediaMode: measured.hasBottomPanel ? 'top_panel' as const : withPalette.mediaMode,
@@ -1251,7 +1821,7 @@ export async function resolveCarouselStyleProfile(
       paletteEvidence: measured.semanticPalette,
       referenceCount: selectedReferenceUrls.length,
       slideArchetypes,
-      cover: {
+      cover: measuredIsCover ? {
         ...profile.cover,
         imageMode: measured.hasBottomPanel ? 'top_panel' : profile.cover.imageMode,
         imageHeightPercent: measured.hasBottomPanel
@@ -1264,7 +1834,7 @@ export async function resolveCarouselStyleProfile(
         textAlign: measured.copyAlignment,
         copyBlockAnchor: measured.copyAlignment,
         showEyebrow: measured.signatureDivider.detected ? false : profile.cover.showEyebrow,
-      },
+      } : profile.cover,
     heading: {
       ...profile.heading,
       uppercase:
@@ -1309,29 +1879,70 @@ export async function resolveCarouselStyleProfile(
       referenceBuffers,
       identity.workspaceId,
     )
+    profile = applyExplicitReferenceAssignments(profile, selectedIds, referenceAssignments)
+    profile = carouselStyleProfileSchema.parse({ ...profile, layoutAnalysisVersion: 9 })
   } else if (selectedReferenceUrls.length > 0) {
     console.warn(
       `[carousel-style] detailed layout analysis skipped: downloaded ${referenceBuffers.length}/${selectedReferenceUrls.length} references`,
     )
   }
 
-  // Best-effort cache in the existing JSONB document. No migration and no render failure if the
-  // write loses a race; the next render can re-analyze.
-  try {
-    await serviceClient
-      .from('brand_kits')
-      .update({
-        visual_identity: {
-          ...(visual ?? {}),
-          carousel_style_profile: profile,
-        },
-        updated_at: new Date().toISOString(),
-      })
-      .eq('client_workspace_id', identity.workspaceId)
-  } catch (error) {
-    console.warn('[carousel-style] profile cache failed:', error)
+  const ready = styleVisionSucceeded && isCarouselStyleProfileReady(
+    profile,
+    selectedIds,
+    referenceAssignments,
+  )
+  let cacheApplied = false
+  if (ready) {
+    try {
+      // Re-read after the long model call. A newer click must win instead of being overwritten by
+      // an older scan that happened to finish later.
+      const { data: latestKit } = await serviceClient
+        .from('brand_kits')
+        .select('visual_identity')
+        .eq('client_workspace_id', identity.workspaceId)
+        .maybeSingle()
+      const latestVisual = (latestKit as { visual_identity?: Record<string, unknown> } | null)
+        ?.visual_identity ?? {}
+      const latestIds = Array.isArray(latestVisual.style_reference_asset_ids)
+        ? latestVisual.style_reference_asset_ids
+        : []
+      const selectionIsCurrent = latestIds.length === selectedIds.length
+        && latestIds.every((id, index) => id === selectedIds[index])
+        && latestVisual.style_reference_kind === referenceKind
+      const latestAssignments = resolveStyleReferenceAssignments(latestVisual, latestIds)
+      const assignmentsAreCurrent = latestAssignments.length === referenceAssignments.length
+        && latestAssignments.every((assignment, index) =>
+          assignment.assetId === referenceAssignments[index]?.assetId
+          && assignment.slideClass === referenceAssignments[index]?.slideClass
+        )
+      if (selectionIsCurrent && assignmentsAreCurrent) {
+        const profileForCache = withWebsitePaletteEvidence(profile, latestVisual)
+        const { error: cacheError } = await serviceClient
+          .from('brand_kits')
+          .update({
+            visual_identity: {
+              ...latestVisual,
+              carousel_style_profile: profileForCache,
+            },
+            updated_at: new Date().toISOString(),
+          })
+          .eq('client_workspace_id', identity.workspaceId)
+        if (cacheError) throw cacheError
+        cacheApplied = true
+      }
+    } catch (error) {
+      console.warn('[carousel-style] profile cache failed:', error)
+    }
   }
-  return profile
+  if (options.requireValidAnalysis && (!ready || !cacheApplied)) {
+    throw new Error(
+      ready
+        ? 'The selected style changed before its analysis could be saved'
+        : 'The selected style did not produce a complete, valid layout analysis',
+    )
+  }
+  return withWebsitePaletteEvidence(profile, visual)
 }
 
 export type MeasuredCarouselCover = {

@@ -4,7 +4,10 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { A47Logo } from '@/components/brand/A47Logo'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { initials } from '@/lib/format/initials'
 import {
+  House,
   Zap,
   Plus,
   Settings,
@@ -30,23 +33,22 @@ const STATUS_COLORS: Record<string, string> = {
   error: 'bg-destructive',
 }
 
-function getInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .map((w) => w[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2)
-}
-
 export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
   const pathname = usePathname()
 
   return (
-    <aside className="w-[260px] min-w-[260px] bg-secondary flex flex-col h-full border-r border-sidebar-border">
+    // Hidden below `lg`, where `MobileTabBar` takes its place (ENG-436). It is
+    // `hidden lg:flex`, not `lg:flex` appended to `flex`: two display utilities on one element leave
+    // the winner to source order in the stylesheet, which is not a rule anyone can read.
+    <aside className="hidden lg:flex w-[260px] min-w-[260px] bg-secondary flex-col h-full border-r border-sidebar-border">
       {/* Logo */}
       <div className="px-6 py-5 border-b border-sidebar-border min-h-[73px] flex flex-col justify-center">
-        <Link href="/mission-control" className="flex items-center gap-3">
+        {/* Home, not `/mission-control`. This sidebar renders on Mission Control AND on
+            every `/w/[workspaceId]` page, so linking it at Mission Control made the logo a
+            no-op on the one surface with no other exit — the creator tools (Image, Video,
+            Voice, Library) were unreachable without retyping the URL. `NavSheetContent`
+            (the dashboard shell's sidebar) points its logo at the same constant. */}
+        <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex items-center gap-3">
           <A47Logo variant="icon" className="text-sidebar-foreground flex-shrink-0" />
           <div className="overflow-hidden">
             <h1 className="text-sidebar-foreground font-display text-lg font-bold leading-tight whitespace-nowrap">
@@ -61,6 +63,16 @@ export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
 
       {/* Nav */}
       <div className="flex-1 px-3 py-4 flex flex-col gap-1 overflow-y-auto">
+        {/* Home — the visible route back to the creator tools. The logo above goes to the
+            same place; this row exists because a logo is not a signposted exit. */}
+        <Link
+          href={DEFAULT_DASHBOARD_ROUTE}
+          className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-[13px] font-medium text-white/70 hover:bg-white/10 hover:text-sidebar-foreground transition-all"
+        >
+          <House className="h-4 w-4 flex-shrink-0" />
+          <span>Home</span>
+        </Link>
+
         {/* Mission Control */}
         <Link
           href="/mission-control"

@@ -20,7 +20,7 @@ import type { SectionDescriptor } from './editorial-guideline-schema'
 /**
  * Business logic for `POST /api/clients/[workspaceId]/editorial-guideline/generate` (U5).
  *
- * Runs the Config Seeder (docs/config_seeder_prompt.md + runtime
+ * Runs the Config Seeder (src/lib/ai/prompt-assets/config-seeder.md + runtime
  * OUTPUT_OVERRIDE) over the Definitive Master Lens, sample inputs, lens
  * onboarding interview, and client metadata. Emits a structured payload
  * conforming to U2's EditorialGuidelinePayload shape.
@@ -198,13 +198,31 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
     }
   }
 
+  // ─── 3a. Re-qualify field keys the model shortened (ENG-374) ───
+  //
+  // Every field key in the spec is `section_<n>.<name>`, and it lives inside a map already keyed
+  // `section_<n>` — so the prefix reads as redundant, and under a long prompt the model drops it,
+  // emitting `{"section_15": {"fields": {"red_lines": ...}}}`. The validator then reports all 15
+  // declared keys missing and the route 422s, on a run whose CONTENT was fine. Observed live on
+  // the MENA Fintech workspace (2 of 2 runs) while a workspace with a shorter lens + transcript
+  // still passed — i.e. it is prompt-length-sensitive drift, not a code change, so a prompt tweak
+  // alone would be a coin flip. Restore the prefix here instead.
+  //
+  // Deliberately narrow, so this can only ever RENAME a key the spec already declares:
+  //   - a key the spec declares is left alone;
+  //   - a bare `<name>` is qualified ONLY when `<sectionId>.<name>` is declared AND absent, so a
+  //     payload carrying both keeps the qualified one and the bare one still surfaces as `extra`;
+  //   - anything else is untouched and still reported.
+  // It cannot invent a field, and it cannot mask a genuinely wrong key.
+  const qualified = qualifyShortenedFieldKeys(parsed, params.sections)
+
   // ─── 3b. Overlay the research section (U17) ───
   //
   // BEFORE validation, so the validator sees a complete payload. ENG-241 deleted §16–§19, so this
   // no longer overlays scraped data at all — it normalises §17.competitors to "confirm me". The
   // `params.research` gate is kept exactly as it was: it no longer selects for anything the
   // overlay uses, but removing it would re-mark competitors on research-less seeds too.
-  const withResearch = params.research ? applyResearchSections(parsed) : parsed
+  const withResearch = params.research ? applyResearchSections(qualified) : qualified
 
   // ─── 4. Validate against U2 spec ───
   const validation = validateGuidelinePayload(withResearch, params.sections)
@@ -218,6 +236,57 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
   }
 
   return { status: 'ok', payload: withResearch }
+}
+
+/**
+ * Restore `section_<n>.` prefixes the Config Seeder dropped from its field keys (ENG-374).
+ *
+ * See the call site for why the model drops them. Pure: returns a new payload and never mutates
+ * the input. Runs BEFORE `applyResearchSections`, which reads `section_17.competitors` by its
+ * qualified key and would otherwise blank a competitors list the model had actually filled in.
+ */
+function qualifyShortenedFieldKeys(
+  payload: EditorialGuidelinePayload,
+  sections: ReadonlyArray<SectionDescriptor>,
+): EditorialGuidelinePayload {
+  const sectionsMap = (payload as { sections?: unknown }).sections
+  if (!sectionsMap || typeof sectionsMap !== 'object' || Array.isArray(sectionsMap)) {
+    return payload
+  }
+
+  const nextSections: Record<string, unknown> = { ...(sectionsMap as Record<string, unknown>) }
+  let changed = false
+
+  for (const section of sections) {
+    const sectionValue = nextSections[section.id]
+    if (!sectionValue || typeof sectionValue !== 'object' || Array.isArray(sectionValue)) continue
+
+    const fieldsValue = (sectionValue as { fields?: unknown }).fields
+    if (!fieldsValue || typeof fieldsValue !== 'object' || Array.isArray(fieldsValue)) continue
+
+    const fields = fieldsValue as Record<string, unknown>
+    const declared = new Set(section.fields.map(f => f.key))
+    const nextFields: Record<string, unknown> = {}
+    let sectionChanged = false
+
+    for (const [key, value] of Object.entries(fields)) {
+      const promoted = `${section.id}.${key}`
+      // `!(promoted in fields)` — never overwrite a key the model got right.
+      if (!declared.has(key) && declared.has(promoted) && !(promoted in fields)) {
+        nextFields[promoted] = value
+        sectionChanged = true
+      } else {
+        nextFields[key] = value
+      }
+    }
+
+    if (sectionChanged) {
+      nextSections[section.id] = { ...(sectionValue as object), fields: nextFields }
+      changed = true
+    }
+  }
+
+  return changed ? { ...payload, sections: nextSections as EditorialGuidelinePayload['sections'] } : payload
 }
 
 /**

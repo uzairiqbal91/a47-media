@@ -493,7 +493,7 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
   }
 
   it('sample LAST in the document with a fenced "##" inside it does not leak its tail', () => {
-    // The canonical production shape: `docs/master-lens-sysprompt.md` puts the fidelity sample last,
+    // The canonical production shape: `src/lib/ai/prompt-assets/master-lens.md` puts the fidelity sample last,
     // so there IS no H2 after it. A fallback keyed on "no unfenced terminator found" fires here on
     // a perfectly well-formed document and cuts the section at the fenced heading.
     const doc = [

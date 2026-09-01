@@ -1,14 +1,3 @@
-/**
- * ENG-334 U5 — the PRODUCTION pipeline path: article-id resolution inside the durable handler.
- *
- * Live chat routes `generate_full_pipeline` through these effect handlers, not through the local
- * executor in `agent-tools.ts` — so a fix that only patched the executor would pass every existing
- * test while leaving the incident live. This file drives the real `prepare` operation over a fake
- * `agent_tasks` + `news` database, which is the only way to exercise the probe, the swap, the record
- * and the disclosure together.
- *
- * The sibling `content.test.ts` uses a client with no `from()`, so it cannot reach any of this.
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -37,25 +26,63 @@ const dbState: {
   turnState: Record<string, unknown> | undefined
   newsError: string | null
   taskReadFails: boolean
-} = { news: [], turnState: undefined, newsError: null, taskReadFails: false }
+  lastRunArticleId: string | null
+} = { news: [], turnState: undefined, newsError: null, taskReadFails: false, lastRunArticleId: null }
 
-/** A `news` + `agent_tasks` fake that ENFORCES the accessibility filter, so R10 is really tested. */
+/** A `news` + `agent_tasks` + `runs` fake that ENFORCES the accessibility filter, so R10 is really tested. */
 function fakeClient(): SupabaseClient {
   return {
     from(table: string) {
+      if (table === 'runs') {
+        const builder: Record<string, unknown> = {
+          select: () => builder,
+          eq: () => builder,
+          not: () => builder,
+          order: () => builder,
+          limit: () => builder,
+          maybeSingle: async () => ({
+            data: dbState.lastRunArticleId ? { news_id: dbState.lastRunArticleId } : null,
+            error: null,
+          }),
+        }
+        return builder
+      }
       if (table === 'agent_tasks') {
+        const makeChain = () => {
+          const chain = {
+            eq: () => chain,
+            order: () => chain,
+            limit: () => chain,
+            neq: () => chain,
+            single: async () => dbState.taskReadFails
+              ? { data: null, error: { message: 'agent_tasks unavailable' } }
+              : { data: { input: { turnState: dbState.turnState } }, error: null },
+            then(resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) {
+              return Promise.resolve({ data: [], error: null }).then(resolve, reject)
+            },
+          }
+          return chain
+        }
+        return {
+          select: () => makeChain(),
+          update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
+        }
+      }
+      if (table === 'client_workspaces') {
+        // ENG-404 U3 — the durable prepare resolves the piece's language from the workspace before
+        // building the run input. This fixture is English-only, so the resolution is a no-op for
+        // every assertion in this file; it is modelled rather than thrown on because the read is
+        // now a real part of the path under test.
         return {
           select: () => ({
             eq: () => ({
-              eq: () => ({
-                single: async () => dbState.taskReadFails
-                  ? { data: null, error: { message: 'agent_tasks unavailable' } }
-                  : { data: { input: { turnState: dbState.turnState } }, error: null },
+              maybeSingle: async () => ({
+                data: { content_language: 'en', content_languages: ['en'] },
+                error: null,
               }),
             }),
           }),
-          update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
-        }
+        } as never
       }
       if (table !== 'news') throw new Error(`unexpected table ${table}`)
       let articleId = ''
@@ -89,7 +116,6 @@ import type {
   AgentEffectHandlerOutcome,
 } from '../../executor'
 
-/** Narrow a handler outcome to the settled result, failing loudly if the operation did not succeed. */
 function settled(outcome: AgentEffectHandlerOutcome): Record<string, unknown> {
   expect(outcome.state).toBe('succeeded')
   return (outcome as { state: 'succeeded'; result: unknown }).result as Record<string, unknown>
@@ -147,7 +173,6 @@ function context(
   } as unknown as AgentEffectHandlerContext
 }
 
-/** Args that skip the lens and format-spec lookups, leaving the article resolution under test. */
 function pipelineArgs(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     lens_id: 'lens-1',
@@ -177,7 +202,6 @@ function capabilities(): ContentEffectCapabilities {
           runId: RUN_ID,
           format: 'Text',
           reviewStatus: 'pending_review',
-          confidenceScore: 88,
           article: 'DAP convention',
           gatedForApproval: false,
         },
@@ -212,6 +236,7 @@ beforeEach(() => {
   dbState.turnState = undefined
   dbState.newsError = null
   dbState.taskReadFails = false
+  dbState.lastRunArticleId = null
 })
 
 describe('durable prepare — article id resolution (ENG-334 U5)', () => {
@@ -221,15 +246,12 @@ describe('durable prepare — article id resolution (ENG-334 U5)', () => {
 
     const { checkpoint, api } = await runPrepare(caps, pipelineArgs({ article_id: TYPO }))
 
-    // The run is prepared from the article research actually created.
     expect(vi.mocked(caps.prepare).mock.calls[0][0].articleNewsId).toBe(RESEARCHED)
-    // The correction rides the checkpoint so `finalize`, eight operations later, can disclose it.
     expect(checkpoint).toMatchObject({
       runId: RUN_ID,
       articleIdRescue: { reason: 'wrong_id', suppliedArticleId: TYPO, articleId: RESEARCHED },
     })
     expect(api.markSucceeded).toHaveBeenCalledTimes(1)
-    // And the incident is countable.
     expect(appendTaskEventMock).toHaveBeenCalledTimes(1)
   })
 
@@ -265,20 +287,40 @@ describe('durable prepare — article id resolution (ENG-334 U5)', () => {
     expect(appendTaskEventMock).not.toHaveBeenCalled()
   })
 
+  it('ENG-389: carries the last conversation article when this turn recorded nothing', async () => {
+    dbState.turnState = { urls: { urls: [] }, research: { outcome: null } }
+    dbState.lastRunArticleId = RESEARCHED
+    const caps = capabilities()
+
+    const { checkpoint } = await runPrepare(caps, pipelineArgs())
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].articleNewsId).toBe(RESEARCHED)
+    expect(checkpoint).toMatchObject({
+      articleIdRescue: { reason: 'conversation_carry', articleId: RESEARCHED },
+    })
+  })
+
+  it('ENG-389 AE4: conversation carry does not fire when there is no last run article', async () => {
+    dbState.turnState = { urls: { urls: [] }, research: { outcome: null } }
+    dbState.lastRunArticleId = null
+    const caps = capabilities()
+
+    await expect(runPrepare(caps, pipelineArgs())).rejects.toThrow(/Call research_topic first/)
+    expect(caps.prepare).not.toHaveBeenCalled()
+  })
+
   it('AE5: a wrong id with nothing recorded returns the self-correcting error, not the bare not-found', async () => {
     dbState.turnState = undefined // research ran in an EARLIER turn, or not at all
     const caps = capabilities()
 
     await expect(runPrepare(caps, pipelineArgs({ article_id: TYPO })))
       .rejects.toThrow(/Copy article_id verbatim/)
-    // The old message was `Article not found: <id>` and nothing else — the model retried it twice.
     await expect(runPrepare(caps, pipelineArgs({ article_id: TYPO })))
       .rejects.toThrow(/Do NOT tell the operator a backend is down/)
     expect(caps.prepare).not.toHaveBeenCalled()
   })
 
   it('R10: an existing but inaccessible article behaves as a miss, not a hit', async () => {
-    // Another client's private article. The pipeline's old bare lookup would have generated from it.
     const foreign = 'ffffffff-a9b3-4f8a-9a06-1e0c4e5b3f21'
     dbState.news.push({ news_id: foreign, publisher_id: OTHER_ACTOR })
     researched(RESEARCHED)
@@ -292,7 +334,7 @@ describe('durable prepare — article id resolution (ENG-334 U5)', () => {
 
   it('AE8: two researches in one turn — the SECOND identity is used and disclosed', async () => {
     dbState.news.push({ news_id: SECOND_RESEARCHED, publisher_id: ACTOR_ID })
-    researched(SECOND_RESEARCHED) // U2 overwrote the first
+    researched(SECOND_RESEARCHED)
     const caps = capabilities()
 
     const { checkpoint: typed } = await runPrepare(caps, pipelineArgs({ article_id: TYPO }))
@@ -311,7 +353,6 @@ describe('durable prepare — article id resolution (ENG-334 U5)', () => {
     const { checkpoint } = await runPrepare(caps, pipelineArgs({ article_id: TYPO }))
 
     expect(vi.mocked(caps.prepare).mock.calls[0][0].articleNewsId).toBe(RESEARCHED)
-    // The rescue chooses WHICH article; nothing in it names or alters a classification.
     expect(Object.keys(checkpoint.articleIdRescue as object))
       .toEqual(['reason', 'suppliedArticleId', 'articleId'])
   })
@@ -383,7 +424,6 @@ describe('durable finalize — the disclosure the model actually reads (R5)', ()
       articleId: RESEARCHED,
     })
     expect(String((result.data.articleIdRescue as { note: string }).note)).toContain(RESEARCHED)
-    // The same object is what the runtime settles, so the model and the ledger agree.
     expect(vi.mocked(api.finalize).mock.calls[0]![0]).toBe(settled(outcome))
   })
 
@@ -404,7 +444,6 @@ describe('durable finalize — the disclosure the model actually reads (R5)', ()
   })
 
   it('finalizes normally when the prepare checkpoint cannot be read at all', async () => {
-    // An in-flight run whose ledger the harness cannot serve must not lose its finalize.
     const caps = capabilities()
     const api = effects({ 'generate-content': { runId: RUN_ID, contentOutputId: 'output-1' } })
 

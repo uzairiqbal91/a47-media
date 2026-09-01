@@ -2,6 +2,31 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { getRequestHost } from '@/lib/net/request-host'
 
+/**
+ * Redirect WITHOUT throwing away a refreshed session.
+ *
+ * `supabase.auth.getUser()` below rotates an expiring access token, and the new
+ * cookies are written onto the `response` object the cookie handlers keep
+ * reassigning. A bare `NextResponse.redirect()` is a DIFFERENT response, so those
+ * Set-Cookie headers never reach the browser: it keeps the refresh token that was
+ * just rotated out, and the very next request signs the user out. The symptom looks
+ * random ("it logged me out again") because it only bites on the request where the
+ * token happened to expire.
+ *
+ * Every auth redirect in this file must therefore carry `response`'s cookies over.
+ */
+function redirectWithSession(
+  request: NextRequest,
+  response: NextResponse,
+  destination: string
+) {
+  const redirect = NextResponse.redirect(new URL(destination, request.url))
+  for (const cookie of response.cookies.getAll()) {
+    redirect.cookies.set(cookie)
+  }
+  return redirect
+}
+
 export async function middleware(request: NextRequest) {
   // Canonicalize host: www.a47media.com → a47media.com (apex is canonical
   // everywhere in the app). Supabase auth cookies are host-only, so a session
@@ -80,7 +105,16 @@ export async function middleware(request: NextRequest) {
 
   // Protect dashboard routes
   if (request.nextUrl.pathname.startsWith('/dashboard') && !user) {
-    return NextResponse.redirect(new URL('/auth/login', request.url))
+    return redirectWithSession(request, response, '/auth/login')
+  }
+
+  // A signed-in visitor typing the bare domain wants the product, not the pitch.
+  // Only the exact marketing homepage bounces — `/how-it-works`, `/company`, and the
+  // rest stay reachable while signed in so the marketing site can be reviewed without
+  // logging out. Everyone lands on `/dashboard`; staff reach Mission Control from its
+  // sidebar. No DB read here: `user` is already resolved above.
+  if (request.nextUrl.pathname === '/' && user) {
+    return redirectWithSession(request, response, '/dashboard')
   }
 
   // Redirect authenticated users away from auth pages (except password reset)
@@ -91,7 +125,7 @@ export async function middleware(request: NextRequest) {
     !request.nextUrl.pathname.startsWith('/auth/reset-password') &&
     !request.nextUrl.pathname.startsWith('/auth/forgot-password')
   ) {
-    return NextResponse.redirect(new URL('/dashboard', request.url))
+    return redirectWithSession(request, response, '/dashboard')
   }
 
   return response
@@ -104,8 +138,9 @@ export const config = {
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
+     * - .well-known/workflow/ (Workflow DevKit internal queue + flow endpoints)
      * - public files
      */
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|\\.well-known/workflow/|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }

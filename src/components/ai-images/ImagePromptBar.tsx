@@ -276,10 +276,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
         {/* ── Settings ── */}
         <div className="px-6 py-5 space-y-4">
-          {/* GPT Image 2 quality + size controls */}
-          {model === 'gpt-image-2' && (
+          {/* GPT quality and shared GPT/Gemini aspect-ratio controls. */}
+          {(model === 'gpt-image-2' || model === 'nano-banana-pro') && (
             <div className="space-y-3">
-              <div>
+              {model === 'gpt-image-2' && <div>
                 <label className="text-xs text-muted-foreground mb-1.5 block">Quality</label>
                 <div className="flex gap-1.5">
                   {(Object.entries(GPT_IMAGE_2_QUALITIES) as [GptImage2Quality, string][]).map(([q, label]) => (
@@ -299,7 +299,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
               <div>
                 <label className="text-xs text-muted-foreground mb-1.5 block">Size</label>
                 <div className="flex gap-1.5">
@@ -430,7 +430,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               )}
             </div>
 
-          {/* Quantity pills — GPT Image 2 limited to 1 (takes 60-200s per image) */}
+          {/* Quantity pills — GPT Image 2 is provider-limited to one output per request. */}
           {model === 'gpt-image-2' ? (
             <p className="text-xs text-muted-foreground">Generates 1 image per request — GPT Image 2 takes 2–3 minutes.</p>
           ) : (

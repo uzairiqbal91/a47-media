@@ -20,10 +20,17 @@
  * internals) so the assertions pin the CONTRACT, not the current wiring.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { routerMockState } from './fixtures/router-mock'
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { WorkspaceProvider, useWorkspace, type WorkspaceContextValue } from '../WorkspaceProvider'
 import { ContentFeed } from '../ContentFeed'
 import { ChatPanel } from '../ChatPanel'
+
+// `WorkspaceProvider` calls `router.refresh()` to re-read the awaiting-review count from the
+// server (ENG-439 U4/KTD3), so anything rendering the real provider needs a router here.
+// The open piece lives in a search param since U17, so these tests need a router that really
+// navigates — see the fixture's header.
+vi.mock('next/navigation', async () => (await import('./fixtures/router-mock')).makeRouterMock())
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
 vi.mock('@/app/w/[workspaceId]/actions', () => ({ uploadChatAttachment: vi.fn() }))
@@ -57,7 +64,6 @@ function feedItem(over: Record<string, unknown> = {}) {
     format: 'Social Post',
     formatName: 'Social Post',
     reviewStatus: 'pending_review',
-    confidenceScore: null,
     reviewedBy: null,
     reviewedAt: null,
     rejectionReason: null,
@@ -89,6 +95,7 @@ const callsMatching = (needle: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  routerMockState.reset()
   // jsdom implements no layout, so the chat's auto-scroll-to-bottom effect would throw.
   Element.prototype.scrollIntoView = vi.fn()
   itemsByConversation = {}
@@ -171,7 +178,7 @@ function CaptureContext() {
  *  which is a different mode from passing `null` (a chat with no conversation yet). */
 function Harness({ conversationId, scoped = true }: { conversationId?: string | null; scoped?: boolean }) {
   return (
-    <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null}>
+    <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null} isStaffViewer={false}>
       <CaptureContext />
       <ContentFeed
         statusFilter="all"
@@ -398,7 +405,7 @@ describe('ContentFeed — a generation adopted from an in-flight run is attribut
 describe('ChatPanel — workspace entry lands in a fresh, empty chat (ENG-118)', () => {
   function renderChat() {
     return render(
-      <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null}>
+      <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null} isStaffViewer={false}>
         <CaptureContext />
         <ChatPanel />
       </WorkspaceProvider>,

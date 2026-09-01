@@ -121,6 +121,12 @@ export function applyResearchSections(
     section_17: {
       fields: {
         'section_17.competitors': needsValidation(existingList(payload, 'section_17.competitors')),
+        // ENG-421 U11 (R17a). Normalised alongside its sibling for the same reason: nothing we
+        // scrape tells us how a client's competitors publish, so at seed time it is empty and
+        // flagged, and the deep-research Refresh is the only thing that fills it.
+        'section_17.competitor_patterns': needsValidation(
+          existingList(payload, 'section_17.competitor_patterns'),
+        ),
       },
     },
   }
@@ -158,7 +164,7 @@ export function applyResearchSections(
  * `isConfirmed` is TRUE for every workspace whose operator has already reviewed §17 once — the
  * normal steady state). The merge then returns content identical to its input, the CAS still
  * succeeds, `version` still increments past `version_at_approval`, and the guideline lights the
- * "Edited since approval — re-approve to update the agent" banner over a zero-byte diff. A human
+ * "Recent changes are awaiting approval" banner over a zero-byte diff. A human
  * then re-approves nothing, which is exactly the false "completed" this route's own comment says
  * it exists to prevent.
  *
@@ -199,9 +205,13 @@ export function mergeDeepResearchIntoGuideline(
     wroteFields.push(key)
   }
 
-  // §17 — competitors need a human's eye (NEEDS_VALIDATION). The only finding, and the only field.
+  // §17 — competitors need a human's eye (NEEDS_VALIDATION).
   if (findings.competitors.length)
     setField('section_17.competitors', findings.competitors, 'INFERRED_NEEDS_VALIDATION')
+  // ENG-421 U11 (R17a) — how those competitors publish. Same section, same marker, same rule: a
+  // human-confirmed list is never clobbered, and an empty sweep never blanks one.
+  if (findings.competitorPatterns.length)
+    setField('section_17.competitor_patterns', findings.competitorPatterns, 'INFERRED_NEEDS_VALIDATION')
 
   return { payload: { ...payload, sections }, wroteFields }
 }
@@ -244,4 +254,69 @@ function existingList(payload: EditorialGuidelinePayload, key: string): string[]
 
 function sectionOf(fieldKey: string): string {
   return fieldKey.split('.')[0]
+}
+
+/**
+ * ENG-421 U3 / KTD5 — carry a human's confirmed research across a FULL regeneration.
+ *
+ * A lens save regenerates the whole guideline from the lens that was just saved (R14/KD4), so the
+ * voice prose is rewritten from scratch and hand-edits to it do not survive — that is the decision,
+ * and it is what keeps voice and rules from drifting apart.
+ *
+ * Research findings are different. `brand_research_runs` stores sources and cost, NOT findings, so
+ * a competitor list an operator spent a paid deep-research pass producing and then read, corrected
+ * and confirmed exists in exactly one place: the previous guideline version. Regenerating over it
+ * destroys it with nothing to restore it from.
+ *
+ * So the carry is a MARKER DIFF against the previous version, using the same confirmed-marker rule
+ * `mergeDeepResearchIntoGuideline` already uses. Only fields a human actually confirmed move; an
+ * `INFERRED_NEEDS_VALIDATION` field is the model's guess and is replaced by the new model's guess,
+ * as it should be.
+ *
+ * Scope is deliberately the two research-owned areas — competitors (§17) and company facts (§20).
+ * Widening it to every confirmed field would quietly turn "a lens save regenerates the rulebook"
+ * into "a lens save regenerates the parts nobody has looked at", which is a different product.
+ */
+export const CARRIED_RESEARCH_FIELDS = [
+  'section_17.competitors',
+  'section_17.competitor_patterns',
+  'section_20.products',
+  'section_20.key_people',
+  'section_20.history',
+  'section_20.milestones',
+] as const
+
+export interface ConfirmedResearchCarryResult {
+  payload: EditorialGuidelinePayload
+  /** Field keys carried across. Empty means the previous version had nothing confirmed. */
+  carriedFields: string[]
+}
+
+export function carryConfirmedResearchFields(
+  previous: EditorialGuidelinePayload | null | undefined,
+  fresh: EditorialGuidelinePayload,
+): ConfirmedResearchCarryResult {
+  if (!previous) return { payload: fresh, carriedFields: [] }
+
+  const sections: Record<string, EditorialGuidelineSectionValue> = { ...fresh.sections }
+  const carriedFields: string[] = []
+
+  for (const key of CARRIED_RESEARCH_FIELDS) {
+    const section = sectionOf(key)
+    const priorField = previous.sections?.[section]?.fields?.[key]
+    const priorMarker = priorField?.marker as StatusMarker | undefined
+    if (!priorField || priorMarker === undefined || !CONFIRMED_MARKERS.has(priorMarker)) continue
+
+    const existingFields = sections[section]?.fields ?? {}
+    sections[section] = {
+      ...sections[section],
+      // The MARKER travels with the value. A confirmed fact that arrived carrying
+      // `INFERRED_NEEDS_VALIDATION` would ask the operator to re-confirm work they already did,
+      // every single time they edit the lens.
+      fields: { ...existingFields, [key]: { value: priorField.value, marker: priorMarker } },
+    }
+    carriedFields.push(key)
+  }
+
+  return { payload: { ...fresh, sections }, carriedFields }
 }

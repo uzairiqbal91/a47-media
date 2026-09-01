@@ -48,6 +48,8 @@ export interface ClientPatchUpdates {
   next_refresh_due?: string | null
   interview_date?: string | null
   sample_inputs?: string[]
+  /** ENG-436 — the staff-set "test client" switch. Not server-managed (KTD4). */
+  is_test?: boolean
 }
 
 export interface PatchClientWorkspaceParams {
@@ -220,7 +222,7 @@ export async function listClientWorkspaces(
 // ────────────────────────────────────────────────────────────
 
 const PATCH_SELECT_COLUMNS =
-  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, sample_inputs'
+  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, sample_inputs, is_test'
 
 interface PatchableWorkspaceRow {
   id: string
@@ -314,15 +316,28 @@ export async function patchClientWorkspace(
   // ─── Step 4: audit (best-effort) ───
   await writePatchAuditEntries(client, {
     workspaceId,
+    // Every field named here must also be in PROTECTED_FIELDS — and every field in PROTECTED_FIELDS
+    // must be named HERE. This literal is the whole input to the differ, so a field the audit module
+    // protects but this call omits is silently never audited. That is not hypothetical: `name` was
+    // added to PROTECTED_FIELDS by ENG-266 along with a migration widening the CHECK to admit it,
+    // and was never added here — production held ZERO `name` audit rows for the nineteen days
+    // between that ship and this fix, while the rename UI worked perfectly.
     oldRow: {
       am_user_id: oldRow.am_user_id,
       editorial_owner_name: oldRow.editorial_owner_name,
       next_refresh_due: oldRow.next_refresh_due,
+      name: oldRow.name as string | undefined,
+      // ENG-436 — a test-flag flip removes the client from the launchpad grid, the health-check
+      // counts and the by-the-numbers totals. The client is still there, just nowhere anyone looks,
+      // which makes an unlogged flip harder to reconstruct than a rename, not easier.
+      is_test: oldRow.is_test as boolean | undefined,
     },
     newRow: {
       am_user_id: newRow.am_user_id,
       editorial_owner_name: newRow.editorial_owner_name,
       next_refresh_due: newRow.next_refresh_due,
+      name: newRow.name as string | undefined,
+      is_test: newRow.is_test as boolean | undefined,
     },
     changedByUserId,
   })

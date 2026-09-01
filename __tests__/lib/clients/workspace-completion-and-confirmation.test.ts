@@ -376,26 +376,39 @@ describe('R35 is actually reachable', () => {
   // nothing rendered the dialog and nothing read the confirmation. Built-and-unreachable is the
   // defect shape this repo keeps recording, and a component test would not have caught it because
   // the component was fine. This asserts the WIRING.
-  it('the dialog is rendered by a card, and the card by the onboarding flow', () => {
+  it('the dialog is rendered by a card, and the card by BOTH surfaces', () => {
     const card = readFileSync(
       join(process.cwd(), 'src/components/clients/ClientConfirmationCard.tsx'),
       'utf8',
     )
     expect(card).toMatch(/<ClientConfirmationDialog/)
 
-    const flow = readFileSync(
-      join(process.cwd(), 'src/components/mission-control/OnboardingFlow.tsx'),
-      'utf8',
-    )
-    expect(flow).toMatch(/<ClientConfirmationCard/)
+    // ENG-421 U10 replaced `OnboardingFlow` with the build board, and U8 added the Brand Book. The
+    // card now has TWO hosts, and both are asserted: R23 puts the client's sign-off in the Brand
+    // Book, and an onboarding client has no Brand Book to reach — so losing either host would make
+    // the confirmation unreachable for half the clients, which is exactly the shape this test
+    // exists to catch.
+    for (const host of [
+      'src/components/mission-control/OnboardingBoardEditors.tsx',
+      'src/components/workspace/brand/BrandBook.tsx',
+    ]) {
+      expect(readFileSync(join(process.cwd(), host), 'utf8'), host).toMatch(
+        /<ClientConfirmationCard/,
+      )
+    }
   })
 
-  it('the onboarding page actually reads the confirmation', () => {
+  it('both surfaces actually READ the confirmation', () => {
     const page = readFileSync(
       join(process.cwd(), 'src/app/mission-control/onboard/[workspaceId]/page.tsx'),
       'utf8',
     )
     expect(page).toMatch(/loadClientConfirmation\(/)
-    expect(page).toMatch(/clientConfirmation=\{\{/)
+    expect(page).toMatch(/clientConfirmation=\{/)
+
+    // The Brand Book reads it through its own loader rather than the page, so the grep has to
+    // follow the data, not the file.
+    const bookLoader = readFileSync(join(process.cwd(), 'src/lib/clients/brand-book.ts'), 'utf8')
+    expect(bookLoader).toMatch(/loadClientConfirmation\(/)
   })
 })

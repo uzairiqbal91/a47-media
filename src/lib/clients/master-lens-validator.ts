@@ -5,7 +5,7 @@
  * The master synthesizer is the most consequential artifact in the client
  * onboarding pipeline — it is the writer agent's voice anchor for autonomous
  * publishing. Before we persist a draft we verify that the AI output contains
- * every structural component required by `docs/master-lens-sysprompt.md`:
+ * every structural component required by `src/lib/ai/prompt-assets/master-lens.md`:
  *
  *   - One H1 with "Brand Voice & Editorial Profile" in the title
  *   - A `> **Card Summary**` blockquote
@@ -39,7 +39,7 @@ export const REQUIRED_H2_SECTIONS = [
 
 /**
  * Validate that the master-synthesizer's output contains all structural
- * components defined in `docs/master-lens-sysprompt.md`.
+ * components defined in `src/lib/ai/prompt-assets/master-lens.md`.
  *
  * Pure function — no I/O, no throw. Returns the list of missing components
  * on failure so the API layer can map each missing item to a useful error.

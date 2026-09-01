@@ -33,75 +33,90 @@ export interface ParsedFeedItem {
 }
 
 /**
- * Curated baseline UAE/DFSA finance + business feeds. Real, well-known Gulf
- * outlets and regulators. v1.0 is UAE/DFSA-only; new jurisdictions are added as
- * new entries (KTD4-style dimension growth), not code branches.
+ * Curated baseline Gulf finance + business feeds. Real, well-known outlets.
+ *
+ * EVERY URL HERE MUST BE RE-VERIFIED WHEN IT IS EDITED — a hand-curated list of
+ * third-party endpoints rots. The original eight (Gulf News, Khaleej Times, The
+ * National, Arabian Business, Zawya, Gulf Business, MEED, WAM) all died between
+ * 2026-06-23 and 2026-08-29 and `feed_articles` never held a single row for two
+ * months (ENG-305). Only The National and MEED still publish RSS at all, at the
+ * corrected URLs below; the other six withdrew their feeds outright. AGBI and
+ * Arab News were added 2026-08-29 (Andre's editorial call) to restore volume.
+ *
+ * Verify a candidate the way ingest does — fetch it and confirm the body really
+ * parses as a feed, not that it merely answers 200:
+ *   curl -sL -A 'A47-Media-Workbench-FeedIngest/1.0' '<url>' | grep -c '<item'
+ * Three of the dead eight answered 200 with an HTML page, which is why the
+ * ingest route now rejects a non-feed body instead of skipping it silently.
+ *
+ * `credibility` is a per-source prior (0..1) used as one factor of the U8
+ * composite rank.
+ *
+ * Jurisdiction note: all four carry the 'UAE' tag because that is the tag the
+ * UAE/DFSA feed reads by, not a claim that every story is UAE-domestic. AGBI and
+ * Arab News are pan-Gulf/Saudi; the local-nexus heuristic in build.ts demotes a
+ * story with no UAE hook rather than force-fitting one (R13).
  */
 export const UAE_BASELINE_SOURCES: FeedSource[] = [
   {
-    id: 'gulf-news-business',
-    name: 'Gulf News — Business',
-    url: 'https://gulfnews.com/rss?generatorName=business',
-    jurisdiction: 'UAE',
-    credibility: 0.7,
-  },
-  {
-    id: 'khaleej-times-business',
-    name: 'Khaleej Times — Business',
-    url: 'https://www.khaleejtimes.com/rss/business',
-    jurisdiction: 'UAE',
-    credibility: 0.7,
-  },
-  {
     id: 'the-national-business',
     name: 'The National — Business',
-    url: 'https://www.thenationalnews.com/business/rss/',
+    // Verified live 2026-08-29: 20 items. The old /business/rss/ path 404s; this
+    // Arc outbound feed is the outlet's current endpoint.
+    url: 'https://www.thenationalnews.com/arc/outboundfeeds/rss/category/business/?outputType=xml',
     jurisdiction: 'UAE',
     credibility: 0.75,
   },
   {
-    id: 'arabian-business',
-    name: 'Arabian Business',
-    url: 'https://www.arabianbusiness.com/feed',
-    jurisdiction: 'UAE',
-    credibility: 0.65,
-  },
-  {
-    id: 'zawya',
-    name: 'Zawya (LSEG) — Middle East Markets',
-    url: 'https://www.zawya.com/en/rss',
-    jurisdiction: 'UAE',
-    credibility: 0.8,
-  },
-  {
-    id: 'gulf-business',
-    name: 'Gulf Business',
-    url: 'https://gulfbusiness.com/feed/',
-    jurisdiction: 'UAE',
-    credibility: 0.65,
-  },
-  {
-    id: 'meed',
-    name: 'MEED — Middle East Business',
-    url: 'https://www.meed.com/feed',
+    id: 'meed-uae',
+    name: 'MEED — UAE',
+    // Verified live 2026-08-29: 10 items. The old /feed path answers 200 with
+    // HTML. NOTE: MEED items carry NO <pubDate>, so every row lands with
+    // published_at NULL — which is why build.ts windows on created_at.
+    url: 'https://www.meed.com/countries/gcc/uae/rss/feed',
     jurisdiction: 'UAE',
     credibility: 0.7,
   },
   {
-    id: 'wam-business',
-    name: 'WAM (Emirates News Agency) — Business',
-    url: 'https://www.wam.ae/en/feeds/business',
+    id: 'agbi',
+    name: 'AGBI — Arabian Gulf Business Insight',
+    // Verified live 2026-08-29: 10 items.
+    url: 'https://www.agbi.com/feed/',
     jurisdiction: 'UAE',
-    credibility: 0.85,
+    credibility: 0.7,
+  },
+  {
+    id: 'arab-news-business',
+    name: 'Arab News — Business & Economy',
+    // Verified live 2026-08-29: 10 items. cat/4 is the Business & Economy
+    // section; the site-wide /rss.xml is general news and must not be used here.
+    url: 'https://www.arabnews.com/cat/4/rss.xml',
+    jurisdiction: 'UAE',
+    credibility: 0.65,
   },
 ]
 
 /**
- * Sources to ingest for a workspace's jurisdiction. v1.0 returns the curated
- * baseline set for the jurisdiction (fresh-workspace fallback, R13) — per-
- * workspace source overrides are a later axis. Unknown jurisdictions fall back
- * to the UAE baseline so ingest never errors on an unconfigured workspace.
+ * Map a WORKSPACE jurisdiction code (compliance_workspace_config.jurisdiction —
+ * e.g. 'AE-CMA', 'AE-DFSA') onto the jurisdiction TAG that feed_articles rows
+ * actually carry (the sources above write 'UAE').
+ *
+ * These are two DIFFERENT vocabularies and nothing reconciled them: production's
+ * only regulated workspace is 'AE-CMA', every ingested article is 'UAE', and
+ * feed-build compared them with a bare `.eq('jurisdiction', …)`. So even a
+ * perfectly working ingest would have produced zero idea cards (ENG-305). The
+ * 'AE*' ⇒ UAE reading mirrors jurisdictionLabel() in localize.ts.
+ *
+ * Pass the ORIGINAL workspace code (not this tag) to the ruleset resolver and the
+ * local-angle derivation — those want the regulator, not the feed tag.
  */
+export function feedJurisdictionTag(workspaceJurisdiction: string): string {
+  const j = (workspaceJurisdiction || '').trim().toUpperCase()
+  if (!j) return 'UAE'
+  if (j === 'UAE' || j.startsWith('AE')) return 'UAE'
+  return j
+}
+
 export function getSourcesForWorkspace(_jurisdiction: string): FeedSource[] {
   // v1.0 has only the UAE baseline set, so every jurisdiction (and the unconfigured/fresh case)
   // degrades to it — ingest never errors on an unconfigured workspace (R13). Reintroduce

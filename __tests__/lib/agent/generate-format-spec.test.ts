@@ -13,6 +13,8 @@
  * intent (unchanged pipeline).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { INTENT_BOUNDS, DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
+import { getFreeformTextMaxTokens, FREEFORM_TEXT_MAX_TOKENS_CEILING } from '@/lib/ai/text-prompts'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
@@ -157,10 +159,17 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: unknown }
     // The FK anchors to the nearest preset (right schema for free), and the
     // free-form request rides in the intent (slide count + description).
+    //
+    // ENG-398 — `carouselRenderMethod` is present although the call supplied none, and that is the
+    // point of the 2026-08-20 change: the render method stopped being something the model picks and
+    // became something the system decides, so EVERY carousel intent now carries
+    // `DEFAULT_CAROUSEL_RENDER_METHOD`. The constant is referenced rather than spelled 'ai_reference'
+    // so this test tracks the decision instead of pinning today's answer to it.
     expect(arg.formatIntent).toEqual({
       modality: 'carousel',
       description: 'a bold 6-slide explainer',
       slides: 6,
+      carouselRenderMethod: DEFAULT_CAROUSEL_RENDER_METHOD,
     })
     // 6 slides → nearest preset is Carousel 7 (schema anchor; exact count from intent).
     expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Carousel 7']]))
@@ -253,7 +262,15 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     // Description bounded (it is stamped into runs.metadata and replayed into
     // prompts); words capped so the prompt's target never exceeds the token budget.
     expect(arg.formatIntent?.description).toHaveLength(1000)
-    expect(arg.formatIntent?.words).toBe(9000)
+    expect(arg.formatIntent?.words).toBe(INTENT_BOUNDS.maxWords)
+
+    // The bound is only worth anything if the clamped value is one the writer can actually be
+    // PAID to produce. This used to read `toBe(9000)` beside a comment asserting exactly that
+    // property, with nothing checking it — and 9,000 was a literal chosen against a token budget
+    // that has since been re-derived (ENG-366/ENG-390). Assert the property, not the number.
+    expect(getFreeformTextMaxTokens(arg.formatIntent!.words!)).toBeLessThanOrEqual(
+      FREEFORM_TEXT_MAX_TOKENS_CEILING,
+    )
   })
 
   it('clamps an absurd slide target at intake', async () => {

@@ -37,8 +37,8 @@ describe('every seam has a row, and no row is invented', () => {
 describe('a declared ceiling names a route that exists and actually declares it', () => {
   const declared = SEAM_CEILINGS.filter((s) => s.owningRoute !== null)
 
-  it('is a non-empty set — otherwise these assertions are vacuous', () => {
-    expect(declared.length).toBeGreaterThan(0)
+  it('uses explicit in-filter deadlines when no supported entry route owns the budget', () => {
+    expect(declared).toEqual([])
   })
 
   for (const row of declared) {

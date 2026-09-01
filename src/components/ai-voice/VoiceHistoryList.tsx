@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Download, Trash2 } from 'lucide-react'
+import { Download, Loader2, Trash2 } from 'lucide-react'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 
 interface VoiceHistoryListProps {
@@ -26,19 +26,29 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
     )
   }
 
-  const voiceLabel = (id: string) => voices.find((v) => v.id === id)?.label ?? id
+  const legacyVoiceLabel = (id: string) => voices.find((v) => v.id === id)?.label ?? id
 
   return (
     <section className="border-t border-editorial-rule pt-6">
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
       <ul className="space-y-4">
-        {visibleGenerations.map((g) => (
-          <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">
+        {visibleGenerations.map((g) => {
+          const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
+          const downloadExtension = downloadFormat.toLowerCase()
+          const characterCount = g.char_count ?? Array.from(g.input_text.trim()).length
+          const isGenerating = g.status === 'pending' || g.status === 'processing'
+          return (
+          <li
+            key={g.id}
+            role={isGenerating ? 'status' : undefined}
+            aria-label={isGenerating ? 'Generating voiceover' : undefined}
+            className="border border-editorial-rule rounded-md p-3 lg:p-4"
+          >
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
                 {g.input_text}
               </p>
-              {onDelete && (
+              {onDelete && !isGenerating && (
                 <button
                   type="button"
                   aria-label="Delete generation"
@@ -50,13 +60,14 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
               )}
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
-              {voiceLabel(g.voice_id)} · {g.word_count.toLocaleString()} words · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
+              {g.voice_label ?? legacyVoiceLabel(g.voice_id)} · {characterCount.toLocaleString()} characters · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
               {g.duration_sec ? ` · ~${Math.round(g.duration_sec)}s` : ''}
               {' · '}
               {new Date(g.created_at).toLocaleString()}
             </div>
+            {g.sourceLabel && <p className="mt-1 text-xs text-muted-foreground">{g.sourceLabel}</p>}
             {g.status === 'completed' && g.audioUrl && (
-              <div className="mt-3 flex items-center gap-2">
+              <div className="mt-3 flex min-w-0 items-center gap-2">
                 {/*
                   Signed URLs expire after an hour. Without this the player just
                   goes dead on a tab left open, with no way for the user to tell
@@ -67,12 +78,12 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   preload="none"
                   src={g.audioUrl}
                   onError={() => setExpired((e) => ({ ...e, [g.id]: true }))}
-                  className="h-9 w-full"
+                  className="h-9 min-w-0 flex-1"
                 />
                 <a
                   href={g.audioUrl}
-                  download={`voiceover-${g.id.slice(0, 8)}.mp3`}
-                  aria-label="Download MP3"
+                  download={`voiceover-${g.id.slice(0, 8)}.${downloadExtension}`}
+                  aria-label={`Download ${downloadFormat}`}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-foreground lg:h-auto lg:w-auto"
                 >
                   <Download className="h-4 w-4" />
@@ -84,11 +95,18 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                 This playback link has expired. Refresh the page to get a fresh one.
               </p>
             )}
-            {(g.status === 'pending' || g.status === 'processing') && (
-              <p className="mt-2 text-xs text-muted-foreground">Generating…</p>
+            {isGenerating && (
+              <div
+                className="mt-3 flex h-10 items-center gap-3 rounded-full bg-muted px-4"
+              >
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+                <span className="text-xs text-muted-foreground">Generating…</span>
+                <span className="h-1.5 min-w-0 flex-1 rounded-full bg-muted-foreground/20" aria-hidden="true" />
+              </div>
             )}
           </li>
-        ))}
+          )
+        })}
       </ul>
     </section>
   )

@@ -15,6 +15,7 @@
 
 import type { RedLineCheckRecord, RedLineOutcome } from './red-line-check'
 import type { GuidelineRepairMismatch } from './guideline-repair-fidelity'
+import type { ArticleLengthViolation } from './article-requirements'
 
 /**
  * The persisted verdict.
@@ -34,6 +35,84 @@ export const GUIDELINE_VERDICT_VALUES: readonly GuidelineVerdict[] = [
   'violated',
   'stale_after_violation',
 ]
+
+/**
+ * ENG-370 R6 / KTD4 — the instant a row first became CAPABLE of carrying a verdict.
+ *
+ * ─── WHY A ROW NEEDS THIS TO BE READ AS "NOT CHECKED" ───
+ *
+ * NULL means "never judged" (KTD8), and on a row created before the check existed that is not a
+ * fact about the piece — it is a fact about the calendar. Rendering "Not checked yet" on a bare NULL
+ * would tag roughly 94% of the rows in the live table, most of them legacy pieces and formats the
+ * check never enters. A chip that fires on almost everything says nothing, which is the ENG-368
+ * denominator trap one surface over: `docs/solutions/conventions/
+ * a-coverage-metric-that-straddles-its-own-ship-date-measures-the-denominator.md`.
+ *
+ * ─── WHERE THE VALUE COMES FROM ───
+ *
+ * ENG-368's historical analysis pinned it from three independent
+ * sources — the ship commit (`6f0583d6`, PR #585), the deployed `GUIDELINE_VERDICT_MIGRATION_TS`,
+ * and the first verdict-bearing row — and took the LATEST of the three. Taking the latest can only
+ * ever OVER-count "pre-ship"; it can never invent a post-ship explanation, so the error it can make
+ * is a missing chip rather than a wrong one.
+ *
+ * ⚠ Do NOT import this from `scripts/eng368-verdict-coverage.ts`. That module's constants are
+ * un-exported and it self-executes a live database query on import; the script keeps its own copy.
+ */
+export const GUIDELINE_GATE_SHIP_BOUNDARY_TS = '2026-08-17T07:38:11.886Z'
+
+const GUIDELINE_GATE_SHIP_BOUNDARY_MS = Date.parse(GUIDELINE_GATE_SHIP_BOUNDARY_TS)
+
+/**
+ * Was this piece one the standing-rules check was expected to judge, and did it come back with
+ * nothing? (R6, R7)
+ *
+ * TRUE only when all three hold — an article-text piece, created after the check shipped, carrying
+ * no completed verdict. `judge_failed` counts as no verdict on purpose: the judge ran and could not
+ * decide, so nobody knows whether the piece is clean, which is the same thing a reader needs told.
+ *
+ * Every uncertain input answers FALSE. An unparseable `createdAt` is `NaN >= boundary` → false; an
+ * unknown format is not `text` → false; a `compliant` / `violated` / `not_applicable` verdict is a
+ * real answer and needs no chip. The failure this direction can make is a missing chip on a piece
+ * nobody checked; the other direction would put "not checked" on a piece that passed, which reads
+ * as a defect in the product rather than a gap in the data.
+ */
+export function guidelineCheckNeverRan(input: {
+  /** `format_specs.format` — the check only ever enters an article-text piece. */
+  formatCategory: string | null | undefined
+  createdAt: string | null | undefined
+  guidelineVerdict: string | null | undefined
+}): boolean {
+  if (input.formatCategory !== 'text') return false
+  const createdMs = input.createdAt ? Date.parse(input.createdAt) : NaN
+  if (!Number.isFinite(createdMs) || !Number.isFinite(GUIDELINE_GATE_SHIP_BOUNDARY_MS)) return false
+  if (createdMs < GUIDELINE_GATE_SHIP_BOUNDARY_MS) return false
+  return input.guidelineVerdict == null || input.guidelineVerdict === 'judge_failed'
+}
+
+/**
+ * Does `guideline_check` still describe the body the row is carrying RIGHT NOW? (ENG-392)
+ *
+ * A verdict is bound to one body. Any write that replaces that body runs
+ * {@link guidelineVerdictAfterBodyChange}, which voids the verdict to NULL or
+ * `stale_after_violation` and clears the hash — so those two values are exactly the states in which
+ * the stored record is ABOUT TEXT THAT IS GONE. Every other value means the record and the body on
+ * screen are the same pair the judge saw.
+ *
+ * ─── WHY THIS IS A NAMED PREDICATE AND NOT AN INLINE CHECK ───
+ *
+ * It guards the advisory word-band line, and the obvious-looking inline condition for that
+ * (`verdict === 'violated'`) is a bug this codebase already shipped once: it hid every length
+ * warning the moment a band miss stopped producing `violated` (#645). The honest question is not
+ * "is this piece blocked" but "does the measurement still describe this text", and those two come
+ * apart precisely because a band miss no longer blocks.
+ *
+ * Answers FALSE for an unrecognised value: a verdict nobody can interpret cannot vouch for a body.
+ */
+export function guidelineRecordDescribesCurrentBody(verdict: string | null | undefined): boolean {
+  if (verdict == null || verdict === 'stale_after_violation') return false
+  return (GUIDELINE_VERDICT_VALUES as readonly string[]).includes(verdict)
+}
 
 /**
  * The two verdicts that refuse at publish (R12, KTD8). Everything else — including
@@ -95,7 +174,48 @@ export interface GuidelineCheckRecord {
    * mechanism enforces is visible rather than falling between the judge and the checker (R2).
    */
   unenforcedCountable: string[]
+  /**
+   * The word-band violations on the FINAL body (ENG-385) — the verdict's SECOND input, beside the
+   * judge's record it was decided with.
+   *
+   * The verdict column resolves `violated` on a length breach alone, even when the judge came back
+   * clean. For four days this measure was decided on and then thrown away: nine production rows
+   * read `violated` over a `final` whose only outcome said `compliant` with zero violations, so the
+   * record could not reproduce its own column, ENG-370's reason panel had a block with nothing to
+   * render, and every per-rule count under a length block named no rule. A record that cannot
+   * explain the verdict beside it is not a record.
+   *
+   * Absent (not `[]`) on rows written before 2026-08-22 — read it with `?? []`. Deliberately NOT
+   * folded into `final.violations`: `final` is the JUDGE's record (`model`, `latencyMs` describe a
+   * model call), and a deterministic counter's finding written as the judge's would be the same
+   * dishonesty in the other direction.
+   */
+  lengthViolations: ArticleLengthViolation[]
   judgedAt: string
+}
+
+/**
+ * ONE plain-English rendering of a word-band breach, shared by every surface that shows or counts
+ * it (the ENG-370 attention panel's feed route, the compliance report's per-rule table).
+ *
+ * Shared so the synthetic rule LINE cannot drift between surfaces: the report groups blocks by this
+ * exact string, and a second wording in the panel would show an operator a rule the report has no
+ * row for. Numbers come from the stored violation itself — never re-measured at render time, which
+ * is how a display ends up describing a different body than the one the verdict judged.
+ */
+export function describeArticleLengthViolation(
+  violation: ArticleLengthViolation,
+): { redLine: string; reason: string } {
+  if (violation.code === 'article_words_over') {
+    return {
+      redLine: `Article length: at most ${violation.max} words`,
+      reason: `This piece is ${violation.actual} words — ${violation.actual - violation.max} over the cap this publication confirmed.`,
+    }
+  }
+  return {
+    redLine: `Article length: at least ${violation.min} words`,
+    reason: `This piece is ${violation.actual} words — ${violation.min - violation.actual} short of the minimum this publication confirmed.`,
+  }
 }
 
 /**
@@ -155,6 +275,32 @@ export interface GuidelineVerdictColumns {
  *
  * The HASH is cleared in both cases. Leaving a hash beside a null verdict would leave the row
  * asserting a binding to a body that is gone, and the gate reads the pair.
+ *
+ * ─── WHO CALLS THIS, AND WHO DELIBERATELY DOES NOT (audited 2026-08-22, ENG-392) ───
+ *
+ * This shipped with ZERO callers, which made `stale_after_violation` a value four surfaces read and
+ * nothing could write. Every post-insert writer of `content_outputs.content` was swept; there are
+ * four, and only one needs this:
+ *
+ *   ✅ `content-feed/[id]/edit-text` — the human save, and the landing point for an accepted
+ *      selection rewrite (that route returns text and writes nothing itself). CALLS THIS. It is the
+ *      only path that replaces the client's prose with different prose.
+ *
+ *   ❌ `body-images.ts` — the pipeline's in-body image pass, which runs AFTER the insert. Sanctioned
+ *      by `gate-body-hash.ts`: `stripPipelineAdditions` excises exactly these images before hashing,
+ *      so the binding still holds. Calling this here would void every verdict on every run.
+ *
+ *   ❌ `compliance/gate.ts` `persistScanContent` — the disclaimer injection. It adds the
+ *      `_compliance_disclaimer` SIBLING KEY (`injectDisclaimerBlock`) and never touches the prose,
+ *      so `resolveArticleBody` returns the same string and the hash still matches. (That function
+ *      has a separate defect on string-shaped content — ENG-393 — which is not this one.)
+ *
+ *   ⚠ A direct PostgREST PATCH by the run's own publisher. `content_outputs_update_own` grants it
+ *      and the column-guard trigger does not cover `content`, so an owner can swap the body with no
+ *      route involved — and the same trigger then FORBIDS them clearing the verdict, so a stale one
+ *      survives. No app-code fix reaches this; it is precisely what the body HASH is for (KTD13),
+ *      and it is the argument for the gate honouring a verdict only while the hash still matches
+ *      rather than trusting that every write path was patched.
  */
 export function guidelineVerdictAfterBodyChange(
   current: string | null | undefined,

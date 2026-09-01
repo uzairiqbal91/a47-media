@@ -3,7 +3,7 @@
  *
  * Consumed at Approve time — `rendered_markdown` is persisted on the version
  * row, then surfaced by the export endpoint. The output format mirrors
- * `docs/editorial_guidelines_samples.md`:
+ * `the renderer tests`:
  *
  *   ## §<n> <Section title>
  *
@@ -22,6 +22,7 @@
  *   - Section headings carry the `§` prefix to match the samples doc.
  *   - Appendices use the bare letter ("Appendix A") to match the samples.
  */
+import { readFacts, FACT_CONFIRMED } from './company-facts'
 import type {
   EditorialGuidelinePayload,
   EditorialGuidelineFieldValueWithMarker,
@@ -84,6 +85,22 @@ function renderFieldBody(
     case 'multi_string_list': {
       const arr = Array.isArray(value) ? value.map(v => String(v)) : []
       return { inline: null, nested: arr }
+    }
+
+    case 'fact_list': {
+      // ENG-404 U10 — every fact renders WITH its citation and its confirmation state, because this
+      // markdown is what a human reads when reviewing the document. A fact stripped of its source
+      // is unreviewable, and an unconfirmed one shown as plain prose reads as established.
+      //
+      // This render never reaches the writer: §20 is excluded from `GENERATION_VIEW_FIELD_KEYS`,
+      // and facts get to prompts through `resolveConfirmedFacts` instead.
+      const facts = readFacts(value)
+      return {
+        inline: null,
+        nested: facts.map(f =>
+          `${f.value} — source: ${f.sourceUrl}${f.marker === FACT_CONFIRMED ? '' : ' [NEEDS CONFIRMATION]'}`,
+        ),
+      }
     }
 
     default: {

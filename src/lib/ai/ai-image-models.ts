@@ -39,7 +39,7 @@ export const GPT_IMAGE_2_SIZES = {
 
 export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
 export type GptImage2Size = keyof typeof GPT_IMAGE_2_SIZES
-export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2'
+export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2' | 'nano-banana-pro'
 
 export const AI_IMAGE_MODELS: Record<ImageModelId, {
   label: string
@@ -61,9 +61,14 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
     provider: 'OpenAI',
     description: 'Multiple quality tiers. Strong prompt following.',
   },
+  'nano-banana-pro': {
+    label: 'Nano Banana Pro',
+    provider: 'Google',
+    description: 'Direct Gemini generation. Strong reference and text rendering.',
+  },
 }
 
-export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2'] as const
+export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-pro'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
 
@@ -83,10 +88,18 @@ export interface AiImageGeneration {
   deleted_at?: string | null
   created_at: string
   updated_at: string
+  /** Present only in the unified Creative archive. */
+  sourceLabel?: string
 }
 
 export const SEEDREAM_MODEL = 'seedream-5-0-260128'
 export const SEEDREAM_PRO_MODEL = 'dola-seedream-5-0-pro-260628'
+/** The value STORED in `ai_image_generations.model`, guarded by `ai_image_generations_model_check`.
+ *  This is a provenance id, not a provider address: changing it needs a widening migration first
+ *  (see `supabase/migrations/20260824_add_nano_banana_pro_image_model.sql`), and old rows keep the
+ *  value they were written with. Google's own model id lives in `gemini-image.ts` and may be
+ *  versioned or renamed WITHOUT touching this constant or the CHECK. */
+export const NANO_BANANA_PRO_MODEL = 'gemini-3-pro-image'
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
@@ -100,12 +113,26 @@ export const MAX_REFERENCE_IMAGES = 14
 export const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
 /** GPT Image 2 accepts up to 10 input images. */
 export const GPT_IMAGE_2_MAX_REFERENCE_IMAGES = 10
+/** Gemini 3 Pro Image accepts up to 14 reference images — but only if they are SMALL. A
+ *  `generateContent` request carries its references inline, and the whole request is capped at 20MB
+ *  by Google, so 14 is reachable only well under {@link MAX_REFERENCE_IMAGE_SIZE}. The byte budget,
+ *  not this count, is the binding limit; `gemini-image.ts` enforces it at the provider boundary so
+ *  the user gets a sized message instead of an opaque HTTP 400. */
+export const NANO_BANANA_PRO_MAX_REFERENCE_IMAGES = 14
 
 /** Per-model batch cap — single source of truth for route validation, UI gating, and help content.
- *  GPT Image 2 returns one image per request; Seedream accepts a full batch. Help content MUST
- *  derive from this rather than quoting `MAX_BATCH_SIZE`, which is only the Seedream ceiling. */
+ *  Seedream accepts a full batch. Help content MUST derive from this rather than quoting
+ *  `MAX_BATCH_SIZE`, which is only the Seedream ceiling.
+ *
+ *  GPT Image 2 and Nano Banana Pro are capped at ONE because the route fires a batch in parallel
+ *  inside a single 300s function and each of these two may spend most of that budget on one image.
+ *  A batch that overruns `maxDuration` is not a slow batch: the function is killed, the per-row
+ *  catch never runs, the rows stay `processing` forever with the credits kept (there is no reaper
+ *  for `ai_image_generations`), and the route's own concurrency guard then rejects every later
+ *  request from that user with a 429 permanently. Two `gpt-image-2` rows are stranded in prod this
+ *  way today. Raising either cap requires a reaper first, not a faster model. */
 export function maxBatchFor(model: ImageModelId): number {
-  return model === 'gpt-image-2' ? 1 : MAX_BATCH_SIZE
+  return model === 'gpt-image-2' || model === 'nano-banana-pro' ? 1 : MAX_BATCH_SIZE
 }
 
 /** Per-model reference-image cap — single source of truth for route validation and UI gating.
@@ -113,6 +140,7 @@ export function maxBatchFor(model: ImageModelId): number {
 export function maxReferenceImagesFor(model: ImageModelId): number {
   if (model === 'seedream-pro') return SEEDREAM_PRO_MAX_REFERENCE_IMAGES
   if (model === 'gpt-image-2') return GPT_IMAGE_2_MAX_REFERENCE_IMAGES
+  if (model === 'nano-banana-pro') return NANO_BANANA_PRO_MAX_REFERENCE_IMAGES
   return MAX_REFERENCE_IMAGES
 }
 

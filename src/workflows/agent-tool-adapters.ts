@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ToolExecutionResult } from '@/lib/agent/agent-tools'
 import {
   AGENT_TOOL_REGISTRY,
+  offeredAgentTools,
   type AgentToolName,
   type ApprovalPolicy,
   type ToolExecutionClass,
@@ -11,6 +12,12 @@ import type {
   AgentEffectCommand,
   AgentEffectSuccessResponse,
 } from '@/lib/agent/effects/command-contracts'
+import {
+  contentOutputIdFromError,
+  contentOutputIdFromValue,
+  formatSavedPipelineFailureNotice,
+  unwrapPipelineFailureReason,
+} from '@/lib/agent/pipeline-failure-notice'
 
 export interface WorkflowToolTaskContext {
   id: string
@@ -70,7 +77,13 @@ export type PrepareWorkflowApproval = (input: {
 
 export interface WorkflowToolAdapterDependencies {
   task: WorkflowToolTaskContext
-  forbiddenTools?: readonly AgentToolName[]
+  forbiddenTools?: readonly string[]
+  /**
+   * Workspace policy set (including hidden names the executor may still run).
+   * Adapters offer catalog-active ∩ enabled − forbidden. Omit in unit tests to
+   * offer every catalog-active tool. Do not pre-filter to offered names.
+   */
+  enabledTools?: ReadonlySet<AgentToolName>
   serviceClient?: SupabaseClient
   executeLocalTool?: ExecuteLocalWorkflowTool
   sendEffectCommand?: SendWorkflowEffectCommand
@@ -92,10 +105,32 @@ function isToolFailureResult(result: unknown): result is { success: false; error
 function effectExecutionFailure(error: unknown): ToolExecutionResult | null {
   if (!(error instanceof Error) || error.name !== 'FatalError') return null
   const message = error.message.trim()
-  if (!message.startsWith('EXECUTION_FAILED:')) return null
+  const isExecutionFailed = message.startsWith('EXECUTION_FAILED:')
+    || /^Step "[^"]+" failed after \d+ retries:\s*EXECUTION_FAILED:/.test(message)
+  if (!isExecutionFailed) return null
   return {
     success: false,
-    error: message.slice('EXECUTION_FAILED:'.length).trim(),
+    error: unwrapPipelineFailureReason(error),
+  }
+}
+
+function createCarouselSavedDraftTracker(): {
+  observe: (result: unknown) => void
+  wrapFailure: (error: unknown) => ToolExecutionResult | null
+} {
+  let contentOutputId: string | null = null
+  return {
+    observe(result) {
+      contentOutputId = contentOutputIdFromValue(result) ?? contentOutputId
+    },
+    wrapFailure(error) {
+      const savedId = contentOutputId ?? contentOutputIdFromError(error)
+      if (!savedId) return null
+      return {
+        success: false,
+        error: formatSavedPipelineFailureNotice(savedId, unwrapPipelineFailureReason(error)),
+      }
+    },
   }
 }
 
@@ -140,13 +175,24 @@ export function createWorkflowToolAdapters(
   }>
   const executeLocalTool = dependencies.executeLocalTool
   const sendEffectCommand = dependencies.sendEffectCommand
+  const offered = new Set(offeredAgentTools({
+    enabled: dependencies.enabledTools,
+    forbidden: dependencies.forbiddenTools,
+  }))
 
   for (const registration of AGENT_TOOL_REGISTRY) {
-    if (dependencies.forbiddenTools?.includes(registration.name)) continue
+    if (!offered.has(registration.name)) continue
     adapters[registration.name] = {
       description: registration.description,
       inputSchema: registration.inputSchema,
       execute: async (args, options) => {
+        // WorkflowAgent serializes Zod schemas to JSON Schema before its durable step, so Zod
+        // preprocessors do not run at the AJV boundary. Re-parse here to apply canonicalization
+        // before args enter the effect ledger or its idempotency hash.
+        const canonicalArgs = registration.name === 'generate_full_pipeline'
+          ? registration.inputSchema.parse(args) as Record<string, unknown>
+          : args
+
         if (isLocalExecutionClass(registration.executionClass)) {
           if (!executeLocalTool) {
             throw new Error(`Workflow local execution is not configured for ${registration.name}`)
@@ -155,21 +201,21 @@ export function createWorkflowToolAdapters(
             taskId: dependencies.task.id,
             toolCallId: options.toolCallId,
             toolName: registration.name,
-            args,
+            args: canonicalArgs,
             workspaceId: dependencies.task.workspaceId,
             actorUserId: dependencies.task.actorUserId,
             conversationId: dependencies.task.conversationId,
           })
         }
 
-        if (requiresApproval(registration.approval, args)) {
+        if (requiresApproval(registration.approval, canonicalArgs)) {
           if (!dependencies.requestApproval || !dependencies.prepareApproval) {
             throw new Error(`Workflow approval is not configured for ${registration.name}`)
           }
           const action = await dependencies.prepareApproval({
             toolName: registration.name,
             operationKey: registration.operationKeys[0] ?? '',
-            args,
+            args: canonicalArgs,
           })
           const decision = await dependencies.requestApproval({
             toolName: registration.name,
@@ -189,9 +235,13 @@ export function createWorkflowToolAdapters(
           throw new Error(`Workflow effect executor is not configured for ${registration.name}`)
         }
         let lastResult: unknown = null
+        const savedDraft = registration.name === 'generate_full_pipeline'
+          && canonicalArgs.modality === 'carousel'
+          ? createCarouselSavedDraftTracker()
+          : null
         const operationKeys = registration.name === 'resolve_partial_video'
           ? registration.operationKeys.filter((operationKey) =>
-              args.action === 'accept_partial'
+              canonicalArgs.action === 'accept_partial'
                 ? operationKey === 'accept_partial_stitch'
                 : operationKey === 'retry_failed_scenes')
           : registration.operationKeys
@@ -206,15 +256,21 @@ export function createWorkflowToolAdapters(
                 toolName: registration.name,
                 toolVersion: registration.version,
                 operationKey,
-                args,
+                args: canonicalArgs,
               })
             } catch (error) {
+              // A carousel draft exists from `generate-content` onward. If a later render,
+              // EXECUTION_FAILED, or acknowledgement loss reaches this turn, returning the
+              // generic tool error invites a brand-new toolCallId and a duplicate output.
+              const wrapped = savedDraft?.wrapFailure(error)
+              if (wrapped) return wrapped
               const failure = effectExecutionFailure(error)
               if (failure) return failure
               throw error
             }
             if (response.state === 'succeeded') {
               lastResult = response.result ?? null
+              savedDraft?.observe(lastResult)
               if (isToolFailureResult(lastResult)) return lastResult
               break
             }

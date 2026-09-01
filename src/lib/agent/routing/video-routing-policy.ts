@@ -1,13 +1,10 @@
 import type { RouteCandidate } from './decision-schema'
 import type { RoutingReasonCode } from './reason-codes'
 
-export const VIDEO_ROUTING_POLICY_VERSION = 'video-routing/1.0.0' as const
-export const AVATAR_SCRIPT_CHARACTER_LIMIT = 900
+export const VIDEO_ROUTING_POLICY_VERSION = 'video-routing/2.0.0' as const
 export const SINGLE_SCENE_DURATION_LIMIT_SECONDS = 10
 
 export const VIDEO_ROUTES = [
-  'paper_explainer',
-  'avatar',
   'single_scene',
   'multi_scene_storyboard',
 ] as const
@@ -19,12 +16,8 @@ export interface VideoRoutingInput {
   subject: string
   sourceKind: VideoSourceKind
   explicitRoute?: VideoRoute
-  presenterRequested?: boolean
-  presenterConfigured?: boolean
-  scriptCharacterCount?: number
   durationSeconds?: number
   hasReferenceImage?: boolean
-  paperExplainerEnabled?: boolean
 }
 
 export interface VideoRoutingResult {
@@ -48,50 +41,12 @@ function candidate(
 
 export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult {
   const subject = input.subject.trim()
-  const scriptLength = input.scriptCharacterCount ?? 0
-  const paperEligible = input.sourceKind === 'paper' && input.paperExplainerEnabled === true
-  // A presenter alone is not enough: production decideVideoRoute needs a real script and
-  // falls through to multi_scene without one, so avatar requires BOTH bounds. Checking only
-  // the upper bound made scriptCharacterCount's `?? 0` default silently avatar-eligible.
-  const presenterInPlay = input.presenterRequested === true || input.presenterConfigured === true
-  const avatarEligible = (
-    presenterInPlay
-    && scriptLength > 0
-    && scriptLength <= AVATAR_SCRIPT_CHARACTER_LIMIT
-  )
   const singleSceneEligible = (
-    input.sourceKind !== 'paper'
-    && input.presenterRequested !== true
-    && (input.durationSeconds ?? Number.POSITIVE_INFINITY)
+    (input.durationSeconds ?? Number.POSITIVE_INFINITY)
       <= SINGLE_SCENE_DURATION_LIMIT_SECONDS
   )
 
   const candidates: RouteCandidate[] = [
-    candidate(
-      'paper_explainer',
-      paperEligible,
-      paperEligible ? 1 : 0,
-      input.sourceKind === 'paper'
-        ? [
-            'paper_source_detected',
-            ...(input.paperExplainerEnabled ? [] : ['paper_explainer_not_enabled'] as const),
-          ]
-        : ['route_not_eligible'],
-    ),
-    candidate(
-      'avatar',
-      avatarEligible,
-      avatarEligible ? 0.9 : 0,
-      [
-        ...(input.presenterRequested ? ['presenter_requested'] as const : []),
-        ...(input.presenterConfigured ? ['presenter_configured'] as const : []),
-        scriptLength === 0
-          ? 'avatar_script_missing'
-          : scriptLength <= AVATAR_SCRIPT_CHARACTER_LIMIT
-            ? 'avatar_script_within_limit'
-            : 'avatar_script_too_long',
-      ],
-    ),
     candidate(
       'single_scene',
       singleSceneEligible,
@@ -103,7 +58,7 @@ export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult
     ),
     candidate(
       'multi_scene_storyboard',
-      input.sourceKind !== 'paper' || !paperEligible,
+      true,
       0.6,
       ['long_or_multiscene_request'],
     ),
@@ -111,10 +66,6 @@ export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult
 
   if (!subject) {
     return clarification(candidates, ['missing_subject'], ['video subject or brief'])
-  }
-
-  if (input.explicitRoute === 'paper_explainer' && input.sourceKind !== 'paper') {
-    return clarification(candidates, ['missing_paper_source'], ['paper or document source'])
   }
 
   if (input.explicitRoute) {
@@ -128,21 +79,6 @@ export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult
     }
 
     return selected(candidates, input.explicitRoute, ['explicit_route_requested'], 1)
-  }
-
-  if (paperEligible) {
-    return selected(candidates, 'paper_explainer', ['paper_source_detected'], 0.98)
-  }
-
-  if (avatarEligible) {
-    return selected(
-      candidates,
-      'avatar',
-      input.presenterRequested
-        ? ['presenter_requested', 'avatar_script_within_limit']
-        : ['presenter_configured', 'avatar_script_within_limit'],
-      input.presenterRequested ? 0.95 : 0.85,
-    )
   }
 
   if (singleSceneEligible) {
@@ -160,22 +96,7 @@ export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult
   return selected(
     candidates,
     'multi_scene_storyboard',
-    [
-      // Explain why avatar was skipped when a presenter WAS in play — otherwise the trace
-      // for a scriptless presenter request never mentions the presenter at all.
-      ...(presenterInPlay && scriptLength === 0
-        ? [
-            input.presenterRequested === true
-              ? ('presenter_requested' as const)
-              : ('presenter_configured' as const),
-            'avatar_script_missing' as const,
-          ]
-        : []),
-      ...(scriptLength > AVATAR_SCRIPT_CHARACTER_LIMIT
-        ? ['avatar_script_too_long'] as const
-        : []),
-      'long_or_multiscene_request',
-    ],
+    ['long_or_multiscene_request'],
     0.8,
   )
 }
@@ -212,4 +133,3 @@ function selected(
     confidence,
   }
 }
-

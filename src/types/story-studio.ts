@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 // ============================================================
 // Story Studio — shared types + zod schemas
-// Plan: docs/plans/2026-06-12-feat-story-studio-m1-core-wizard-plan.md
+// Plan: historical implementation record in Git
 // DB: supabase/migrations/20260612_create_story_studio_tables.sql
 // ============================================================
 

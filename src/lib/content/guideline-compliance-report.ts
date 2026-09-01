@@ -34,12 +34,20 @@ import type {
 import type { StrictGuidelineCategory } from './writer-prompt-signals'
 
 /** One `content_outputs` row, as the report reads it. */
+/** ENG-372 — the reasons the §15 check records for declining to run. */
+export type GuidelineSkipReason = 'not_article_format' | 'body_unresolved' | 'enforcement_disabled'
+
 export interface GuidelineReportRow {
   id: string
   client_workspace_id: string | null
   created_at: string | null
   guideline_verdict: GuidelineVerdict | null
   guideline_check: GuidelineCheckRecord | null
+  /**
+   * ENG-372. NULL on rows created before 2026-08-23, and on rows where the check RAN (the verdict
+   * carries that). Non-null only when the check declined, saying which of the three reasons applied.
+   */
+  guideline_skip_reason?: GuidelineSkipReason | null
 }
 
 /** One clearance, from `client_workspace_audit_log`. */
@@ -73,8 +81,31 @@ export interface GuidelineWorkspaceReport {
   /** Excluded from the denominator, reported as their own shares over ALL judged pieces. */
   notApplicable: number
   judgeFailed: number
-  /** Pieces where the check did not run at all because the flag was off. */
+  /**
+   * Pieces where the check did not run at all.
+   *
+   * ⚠ The name predates ENG-372 and is now WIDER than it reads: this is every unjudged piece, not
+   * only the flag-was-off ones. It used to be described as "almost always because KTD6's flag was
+   * off" — an inference, and the one ENG-368 spent a three-table join disproving. `skipReasons`
+   * below carries the recorded fact; keep reading this as the TOTAL and that as the breakdown.
+   */
   gateDisabled: number
+  /**
+   * ENG-372 — why the unjudged pieces were unjudged, from the row rather than from a guess.
+   *
+   * `unrecorded` is rows created before the column existed (2026-08-23) — deliberately not
+   * backfilled, because inferring per-row history from data that cannot distinguish the four causes
+   * is the defect itself. It shrinks to zero on its own as the window rolls forward, and while it is
+   * non-zero it is the honest statement that those rows cannot be explained.
+   *
+   * These four sum to `gateDisabled`.
+   */
+  skipReasons: {
+    notArticleFormat: number
+    bodyUnresolved: number
+    enforcementDisabled: number
+    unrecorded: number
+  }
   /** `judgeFailed / total`. The success criterion is under 2%; a block rate cannot show it. */
   judgeFailedShare: number | null
   gateDisabledShare: number | null
@@ -82,6 +113,30 @@ export interface GuidelineWorkspaceReport {
   repairedToCompliant: number
   /** Repairs excluded from the block rate because the repair CALL failed, not the piece. */
   repairTruncated: number
+  /**
+   * ─── The word band (ENG-327), counted apart from the block rate on purpose ───
+   *
+   * A band miss WARNS since 2026-08-22; it does not refuse. So it is deliberately absent from
+   * `violated`, from `blockRate` and from `rules` — folding an advisory measure into the refusal
+   * rate is exactly what made MENA Fintech read 75% blocked on three pieces the judge passed
+   * `compliant`, and it is the number ENG-313's enforcement decision turns on.
+   *
+   * Counted over every judged row, not only blocked ones — a piece can be over the cap with a
+   * clean verdict, which is now the ordinary case.
+   */
+  lengthFlagged: number
+  /** Over and under are split: they call for OPPOSITE corrections and cancel out if pooled. */
+  lengthOver: number
+  lengthUnder: number
+  /**
+   * The largest single overshoot and undershoot, in words. `null` when nothing missed that way.
+   *
+   * A count alone cannot tell "three pieces ran 5 words long" from "three ran 350 words long", and
+   * those are a rounding error and a broken brief respectively — which is the question ENG-317 asks
+   * of this data ("is 600–800 too tight for this client?").
+   */
+  worstOverBy: number | null
+  worstUnderBy: number | null
   rules: GuidelineRuleCount[]
   /** What operators said about the blocks they cleared. Empty when nobody cleared anything. */
   dispositions: Record<OverrideDisposition, number>
@@ -226,20 +281,62 @@ export function buildGuidelineReport(
     let notApplicable = 0
     let judgeFailed = 0
     let gateDisabled = 0
+    // ENG-372 — the breakdown behind `gateDisabled`. These four always sum to it.
+    let skipNotArticleFormat = 0
+    let skipBodyUnresolved = 0
+    let skipEnforcementDisabled = 0
+    let skipUnrecorded = 0
     let repairedToCompliant = 0
     let repairTruncated = 0
+    let lengthFlagged = 0
+    let lengthOver = 0
+    let lengthUnder = 0
+    let worstOverBy = 0
+    let worstUnderBy = 0
     const ruleBlocks = new Map<string, { category: StrictGuidelineCategory | null; blocked: number }>()
     const unenforced = new Set<string>()
 
     for (const row of workspaceRows) {
-      // A NULL verdict on a post-flag row means the check did not run — almost always because
-      // KTD6's flag was off. Counted as its OWN share: a fleet whose gate is disabled looks
-      // identical to a fleet with no violations if this is dropped.
+      // A NULL verdict means the check did not run. Counted as its OWN share: a fleet whose gate is
+      // disabled looks identical to a fleet with no violations if this is dropped.
+      //
+      // ENG-372 — the cause is now READ off the row instead of assumed. The old comment here said
+      // "almost always because KTD6's flag was off", and ENG-368 spent a three-table join
+      // discovering that 135 of them were actually free-form text runs the format check declined.
+      // An unrecorded reason is reported as unrecorded, never folded into the flag-was-off count.
       if (row.guideline_verdict == null) {
         gateDisabled += 1
+        switch (row.guideline_skip_reason ?? null) {
+          case 'not_article_format': skipNotArticleFormat += 1; break
+          case 'body_unresolved': skipBodyUnresolved += 1; break
+          case 'enforcement_disabled': skipEnforcementDisabled += 1; break
+          default: skipUnrecorded += 1
+        }
         continue
       }
       for (const line of row.guideline_check?.unenforcedCountable ?? []) unenforced.add(line)
+
+      // ─── The word band, counted on EVERY judged row (ENG-327) ───
+      //
+      // Outside the verdict switch below on purpose, and this is the load-bearing detail. Since
+      // 2026-08-22 a band miss does not block, so counting it only under `case 'violated'` would
+      // count almost none of them — and a piece can equally be over the cap with a clean judge
+      // verdict, or inside the band and blocked on prose. Those are independent facts and the
+      // report has to keep them independent.
+      //
+      // Over and under are separated because they call for OPPOSITE corrections: a workspace
+      // running long wants a tighter target, one running short wants a longer brief. Pooled, they
+      // cancel out and read as a band that fits.
+      for (const lv of row.guideline_check?.lengthViolations ?? []) {
+        lengthFlagged += 1
+        if (lv.code === 'article_words_over') {
+          lengthOver += 1
+          worstOverBy = Math.max(worstOverBy, lv.actual - lv.max)
+        } else {
+          lengthUnder += 1
+          worstUnderBy = Math.max(worstUnderBy, lv.min - lv.actual)
+        }
+      }
 
       const repair = row.guideline_check?.repair
       if (repair?.outcome === 'truncated') repairTruncated += 1
@@ -290,10 +387,23 @@ export function buildGuidelineReport(
       notApplicable,
       judgeFailed,
       gateDisabled,
+      skipReasons: {
+        notArticleFormat: skipNotArticleFormat,
+        bodyUnresolved: skipBodyUnresolved,
+        enforcementDisabled: skipEnforcementDisabled,
+        unrecorded: skipUnrecorded,
+      },
       judgeFailedShare: total === 0 ? null : judgeFailed / total,
       gateDisabledShare: total === 0 ? null : gateDisabled / total,
       repairedToCompliant,
       repairTruncated,
+      lengthFlagged,
+      lengthOver,
+      lengthUnder,
+      // NULL, never 0 — "no piece missed the cap" and "the worst miss was 0 words" are different
+      // facts, and 0 would read as the second.
+      worstOverBy: lengthOver === 0 ? null : worstOverBy,
+      worstUnderBy: lengthUnder === 0 ? null : worstUnderBy,
       rules: Array.from(ruleBlocks.entries())
         .map(([rule, { category, blocked }]) => {
           const blockRate = measured === 0 ? 0 : blocked / measured

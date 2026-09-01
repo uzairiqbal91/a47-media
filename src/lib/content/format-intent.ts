@@ -1,3 +1,4 @@
+import { MAX_FUNDABLE_WORDS } from '@/lib/ai/text-prompts'
 import {
   isCarouselAiImageModel,
   type CarouselAiImageModel,
@@ -48,6 +49,7 @@ export type TextKind = 'article' | 'non_article'
  */
 export type CarouselFidelityMode = 'exact_reference' | 'brand_adapted'
 export type CarouselRenderMethod = 'html_css' | 'ai_reference' | 'compare'
+export const DEFAULT_CAROUSEL_RENDER_METHOD: CarouselRenderMethod = 'ai_reference'
 
 export function isCarouselFidelityMode(value: unknown): value is CarouselFidelityMode {
   return value === 'exact_reference' || value === 'brand_adapted'
@@ -58,10 +60,10 @@ export function isCarouselRenderMethod(value: unknown): value is CarouselRenderM
 }
 
 /**
- * An explicitly selected AI model is an instruction to render AI pixels, not
- * merely a provider preference. An omitted method resolves downstream to the
- * layered html_css default; an explicit non-auto model implies ai_reference so
- * the choice is never silently ignored.
+ * Compatibility for persisted/manual render intents: an explicit whole-slide
+ * model implies ai_reference when an older record omitted the method. New chat
+ * runs write the AI whole-slide default explicitly, so a chosen model is never
+ * silently ignored.
  */
 export function resolveCarouselRenderMethod(
   method: unknown,
@@ -120,7 +122,7 @@ export interface FormatIntent {
    * from an accidental count mismatch.
    */
   carouselStyleMismatchAcknowledged?: boolean
-  /** Pixel-production strategy. Omitted resolves to the layered html_css default; ai_reference (Seedream 5.0 Pro) runs when explicitly requested. */
+  /** Pixel-production strategy. Omitted resolves downstream to the AI whole-slide default. */
   carouselRenderMethod?: CarouselRenderMethod
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
   carouselImageModel?: CarouselAiImageModel
@@ -134,6 +136,28 @@ export interface FormatIntent {
  * picker); the real per-run variability lives in `metadata.format_intent`.
  */
 export const CUSTOM_TEXT_SPEC = { format: 'text', specName: 'Custom Text' } as const
+
+/**
+ * The most slides a REQUESTED carousel count may ask for — the top rung of the preset ladder in
+ * `presetSpecNameForMediaModality` below, whose `Carousel 10` row calls itself "10-slide carousel
+ * (max)" in its own `spec_details.notes`.
+ *
+ * ENG-427 (prod, 2026-08-27). This is NOT `INTENT_BOUNDS.maxSlides`, and the difference is the bug.
+ * That bound is 20 because the RENDERER accepts 1-20; the preset ladder stops at 10. A request for
+ * 13 therefore passed the intake clamp, anchored the 10-slide preset for its output SCHEMA, and
+ * still told the copy pass to write 13 — and `automation/pipeline.ts` hard-throws when the copy
+ * model returns a count other than the one demanded. The workflow engine retried that killed step
+ * ~4x at the 300s ceiling (~20 min per tool call), the agent retried the tool three times, and the
+ * turn died on the 30-minute active-execution cap having produced nothing. Measured across every
+ * carousel run since 2026-08-20: 40/43 completed at 2-10 slides, 0/5 at 13.
+ *
+ * Two ceilings that disagree is the failure. Raise this ONLY together with a `format_specs` preset
+ * that can actually serve the larger count — never to match the render band, which is a different
+ * question. Reference-derived counts are deliberately NOT bound by this: a selected style with 12
+ * real reference slides has per-slide evidence for all 12, and `resolveCarouselStyleContract` takes
+ * that count from `selectedReferenceSlideCount`, not from a requested number.
+ */
+export const MAX_REQUESTED_CAROUSEL_SLIDES = 10
 
 /**
  * Resolve a non-text modality to an existing preset spec_name. All live,
@@ -156,7 +180,7 @@ export function presetSpecNameForMediaModality(
       const n = hints.slides
       if (n && n <= 1) return 'Single-page carousel'
       if (n && n <= 5) return 'Carousel 5'
-      if (n && n >= 10) return 'Carousel 10'
+      if (n && n >= MAX_REQUESTED_CAROUSEL_SLIDES) return 'Carousel 10'
       return 'Carousel 7'
     }
     case 'video': {
@@ -191,8 +215,16 @@ export const INTENT_BOUNDS = {
   descriptionMaxChars: 1000,
   /** Longest honored craft direction. Matches `instructions`' own schema cap on the tool. */
   instructionsMaxChars: 2000,
-  /** Keeps the words prompt line consistent with getFreeformTextMaxTokens's 16384-token cap. */
-  maxWords: 9000,
+  /**
+   * Longest honored word target: the largest one the writer's token budget can actually fund.
+   *
+   * DERIVED, not written (ENG-366). This used to be a literal 9,000 beside a comment claiming it
+   * was "consistent with getFreeformTextMaxTokens's 16384-token cap" — an agreement nothing
+   * enforced, so raising the budget's tokens-per-word would have left this bound promising a
+   * length the budget could no longer pay for, and the run would have died at `finishReason:
+   * 'length'` with no output.
+   */
+  maxWords: MAX_FUNDABLE_WORDS,
   /** Matches the carousel render clamp. */
   maxSlides: 20,
   maxSeconds: 3600,
@@ -281,14 +313,54 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
 }
 
 /**
+ * The one sentence that decides a craft conflict, shared by every arm that renders direction.
+ *
+ * One export rather than a literal per arm for the reason the block helper itself exists: a
+ * hand-rolled second copy is a second chance to say something subtly weaker. The storyboard arm
+ * interpolates it inline (it renders a one-line label, not a block) but reads it from here.
+ *
+ * "for this piece" is load-bearing — the direction wins this run, and does not amend the lens.
+ * Lens amendment is a staff edit through Mission Control; the agent is forbidden from it.
+ */
+export const CRAFT_PRECEDENCE_SENTENCE =
+  "Where this direction conflicts with the creator lens's craft defaults (reading level, tone, style), this direction wins for this piece."
+
+/**
  * The operator's craft direction as a prompt block, or '' when they gave none.
  *
  * Every generation arm renders it the same way on purpose: four hand-rolled variants would be four
  * chances for one arm to label operator direction as something the model may overrule.
+ *
+ * ─── Why the precedence sentence is here (ENG-366 · KTD3) ───
+ *
+ * Two of the writer's inputs already carry STANDING craft defaults, and both are handed to it on
+ * every run: the approved lens document, and the version-pinned editorial guideline. Daman's
+ * guideline says, in §15, "Do not use overly technical language or jargon… such that it makes sense
+ * to a beginner-level reader" — while its lens's Tone & Style quotes the client's own onboarding
+ * interview saying the clinical register is deliberate and a feature. That is one client, one
+ * prompt, two standing defaults, already disagreeing before any operator says anything.
+ *
+ * Drop a per-piece direction into that and, with no stated rule, the winner is decided by prompt
+ * order — whichever block the model happened to weight. That is luck, and luck fails in exactly the
+ * case a client notices: a piece they asked for as technical coming back simplified.
+ *
+ * Length already had this problem and already solved it this way: `pipeline.ts` states "the
+ * operator's number, then the lens's, then nothing" at the point the two numbers meet. This is the
+ * same rule for the craft dimensions that have no number, stated at the point the two directions
+ * meet — beside the operator's own words, not in a distant preamble a longer prompt can bury.
+ *
+ * What this does NOT claim: that stating precedence makes the writer obey either side. Measured on
+ * Daman, an explicit reading-level direction reaching the writer moved neither readability
+ * instrument past a 3% floor (ENG-391). This settles which instruction *governs* when two conflict.
+ * Whether the governing one is followed is a separate, open problem.
+ *
+ * It renders ONLY with direction present. With no direction there is no conflict to resolve, and a
+ * standing "your direction wins" sentence with no direction under it would read as licence to
+ * overrule the lens on nothing at all.
  */
 export function operatorDirectionBlock(intent: FormatIntent | undefined): string {
   return intent?.instructions
-    ? `\n## OPERATOR DIRECTION (how to write it — follow this)\n${intent.instructions}\n`
+    ? `\n## OPERATOR DIRECTION (how to write it — follow this)\n${intent.instructions}\n${CRAFT_PRECEDENCE_SENTENCE}\n`
     : ''
 }
 

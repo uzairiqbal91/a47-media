@@ -79,6 +79,12 @@ describe('resolveEnabledTools', () => {
     expect(ALWAYS_ON_TOOLS).toContain('complete_task')
   })
 
+  it('does not expose retired avatar tools', () => {
+    const enabled = resolveEnabledTools({})
+    expect(Array.from(enabled)).not.toContain('generate_avatar')
+    expect(toolDefinitionsFor(enabled).map((d) => d.function.name)).not.toContain('generate_avatar')
+  })
+
   it('ignores an unknown tool name rather than inventing a tool', () => {
     const enabled = resolveEnabledTools({
       enabledTools: ['search_articles', 'drop_database'],
@@ -88,11 +94,12 @@ describe('resolveEnabledTools', () => {
 })
 
 describe('toolDefinitionsFor', () => {
-  it('keeps a disabled tool out of what the model is shown', () => {
+  it('keeps a disabled or hidden tool out of what the model is shown', () => {
     const defs = toolDefinitionsFor(resolveEnabledTools({}))
     const names = defs.map((d) => d.function.name)
 
     expect(names).not.toContain('publish_content')
+    expect(names).not.toContain('generate_avatar')
     expect(names).toContain('search_articles')
     expect(names).toContain('complete_task')
   })
@@ -102,6 +109,7 @@ describe('toolDefinitionsFor', () => {
       resolveEnabledTools({ enabledTools: [...AGENT_TOOL_DEFINITIONS.map((d) => d.function.name)] }),
     )
     expect(defs.map((d) => d.function.name)).toContain('publish_content')
+    expect(defs.map((d) => d.function.name)).not.toContain('generate_avatar')
   })
 })
 

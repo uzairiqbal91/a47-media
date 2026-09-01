@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { formatCount } from '@/components/marketing/motion/formatCount'
 import { hasPlayed, markPlayed, resetPlayed } from '@/components/marketing/motion/sessionOnce'
 
-// countUp formatting contract (DESIGN.md §6.1 stat block, brief §5 countUp):
+// countUp formatting contract (the design tokens and component contract stat block, brief §5 countUp):
 // numbers must show thousands separators (50,000+, not 50000+) and stop at the target.
 describe('formatCount', () => {
   it('adds thousands separators with a suffix', () => {

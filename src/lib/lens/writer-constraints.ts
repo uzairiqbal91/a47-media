@@ -9,7 +9,7 @@
  *
  * Both headings are arm text verbatim. Arm C/D carries the only arm-generic result the spike found
  * significant — "a structured block exists at all", −1.83 violations, p=0.0002
- * (`docs/analysis/2026-08-05-projection-delivery-spike.md`) — and the D → E heading step is the only
+ * (`scripts/evidence/2026-08-05-projection-delivery-spike.md`) — and the D → E heading step is the only
  * wording contrast it found significant, −1.40, t=2.44, p=0.019. Read that doc's Limits section
  * before quoting any number from it: one client, one article, one model, arm confounded with batch,
  * and absolute rates it tells you not to trust.
@@ -98,8 +98,74 @@ export function articleWordBand(target: number): { min: number; max: number } {
   return { min: Math.max(1, target - spread), max: target + spread }
 }
 
-/** "about 150-250 words" — the one phrasing every stage uses, so no two prompts disagree. */
-export function articleLengthPhrase(target: number | null | undefined): string | null {
+/**
+ * The band to SUGGEST to an operator confirming a cap, which is a different job from the ±25%
+ * above and that is why two derivations coexist.
+ *
+ * `articleWordBand` phrases a target for a PROMPT: it is deliberately generous because a writer
+ * told a narrow range near the boundary pads or truncates, and nothing counts the result. This one
+ * seeds a band the length check COUNTS AGAINST, so it is tighter — ±15%, which is where the one
+ * real client band sits (Daman's 600-800 around a 700 target is ±14%). Rounded to the nearest 25
+ * because an operator confirms "600 to 800", never "595 to 805", and clamped to the same
+ * plausibility bounds the band fields and the DB CHECK enforce so a suggestion is never a value
+ * the save would refuse.
+ *
+ * Null for anything that is not a usable target: a workspace with no stored length gets no
+ * suggestion rather than a suggestion built on a guess.
+ */
+export function suggestedArticleWordBand(
+  target: number | null | undefined,
+): { min: number; max: number } | null {
+  if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0) return null
+  const rounded = Math.round(target)
+  const toQuarterHundred = (value: number) => Math.round(value / 25) * 25
+  const clamp = (value: number) =>
+    Math.min(PLAUSIBLE_ARTICLE_WORDS.max, Math.max(PLAUSIBLE_ARTICLE_WORDS.min, value))
+  return {
+    min: clamp(toQuarterHundred(rounded * 0.85)),
+    max: clamp(toQuarterHundred(rounded * 1.15)),
+  }
+}
+
+/**
+ * The seed the 2026-08-16 backfill wrote, recomputed in TypeScript.
+ *
+ * ONE definition, so the card's provenance line ("derived from N onboarding samples, avg X words")
+ * is checked against the same arithmetic the migration used rather than a second, drifting one:
+ * `round(avg_words_per_sample)`, skipped entirely when the average falls outside the plausibility
+ * band. Skipped means NULL, never clamped — a clamp turns "these samples were pasted fragments"
+ * into a confident number, which is the behaviour the whole column exists to remove.
+ *
+ * The equality this feeds is a HEURISTIC, not proof of derivation: an operator who re-types the
+ * exact seeded value gets the derived label. That is accepted — the alternative is an attribution
+ * column on a value that deliberately carries none.
+ */
+export function seedTargetFromSampleAverage(
+  avgWordsPerSample: number | null | undefined,
+): number | null {
+  if (typeof avgWordsPerSample !== 'number' || !Number.isFinite(avgWordsPerSample)) return null
+  const rounded = Math.round(avgWordsPerSample)
+  if (rounded < PLAUSIBLE_ARTICLE_WORDS.min || rounded > PLAUSIBLE_ARTICLE_WORDS.max) return null
+  return rounded
+}
+
+/**
+ * "about 150-250 words" — the one phrasing every stage uses, so no two prompts disagree.
+ *
+ * When a CONFIRMED band exists it wins outright, because that band is what the finished piece is
+ * judged against: instructing the writer a ±25% range while counting it against a ±15% one
+ * manufactures violations the writer was never asked to avoid. The target-derived phrasing is the
+ * band-less fallback only.
+ */
+export function articleLengthPhrase(
+  target: number | null | undefined,
+  confirmedBand?: { min: number | null; max: number | null } | null,
+): string | null {
+  const min = typeof confirmedBand?.min === 'number' ? confirmedBand.min : null
+  const max = typeof confirmedBand?.max === 'number' ? confirmedBand.max : null
+  if (min !== null && max !== null) return `${min}-${max} words`
+  if (min !== null) return `at least ${min} words`
+  if (max !== null) return `no more than ${max} words`
   if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0) return null
   const band = articleWordBand(Math.round(target))
   return `about ${band.min}-${band.max} words`

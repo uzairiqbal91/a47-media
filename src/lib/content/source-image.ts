@@ -179,6 +179,8 @@ export interface ResolvedSourceImage {
   imageUrl: string
   sourceUrl: string
   sourceName?: string
+  /** Publisher host. Set by visual-search discovery so provenance survives into the audit record. */
+  outlet?: string
 }
 
 /**

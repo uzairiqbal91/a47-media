@@ -476,6 +476,37 @@ describe('executeAgentEffectCommand', () => {
     }))
   })
 
+  it('widens the effect lease only for the carousel render operation', async () => {
+    const current = executorDeps({ handlers: { generate_full_pipeline: vi.fn() } })
+    const claim = current.effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>
+    claim.mockReset()
+    claim.mockRejectedValue(new Error('stop after observing claim input'))
+
+    const carouselCommand: AgentEffectCommand = {
+      ...pipelineCommand('render-carousel'),
+      args: {
+        ...pipelineArgs,
+        modality: 'carousel',
+        target_slides: 5,
+      },
+    }
+    await expect(executeAgentEffectCommand(carouselCommand, current.dependencies))
+      .rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({
+      operationKey: 'render-carousel',
+      leaseSeconds: 330,
+    }))
+
+    claim.mockClear()
+    await expect(executeAgentEffectCommand(
+      pipelineCommand('generate-content'),
+      current.dependencies,
+    )).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ leaseSeconds: expect.anything() }),
+    )
+  })
+
   it.each([
     ['unsupported tool version', { ...researchCommand, toolVersion: 2 }],
     ['unsupported operation', { ...researchCommand, operationKey: 'not-registered' }],
@@ -535,55 +566,6 @@ describe('executeAgentEffectCommand', () => {
       .rejects.toMatchObject({ code: 'TASK_NOT_EXECUTABLE' })
     expect(dependencies.resolveActor).not.toHaveBeenCalled()
     expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
-  })
-
-  it('requires a current exact approval and enforces the registry credit cap', async () => {
-    const command: AgentEffectCommand = {
-      version: 1,
-      taskId: TASK_ID,
-      toolCallId: 'delete-call',
-      toolName: 'delete_avatar',
-      toolVersion: 1,
-      operationKey: 'delete_asset',
-      args: { avatar_id: 'avatar-1' },
-    }
-    const actionHash = hashEffectArgs(command.args, command.toolVersion)
-
-    for (const approval of [
-      { status: 'approved', actionHash, expiresAt: '2026-07-22T23:59:59.000Z', quotedMaxCredits: 0 },
-      { status: 'approved', actionHash: 'wrong-hash', expiresAt: '2026-07-24T00:00:00.000Z', quotedMaxCredits: 0 },
-      { status: 'pending', actionHash, expiresAt: '2026-07-24T00:00:00.000Z', quotedMaxCredits: 0 },
-      { status: 'approved', actionHash, expiresAt: '2026-07-24T00:00:00.000Z', quotedMaxCredits: 1 },
-    ]) {
-      const { dependencies, effectLedger } = executorDeps({
-        loadApproval: vi.fn(async () => ({
-          id: APPROVAL_ID,
-          workspaceId: WORKSPACE_ID,
-          taskId: TASK_ID,
-          toolCallId: 'delete-call',
-          requestedBy: ACTOR_ID,
-          decidedBy: APPROVER_ID,
-          decidedAt: '2026-07-22T20:00:00.000Z',
-          actionType: 'delete_avatar',
-          resourceVersions: { avatar: 3 },
-          platform: null,
-          accountId: null,
-          ...approval,
-        })),
-        resolveCurrentApprovalAction: vi.fn(async () => ({
-          actionType: 'delete_avatar',
-          action: command.args,
-          resourceVersions: { avatar: 3 },
-          platform: null,
-          accountId: null,
-          maxCredits: 0,
-        })),
-        ledger: ledger(claimed('delete_avatar')),
-        handlers: { delete_avatar: vi.fn() },
-      })
-      await expect(executeAgentEffectCommand(command, dependencies)).rejects.toBeDefined()
-      expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
-    }
   })
 
   it('does not dispatch on a canonical args hash determinism violation', async () => {
@@ -693,7 +675,6 @@ describe('executeAgentEffectCommand', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 0.9,
         article: 'Briefing',
         gatedForApproval: false,
       },
@@ -925,7 +906,6 @@ describe('executeAgentEffectCommand', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 0.9,
         article: 'Briefing',
         gatedForApproval: false,
         output: { raw: true },
@@ -1492,7 +1472,6 @@ describe('executeAgentEffectCommand', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 0.9,
         article: 'Briefing',
         gatedForApproval: false,
       },
@@ -1707,110 +1686,6 @@ describe('executeAgentEffectCommand', () => {
     expect(acquisitions[0].claimOwner).toMatch(
       new RegExp(`^agent-effect-executor:${TASK_ID}:`),
     )
-  })
-
-  it('requires an approval resolver and rejects self-approval', async () => {
-    const command: AgentEffectCommand = {
-      version: 1,
-      taskId: TASK_ID,
-      toolCallId: 'delete-call',
-      toolName: 'delete_avatar',
-      toolVersion: 1,
-      operationKey: 'delete_asset',
-      args: { avatar_id: 'avatar-1' },
-    }
-    const approved = {
-      id: APPROVAL_ID,
-      workspaceId: WORKSPACE_ID,
-      taskId: TASK_ID,
-      toolCallId: 'delete-call',
-      requestedBy: ACTOR_ID,
-      decidedBy: ACTOR_ID,
-      status: 'approved',
-      actionType: 'delete_avatar',
-      actionHash: hashEffectArgs(command.args, 1),
-      resourceVersions: { avatar: 3 },
-      platform: null,
-      accountId: null,
-      expiresAt: '2026-07-24T00:00:00.000Z',
-      decidedAt: '2026-07-22T20:00:00.000Z',
-      quotedMaxCredits: 0,
-    }
-    const missingResolver = executorDeps({
-      loadApproval: vi.fn(async () => ({ ...approved, decidedBy: APPROVER_ID })),
-      ledger: ledger(claimed('delete_avatar')),
-      handlers: { delete_avatar: vi.fn() },
-    })
-    await expect(executeAgentEffectCommand(command, missingResolver.dependencies))
-      .rejects.toMatchObject({ code: 'APPROVAL_ACTION_UNAVAILABLE' })
-
-    const selfApproval = executorDeps({
-      loadApproval: vi.fn(async () => approved),
-      resolveCurrentApprovalAction: vi.fn(async () => ({
-        actionType: 'delete_avatar',
-        action: command.args,
-        resourceVersions: { avatar: 3 },
-        platform: null,
-        accountId: null,
-        maxCredits: 0,
-      })) as never,
-      ledger: ledger(claimed('delete_avatar')),
-      handlers: { delete_avatar: vi.fn() },
-    } as never)
-    await expect(executeAgentEffectCommand(command, selfApproval.dependencies))
-      .rejects.toMatchObject({ code: 'APPROVAL_STALE' })
-  })
-
-  it.each([
-    ['resource version', { resourceVersions: { avatar: 4 } }],
-    ['account', { accountId: 'account-2' }],
-    ['platform', { platform: 'x' }],
-    ['cost', { maxCredits: 1 }],
-  ])('invalidates approval after the current %s changes', async (_name, changed) => {
-    const command: AgentEffectCommand = {
-      version: 1,
-      taskId: TASK_ID,
-      toolCallId: 'delete-call',
-      toolName: 'delete_avatar',
-      toolVersion: 1,
-      operationKey: 'delete_asset',
-      args: { avatar_id: 'avatar-1' },
-    }
-    const current = {
-      actionType: 'delete_avatar',
-      action: command.args,
-      resourceVersions: { avatar: 3 },
-      platform: null,
-      accountId: null,
-      maxCredits: 0,
-      ...changed,
-    }
-    const { dependencies, effectLedger } = executorDeps({
-      loadApproval: vi.fn(async () => ({
-        id: APPROVAL_ID,
-        workspaceId: WORKSPACE_ID,
-        taskId: TASK_ID,
-        toolCallId: 'delete-call',
-        requestedBy: ACTOR_ID,
-        decidedBy: APPROVER_ID,
-        status: 'approved',
-        actionType: 'delete_avatar',
-        actionHash: hashEffectArgs(command.args, 1),
-        resourceVersions: { avatar: 3 },
-        platform: null,
-        accountId: null,
-        expiresAt: '2026-07-24T00:00:00.000Z',
-        decidedAt: '2026-07-22T20:00:00.000Z',
-        quotedMaxCredits: 0,
-      })),
-      resolveCurrentApprovalAction: vi.fn(async () => current),
-      ledger: ledger(claimed('delete_avatar')),
-      handlers: { delete_avatar: vi.fn() },
-    } as never)
-
-    await expect(executeAgentEffectCommand(command, dependencies))
-      .rejects.toMatchObject({ code: 'APPROVAL_STALE' })
-    expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
   })
 
   it.each([

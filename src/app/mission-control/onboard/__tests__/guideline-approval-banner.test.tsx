@@ -13,13 +13,24 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ReactElement } from 'react'
 
 const classifyMock = vi.fn(async () => ({ state: 'never_approved' as string, guideline: null as unknown }))
+const resolveRulesReviewMock = vi.fn(async () => ({
+  guideline: { kind: 'never_reviewed' as string },
+  writingRules: { kind: 'unconfirmed' as string },
+}))
 const loadApprovedMock = vi.fn(async () => ({ outcome: 'none', guideline: null }))
-const loadConfirmedConstraintsMock = vi.fn(async () => ({ status: 'confirmed', constraints: {} }))
+const loadConfirmedConstraintsMock = vi.fn(async () => ({
+  status: 'confirmed' as string,
+  constraints: {} as unknown,
+  targetArticleWords: null as number | null,
+}))
 const getCurrentLensVersionMock = vi.fn(async (_c: unknown, args: { lensType: string }) =>
-  args.lensType === 'master' ? masterLensFixture : null,
+  args.lensType === 'master' ? masterLensFixture : args.lensType === 'sample' ? sampleLensFixture : null,
 )
 
 let masterLensFixture: unknown = null
+/** ENG-421 U5 — whether the page should render the flow (true) or the intake (false). */
+let intakeSubmitted = true
+let sampleLensFixture: unknown = null
 
 vi.mock('next/navigation', () => ({ redirect: vi.fn(), notFound: vi.fn() }))
 vi.mock('@/lib/brand/brand-identity', () => ({
@@ -30,6 +41,7 @@ vi.mock('@/lib/brand/brand-identity', () => ({
 }))
 vi.mock('@/lib/clients/lens-persistence', () => ({
   getCurrentLensVersion: (...a: unknown[]) => getCurrentLensVersionMock(...(a as [never, never])),
+  getMasterLensMarkdown: () => '# Master Lens',
 }))
 vi.mock('@/lib/clients/lens-writer-constraints', () => ({
   loadConfirmedConstraints: (...a: unknown[]) => loadConfirmedConstraintsMock(...(a as [])),
@@ -39,7 +51,7 @@ vi.mock('@/lib/clients/lens-writer-constraints', () => ({
 vi.mock('@/lib/clients/interview-persistence', () => ({ getCurrentInterview: async () => null }))
 vi.mock('@/lib/clients/client-crud', () => ({ loadCurrentEditorialGuideline: async () => null }))
 vi.mock('@/lib/clients/compliance-config', () => ({
-  loadComplianceConfig: async () => ({ jurisdiction: null, regulator: null }),
+  loadComplianceConfig: async () => ({ jurisdiction: null, regulator: null, approvers: [] }),
 }))
 vi.mock('@/lib/clients/definitive-master-lens', () => ({
   workspaceHasDefinitiveMasterLens: async () => ({ ok: true, definitive: false }),
@@ -54,11 +66,49 @@ vi.mock('@/lib/lens/approved-lens', () => ({
   findWorkspaceMasterLensId: async () => ({ ok: true, lensId: null, lensName: null }),
   resolveApprovedLensVersion: async () => ({ outcome: 'awaiting_promotion', version: null }),
 }))
-vi.mock('@/lib/lens/writer-constraints', () => ({
+vi.mock('@/lib/lens/writer-constraints', async (importOriginal) => ({
   deriveConstraintsFromLens: () => ({ derivedFields: [] }),
   NO_LENS_SENTINEL: 'NO_LENS',
+  // The REAL seed arithmetic, not a stub. This module's mock is an explicit export list (see the
+  // file header's landmine note), so a page importing a new derivation from here resolves
+  // `undefined` and throws at call time — but only on the fixture that reaches the call, which is
+  // exactly how a mocked dep silently disables a new code path. Importing the original keeps the
+  // provenance equality below checked against the arithmetic the migration used.
+  seedTargetFromSampleAverage: (
+    await importOriginal<typeof import('@/lib/lens/writer-constraints')>()
+  ).seedTargetFromSampleAverage,
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: async () => undefined }))
+// ENG-421 U6/U7 — the board and the receipt are their own units with their own suites. This file
+// is about the page's READS, so they are stubbed to keep it that way.
+vi.mock('@/lib/clients/onboarding-board', () => ({
+  resolveOnboardingBoard: async () => ({ rows: [], complete: false, anyInFlight: false }),
+}))
+vi.mock('@/lib/clients/onboarding-receipt-summary', () => ({
+  buildReceiptSummary: async () => [],
+}))
+vi.mock('@/components/mission-control/OnboardingBoard', () => ({
+  OnboardingBoard: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingReceipt', () => ({
+  OnboardingReceipt: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingTranscriptStep', () => ({
+  OnboardingTranscriptStep: () => null,
+}))
+vi.mock('@/components/mission-control/InterviewQuestionsCard', () => ({
+  InterviewQuestionsCard: () => null,
+}))
+// ENG-421 U10 — the board now carries the editors that `OnboardingFlow` used to. They are their
+// own units with their own suites; this file is about the page's READS.
+vi.mock('@/components/mission-control/OnboardingBoardEditors', () => ({
+  OnboardingLensEditors: () => null,
+  OnboardingRulesEditors: (props: Record<string, unknown>) => props as never,
+}))
+vi.mock('@/components/clients/SampleLensCards', () => ({ SampleLensCards: () => null }))
+vi.mock('@/lib/clients/rules-review-state', () => ({
+  resolveRulesReviewState: (...a: unknown[]) => resolveRulesReviewMock(...(a as [])),
+}))
 vi.mock('@/components/mission-control/OnboardingFlow', () => ({
   OnboardingFlow: (props: Record<string, unknown>) => props,
 }))
@@ -87,9 +137,21 @@ function makeService() {
   b.select = chain
   b.eq = chain
   b.is = chain
+  b.order = chain
+  b.limit = chain
   b.in = async () => ({ data: [{ id: STAFF, name: 'Staff', display_name: 'Staff' }] })
+  // ENG-421 U5 added the last-Instagram-handle read, so the intake can re-render with the handle
+  // a client already has rather than blank.
+  b.maybeSingle = async () => ({ data: null, error: null })
   b.single = async () => ({
-    data: { id: WS, name: 'south asian desk', onboarding_status: 'onboarded', sample_inputs: [] },
+    data: {
+      id: WS,
+      name: 'south asian desk',
+      onboarding_status: 'onboarded',
+      // NON-EMPTY by default, and that is now load-bearing: ENG-421 U5 renders the INTAKE for a
+      // workspace whose samples have never been submitted. This suite is about the flow behind it.
+      sample_inputs: intakeSubmitted ? ['a sample on file'] : [],
+    },
   })
   return { from: () => b }
 }
@@ -101,12 +163,42 @@ vi.mock('@/lib/supabase/server', () => ({
 
 import OnboardClientPage from '../[workspaceId]/page'
 
+/**
+ * The `OnboardingFlow` element's props, wherever it sits in the returned tree.
+ *
+ * ENG-421 U6 made the page return a fragment — board, then the standing tools. Reading
+ * `element.props` blindly would silently return the FRAGMENT's props (a children array), and every
+ * assertion below would read `undefined` and pass or fail for the wrong reason.
+ */
 async function renderPageProps(): Promise<Record<string, unknown>> {
   const element = (await OnboardClientPage({
     params: Promise.resolve({ workspaceId: WS }),
     searchParams: Promise.resolve({}),
   })) as ReactElement
-  return element.props as Record<string, unknown>
+
+  const board = findByName(element, 'OnboardingBoard')
+  if (!board) throw new Error('OnboardingBoard was not rendered')
+  const boardProps = board.props as Record<string, unknown>
+
+  // The page hands its reads to the board's SLOTS. The rules editors carry the ones this file
+  // asserts on — the review state, the constraints, the guideline version.
+  const rulesSlot = boardProps.rulebookSlot as ReactElement | undefined
+  return { ...(rulesSlot?.props ?? {}), ...boardProps } as Record<string, unknown>
+}
+
+function findByName(node: unknown, name: string): ReactElement | null {
+  if (!node || typeof node !== 'object') return null
+  const element = node as ReactElement & { props?: { children?: unknown } }
+  if (typeof element.type === 'function' && (element.type as { name?: string }).name === name) {
+    return element
+  }
+  const children = element.props?.children
+  const list = Array.isArray(children) ? children : [children]
+  for (const child of list) {
+    const found = findByName(child, name)
+    if (found) return found
+  }
+  return null
 }
 
 beforeEach(() => {
@@ -114,41 +206,173 @@ beforeEach(() => {
   loadApprovedMock.mockClear()
   loadConfirmedConstraintsMock.mockClear()
   classifyMock.mockResolvedValue({ state: 'never_approved', guideline: null })
-  loadConfirmedConstraintsMock.mockResolvedValue({ status: 'confirmed', constraints: {} })
+  resolveRulesReviewMock.mockClear()
+  resolveRulesReviewMock.mockResolvedValue({
+    guideline: { kind: 'never_reviewed' },
+    writingRules: { kind: 'unconfirmed' },
+  })
+  intakeSubmitted = true
   masterLensFixture = { versionId: 'v-1', versionNumber: 3, lensId: 'lens-1', jsonPayload: {} }
+  sampleLensFixture = null
+  loadConfirmedConstraintsMock.mockResolvedValue({
+    status: 'confirmed',
+    constraints: {},
+    targetArticleWords: null,
+  })
 })
 
-describe('onboard page — guideline approval read (U2)', () => {
-  it('passes the banner state down when the current draft is not approved', async () => {
-    const props = await renderPageProps()
+/** The card's own prop object, as the page hands it to `OnboardingFlow`. */
+async function articleTargetProp() {
+  // ENG-421 U10 — the page hands the constraints STATE straight to the rules editors, rather than
+  // wrapping it in a `{ state }` prop for `OnboardingFlow` to unwrap. One level shallower.
+  const props = await renderPageProps()
+  const writerConstraints = (props.writerConstraints ?? {}) as Record<string, unknown>
+  return (writerConstraints.articleTarget ?? null) as {
+    stored: number | null
+    seed: { sampleCount: number; avgWords: number } | null
+    derivedFromSeed: boolean
+  } | null
+}
 
-    expect(props.guidelineNeverApproved).toBe(true)
+describe('ENG-421 U5 — the intake comes first, and only once', () => {
+  it('renders the intake for a workspace whose samples have never been submitted', async () => {
+    intakeSubmitted = false
+
+    const element = (await OnboardClientPage({
+      params: Promise.resolve({ workspaceId: WS }),
+      searchParams: Promise.resolve({}),
+    })) as ReactElement
+
+    expect((element.type as { name?: string }).name).toBe('OnboardingIntake')
   })
 
-  it('leaves the banner off for every other state', async () => {
-    for (const state of ['approved', 'never_seeded', 'approved_empty_view', 'unknown']) {
-      classifyMock.mockResolvedValue({ state, guideline: null })
-      const props = await renderPageProps()
-      expect(props.guidelineNeverApproved, state).toBe(false)
+  it('does NOT send an operator back to the intake once samples are on file', async () => {
+    // Keyed on `sample_inputs`, not on the sample LENS: a client whose first voice generation
+    // failed must not be asked to retype three articles the system already has.
+    intakeSubmitted = true
+
+    const element = (await OnboardClientPage({
+      params: Promise.resolve({ workspaceId: WS }),
+      searchParams: Promise.resolve({}),
+    })) as ReactElement
+
+    expect((element.type as { name?: string }).name).not.toBe('OnboardingIntake')
+    // …and it reaches the board instead.
+    expect(findByName(element, 'OnboardingBoard')).not.toBeNull()
+  })
+})
+
+describe('onboard page — article-length target and its seed (ENG-317 U2)', () => {
+  it('recomputes the seed from the sample lens and reports it AGREES with the stored value (AE1)', async () => {
+    // xyz-2: six onboarding samples averaging 198 words, seeded by the 2026-08-16 backfill. The
+    // card renders "derived from 6 onboarding samples, avg 198 words" off exactly this.
+    sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { sample_count: 6, avg_words_per_sample: 198 } }
+    loadConfirmedConstraintsMock.mockResolvedValue({
+      status: 'confirmed',
+      constraints: {},
+      targetArticleWords: 198,
+    } as never)
+
+    expect(await articleTargetProp()).toEqual({
+      stored: 198,
+      seed: { sampleCount: 6, avgWords: 198 },
+      derivedFromSeed: true,
+    })
+  })
+
+  it('reports NO provenance once the stored value and the seed differ (AE1, second half)', async () => {
+    // An operator saved 250 over the seeded 198. The label deliberately goes silent rather than
+    // claiming an edited number was derived — the target carries no attribution columns, and a
+    // wrong label is worse than none.
+    sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { sample_count: 6, avg_words_per_sample: 198 } }
+    loadConfirmedConstraintsMock.mockResolvedValue({
+      status: 'confirmed',
+      constraints: {},
+      targetArticleWords: 250,
+    } as never)
+
+    const target = await articleTargetProp()
+    expect(target?.stored).toBe(250)
+    expect(target?.derivedFromSeed).toBe(false)
+    // …and the seed still travels: it is the target input's own prefill offer.
+    expect(target?.seed).toEqual({ sampleCount: 6, avgWords: 198 })
+  })
+
+  it('carries NO seed for a workspace with no sample lens at all (AE5)', async () => {
+    sampleLensFixture = null
+
+    expect(await articleTargetProp()).toEqual({ stored: null, seed: null, derivedFromSeed: false })
+  })
+
+  it('carries no seed when the sample average is outside the plausibility band (AE5)', async () => {
+    // ZZ Gate Test pasted whole reports and averages 4,240; Asad_test pasted fragments and averages
+    // 33. The backfill SKIPPED both rather than clamping, and this recompute must agree with it —
+    // a clamp would manufacture a confident target out of a test workspace's paste.
+    for (const avg of [33, 4240]) {
+      sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { sample_count: 3, avg_words_per_sample: avg } }
+      expect((await articleTargetProp())?.seed, String(avg)).toBeNull()
     }
   })
 
-  it('reads the state with NO master-lens version yet (AE6)', async () => {
+  it('carries no seed when the payload states an average but no sample count', async () => {
+    // The label names a count. "derived from null onboarding samples" is worse than silence.
+    sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { avg_words_per_sample: 198 } }
+
+    expect((await articleTargetProp())?.seed).toBeNull()
+  })
+
+  it('threads NOTHING when the constraints read FAILED — a failed read must not wipe a target', async () => {
+    // The card keys its whole target surface on this prop's presence: absent means it posts no
+    // `target_article_words` at all, so nothing a failed read renders can clear a seeded value.
+    loadConfirmedConstraintsMock.mockResolvedValue({ status: 'read_failed', error: 'boom', targetArticleWords: null } as never)
+
+    expect(await articleTargetProp()).toBeNull()
+  })
+})
+
+describe('onboard page — guideline approval read (U2)', () => {
+  it('passes the SERVER-resolved review state down (ENG-421 U4)', async () => {
+    const props = await renderPageProps()
+
+    expect(props.rulesReview).toEqual({
+      guideline: { kind: 'never_reviewed' },
+      writingRules: { kind: 'unconfirmed' },
+    })
+  })
+
+  it('passes every state through unchanged — the page decides nothing about it', async () => {
+    // The old prop was a boolean the PAGE derived from the classifier's state, so a fifth state
+    // would have collapsed into `false` here without anyone noticing. The resolver owns the whole
+    // decision now, and the page's only job is not to lose it.
+    for (const kind of ['regenerated_since_review', 'reviewed_current', 'rebuilding', 'unknown', 'absent']) {
+      resolveRulesReviewMock.mockResolvedValue({
+        guideline: { kind },
+        writingRules: { kind: 'confirmed_current' },
+      })
+      const props = await renderPageProps()
+      expect((props.rulesReview as { guideline: { kind: string } }).guideline.kind, kind).toBe(kind)
+    }
+  })
+
+  it('resolves the review state with NO master-lens version yet (AE6)', async () => {
+    // The placement regression this file exists for: the read must not sit inside `if (masterLens)`
+    // or inside the writer-constraints success branch, because those are the two half-built states
+    // the notice is for.
     masterLensFixture = null
 
     const props = await renderPageProps()
 
-    expect(classifyMock).toHaveBeenCalledTimes(1)
-    expect(props.guidelineNeverApproved).toBe(true)
+    expect(resolveRulesReviewMock).toHaveBeenCalledTimes(1)
+    expect(props.rulesReview).toBeTruthy()
   })
 
-  it('reads the state when the writer-constraints read FAILS (AE6)', async () => {
+  it('resolves the review state when the writer-constraints read FAILS (AE6)', async () => {
     loadConfirmedConstraintsMock.mockResolvedValue({ status: 'read_failed', error: 'boom' } as never)
 
     const props = await renderPageProps()
 
-    expect(classifyMock).toHaveBeenCalledTimes(1)
-    expect(props.guidelineNeverApproved).toBe(true)
+    expect(resolveRulesReviewMock).toHaveBeenCalledTimes(1)
+    expect(props.rulesReview).toBeTruthy()
   })
 
   it('uses the SILENT classifier, never the alerting loader — a page view is not a run (KTD1)', async () => {

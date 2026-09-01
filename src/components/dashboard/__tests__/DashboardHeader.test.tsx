@@ -27,7 +27,7 @@ vi.mock('@/lib/supabase/client', () => ({
 }))
 
 vi.mock('@/components/notifications/NotificationBell', () => ({
-  NotificationBell: () => <div data-testid="notification-bell" />,
+  NotificationBell: ({ userId }: { userId: string }) => <div data-testid="notification-bell" data-user-id={userId} />,
 }))
 
 let mockBalance: number | null = 1234
@@ -85,7 +85,7 @@ describe('DashboardHeader — mobile credit balance (ENG-303 U4 / R21)', () => {
   it('renders the balance inside the mobile header, not only the desktop one', () => {
     const { container } = render(<DashboardHeader user={user} />)
 
-    const mobileHeader = container.querySelector('header.lg\\:hidden')
+    const mobileHeader = container.querySelector('header')
     expect(mobileHeader).not.toBeNull()
     expect(mobileHeader!.textContent).toContain('1,234')
   })
@@ -106,7 +106,7 @@ describe('DashboardHeader — mobile credit balance (ENG-303 U4 / R21)', () => {
   it('routes the mobile balance into billing too', async () => {
     const { container } = render(<DashboardHeader user={user} />)
 
-    const mobileHeader = container.querySelector('header.lg\\:hidden')!
+    const mobileHeader = container.querySelector('header')!
     const balanceButton = mobileHeader.querySelector('button')!
     await userEvent.click(balanceButton)
 

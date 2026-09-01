@@ -10,40 +10,48 @@ import { GET } from './route'
 
 function request(path = ''): NextRequest { return new NextRequest(`http://localhost/api/media-library${path}`) }
 function chain(data: unknown[]) {
-  const api: any = { select: vi.fn(() => api), eq: vi.fn(() => api), neq: vi.fn(() => api), is: vi.fn(() => api), or: vi.fn(() => api), order: vi.fn(() => api), limit: vi.fn(async () => ({ data, error: null })), in: vi.fn(async () => ({ data: [], error: null })) }
+  const api: any = { select: vi.fn(() => api), eq: vi.fn(() => api), neq: vi.fn(() => api), is: vi.fn(() => api), not: vi.fn(() => api), or: vi.fn(() => api), order: vi.fn(() => api), limit: vi.fn(async () => ({ data, error: null })), in: vi.fn(async () => ({ data: [], error: null })) }
   return api
 }
 beforeEach(() => { vi.clearAllMocks(); getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null }); createSignedUrls.mockResolvedValue({ data: [{ path: 'publisher-1/voice.mp3', signedUrl: 'https://signed.example/voice.mp3' }] }) })
 describe('GET /api/media-library', () => {
   it('rejects unauthenticated callers', async () => { getUser.mockResolvedValue({ data: { user: null }, error: null }); expect((await GET(request())).status).toBe(401) })
   it('rejects an invalid cursor before querying', async () => { expect((await GET(request('?cursor=bad'))).status).toBe(400); expect(from).not.toHaveBeenCalled() })
-  it('uses source-null only on image/video and signs private voice paths', async () => {
-    const image = chain([]), video = chain([]), voice = chain([{ id: '11111111-1111-4111-8111-111111111111', input_text: 'Voice', created_at: '2026-08-01T00:00:00Z', status: 'completed', storage_path: 'publisher-1/voice.mp3', duration_sec: 2, credits_refunded: false, model: 'm' }]), metadata = chain([])
-    from.mockImplementation((table: string) => ({ ai_image_generations: image, ai_video_generations: video, ai_voice_generations: voice, media_asset_metadata: metadata }[table]))
+  it('keeps retired media sources in the archive and signs private voice paths', async () => {
+    const image = chain([]), video = chain([]), avatar = chain([]), voice = chain([{ id: '11111111-1111-4111-8111-111111111111', input_text: 'Voice', created_at: '2026-08-01T00:00:00Z', status: 'completed', storage_path: 'publisher-1/voice.mp3', duration_sec: 2, credits_refunded: false, model: 'm' }]), story = chain([]), reel = chain([]), metadata = chain([])
+    from.mockImplementation((table: string) => ({ ai_image_generations: image, ai_video_generations: video, ai_avatar_generations: avatar, ai_voice_generations: voice, story_scenes: story, ugc_reels: reel, media_asset_metadata: metadata }[table]))
     const body = await (await GET(request())).json()
-    expect(image.is).toHaveBeenCalledWith('source', null); expect(video.is).toHaveBeenCalledWith('source', null); expect(voice.is).not.toHaveBeenCalledWith('source', null)
+    expect(image.is).toHaveBeenCalledWith('deleted_at', null)
+    expect(image.is).not.toHaveBeenCalledWith('source', null)
+    expect(video.is).not.toHaveBeenCalledWith('source', null)
     expect(createSignedUrls).toHaveBeenCalledWith(['publisher-1/voice.mp3'], 3600); expect(body.items[0].mediaUrl).toBe('https://signed.example/voice.mp3')
   })
   it('excludes failed creations from every media source before pagination', async () => {
-    const image = chain([]), video = chain([]), voice = chain([]), metadata = chain([])
-    from.mockImplementation((table: string) => ({ ai_image_generations: image, ai_video_generations: video, ai_voice_generations: voice, media_asset_metadata: metadata }[table]))
+    const image = chain([]), video = chain([]), avatar = chain([]), voice = chain([]), story = chain([]), reel = chain([]), metadata = chain([])
+    from.mockImplementation((table: string) => ({ ai_image_generations: image, ai_video_generations: video, ai_avatar_generations: avatar, ai_voice_generations: voice, story_scenes: story, ugc_reels: reel, media_asset_metadata: metadata }[table]))
 
     await GET(request())
 
     expect(image.neq).toHaveBeenCalledWith('status', 'failed')
     expect(video.neq).toHaveBeenCalledWith('status', 'failed')
+    expect(avatar.neq).toHaveBeenCalledWith('status', 'failed')
     expect(voice.neq).toHaveBeenCalledWith('status', 'failed')
+    expect(story.neq).toHaveBeenCalledWith('narration_status', 'failed')
+    expect(reel.neq).toHaveBeenCalledWith('status', 'failed')
   })
   it('continues all interleaved media with source-local cursor positions and no omissions', async () => {
     const row = (id: string, created_at: string) => ({ id, prompt: id, created_at, status: 'completed', image_url: `${id}.png`, model: 'm' })
     const firstImage = chain([row('11111111-1111-4111-8111-111111111111', '2026-08-06T00:00:00Z'), row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')])
     const firstVideo = chain([row('22222222-2222-4222-8222-222222222221', '2026-08-05T00:00:00Z'), row('22222222-2222-4222-8222-222222222222', '2026-08-03T00:00:00Z')])
-    const first = [firstImage, firstVideo, chain([]), chain([])]
+    const first = { image: firstImage, video: firstVideo, avatar: chain([]), voice: chain([]), story: chain([]), reel: chain([]), metadata: chain([]) }
     const secondImage = chain([row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')])
     const secondVideo = chain([row('22222222-2222-4222-8222-222222222222', '2026-08-03T00:00:00Z')])
-    const second = [secondImage, secondVideo, chain([]), chain([])]
+    const second = { image: secondImage, video: secondVideo, avatar: chain([]), voice: chain([]), story: chain([]), reel: chain([]), metadata: chain([]) }
     let page = 0
-    from.mockImplementation(() => (page === 0 ? first : second).shift())
+    from.mockImplementation((table: string) => {
+      const current = page === 0 ? first : second
+      return ({ ai_image_generations: current.image, ai_video_generations: current.video, ai_avatar_generations: current.avatar, ai_voice_generations: current.voice, story_scenes: current.story, ugc_reels: current.reel, media_asset_metadata: current.metadata } as Record<string, any>)[table]
+    })
     const one = await (await GET(request('?limit=2'))).json(); page = 1
     const two = await (await GET(request(`?limit=2&cursor=${one.nextCursor}`))).json()
     const keys = [...one.items, ...two.items].map(item => item.key)

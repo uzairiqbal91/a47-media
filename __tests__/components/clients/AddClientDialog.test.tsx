@@ -119,7 +119,7 @@ describe('<AddClientDialog>', () => {
 // ────────────────────────────────────────────────────────────
 
 describe('<AddClientDialog> submit', () => {
-  it('on 201 calls fetch with { name, slug }, navigates, and closes', async () => {
+  it('on 201 calls fetch with { name, slug, is_test }, navigates, and closes', async () => {
     mockFetchResponse(201, { workspace: { id: 'workspace-42' } })
 
     const onClose = vi.fn()
@@ -135,7 +135,7 @@ describe('<AddClientDialog> submit', () => {
         expect.objectContaining({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: 'Acme Newsroom', slug: 'acme-newsroom' }),
+          body: JSON.stringify({ name: 'Acme Newsroom', slug: 'acme-newsroom', is_test: false }),
         })
       )
     })
@@ -241,6 +241,46 @@ describe('<AddClientDialog> submit', () => {
 // ────────────────────────────────────────────────────────────
 // Reset on reopen
 // ────────────────────────────────────────────────────────────
+
+describe('<AddClientDialog> test-client switch (ENG-436)', () => {
+  it('defaults to off and posts is_test: false', async () => {
+    mockFetchResponse(201, { workspace: { id: 'workspace-42' } })
+    render(<AddClientDialog open onClose={vi.fn()} />)
+
+    expect(screen.getByRole('switch', { name: /test client/i })).not.toBeChecked()
+
+    fireEvent.change(screen.getByLabelText(/client name/i), {
+      target: { value: 'Acme Newsroom' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^create$/i }))
+
+    await waitFor(() => {
+      const body = JSON.parse(getFetchMock().mock.calls[0][1].body)
+      expect(body.is_test).toBe(false)
+    })
+  })
+
+  it('posts is_test: true when the switch is on, and still opens onboarding', async () => {
+    // A test client is still a client: it goes through the same onboarding flow, it is just filed
+    // away from the launchpad grid from the moment it exists.
+    mockFetchResponse(201, { workspace: { id: 'workspace-42' } })
+    render(<AddClientDialog open onClose={vi.fn()} />)
+
+    fireEvent.change(screen.getByLabelText(/client name/i), {
+      target: { value: 'Acme Newsroom' },
+    })
+    fireEvent.click(screen.getByRole('switch', { name: /test client/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^create$/i }))
+
+    await waitFor(() => {
+      const body = JSON.parse(getFetchMock().mock.calls[0][1].body)
+      expect(body).toEqual({ name: 'Acme Newsroom', slug: 'acme-newsroom', is_test: true })
+    })
+    await waitFor(() =>
+      expect(routerSpy.push).toHaveBeenCalledWith('/mission-control/onboard/workspace-42')
+    )
+  })
+})
 
 describe('<AddClientDialog> reset', () => {
   it('clears name, slug, and error state when re-opened', () => {

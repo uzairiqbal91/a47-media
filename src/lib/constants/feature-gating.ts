@@ -7,10 +7,7 @@ import { CREATOR_ROUTE_PREFIXES, DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard
 export const ALLOWED_ROUTES_FOR_GATED_USERS = [
   DEFAULT_DASHBOARD_ROUTE,
   ...CREATOR_ROUTE_PREFIXES,
-  '/dashboard/ai-avatars',
   '/dashboard/library',
-  '/dashboard/story-studio',
-  '/dashboard/reels',
   '/dashboard/settings',
   '/dashboard/help',
   // One-off exception: a single shared article detail page. `/dashboard/articles`

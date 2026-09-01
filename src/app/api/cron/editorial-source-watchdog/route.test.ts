@@ -15,10 +15,18 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({
 const fileLinearIssueMock = vi.fn()
 const readLinearIssueStateMock = vi.fn()
 const reopenLinearIssueMock = vi.fn()
+/**
+ * ENG-433 — writes are permitted by default here so every test below keeps measuring the
+ * file/reopen/leave-alone reconcile logic it was written for. The environment guard itself is
+ * proven in `src/lib/ops/linear-issues.test.ts`, against the real implementation; the one arm in
+ * this file that exercises the refusal sets this mock explicitly.
+ */
+const linearWriteRefusalMock = vi.fn<() => string | null>(() => null)
 vi.mock('@/lib/ops/linear-issues', () => ({
   fileLinearIssue: (...args: unknown[]) => fileLinearIssueMock(...args),
   readLinearIssueState: (...args: unknown[]) => readLinearIssueStateMock(...args),
   reopenLinearIssue: (...args: unknown[]) => reopenLinearIssueMock(...args),
+  linearWriteRefusal: () => linearWriteRefusalMock(),
 }))
 
 let newsRows: { created_at: string; sources: unknown }[] = []
@@ -71,6 +79,8 @@ beforeEach(() => {
   alertUpdates.length = 0
   reportOpsAlertMock.mockReset()
   reportOpsAlertMock.mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
+  linearWriteRefusalMock.mockReset()
+  linearWriteRefusalMock.mockReturnValue(null)
   fileLinearIssueMock.mockReset()
   fileLinearIssueMock.mockResolvedValue({
     ok: true,
@@ -261,5 +271,30 @@ describe('R5 / AE6 — Linear reconciliation', () => {
 
     expect(fileLinearIssueMock).not.toHaveBeenCalled()
     expect(body.linear.zero_ingest).toBe('skipped_alert_dropped')
+  })
+
+  /**
+   * ENG-433. This is the shape of the 2026-08-27 incident: a preview deployment reads the PREVIEW
+   * database, correctly finds it empty, correctly raises the alarm — and must not turn that into a
+   * ticket on the one production board.
+   */
+  it('raises the ops alert but files no ticket when the environment refuses writes', async () => {
+    newsRows = []
+    linearWriteRefusalMock.mockReturnValue('non-production environment (VERCEL_ENV=preview)')
+
+    const response = await GET(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    // The alert is the unconditional half of the delivery and still lands (KTD4). Losing it too
+    // would leave a preview run with no record that its own database looked dead.
+    expect(reportOpsAlertMock).toHaveBeenCalledTimes(1)
+    expect(fileLinearIssueMock).not.toHaveBeenCalled()
+    expect(reopenLinearIssueMock).not.toHaveBeenCalled()
+    // Named as a deliberate skip, never `file_failed:` — an operator reading this must not go
+    // looking for a Linear outage that did not happen.
+    expect(body.linear.zero_ingest).toBe('skipped_non_production')
+    // And no bogus error is written into the alert's context.
+    expect(alertUpdates.some((u) => JSON.stringify(u).includes('linearLastError'))).toBe(false)
   })
 })

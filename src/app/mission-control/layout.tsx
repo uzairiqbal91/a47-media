@@ -1,12 +1,13 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
-import { Toaster } from 'sonner'
+import { AppToaster } from '@/components/shell/AppToaster'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 
 export default async function MissionControlLayout({
   children,
@@ -27,7 +28,11 @@ export default async function MissionControlLayout({
   // `client_workspaces` select here was bound by the owner-only RLS policy AND
   // had no Definitive gate, so the sidebar showed the current user's lens-less
   // workspaces while hiding colleagues' live clients. See `staff-client-list.ts`.
-  const [sidebarRows, creditBalance] = await Promise.all([
+  // The bar needs to know whether to pin Mission Control. That answer comes back with the sidebar
+  // list rather than from a second `is_staff` round trip: the list already asks the same question to
+  // decide what it may return, and it cannot be inferred from the result — a staff member with no
+  // Definitive-lens clients gets an empty list too.
+  const [{ isStaff, workspaces: sidebarRows }, creditBalance] = await Promise.all([
     listStaffClientWorkspaces(user.id),
     getCreditsWithAutoInit(user.id, supabase),
   ])
@@ -46,14 +51,23 @@ export default async function MissionControlLayout({
           <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
             <MissionControlHeader user={user} />
 
-            <main className="flex-1 overflow-y-auto">
+            {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator below `lg`
+                (globals.css). Necessary but not sufficient: a child that pins its own
+                viewport-height box has to clear the bar itself — padding here cannot move that
+                box's bottom edge. */}
+            <main className="flex-1 overflow-y-auto mobile-nav-clearance">
               {children}
             </main>
           </CreditBalanceProvider>
         </CreditBalanceErrorBoundary>
       </div>
 
-      <Toaster position="bottom-right" richColors closeButton />
+      {/* `fixed`, and therefore OUTSIDE the `flex h-screen` row above — a static or sticky sibling
+          of `<main>` becomes a horizontal flex item and eats a whole column
+          (docs/solutions/ui-bugs/mobile-sidebar-blank-column-flex-layout.md). */}
+      <MobileTabBar isStaff={isStaff} />
+
+      <AppToaster />
     </div>
   )
 }

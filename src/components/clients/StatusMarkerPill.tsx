@@ -52,7 +52,7 @@ interface PillSpec {
  *
  * M12 (B6 review): this is the CANONICAL source for the marker → pill UI
  * spec (label, icon, colors, tooltip). The plan doc at
- * `docs/plans/2026-05-11-004-feat-editorial-guideline-pipeline-plan.md`
+ * `historical implementation record in Git`
  * carries a derived table (the "Marker → pill spec" section under U6) as
  * documentation, which may drift from this file. Treat the plan as
  * documentation and THIS file as truth — if the two disagree, the test

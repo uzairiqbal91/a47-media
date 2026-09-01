@@ -11,10 +11,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { VideoCard } from '@/components/ai-videos/VideoCard'
 import { ImageCard } from '@/components/ai-images/ImageCard'
-import { AvatarHistoryList } from '@/components/ai-avatars/AvatarHistoryList'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import type { AiAvatarGeneration } from '@/lib/ai/ai-avatar-models'
 
 const completedVideo = {
   id: 'vid-1',
@@ -35,15 +33,6 @@ const completedImage = {
   created_at: new Date('2026-08-14T00:00:00Z').toISOString(),
 } as unknown as AiImageGeneration
 
-const completedAvatar = {
-  id: 'av-1',
-  status: 'completed',
-  script: 'Good morning.',
-  video_url: 'https://example.com/a.mp4',
-  thumbnail_url: 'https://example.com/a.png',
-  created_at: new Date('2026-08-14T00:00:00Z').toISOString(),
-} as unknown as AiAvatarGeneration
-
 describe('AE1 — the play affordance does not wait on a hover that never arrives', () => {
   it('renders the video card play control with an accessible name', () => {
     render(<VideoCard video={completedVideo} onClick={vi.fn()} />)
@@ -56,18 +45,6 @@ describe('AE1 — the play affordance does not wait on a hover that never arrive
     expect(play.className).toContain('lg:opacity-0')
   })
 
-  it('renders the avatar card play control with an accessible name', () => {
-    render(<AvatarHistoryList avatars={[completedAvatar]} onDelete={vi.fn()} />)
-
-    expect(screen.getByRole('button', { name: 'Play avatar video' })).toBeEnabled()
-  })
-
-  it('labels the avatar play control as unavailable while the job is still running', () => {
-    const pending = { ...completedAvatar, status: 'processing', video_url: null }
-    render(<AvatarHistoryList avatars={[pending as unknown as AiAvatarGeneration]} onDelete={vi.fn()} />)
-
-    expect(screen.getByRole('button', { name: 'Avatar video not ready' })).toBeDisabled()
-  })
 })
 
 describe('R3 — image card actions carry accessible names and are not hover-gated', () => {
@@ -96,16 +73,6 @@ describe('R3 — image card actions carry accessible names and are not hover-gat
   })
 })
 
-describe('R4 — the avatar delete control is thumb-sized on touch', () => {
-  it('is 44px below `lg` and the original 28px above it', () => {
-    render(<AvatarHistoryList avatars={[completedAvatar]} onDelete={vi.fn()} />)
-
-    const del = screen.getByRole('button', { name: 'Delete avatar video' })
-    expect(del.className).toContain('h-11')
-    expect(del.className).toContain('lg:h-7')
-  })
-})
-
 describe('the hover sweep left no control invisible at phone widths', () => {
   it('starts nothing at `opacity-0` unless the hiding itself is desktop-only', async () => {
     const { readFileSync } = await import('node:fs')
@@ -115,7 +82,6 @@ describe('the hover sweep left no control invisible at phone widths', () => {
       'src/components/ai-videos/VideoCard.tsx',
       'src/components/ai-images/ImageCard.tsx',
       'src/components/ai-images/ImagePromptBar.tsx',
-      'src/components/ai-avatars/AvatarHistoryList.tsx',
     ]
 
     // The defect is the *base* state, not the hover: `opacity-0 group-hover:opacity-100`

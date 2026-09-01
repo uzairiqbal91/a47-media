@@ -139,6 +139,65 @@ export async function completeCarouselRenderVariant(params: {
   return mapCarouselRenderVariant(data as Record<string, unknown>)
 }
 
+/**
+ * Patch one or more top-level metadata keys without re-settling the render variant.
+ *
+ * Editable-export preparation happens after a variant is complete and can overlap with UI reads or
+ * a retry. A blind update would replace renderer/model/reference metadata written by the render.
+ * The updated_at compare makes the read/merge/write optimistic; a conflicting writer causes a
+ * bounded retry with the new metadata instead of silent data loss.
+ */
+export async function patchCarouselRenderVariantMetadata(params: {
+  client: SupabaseClient
+  variantId: string
+  patch: Record<string, unknown>
+  retries?: number
+}): Promise<CarouselRenderVariant> {
+  const result = await updateCarouselRenderVariantMetadataIf({
+    client: params.client,
+    variantId: params.variantId,
+    retries: params.retries,
+    buildPatch: () => params.patch,
+  })
+  return result.variant
+}
+
+export async function updateCarouselRenderVariantMetadataIf(params: {
+  client: SupabaseClient
+  variantId: string
+  buildPatch: (current: CarouselRenderVariant) => Record<string, unknown> | null
+  retries?: number
+}): Promise<{ variant: CarouselRenderVariant; applied: boolean }> {
+  const retries = Math.max(1, params.retries ?? 4)
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    const { data: current, error: loadError } = await params.client
+      .from('content_render_variants')
+      .select('*')
+      .eq('id', params.variantId)
+      .maybeSingle()
+    if (loadError) throw new Error(`render variant metadata load failed: ${loadError.message}`)
+    if (!current) throw new Error('render variant metadata load failed: missing row')
+
+    const row = current as Record<string, unknown>
+    const mapped = mapCarouselRenderVariant(row)
+    const patch = params.buildPatch(mapped)
+    if (!patch) return { variant: mapped, applied: false }
+    const updatedAt = String(row.updated_at)
+    const nextMetadata = { ...asRecord(row.render_metadata), ...patch }
+    const nextUpdatedAt = new Date().toISOString()
+    const { data: updated, error: updateError } = await params.client
+      .from('content_render_variants')
+      .update({ render_metadata: nextMetadata, updated_at: nextUpdatedAt })
+      .eq('id', params.variantId)
+      .eq('updated_at', updatedAt)
+      .select('*')
+      .maybeSingle()
+    if (updateError) throw new Error(`render variant metadata patch failed: ${updateError.message}`)
+    if (updated) return { variant: mapCarouselRenderVariant(updated as Record<string, unknown>), applied: true }
+  }
+  throw new Error('render variant metadata patch conflicted too many times')
+}
+
 export async function selectCarouselRenderVariant(params: {
   client: SupabaseClient
   variantId: string

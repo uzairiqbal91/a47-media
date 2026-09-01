@@ -132,10 +132,25 @@ export interface ExceptionQueue {
    * queue to empty, believing it complete, is exactly the person this surface must not mislead.
    */
   total: number
+  /**
+   * At least one lane could not be counted, so `total` is a floor, not a total.
+   *
+   * The same failure this queue exists to avoid, one level up: until ENG-436 a lane whose query
+   * errored contributed nothing and said nothing, so a database hiccup rendered as "nothing needs
+   * you" — the most reassuring sentence on the page, produced by an outage. The health-check line
+   * reads this and says "can't count what needs you" instead.
+   *
+   * Set from each lane result's own `error` field, never from a promise rejection: these queries
+   * resolve with `{ data: null, error }` rather than throwing, so `Promise.all` never rejects and a
+   * try/catch here would be permanently dead code.
+   *
+   * Existing callers that ignore this field keep working unchanged.
+   */
+  partial: boolean
 }
 
 /** No clients, or not staff. An empty stream is the correct answer, not an error. */
-const EMPTY: ExceptionQueue = { exceptions: [], total: 0 }
+const EMPTY: ExceptionQueue = { exceptions: [], total: 0, partial: false }
 
 /**
  * Everything awaiting a human, across every client.
@@ -149,14 +164,27 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
   const { data: isStaff, error: staffErr } = await service.rpc('is_staff', { uid: userId })
   if (staffErr) {
     console.error('[exceptions] is_staff RPC failed:', staffErr)
-    return EMPTY
+    // Partial, NOT a clean zero. We could not establish whether this person has clients, so the
+    // page must not tell them nothing needs them.
+    return { ...EMPTY, partial: true }
   }
+  // A non-staff caller genuinely has nothing here, and no clients is genuinely no exceptions. Both
+  // are true zeros — only a FAILURE is partial.
   if (isStaff !== true) return EMPTY
 
-  const { data: workspaceRows } = await service
+  // Personal scratch workspaces are excluded at the source (ENG-436 KTD2). They are unlocked from
+  // creation and belong to no client, so their stuck items would arrive in the launchpad's Needs you
+  // grouping as a client group with no client — a row that names someone's scratchpad.
+  const { data: workspaceRows, error: workspaceErr } = await service
     .from('client_workspaces')
     .select('id, name')
     .is('archived_at', null)
+    .eq('is_personal', false)
+
+  if (workspaceErr) {
+    console.error('[exceptions] workspace lookup failed:', workspaceErr)
+    return { ...EMPTY, partial: true }
+  }
 
   const workspaces = new Map(
     ((workspaceRows ?? []) as Array<{ id: string; name: string }>).map((w) => [w.id, w.name]),
@@ -252,9 +280,12 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       title: 'Content awaiting review',
       // ENG-267 — this used to read "Scored N — below the auto-approve threshold." Two things were
       // wrong with it once the bypass was measured: there is no threshold any more, and there never
-      // was a meaningful score. `scoreContent` returns 92 or 45 on a field-presence check, so the
+      // was a meaningful score. `scoreContent` returned 92 or 45 on a field-presence check, so the
       // number told an operator nothing about the piece while looking like it did. Every piece
       // waits for a person now, and the queue says exactly that.
+      //
+      // ENG-365 deleted the scorer outright. The `confidence_score` column and the select above
+      // stay — this query counts rows, and the value it reads is never rendered anywhere.
       detail: 'Produced and waiting on a human.',
       href: `/w/${c.client_workspace_id}`,
       createdAt: c.created_at,
@@ -336,7 +367,21 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
     (failedTasks.count ?? 0) +
     (agentTasks.count ?? 0)
 
-  return { exceptions: sortExceptions(exceptions), total }
+  // A lane that errored contributed zero items AND zero to `total`, so the sum above is a floor.
+  const partial = [approvals, reviews, failures, failedTasks, agentTasks].some(
+    (lane) => lane.error != null,
+  )
+  if (partial) {
+    console.error('[exceptions] at least one lane failed to load; counts are a floor', {
+      approvals: approvals.error?.message,
+      reviews: reviews.error?.message,
+      failures: failures.error?.message,
+      failedTasks: failedTasks.error?.message,
+      agentTasks: agentTasks.error?.message,
+    })
+  }
+
+  return { exceptions: sortExceptions(exceptions), total, partial }
 }
 
 /** Exported for the test suite: urgency first, then oldest — a stuck piece does not get newer. */

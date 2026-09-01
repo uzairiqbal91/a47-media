@@ -74,19 +74,21 @@ export async function synthesizeAudio(
   if (isPodcastScriptOutput(script)) {
     // Two-person podcast format — script is now narrowed to PodcastScriptOutput
     const guestVoiceConfig: VoiceConfig = guestVoice || { type: 'stock', voiceId: 'Jennifer' }
+    const guestProvider = getProvider(guestVoiceConfig)
     const guestVoiceIdResolved = getVoiceIdFromConfig(guestVoiceConfig)
 
     for (const segment of script.script.segments) {
       for (const turn of segment.dialogue) {
         const isHost = turn.speaker === 'HOST'
+        const provider = isHost ? hostProvider : guestProvider
         const voiceId = isHost ? hostVoiceId : guestVoiceIdResolved
         const turnInstructions = turn.tts_instructions || finalInstructions
-        const cleanText = hostProvider.prepareText(turn.text)
-        const textChunks = chunkTextForTTS(cleanText, hostProvider.defaultChunkSize)
+        const cleanText = provider.prepareText(turn.text)
+        const textChunks = chunkTextForTTS(cleanText, provider.defaultChunkSize)
 
         const chunkBuffers: ArrayBuffer[] = []
         for (const chunk of textChunks) {
-          const buffer = await hostProvider.synthesize(chunk, voiceId, {
+          const buffer = await provider.synthesize(chunk, voiceId, {
             instructions: turnInstructions,
           })
           chunkBuffers.push(buffer)

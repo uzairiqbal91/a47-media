@@ -1,0 +1,245 @@
+/**
+ * ENG-370 U3 — the card's first component test, and it exists for the state that has no badge.
+ *
+ * The three card states are easy to confuse and mean genuinely different things:
+ *
+ *   Awaiting clearance   a rule WAS broken (filled, red)
+ *   Missed writing rules a rule WAS missed, advisory (amber outline)
+ *   Not checked yet      NOTHING is known either way (dashed, hollow)
+ *
+ * The last one is the point of the unit: on a card that shows nothing for both, "nobody checked
+ * this" and "this passed" look identical, and the person deciding to publish cannot tell them
+ * apart. So the assertions below are as much about what does NOT render as about what does.
+ */
+import { describe, expect, it } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
+
+function item(over: Partial<FeedItem> = {}): FeedItem {
+  return {
+    id: 'co-1',
+    runId: 'run-1',
+    title: 'A held-back piece',
+    summary: 'Summary',
+    imageUrl: null,
+    thumbnailUrl: null,
+    format: 'Article',
+    formatName: 'Article',
+    reviewStatus: 'draft',
+    reviewedBy: null,
+    reviewedAt: null,
+    rejectionReason: null,
+    createdAt: '2026-08-19T00:00:00Z',
+    hasCarousel: false,
+    hasAudio: false,
+    hasVideo: false,
+    hasImages: false,
+    heroImage: null,
+    versionNumber: 1,
+    ...over,
+  }
+}
+
+function renderCard(over: Partial<FeedItem> = {}) {
+  return render(
+    <ContentFeedItem
+      item={item(over)}
+      workspaceId="ws-1"
+      onApprove={() => {}}
+      onReject={() => {}}
+      onOpen={() => {}}
+    />,
+  )
+}
+
+describe('every badge explanation reaches a touchscreen (ENG-439 R14)', () => {
+  /**
+   * `title=` is a HOVER affordance. It never fires on a touchscreen, so on a phone each of these
+   * badges was three or four words with no way to learn what they meant. Each now renders its
+   * explanation as visible text below the chip, hidden from `lg` up where the tooltip works.
+   *
+   * The existing tests above all read `.getAttribute('title')`, which means deleting every visible
+   * explanation leaves them green — this is the assertion that notices.
+   */
+  const CASES = [
+    { flag: 'awaitingGuidelineClearance', chip: 'Awaiting clearance', says: /standing editorial rule/i },
+    { flag: 'notCheckedYet', chip: 'Not checked yet', says: /neither passed nor failed/i },
+    { flag: 'requirementsFlagged', chip: 'Missed writing rules', says: /automatic fix couldn.t repair it/i },
+  ] as const
+
+  it.each(CASES.map((c) => c.chip))('%s explains itself in visible text', (chip) => {
+    const testCase = CASES.find((c) => c.chip === chip)!
+    renderCard({ [testCase.flag]: true, requirementsStatus: 'flagged' })
+
+    const badge = screen.getByText(chip)
+    const explanation = badge.parentElement?.querySelector('.lg\\:hidden')
+    expect(explanation, `${chip} has no visible explanation — a phone gets the words alone`).toBeTruthy()
+    expect(explanation!.textContent ?? '', chip).toMatch(testCase.says)
+    // Not an empty element standing in for one: the tooltip's words have to actually be there.
+    expect((explanation!.textContent ?? '').trim().length, chip).toBeGreaterThan(20)
+  })
+
+  it('the computed explanation follows the STATUS, rather than being one fixed string', () => {
+    // This is the only badge whose words are computed (`requirementsFlagTitle`), so it is the one
+    // that can drift. A `/\S/` assertion let the whole explanation be replaced with Lorem ipsum.
+    renderCard({ requirementsFlagged: true, requirementsStatus: 'unchecked' })
+    const unchecked = screen.getByText('Missed writing rules').parentElement!.querySelector('.lg\\:hidden')
+    expect(unchecked!.textContent).toMatch(/could not be checked/i)
+
+    renderCard({ requirementsFlagged: true, requirementsStatus: 'flagged' })
+    const flagged = screen.getAllByText('Missed writing rules').pop()!.parentElement!.querySelector('.lg\\:hidden')
+    expect(flagged!.textContent).toMatch(/automatic fix couldn.t repair it/i)
+  })
+
+  it('keeps the tooltip for the desktop, rather than trading one for the other', () => {
+    renderCard({ notCheckedYet: true })
+    const badge = screen.getByText('Not checked yet')
+    expect(badge.getAttribute('title') ?? '').toMatch(/neither passed nor failed/i)
+    expect(badge.parentElement?.querySelector('.lg\\:hidden')).toBeTruthy()
+  })
+})
+
+describe('the "Not checked yet" chip (R6)', () => {
+  it('renders when the server says the check never ran', () => {
+    renderCard({ notCheckedYet: true })
+    expect(screen.getByText('Not checked yet')).toBeTruthy()
+  })
+
+  it('says plainly, with no jargon, that nothing has passed or failed', () => {
+    renderCard({ notCheckedYet: true })
+    const title = screen.getByText('Not checked yet').getAttribute('title') ?? ''
+    expect(title).toMatch(/neither passed nor failed/i)
+    for (const word of ['lens', 'verdict', 'gate', 'predicate', '§15']) {
+      expect(title.toLowerCase()).not.toContain(word.toLowerCase())
+    }
+  })
+
+  it('is DASHED and hollow — visually distinct from the two filled status pills', () => {
+    // The whole reason it is a third visual treatment: two operators reading two identical-looking
+    // chips learn that one of them can be ignored, and then ignore both.
+    renderCard({ notCheckedYet: true })
+    expect(screen.getByText('Not checked yet').className).toContain('border-dashed')
+    renderCard({ awaitingGuidelineClearance: true })
+    expect(screen.getByText('Awaiting clearance').className).not.toContain('border-dashed')
+  })
+
+  it('renders nothing at all when the flag is absent or false', () => {
+    renderCard()
+    expect(screen.queryByText('Not checked yet')).toBeNull()
+    renderCard({ notCheckedYet: false })
+    expect(screen.queryByText('Not checked yet')).toBeNull()
+  })
+
+  it('does not disturb the existing badge set (R5)', () => {
+    // R5: the card keeps today's badges. The chip is additive — it neither replaces nor suppresses
+    // a real finding, and a piece can legitimately carry a finding from one check and nothing from
+    // another.
+    renderCard({ notCheckedYet: true, awaitingGuidelineClearance: true, requirementsFlagged: true })
+    expect(screen.getByText('Not checked yet')).toBeTruthy()
+    expect(screen.getByText('Awaiting clearance')).toBeTruthy()
+    expect(screen.getByText('Missed writing rules')).toBeTruthy()
+  })
+})
+
+// ─── ENG-439 U6 — the card at phone width (R8, R14) ────────────────────────────────────────────
+//
+// `jsdom` has no CSS engine, so it cannot measure 44px or resolve a `lg:` prefix. What it CAN prove
+// is that the classes carrying those rules are on the elements that need them, which is where the
+// regression would land: every action control on this card was `h-7` (28px) against the phone UI's
+// 44px floor, inside a three-column row built for a wide screen.
+
+function actionControls(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>('button, a'))
+}
+
+describe('every action control clears the 44px floor on a phone (R8)', () => {
+  it.each([
+    ['awaiting review', { reviewStatus: 'pending_review' as const }],
+    ['a draft', { reviewStatus: 'draft' as const }],
+    ['approved', { reviewStatus: 'approved' as const }],
+  ])('holds for a card that is %s', (_label, over) => {
+    // `onPublish` is optional on the card and the Publish button is gated on it, so the approved
+    // case renders nothing without it — the shared `renderCard` helper omits it. ContentFeed does
+    // pass it in production.
+    const { container } = render(
+      <ContentFeedItem
+        item={item(over)}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+    const decisions = actionControls(container).filter((el) =>
+      /^(Approve|Reject|Publish)$/.test(el.textContent?.trim() ?? ''),
+    )
+    expect(decisions.length).toBeGreaterThan(0)
+    for (const control of decisions) {
+      // `h-11 lg:h-7` — 44px by thumb, unchanged at the desk.
+      expect(control.className, control.textContent ?? '').toContain('h-11')
+      expect(control.className).toContain('lg:h-7')
+    }
+  })
+})
+
+describe('the card restacks rather than squeezing (R8)', () => {
+  it('drops the action column to its own row below lg', () => {
+    // At 390px the three-column row left the actions about 90px wide, which is what put them under
+    // the floor in the first place. Raising the buttons without restacking would only overflow.
+    const { container } = renderCard({ reviewStatus: 'pending_review' })
+    const stacked = container.querySelector('.flex-col.lg\\:flex-row')
+    expect(stacked).toBeTruthy()
+  })
+
+  it('gives the thumbnail back some width on a phone', () => {
+    const { container } = renderCard()
+    expect(container.innerHTML).toContain('w-16 h-16 lg:w-20 lg:h-20')
+  })
+})
+
+describe('a regulated workspace explains itself on a touchscreen (R14)', () => {
+  function renderRegulated() {
+    return render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'pending_review' })}
+        workspaceId="ws-1"
+        regulated
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+  }
+
+  it('renders the reason as text, not as a hover-only title attribute', () => {
+    // The whole defect: `title=` never fires on touch, so a phone operator saw the words
+    // "Compliance gate" and had no way to learn what they meant.
+    const { container } = renderRegulated()
+    expect(screen.getByText(/approve through the compliance gate/i)).toBeInTheDocument()
+    expect(container.querySelector('[title]')).toBeNull()
+  })
+
+  it('points at the place the decision actually happens', () => {
+    renderRegulated()
+    expect(screen.getByRole('link', { name: /compliance approvals/i })).toHaveAttribute(
+      'href',
+      '/dashboard/clients/ws-1/approvals',
+    )
+  })
+
+  it('still offers no Approve button, which the server would 403 anyway', () => {
+    renderRegulated()
+    expect(screen.queryByRole('button', { name: /^approve$/i })).toBeNull()
+  })
+})
+
+describe('the storyboard route keeps its own control (R8)', () => {
+  it('renders a link, raised to the floor, rather than an Approve button', () => {
+    // ItemActions' three rules are preserved exactly; only their presentation changed.
+    renderCard({ kind: 'agent_video_storyboard', videoStatus: 'storyboarding' } as Partial<FeedItem>)
+    const link = screen.getByRole('link', { name: /review storyboard/i })
+    expect(link).toHaveAttribute('href', '/w/ws-1/video/co-1')
+    expect(link.className).toContain('h-11')
+  })
+})

@@ -14,9 +14,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // Mock the audit-log helper so patchClientWorkspace tests can assert on it
 // without exercising the real chain.
-vi.mock('@/lib/clients/audit-log', () => ({
+// Only the WRITER is stubbed. `PROTECTED_FIELDS` comes through from the real module on purpose:
+// the hardcoded copy that used to live here had gone stale (it was missing `name` and `is_test`),
+// which would make the set-level assertion below compare this call site against a list that agrees
+// with it by construction — a test that can never fail.
+vi.mock('@/lib/clients/audit-log', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/clients/audit-log')>()),
   writePatchAuditEntries: vi.fn().mockResolvedValue({ written: 0 }),
-  PROTECTED_FIELDS: ['am_user_id', 'editorial_owner_name', 'next_refresh_due'] as const,
 }))
 
 import {
@@ -25,7 +29,7 @@ import {
   loadCurrentEditorialGuideline,
   patchClientWorkspace,
 } from '@/lib/clients/client-crud'
-import { writePatchAuditEntries } from '@/lib/clients/audit-log'
+import { writePatchAuditEntries, PROTECTED_FIELDS } from '@/lib/clients/audit-log'
 
 const WORKSPACE_ID = '11111111-1111-1111-1111-111111111111'
 const WORKSPACE_ID_2 = '22222222-2222-2222-2222-222222222222'
@@ -502,18 +506,18 @@ describe('patchClientWorkspace', () => {
     )
   })
 
-  it('still calls audit writer on non-protected change (writer no-ops internally)', async () => {
-    // The helper always calls writePatchAuditEntries — audit-log.ts itself is
-    // responsible for noticing nothing changed and returning written: 0.
-    // This test guards against the route ever short-circuiting the call.
+  it('carries is_test into the audit diff when the test flag flips (ENG-436)', async () => {
+    // The flag removes a client from the launchpad grid and every total on the page. Carrying it
+    // into the diff is what turns that into a recorded act rather than a silent disappearance.
     const oldRow = {
       id: WORKSPACE_ID,
       version: 5,
       am_user_id: STAFF_A,
       editorial_owner_name: null,
       next_refresh_due: null,
+      is_test: false,
     }
-    const newRow = { ...oldRow, version: 6, name: 'Renamed' }
+    const newRow = { ...oldRow, version: 6, is_test: true }
 
     const { client } = makePatchMock({
       current: oldRow,
@@ -523,11 +527,121 @@ describe('patchClientWorkspace', () => {
     await patchClientWorkspace(client as never, {
       workspaceId: WORKSPACE_ID,
       expectedVersion: 5,
-      updates: { name: 'Renamed' },
+      updates: { is_test: true },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(writePatchAuditEntries).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({
+        oldRow: expect.objectContaining({ is_test: false }),
+        newRow: expect.objectContaining({ is_test: true }),
+      })
+    )
+  })
+
+  it('still calls audit writer on non-protected change (writer no-ops internally)', async () => {
+    // The helper always calls writePatchAuditEntries — audit-log.ts itself is
+    // responsible for noticing nothing changed and returning written: 0.
+    // This test guards against the route ever short-circuiting the call.
+    //
+    // Uses `slug` as the non-protected example. It used to use `name`, which was wrong and actively
+    // harmful: `name` HAS been in PROTECTED_FIELDS since ENG-266, so this test asserted the correct
+    // behaviour for a rename was "the writer no-ops" — encoding the very bug the test below fixes.
+    const oldRow = {
+      id: WORKSPACE_ID,
+      version: 5,
+      am_user_id: STAFF_A,
+      editorial_owner_name: null,
+      next_refresh_due: null,
+      slug: 'acme',
+    }
+    const newRow = { ...oldRow, version: 6, slug: 'acme-media' }
+
+    const { client } = makePatchMock({
+      current: oldRow,
+      updateResult: { data: newRow },
+    })
+
+    await patchClientWorkspace(client as never, {
+      workspaceId: WORKSPACE_ID,
+      expectedVersion: 5,
+      updates: { slug: 'acme-media' },
       changedByUserId: STAFF_USER_ID,
     })
 
     expect(writePatchAuditEntries).toHaveBeenCalledTimes(1)
+  })
+
+  it('carries `name` into the audit diff so a RENAME is recorded (ENG-266 wiring gap)', async () => {
+    // ENG-266 added `name` to PROTECTED_FIELDS and shipped a migration widening the audit CHECK to
+    // admit it — and never added `name` to the literal this function hands the differ. The rename
+    // dialog worked, the audit row never existed, and production held ZERO `name` rows for nineteen
+    // days. Both halves are needed: the protected-field list AND this call site.
+    const oldRow = {
+      id: WORKSPACE_ID,
+      version: 5,
+      am_user_id: STAFF_A,
+      editorial_owner_name: null,
+      next_refresh_due: null,
+      name: 'Acme',
+    }
+    const newRow = { ...oldRow, version: 6, name: 'Acme Media' }
+
+    const { client } = makePatchMock({
+      current: oldRow,
+      updateResult: { data: newRow },
+    })
+
+    await patchClientWorkspace(client as never, {
+      workspaceId: WORKSPACE_ID,
+      expectedVersion: 5,
+      updates: { name: 'Acme Media' },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(writePatchAuditEntries).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({
+        oldRow: expect.objectContaining({ name: 'Acme' }),
+        newRow: expect.objectContaining({ name: 'Acme Media' }),
+      })
+    )
+  })
+
+  it('hands the differ EVERY field the audit module protects', async () => {
+    // The set-level assertion, and the one that would have caught ENG-266's gap on the day it
+    // shipped. A per-field test only ever proves the field someone remembered to write a test for;
+    // this one fails the moment PROTECTED_FIELDS grows and this call site does not.
+    const oldRow = {
+      id: WORKSPACE_ID,
+      version: 5,
+      am_user_id: STAFF_A,
+      editorial_owner_name: null,
+      next_refresh_due: null,
+      name: 'Acme',
+      is_test: false,
+    }
+    const newRow = { ...oldRow, version: 6, am_user_id: STAFF_B }
+
+    const { client } = makePatchMock({
+      current: oldRow,
+      updateResult: { data: newRow },
+    })
+
+    await patchClientWorkspace(client as never, {
+      workspaceId: WORKSPACE_ID,
+      expectedVersion: 5,
+      updates: { am_user_id: STAFF_B },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    const call = vi.mocked(writePatchAuditEntries).mock.calls.at(-1)!
+    const handed = call[1] as { oldRow: Record<string, unknown>; newRow: Record<string, unknown> }
+    for (const field of PROTECTED_FIELDS) {
+      expect(Object.keys(handed.oldRow), `oldRow is missing ${field}`).toContain(field)
+      expect(Object.keys(handed.newRow), `newRow is missing ${field}`).toContain(field)
+    }
   })
 })
 

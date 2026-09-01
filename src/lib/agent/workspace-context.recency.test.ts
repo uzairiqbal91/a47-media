@@ -13,15 +13,6 @@ vi.mock('@/lib/brand/brand-identity', () => ({
   loadBrandIdentity: mocks.loadBrandIdentity,
 }))
 
-vi.mock('@/lib/ai/ai-avatar-models', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/ai/ai-avatar-models')>()
-  return {
-    ...actual,
-    PRESET_AVATARS: [],
-    isAvatarStudioEnabled: () => false,
-  }
-})
-
 import { buildAgentSystemPrompt } from './workspace-context'
 import { TOOL_SAFE_OUTPUT_CONTRACTS } from './tool-output-contracts'
 

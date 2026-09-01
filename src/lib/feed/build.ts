@@ -26,6 +26,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { type RankableIdea, rankIdeas, scoreIdea } from './rank'
 import { type FeedLane, deriveLocalAngle } from './localize'
+import { feedJurisdictionTag } from './sources'
 import { runAdvisoryCheck } from '@/lib/compliance/check'
 import { loadResolvedRuleset } from '@/lib/compliance/ruleset-store'
 import type { ResolvedRuleset } from '@/lib/compliance/ruleset'
@@ -201,19 +202,35 @@ export async function buildFeedCardsForWorkspace(
   // Pull the RECENT clustered articles for this jurisdiction. cluster_status must be 'clustered'
   // (the feed-cluster cron's terminal state) and they must carry a cluster. Bound to the lookback
   // window (clustered is permanent → an unbounded read grows forever and silently truncates at the
-  // 1000-row cap), ordered newest-first and capped so a cap hit keeps the freshest stories.
+  // 1000-row cap), ordered freshest-first and capped so a cap hit keeps the freshest stories.
   const dayMs = Date.parse(`${forDate}T00:00:00.000Z`)
   const anchorMs = Number.isFinite(dayMs) ? dayMs : Date.now()
   const windowStartIso = new Date(anchorMs - BUILD_LOOKBACK_DAYS * 24 * 60 * 60 * 1000).toISOString()
 
+  // `jurisdiction` here is the WORKSPACE code from compliance_workspace_config
+  // ('AE-CMA' on production); feed_articles rows carry the feed TAG ('UAE'). This
+  // query compared the two directly and therefore matched nothing, so the build
+  // would have minted zero cards even once ingest was fixed (ENG-305). Translate.
+  // Everything BELOW still uses the original code — the ruleset resolver and the
+  // local-angle derivation both want the regulator, not the feed tag.
+  const articleJurisdiction = feedJurisdictionTag(jurisdiction)
+
   const { data: rows, error: fetchErr } = await client
     .from('feed_articles')
     .select('id, title, summary, cluster_id, credibility, velocity, published_at')
-    .eq('jurisdiction', jurisdiction)
+    .eq('jurisdiction', articleJurisdiction)
     .eq('cluster_status', 'clustered')
     .not('cluster_id', 'is', null)
-    .gte('published_at', windowStartIso)
-    .order('published_at', { ascending: false })
+    // Window on created_at (NOT NULL), never published_at (NULLABLE). A `.gte()`
+    // on a nullable column silently DROPS every undated row, and MEED — one of the
+    // four live sources — publishes no <pubDate> at all, so windowing on
+    // published_at would discard that entire source without a trace. created_at is
+    // when we ingested the row, which under a daily ingest is an honest recency
+    // proxy and, unlike published_at, cannot be null.
+    .gte('created_at', windowStartIso)
+    // Freshest first for the MAX_BUILD_ARTICLES cap; undated rows sort last rather
+    // than being excluded.
+    .order('published_at', { ascending: false, nullsFirst: false })
     .limit(MAX_BUILD_ARTICLES)
 
   if (fetchErr) throw new Error(`feed-build fetch articles failed: ${fetchErr.message}`)

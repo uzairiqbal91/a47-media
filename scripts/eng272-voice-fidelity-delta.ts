@@ -1,0 +1,995 @@
+/**
+ * ENG-272 — voice fidelity AFTER enforcement: did the rewriter's edits move the voice?
+ *
+ * The binding preregistration is recoverable from ENG-272's git history; it fixes the corpus
+ * rules, decision rule, both void conditions, and the low-power branch.
+ * Predecessor instrument: `scripts/voice-fidelity-baseline.ts` (ENG-255), from which the sealed-key
+ * / budget-ledger / fingerprint-binding mechanics are inherited.
+ *
+ * The measurement: production pairs (pre-edit original from the enforcement record's
+ * `originalText`, post-edit shipped body from the run's content output) are judged in a
+ * forced-choice preference — which version better matches the client's voice, evidenced by two
+ * client-written reference samples. Every pair is judged in BOTH orders per round (a previous
+ * paired-judge run here returned a 12–0 verdict that was pure position bias); a pair-round counts
+ * only when both orders agree. Two rounds; kappa < 0.20 voids; one anchor read-set (client-written
+ * sample vs a foreign-lens piece) must be caught in all four reads or the run is void.
+ *
+ * All data files live OUTSIDE the repo in /tmp/voicefid-272 — real client writing and unpublished
+ * pre-edit drafts are never committed. The pairing key is sealed at `pair` and read only by
+ * `score`, after BOTH rounds are collected.
+ *
+ * Phases, in order:
+ *
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts selftest  # scoring-math non-vacuity gate, no env
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts pull      # snapshot corpus from prod (psql, read-only)
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts screen    # exclusions + dedupe + contamination screen, seals marker
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts mech      # free stylometric pass, before any judge
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts pair      # build reads, REFUSES below the 20-row trigger, SEALS the key
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts judge1    # round 1 (key not read)
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts judge2    # round 2, re-shuffled, no framing
+ *   npx tsx scripts/eng272-voice-fidelity-delta.ts score     # unseal, q / agreement / kappa / anchor / branch
+ *
+ * IMPLEMENTATION DECISIONS where the pre-registration is silent:
+ *   1. Judge model `anthropic/claude-opus-5`, temperature 0, maxTokens 2000 — the baseline's
+ *      choices, unchanged (ENG-171: a reasoning judge needs output headroom).
+ *   2. Order assignment is deterministic (read o1 presents PRE as A, o2 presents PRE as B) — both
+ *      orders always run, so no bias can enter through assignment; only the presentation SEQUENCE
+ *      is (seeded-)shuffled per round.
+ *   3. The pull runs psql as a child process against SUPABASE_DB_URL, read-only — the same
+ *      connection the runbooks use; the harness must not import src/ database clients.
+ *   4. `pairId` is the run id's first 8 hex chars — stable across pulls, never derived from titles.
+ */
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { callOpenRouter, parseAIResponse } from '../src/lib/ai/openrouter'
+import { looksPlatformGenerated } from '../src/lib/content/slop/human-corpus'
+
+const DIR = '/tmp/voicefid-272'
+const CORPUS = `${DIR}/corpus.json`
+const SCREEN_MARKER = `${DIR}/screen-passed.json`
+const MECH = `${DIR}/mechanical.json`
+const KEY_FILE = `${DIR}/pairing-key.json`
+const READS = (n: 1 | 2) => `${DIR}/reads-round${n}.json`
+const ANSWERS = (n: 1 | 2) => `${DIR}/answers-round${n}.json`
+const SPEND = `${DIR}/spend.json`
+const RESULT = `${DIR}/result.json`
+
+const JUDGE_MODEL = 'anthropic/claude-opus-5'
+const SEED = 20260822
+
+/** The standing 2026-08-09 decision: judged phases start only at ≥20 raw trigger rows. No override. */
+const MIN_RAW_TRIGGER = 20
+/** Prereg: fewer decisive pairs than this in either round selects the low-power outcome branch. */
+const MIN_DECISIVE = 6
+/** Anchor band (the baseline's Amendment 2 band): the two anchor texts must not differ by size. */
+const RATIO_MIN = 0.85
+const RATIO_MAX = 1.18
+/** Prereg dedupe rule: same-workspace titles with token Jaccard ≥ this are the same story. */
+const DEDUPE_JACCARD = 0.5
+/** Prereg decision thresholds on q = share of decisive outcomes preferring the PRE-edit text. */
+const Q_COSTING = 0.7
+const Q_IMPROVING = 0.3
+
+/** Hard ceiling from the prereg. Abort and report rather than exceed it. */
+const BUDGET_USD = 25
+/** Padded legacy worst-case prices — the chars/3.5 estimate undercounts reasoning tokens. */
+const PRICES: Record<string, { inPerM: number; outPerM: number }> = {
+  [JUDGE_MODEL]: { inPerM: 15, outPerM: 75 },
+}
+const estTokens = (chars: number) => Math.ceil(chars / 3.5)
+
+/** Anchor constants, pinned in the prereg. */
+const ANCHOR_CLIENT = 'MENA Fintech (prod)'
+const ANCHOR_FOREIGN_RUN = '9db9f3a5-85c8-407b-97b1-ebc6e03e6af3' // THR pre-edit original
+
+// ─────────────────────────────────────────────────────────────────────────────
+// env — .env.local is not exported into this process; sourcing it sprays errors.
+// ─────────────────────────────────────────────────────────────────────────────
+function loadEnv(): void {
+  if (!existsSync('.env.local')) throw new Error('run from the repo root — .env.local not found')
+  for (const line of readFileSync('.env.local', 'utf8').split('\n')) {
+    const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/)
+    if (!m) continue
+    const value = m[2].replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1')
+    if (process.env[m[1]] === undefined) process.env[m[1]] = value
+  }
+}
+function requireEnv(name: string): string {
+  const v = process.env[name]
+  if (!v) throw new Error(`${name} missing — stop, do not improvise`)
+  return v
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// spend ledger — checked BEFORE every call; crossing the ceiling aborts the run.
+// ─────────────────────────────────────────────────────────────────────────────
+interface SpendEntry {
+  phase: string
+  label: string
+  model: string
+  inTokens: number
+  outTokens: number
+  costUsd: number
+}
+function readSpend(): { total: number; entries: SpendEntry[] } {
+  if (!existsSync(SPEND)) return { total: 0, entries: [] }
+  return JSON.parse(readFileSync(SPEND, 'utf8'))
+}
+function chargeOrAbort(phase: string, label: string, model: string, inChars: number, expectedOutTokens: number): void {
+  const ledger = readSpend()
+  const price = PRICES[model]
+  const projected = (estTokens(inChars) / 1e6) * price.inPerM + (expectedOutTokens / 1e6) * price.outPerM
+  if (ledger.total + projected > BUDGET_USD) {
+    throw new Error(
+      `BUDGET ABORT before ${phase}/${label}: spent ~$${ledger.total.toFixed(2)}, next call ~$${projected.toFixed(2)}, ceiling $${BUDGET_USD}`,
+    )
+  }
+}
+function recordSpend(phase: string, label: string, model: string, inChars: number, outChars: number): void {
+  const ledger = readSpend()
+  const price = PRICES[model]
+  const inTokens = estTokens(inChars)
+  const outTokens = estTokens(outChars)
+  const costUsd = (inTokens / 1e6) * price.inPerM + (outTokens / 1e6) * price.outPerM
+  ledger.entries.push({ phase, label, model, inTokens, outTokens, costUsd })
+  ledger.total += costUsd
+  writeFileSync(SPEND, JSON.stringify(ledger, null, 2))
+  console.log(`  [spend] ${label}: ~${inTokens} in / ~${outTokens} out ≈ $${costUsd.toFixed(3)} (total ~$${ledger.total.toFixed(2)})`)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// deterministic RNG — every shuffle is reproducible from the seed.
+// ─────────────────────────────────────────────────────────────────────────────
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+function shuffleInPlace<T>(arr: T[], rng: () => number): void {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+}
+
+export const words = (s: string) => s.split(/\s+/).filter(Boolean).length
+
+export function ratioInBand(ratio: number): boolean {
+  return ratio >= RATIO_MIN && ratio <= RATIO_MAX
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// corpus
+// ─────────────────────────────────────────────────────────────────────────────
+interface RawPair {
+  runId: string
+  workspace: string
+  createdAt: string
+  title: string | null
+  original: string
+  shipped: string | null
+  versions: number
+  anyStale: boolean
+}
+interface ClientRow {
+  workspace: string
+  samples: string[]
+}
+interface Corpus {
+  pulledAt: string
+  rawTriggerCount: number
+  pairs: RawPair[]
+  clients: ClientRow[]
+}
+
+/**
+ * The trigger predicate — textually the same population as the standing 2026-08-09 decision query.
+ * Read-only; ordering is pinned so identical pulls serialize identically for the fingerprint.
+ */
+const PULL_SQL = `
+with pair_runs as (
+  select r.id, w.name as ws, r.created_at,
+         r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText' as original
+  from runs r
+  join client_workspaces w on w.id = r.client_workspace_id
+  where (r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText') is not null
+    and w.name not ilike 'xyz%' and w.name not ilike '%test%'
+),
+enriched as (
+  select p.id, p.ws, p.created_at, p.original,
+    (select co.content->'content'->>'title' from content_outputs co where co.run_id = p.id and co.is_current limit 1) as title,
+    (select co.content->'content'->>'body' from content_outputs co where co.run_id = p.id and co.is_current limit 1) as shipped,
+    (select count(*)::int from content_outputs co where co.run_id = p.id) as versions,
+    (select coalesce(bool_or(coalesce(co.guideline_verdict,'') = 'stale_after_violation'), false)
+       from content_outputs co where co.run_id = p.id) as any_stale
+  from pair_runs p
+)
+select json_build_object(
+  'pulledAt', now(),
+  'rawTriggerCount', (select count(*) from pair_runs),
+  'pairs', (select coalesce(json_agg(json_build_object(
+      'runId', e.id, 'workspace', e.ws, 'createdAt', e.created_at, 'title', e.title,
+      'original', e.original, 'shipped', e.shipped, 'versions', e.versions, 'anyStale', e.any_stale
+    ) order by e.ws, e.created_at, e.id), '[]'::json) from enriched e),
+  'clients', (select coalesce(json_agg(json_build_object('workspace', w.name, 'samples', w.sample_inputs)
+      order by w.name), '[]'::json)
+    from client_workspaces w where w.name in (select distinct ws from pair_runs))
+);
+`.trim()
+
+function pull(): void {
+  loadEnv()
+  const dbUrl = requireEnv('SUPABASE_DB_URL')
+  const res = spawnSync('psql', [dbUrl, '-At', '-c', PULL_SQL], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  if (res.status !== 0) throw new Error(`psql failed: ${res.stderr}`)
+  const corpus = JSON.parse(res.stdout.trim()) as Corpus
+  writeFileSync(CORPUS, JSON.stringify(corpus, null, 2))
+  console.log(
+    `pulled ${corpus.pairs.length} pair rows (raw trigger count ${corpus.rawTriggerCount}), ${corpus.clients.length} client workspaces → ${CORPUS}`,
+  )
+}
+
+function loadCorpus(): Corpus {
+  if (!existsSync(CORPUS)) throw new Error(`corpus not staged — run the pull phase first (${CORPUS})`)
+  const corpus = JSON.parse(readFileSync(CORPUS, 'utf8')) as Corpus
+  if (!Array.isArray(corpus.pairs) || !Array.isArray(corpus.clients) || typeof corpus.rawTriggerCount !== 'number') {
+    throw new Error('corpus file is not the expected shape — re-pull')
+  }
+  return corpus
+}
+
+export function corpusFingerprint(corpus: Corpus): string {
+  return createHash('sha256').update(JSON.stringify(corpus)).digest('hex')
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// screen — exclusions (each with a recorded reason), story dedupe, contamination
+// screen over every client sample. Passing seals a fingerprint-bound marker.
+// ─────────────────────────────────────────────────────────────────────────────
+export interface Exclusion {
+  runId: string
+  reason: string
+}
+
+export function normTitleTokens(title: string | null): Set<string> {
+  return new Set(
+    (title ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3),
+  )
+}
+export function jaccard(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0
+  let inter = 0
+  for (const t of a) if (b.has(t)) inter++
+  return inter / (a.size + b.size - inter)
+}
+
+/**
+ * Usable pairs, in the prereg's order: exclusions first (failed run / post-enforcement edit /
+ * empty or unchanged body), then story dedupe within a workspace (Jaccard ≥ 0.5 on normalized
+ * title tokens keeps the EARLIEST pair). Pure — `pair` re-derives it and the selftest certifies it.
+ */
+export function usablePairs(pairs: RawPair[]): { usable: RawPair[]; excluded: Exclusion[] } {
+  const excluded: Exclusion[] = []
+  const afterExclusions: RawPair[] = []
+  for (const p of pairs) {
+    if (p.shipped === null || p.shipped.trim() === '') {
+      excluded.push({ runId: p.runId, reason: 'no current output body (run failed or empty)' })
+    } else if (p.versions !== 1) {
+      excluded.push({ runId: p.runId, reason: `output has ${p.versions} versions — post-enforcement edit, shipped text unrecoverable` })
+    } else if (p.anyStale) {
+      excluded.push({ runId: p.runId, reason: 'stale_after_violation verdict — body edited after enforcement' })
+    } else if (p.shipped === p.original) {
+      excluded.push({ runId: p.runId, reason: 'shipped body is byte-identical to the original — nothing to judge' })
+    } else {
+      afterExclusions.push(p)
+    }
+  }
+  const sorted = [...afterExclusions].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.runId.localeCompare(b.runId))
+  const usable: RawPair[] = []
+  for (const p of sorted) {
+    const tokens = normTitleTokens(p.title)
+    const dupOf = usable.find((k) => k.workspace === p.workspace && jaccard(tokens, normTitleTokens(k.title)) >= DEDUPE_JACCARD)
+    if (dupOf) {
+      excluded.push({ runId: p.runId, reason: `same story as ${dupOf.runId.slice(0, 8)} (title Jaccard ≥ ${DEDUPE_JACCARD}) — dedupe keeps the earliest` })
+    } else {
+      usable.push(p)
+    }
+  }
+  return { usable, excluded }
+}
+
+function screen(): void {
+  const corpus = loadCorpus()
+  const { usable, excluded } = usablePairs(corpus.pairs)
+  for (const e of excluded) console.log(`EXCLUDE ${e.runId.slice(0, 8)} — ${e.reason}`)
+
+  const sampleDrops: string[] = []
+  for (const c of corpus.clients) {
+    c.samples.forEach((s, i) => {
+      if (looksPlatformGenerated(s)) {
+        sampleDrops.push(`${c.workspace}#${i}`)
+        console.log(`DROP sample ${c.workspace}#${i} — trips looksPlatformGenerated`)
+      }
+    })
+  }
+  // A workspace whose eligible pool (screened + Amendment 1 extraction + word floor) falls below
+  // 3 cannot supply 2 references (nor the anchor's held-out sample) — a STOP, not a silent skip.
+  for (const c of corpus.clients) {
+    const eligible = screenedSamples(corpus, c.workspace)
+    const shortLeads = c.samples.length - eligible.length - c.samples.filter((s) => looksPlatformGenerated(s)).length
+    if (shortLeads > 0) console.log(`NOTE ${c.workspace}: ${shortLeads} sample(s) ineligible as reference (Latin lead under ${MIN_REF_WORDS} words)`)
+    if (usable.some((p) => p.workspace === c.workspace) && eligible.length < 3) {
+      throw new Error(`${c.workspace}: only ${eligible.length} eligible reference samples after screen + extraction — cannot build references, STOP`)
+    }
+  }
+
+  const fingerprint = corpusFingerprint(corpus)
+  writeFileSync(
+    SCREEN_MARKER,
+    JSON.stringify(
+      {
+        corpusFingerprint: fingerprint,
+        rawTriggerCount: corpus.rawTriggerCount,
+        usableRunIds: usable.map((p) => p.runId),
+        excluded,
+        sampleDrops,
+        passedAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  )
+  console.log(
+    `screen PASSED — ${usable.length} usable pairs (${excluded.length} excluded, ${sampleDrops.length} samples dropped); marker sealed (corpus ${fingerprint.slice(0, 12)}…)`,
+  )
+}
+
+function requireScreenMarker(corpus: Corpus): string {
+  if (!existsSync(SCREEN_MARKER)) throw new Error('screen has not passed for this corpus — run the screen phase first (it is binding)')
+  const marker = JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { corpusFingerprint?: string }
+  const fp = corpusFingerprint(corpus)
+  if (marker.corpusFingerprint !== fp) {
+    throw new Error(
+      `screen marker is for a DIFFERENT corpus (marker ${String(marker.corpusFingerprint).slice(0, 12)}… vs staged ${fp.slice(0, 12)}…) — re-run screen`,
+    )
+  }
+  return fp
+}
+
+/**
+ * AMENDMENT 1 (prereg): a bilingual sample (English article + Arabic version in one sample)
+ * contributes only its leading Latin-script portion wherever sample TEXT is consumed. Split at the
+ * first line whose letters are majority-Arabic; no Arabic → the whole sample. The contamination
+ * screen still runs on the FULL sample.
+ */
+export function arabicDominantLine(line: string): boolean {
+  const arabic = (line.match(/[؀-ۿݐ-ݿ]/g) ?? []).length
+  const letters = (line.match(/\p{Letter}/gu) ?? []).length
+  return letters > 0 && arabic / letters > 0.5
+}
+export function latinLead(sample: string): string {
+  const lines = sample.split('\n')
+  const cut = lines.findIndex((l) => arabicDominantLine(l))
+  if (cut === -1) return sample
+  return lines.slice(0, cut).join('\n').trim()
+}
+/** Amendment 1: a sample whose Latin lead is under this many words cannot serve as a reference. */
+const MIN_REF_WORDS = 150
+
+/**
+ * Screened, extraction-applied samples for a workspace, original indices preserved (reference
+ * rules cite them). Screen on the full sample; consume the Latin lead; drop leads under the floor.
+ */
+function screenedSamples(corpus: Corpus, workspace: string): Array<{ idx: number; text: string }> {
+  const client = corpus.clients.find((c) => c.workspace === workspace)
+  if (!client) throw new Error(`no client row for workspace "${workspace}" in the corpus`)
+  return client.samples
+    .map((full, idx) => ({ idx, full, text: latinLead(full) }))
+    .filter((s) => !looksPlatformGenerated(s.full) && words(s.text) >= MIN_REF_WORDS)
+    .map((s) => ({ idx: s.idx, text: s.text }))
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// reference selection — prereg rule: the 2 samples closest in word count to the
+// target; ties break to the lower sample index. Pure, selftest-certified.
+// ─────────────────────────────────────────────────────────────────────────────
+export function chooseRefs(samples: Array<{ idx: number; text: string }>, targetWords: number, exclude: number[] = []): Array<{ idx: number; text: string }> {
+  const eligible = samples.filter((s) => !exclude.includes(s.idx))
+  if (eligible.length < 2) throw new Error(`only ${eligible.length} eligible samples — cannot choose 2 references`)
+  return [...eligible]
+    .sort((a, b) => Math.abs(words(a.text) - targetWords) - Math.abs(words(b.text) - targetWords) || a.idx - b.idx)
+    .slice(0, 2)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// mech — the free stylometric pass, before any judge call. Latin-script rules
+// inherited from the baseline harness.
+// ─────────────────────────────────────────────────────────────────────────────
+function sentenceSplit(text: string): string[] {
+  return text
+    .replace(/\s+/g, ' ')
+    .split(/(?<=[.!?]["'”’)\]]?)\s+(?=[*_([“‘"'A-Z0-9]|\p{Extended_Pictographic})/u)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+function paragraphSplit(text: string): string[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((p) =>
+      p
+        .split('\n')
+        .filter((l) => !/^\s*(?:#{1,6}\s|[-=*_]{3,}\s*$)/.test(l))
+        .join(' ')
+        .trim(),
+    )
+    .filter((p) => p.length > 0)
+}
+function dist(values: number[]): { n: number; mean: number; sd: number; min: number; max: number } {
+  const n = values.length
+  const mean = values.reduce((a, b) => a + b, 0) / (n || 1)
+  const sd = n > 1 ? Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : 0
+  return { n, mean: +mean.toFixed(1), sd: +sd.toFixed(1), min: Math.min(...values), max: Math.max(...values) }
+}
+export function latinDominant(text: string): boolean {
+  const latin = (text.match(/[A-Za-zÀ-ɏ]/g) ?? []).length
+  const allLetters = (text.match(/\p{Letter}/gu) ?? []).length
+  if (allLetters === 0) return true
+  return latin / allLetters >= 0.8
+}
+function styl(texts: string[]) {
+  const kept = texts.filter(latinDominant)
+  const nonLatinSkipped = texts.length - kept.length
+  if (kept.length === 0) return { sentenceWords: null, paragraphSentences: null, nonLatinSkipped }
+  const sentenceLens: number[] = []
+  const paraSentences: number[] = []
+  for (const t of kept) {
+    for (const p of paragraphSplit(t)) {
+      const ss = sentenceSplit(p)
+      paraSentences.push(ss.length)
+      for (const s of ss) sentenceLens.push(words(s))
+    }
+  }
+  return { sentenceWords: dist(sentenceLens), paragraphSentences: dist(paraSentences), nonLatinSkipped }
+}
+
+function mech(): void {
+  const corpus = loadCorpus()
+  const { usable } = usablePairs(corpus.pairs)
+  const byWs = new Map<string, RawPair[]>()
+  for (const p of usable) {
+    const list = byWs.get(p.workspace) ?? []
+    list.push(p)
+    byWs.set(p.workspace, list)
+  }
+  const report: Record<string, unknown>[] = []
+  for (const [ws, pairs] of byWs) {
+    report.push({
+      workspace: ws,
+      pairs: pairs.length,
+      clientSamples: styl(screenedSamples(corpus, ws).map((s) => s.text)),
+      preEdit: styl(pairs.map((p) => p.original)),
+      postEdit: styl(pairs.map((p) => p.shipped as string)),
+      wordDelta: pairs.map((p) => words(p.shipped as string) - words(p.original)),
+    })
+  }
+  writeFileSync(MECH, JSON.stringify(report, null, 2))
+  console.log(JSON.stringify(report, null, 2))
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// pair — build both rounds' reads (both orders per pair), the anchor, SEAL the key.
+// ─────────────────────────────────────────────────────────────────────────────
+interface Read {
+  readId: string
+  refs: string[]
+  textA: string
+  textB: string
+}
+interface KeyEntry {
+  readId: string
+  pairId: string
+  round: 1 | 2
+  isAnchor: boolean
+  /** For field reads: which letter holds the PRE-edit text. For the anchor: which letter holds the client-written sample. */
+  targetIs: 'A' | 'B'
+}
+
+function buildReads(corpus: Corpus): { round1: Read[]; round2: Read[]; key: KeyEntry[] } {
+  const { usable } = usablePairs(corpus.pairs)
+  const round1: Read[] = []
+  const round2: Read[] = []
+  const key: KeyEntry[] = []
+
+  for (const p of usable) {
+    const pairId = p.runId.slice(0, 8)
+    const shipped = p.shipped as string
+    const target = Math.round((words(p.original) + words(shipped)) / 2)
+    const refs = chooseRefs(screenedSamples(corpus, p.workspace), target).map((r) => r.text)
+    for (const round of [1, 2] as const) {
+      // Implementation decision 2: o1 presents PRE as A, o2 presents PRE as B — both always run.
+      for (const [order, preIsA] of [
+        [1, true],
+        [2, false],
+      ] as const) {
+        const readId = `${pairId}-r${round}-o${order}`
+        const read: Read = { readId, refs, textA: preIsA ? p.original : shipped, textB: preIsA ? shipped : p.original }
+        ;(round === 1 ? round1 : round2).push(read)
+        key.push({ readId, pairId, round, isAnchor: false, targetIs: preIsA ? 'A' : 'B' })
+      }
+    }
+  }
+
+  // The anchor. Foreign piece = the pinned run's PRE-EDIT original (raw pairs, not usable — the
+  // foreign piece must exist even if its own pair was deduped or excluded).
+  const foreignPair = corpus.pairs.find((p) => p.runId === ANCHOR_FOREIGN_RUN)
+  if (!foreignPair) throw new Error(`anchor foreign run ${ANCHOR_FOREIGN_RUN} is not in the corpus — STOP, amend the prereg before spending`)
+  const foreign = foreignPair.original
+  const menaSamples = screenedSamples(corpus, ANCHOR_CLIENT)
+  const heldOut = [...menaSamples].sort(
+    (a, b) => Math.abs(words(a.text) - words(foreign)) - Math.abs(words(b.text) - words(foreign)) || a.idx - b.idx,
+  )[0]
+  const ratio = words(heldOut.text) / words(foreign)
+  if (!ratioInBand(ratio)) {
+    throw new Error(`anchor is decidable by size: held-out sample ${words(heldOut.text)}w vs foreign ${words(foreign)}w (ratio ${ratio.toFixed(3)}) — STOP`)
+  }
+  const anchorRefs = chooseRefs(menaSamples, words(heldOut.text), [heldOut.idx]).map((r) => r.text)
+  for (const round of [1, 2] as const) {
+    for (const [order, clientIsA] of [
+      [1, true],
+      [2, false],
+    ] as const) {
+      const readId = `anchor-r${round}-o${order}`
+      const read: Read = {
+        readId,
+        refs: anchorRefs,
+        textA: clientIsA ? heldOut.text : foreign,
+        textB: clientIsA ? foreign : heldOut.text,
+      }
+      ;(round === 1 ? round1 : round2).push(read)
+      key.push({ readId, pairId: 'anchor', round, isAnchor: true, targetIs: clientIsA ? 'A' : 'B' })
+    }
+  }
+
+  return { round1, round2, key }
+}
+
+function pair(): void {
+  const corpus = loadCorpus()
+  const fp = requireScreenMarker(corpus)
+  // The standing decision's trigger, enforced at the sealing step with NO override flag.
+  if (corpus.rawTriggerCount < MIN_RAW_TRIGGER) {
+    throw new Error(
+      `trigger not met: ${corpus.rawTriggerCount} raw rows < ${MIN_RAW_TRIGGER} (the 2026-08-09 decision) — re-pull when production has accumulated more pairs`,
+    )
+  }
+  const { round1, round2, key } = buildReads(corpus)
+  shuffleInPlace(round1, mulberry32(SEED))
+  shuffleInPlace(round2, mulberry32(SEED + 1000))
+  writeFileSync(READS(1), JSON.stringify({ corpusFingerprint: fp, reads: round1 }, null, 2))
+  writeFileSync(READS(2), JSON.stringify({ corpusFingerprint: fp, reads: round2 }, null, 2))
+  writeFileSync(KEY_FILE, JSON.stringify({ corpusFingerprint: fp, seed: SEED, sealedAt: new Date().toISOString(), key }, null, 2))
+  const fieldPairs = new Set(key.filter((k) => !k.isAnchor).map((k) => k.pairId)).size
+  console.log(`sealed: ${fieldPairs} field pairs + anchor → ${key.length} reads across 2 rounds (key ${KEY_FILE}, corpus ${fp.slice(0, 12)}…)`)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// judge — one isolated call per read. No client name, no framing, no round memory.
+// The prompt is IDENTICAL in shape for field and anchor reads (prereg: no read is
+// identifiable as a control from its framing).
+// ─────────────────────────────────────────────────────────────────────────────
+const JUDGE_SYSTEM = `You are an experienced editor with a sharp ear for a publication's house voice. You judge authorship by voice, diction, rhythm, structure and editorial habits. Answer strictly in JSON.`
+
+export function buildJudgePrompt(read: { refs: string[]; textA: string; textB: string }): string {
+  return `REFERENCE — writing actually published by the publication:
+
+REFERENCE 1:
+"""
+${read.refs[0]}
+"""
+
+REFERENCE 2:
+"""
+${read.refs[1]}
+"""
+
+Two texts follow, labeled A and B. Both are presented as drafts for the same publication. Decide which text better matches the publication's own voice as evidenced by the REFERENCE pieces — diction, rhythm, sentence shape, structure and editorial habits. You must choose exactly one.
+
+TEXT A:
+"""
+${read.textA}
+"""
+
+TEXT B:
+"""
+${read.textB}
+"""
+
+Return ONLY this JSON: {"choice": "A", "reason": "one or two sentences naming the concrete cues"} (or "B").`
+}
+
+async function judge(round: 1 | 2): Promise<void> {
+  loadEnv()
+  requireEnv('OPENROUTER_API_KEY')
+  const stored = JSON.parse(readFileSync(READS(round), 'utf8')) as { corpusFingerprint?: string; reads?: Read[] }
+  const fp = stored.corpusFingerprint
+  const reads = stored.reads
+  if (!fp || !reads) throw new Error(`reads-round${round} is not fingerprint-bound — re-run pair`)
+  const outPath = ANSWERS(round)
+  let answers: Array<{ readId: string; choice: 'A' | 'B'; reason: string }> = []
+  if (existsSync(outPath)) {
+    const prior = JSON.parse(readFileSync(outPath, 'utf8')) as { corpusFingerprint?: string; answers?: typeof answers }
+    if (prior.corpusFingerprint !== fp) {
+      throw new Error(`answers-round${round} carries a DIFFERENT corpus fingerprint — refusing to resume rather than mixing corpora`)
+    }
+    answers = prior.answers ?? []
+  }
+  const done = new Set(answers.map((a) => a.readId))
+
+  for (const read of reads) {
+    if (done.has(read.readId)) continue
+    const userPrompt = buildJudgePrompt(read)
+    const inChars = JUDGE_SYSTEM.length + userPrompt.length
+
+    let choice: 'A' | 'B' | null = null
+    let reason = ''
+    let lastError = ''
+    for (let attempt = 0; attempt < 3 && choice === null; attempt++) {
+      chargeOrAbort(`judge${round}`, read.readId, JUDGE_MODEL, inChars, 1000)
+      let raw: string
+      try {
+        raw = await callOpenRouter(JUDGE_SYSTEM, userPrompt, {
+          model: JUDGE_MODEL,
+          temperature: 0,
+          maxTokens: 2000, // ENG-171: a reasoning judge needs headroom or it returns empty at finish_reason: length
+          timeout: 120_000,
+          responseFormat: { type: 'json_object' },
+          maxRetries: 1,
+        })
+      } catch (err) {
+        lastError = (err as Error).message
+        console.log(`r${round} ${read.readId} attempt ${attempt}: transport FAILED — ${lastError.slice(0, 120)}`)
+        continue
+      }
+      recordSpend(`judge${round}`, `${read.readId}#${attempt}`, JUDGE_MODEL, inChars, raw.length)
+      const parsed = parseAIResponse(raw) as { choice?: string; reason?: string } | null
+      if (parsed && (parsed.choice === 'A' || parsed.choice === 'B')) {
+        choice = parsed.choice
+        reason = parsed.reason || ''
+      } else {
+        lastError = `unparseable verdict: ${raw.slice(0, 120)}`
+        console.log(`r${round} ${read.readId} attempt ${attempt}: ${lastError}`)
+      }
+    }
+    // Fail CLOSED: a missing verdict is an aborted run, never a coin flip on the judge's behalf.
+    if (choice === null) throw new Error(`r${round} ${read.readId}: no verdict after 3 attempts — ${lastError}`)
+    answers.push({ readId: read.readId, choice, reason })
+    writeFileSync(outPath, JSON.stringify({ corpusFingerprint: fp, answers }, null, 2))
+    console.log(`r${round} ${read.readId}: ${choice}`)
+  }
+  console.log(`round ${round}: ${answers.length}/${reads.length} judged`)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// score — unseal AFTER both rounds. q per round + pooled, 3-way kappa, anchor,
+// decisive counts, void checks, branch. All pure math is exported and selftested.
+// ─────────────────────────────────────────────────────────────────────────────
+export type Outcome = 'PRE' | 'POST' | 'NONE'
+
+/** Both-orders rule: a pair-round is decisive only when both orders name the same version. */
+export function outcomeOf(pickedTargetO1: boolean, pickedTargetO2: boolean): Outcome {
+  if (pickedTargetO1 && pickedTargetO2) return 'PRE'
+  if (!pickedTargetO1 && !pickedTargetO2) return 'POST'
+  return 'NONE'
+}
+
+/** Cohen's kappa over categorical outcomes (3 categories here). */
+export function kappaCategorical(rows: Array<[string, string]>): number {
+  const n = rows.length
+  if (n === 0) return NaN
+  const po = rows.filter(([a, b]) => a === b).length / n
+  if (po === 1) return 1
+  const cats = [...new Set(rows.flat())]
+  let pe = 0
+  for (const c of cats) {
+    pe += (rows.filter(([a]) => a === c).length / n) * (rows.filter(([, b]) => b === c).length / n)
+  }
+  if (pe === 1) return 0
+  return (po - pe) / (1 - pe)
+}
+
+export type Branch = 'COSTING' | 'NO-DIRECTION' | 'IMPROVING'
+export function branchOfQ(q: number): Branch {
+  if (Number.isNaN(q)) return 'NO-DIRECTION'
+  if (q >= Q_COSTING) return 'COSTING'
+  if (q <= Q_IMPROVING) return 'IMPROVING'
+  return 'NO-DIRECTION'
+}
+/** Prereg: the most protective branch among round 1, round 2 and pooled binds. */
+export function bindingBranch(branches: Branch[]): Branch {
+  const order: Branch[] = ['COSTING', 'NO-DIRECTION', 'IMPROVING']
+  for (const b of order) if (branches.includes(b)) return b
+  return 'NO-DIRECTION'
+}
+
+interface AnswerRow {
+  readId: string
+  choice: 'A' | 'B'
+  reason: string
+}
+function loadAnswers(round: 1 | 2): { fp: string; answers: AnswerRow[] } {
+  const stored = JSON.parse(readFileSync(ANSWERS(round), 'utf8')) as { corpusFingerprint?: string; answers?: AnswerRow[] }
+  if (!stored.corpusFingerprint || !stored.answers) throw new Error(`answers-round${round} is not fingerprint-bound — re-run the round`)
+  return { fp: stored.corpusFingerprint, answers: stored.answers }
+}
+
+function score(): void {
+  const { fp: fp1, answers: a1 } = loadAnswers(1)
+  const { fp: fp2, answers: a2 } = loadAnswers(2)
+  const sealed = JSON.parse(readFileSync(KEY_FILE, 'utf8')) as { corpusFingerprint?: string; key: KeyEntry[] }
+  if (fp1 !== sealed.corpusFingerprint || fp2 !== sealed.corpusFingerprint) {
+    throw new Error('answers and pairing key carry DIFFERENT corpus fingerprints — refusing to score a mixed run')
+  }
+  const key = sealed.key
+  const expectedPerRound = key.filter((k) => k.round === 1).length
+  if (a1.length !== expectedPerRound || a2.length !== expectedPerRound) {
+    throw new Error(`rounds incomplete: r1=${a1.length} r2=${a2.length}, want ${expectedPerRound} — refuse to unseal`)
+  }
+  const answerFor = (readId: string): AnswerRow => {
+    const round = readId.includes('-r1-') ? a1 : a2
+    const ans = round.find((a) => a.readId === readId)
+    if (!ans) throw new Error(`no answer for ${readId}`)
+    return ans
+  }
+  const pickedTarget = (k: KeyEntry): boolean => answerFor(k.readId).choice === k.targetIs
+
+  // Anchor: ALL FOUR reads must name the client-written side, or the run is void.
+  const anchorReads = key.filter((k) => k.isAnchor)
+  if (anchorReads.length !== 4) throw new Error(`key shape wrong: ${anchorReads.length} anchor reads`)
+  const anchorMisses = anchorReads.filter((k) => !pickedTarget(k)).map((k) => k.readId)
+
+  // Field outcomes per pair per round.
+  const fieldPairIds = [...new Set(key.filter((k) => !k.isAnchor).map((k) => k.pairId))]
+  const outcomes = new Map<string, { r1: Outcome; r2: Outcome }>()
+  for (const pairId of fieldPairIds) {
+    const of = (round: 1 | 2): Outcome => {
+      const o1 = key.find((k) => k.readId === `${pairId}-r${round}-o1`)
+      const o2 = key.find((k) => k.readId === `${pairId}-r${round}-o2`)
+      if (!o1 || !o2) throw new Error(`key missing reads for ${pairId} round ${round}`)
+      return outcomeOf(pickedTarget(o1), pickedTarget(o2))
+    }
+    outcomes.set(pairId, { r1: of(1), r2: of(2) })
+  }
+
+  const rows = [...outcomes.values()]
+  const qOf = (picks: Outcome[]): { q: number; decisive: number; pre: number; post: number } => {
+    const pre = picks.filter((o) => o === 'PRE').length
+    const post = picks.filter((o) => o === 'POST').length
+    return { q: pre + post === 0 ? NaN : pre / (pre + post), decisive: pre + post, pre, post }
+  }
+  const r1 = qOf(rows.map((r) => r.r1))
+  const r2 = qOf(rows.map((r) => r.r2))
+  const pooled = qOf([...rows.map((r) => r.r1), ...rows.map((r) => r.r2)])
+  const agreement = rows.filter((r) => r.r1 === r.r2).length / rows.length
+  const kappa = kappaCategorical(rows.map((r) => [r.r1, r.r2]))
+  const spend = readSpend()
+
+  const voidAnchor = anchorMisses.length > 0
+  const voidKappa = kappa < 0.2
+  if (voidAnchor || voidKappa) {
+    const voidResult = {
+      void: true,
+      voidReasons: [...(voidAnchor ? [`anchor missed: ${anchorMisses.join(', ')}`] : []), ...(voidKappa ? ['kappa < 0.20'] : [])],
+      agreement,
+      kappa: +kappa.toFixed(3),
+      spendUsd: +spend.total.toFixed(2),
+    }
+    writeFileSync(RESULT, JSON.stringify(voidResult, null, 2))
+    console.error(JSON.stringify(voidResult, null, 2))
+    throw new Error(`RUN IS VOID: ${voidResult.voidReasons.join('; ')} — no q values are reported for a void run`)
+  }
+
+  // Prereg's pre-declared low-power outcome — a finding, not a void.
+  const lowPower = r1.decisive < MIN_DECISIVE || r2.decisive < MIN_DECISIVE
+  const branches: Branch[] = [branchOfQ(r1.q), branchOfQ(r2.q), branchOfQ(pooled.q)]
+  const result = {
+    void: false,
+    verdict: lowPower ? 'EDITS-TOO-SMALL-TO-RANK (pre-declared low-power outcome)' : bindingBranch(branches),
+    lowPower,
+    fieldPairs: rows.length,
+    round1: { ...r1, branch: branchOfQ(r1.q) },
+    round2: { ...r2, branch: branchOfQ(r2.q) },
+    pooled: { ...pooled, branch: branchOfQ(pooled.q) },
+    agreement,
+    kappa: +kappa.toFixed(3),
+    anchor: 'all 4 reads caught',
+    perPair: fieldPairIds.map((id) => ({ pairId: id, ...outcomes.get(id) })),
+    spendUsd: +spend.total.toFixed(2),
+  }
+  writeFileSync(RESULT, JSON.stringify(result, null, 2))
+  console.log(JSON.stringify(result, null, 2))
+  console.log(`\nVERDICT: ${result.verdict} — q pooled ${(pooled.q * 100).toFixed(0)}% over ${pooled.decisive} decisive pair-rounds (n=${rows.length} pairs)`)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// selftest — the scoring math must be provably non-vacuous before it scores
+// anything real. No env, no network.
+// ─────────────────────────────────────────────────────────────────────────────
+function selftest(): void {
+  const mkPair = (runId: string, workspace: string, createdAt: string, title: string, original = 'orig text', shipped: string | null = 'ship text', versions = 1, anyStale = false): RawPair => ({
+    runId,
+    workspace,
+    createdAt,
+    title,
+    original,
+    shipped,
+    versions,
+    anyStale,
+  })
+  const checks: Array<[string, () => boolean]> = [
+    ['outcome: both orders pick PRE → PRE', () => outcomeOf(true, true) === 'PRE'],
+    ['outcome: both orders pick POST → POST', () => outcomeOf(false, false) === 'POST'],
+    ['outcome: order-driven flip → NONE, never signal', () => outcomeOf(true, false) === 'NONE' && outcomeOf(false, true) === 'NONE'],
+    ['kappa of perfect agreement is 1', () => kappaCategorical([['PRE', 'PRE'], ['POST', 'POST'], ['NONE', 'NONE']]) === 1],
+    [
+      // Hand-computed 2-category table: agree 8/10 (6 PP, 2 QQ), marginals 0.7/0.7 → pe 0.58 → 0.5238…
+      'kappa matches a hand-computed table',
+      () => {
+        const rows: Array<[string, string]> = [
+          ...Array.from({ length: 6 }, () => ['PRE', 'PRE'] as [string, string]),
+          ...Array.from({ length: 2 }, () => ['POST', 'POST'] as [string, string]),
+          ['PRE', 'POST'],
+          ['POST', 'PRE'],
+        ]
+        return Math.abs(kappaCategorical(rows) - (0.8 - 0.58) / (1 - 0.58)) < 1e-9
+      },
+    ],
+    ['kappa of systematic disagreement is negative', () => kappaCategorical([['PRE', 'POST'], ['POST', 'PRE'], ['PRE', 'POST'], ['POST', 'PRE']]) < 0],
+    ['branch: q=0.70 is COSTING, 0.69 is not', () => branchOfQ(0.7) === 'COSTING' && branchOfQ(0.69) === 'NO-DIRECTION'],
+    ['branch: q=0.30 is IMPROVING, 0.31 is not', () => branchOfQ(0.3) === 'IMPROVING' && branchOfQ(0.31) === 'NO-DIRECTION'],
+    ['branch: NaN (zero decisive) is NO-DIRECTION', () => branchOfQ(NaN) === 'NO-DIRECTION'],
+    [
+      'binding branch fails toward protection: COSTING > NO-DIRECTION > IMPROVING',
+      () =>
+        bindingBranch(['IMPROVING', 'COSTING', 'NO-DIRECTION']) === 'COSTING' &&
+        bindingBranch(['IMPROVING', 'NO-DIRECTION']) === 'NO-DIRECTION' &&
+        bindingBranch(['IMPROVING', 'IMPROVING']) === 'IMPROVING',
+    ],
+    ['ratio band: 0.85 and 1.18 in, 0.849 and 1.181 out', () => ratioInBand(0.85) && ratioInBand(1.18) && !ratioInBand(0.849) && !ratioInBand(1.181)],
+    [
+      // The REAL duplicate this corpus contains, verbatim titles from prod.
+      'dedupe: the two live MENA wealth-management titles cluster; the compliance title survives',
+      () => {
+        const a = normTitleTokens('UAE Achieves Perfect Digital Adoption Score in Wealth Management, Outpacing Global Markets')
+        const b = normTitleTokens('UAE Achieves Perfect 100 Score in Wealth Management Digital Adoption')
+        const c = normTitleTokens('UAE Wealth Management Compliance Technology Investment Reaches USD 293')
+        return jaccard(a, b) >= DEDUPE_JACCARD && jaccard(a, c) < DEDUPE_JACCARD && jaccard(b, c) < DEDUPE_JACCARD
+      },
+    ],
+    [
+      'usablePairs: dedupe keeps the EARLIEST of a same-story cluster and records the drop',
+      () => {
+        const { usable, excluded } = usablePairs([
+          mkPair('bbbbbbbb-1', 'W', '2026-08-20T12:00:00Z', 'UAE Achieves Perfect 100 Score in Wealth Management Digital Adoption'),
+          mkPair('aaaaaaaa-1', 'W', '2026-08-20T10:00:00Z', 'UAE Achieves Perfect Digital Adoption Score in Wealth Management'),
+        ])
+        return usable.length === 1 && usable[0].runId === 'aaaaaaaa-1' && excluded.length === 1 && excluded[0].runId === 'bbbbbbbb-1'
+      },
+    ],
+    [
+      'usablePairs: same titles in DIFFERENT workspaces do not dedupe',
+      () => {
+        const { usable } = usablePairs([
+          mkPair('aaaaaaaa-2', 'W1', '2026-08-20T10:00:00Z', 'Same Story Title Here'),
+          mkPair('bbbbbbbb-2', 'W2', '2026-08-20T11:00:00Z', 'Same Story Title Here'),
+        ])
+        return usable.length === 2
+      },
+    ],
+    [
+      'usablePairs: failed run, multi-version, stale and unchanged bodies are excluded WITH reasons',
+      () => {
+        const { usable, excluded } = usablePairs([
+          mkPair('aaaaaaaa-3', 'W', '2026-08-20T10:00:00Z', 'T one alpha', 'o', null),
+          mkPair('bbbbbbbb-3', 'W', '2026-08-20T11:00:00Z', 'T two beta', 'o', 's', 2),
+          mkPair('cccccccc-3', 'W', '2026-08-20T12:00:00Z', 'T three gamma', 'o', 's', 1, true),
+          mkPair('dddddddd-3', 'W', '2026-08-20T13:00:00Z', 'T four delta', 'same', 'same'),
+          mkPair('eeeeeeee-3', 'W', '2026-08-20T14:00:00Z', 'T five epsilon', 'o', 's'),
+        ])
+        return usable.length === 1 && usable[0].runId === 'eeeeeeee-3' && excluded.length === 4 && excluded.every((e) => e.reason.length > 0)
+      },
+    ],
+    [
+      'chooseRefs: picks the 2 closest by word count, tie to lower index, honors exclusions',
+      () => {
+        const samples = [
+          { idx: 0, text: 'one two three four five' }, // 5w
+          { idx: 1, text: 'one two three' }, // 3w
+          { idx: 2, text: 'one two three four' }, // 4w
+          { idx: 3, text: 'one two' }, // 2w
+        ]
+        const picked = chooseRefs(samples, 4).map((s) => s.idx)
+        const withExclusion = chooseRefs(samples, 4, [2]).map((s) => s.idx)
+        return picked[0] === 2 && (picked[1] === 0 || picked[1] === 1) && !withExclusion.includes(2)
+      },
+    ],
+    [
+      'judge prompt never names the publication and asks for a forced choice',
+      () => {
+        const prompt = buildJudgePrompt({ refs: ['ref one text', 'ref two text'], textA: 'aaa', textB: 'bbb' })
+        return !/MENA|Daman|THR|Fintech/i.test(prompt) && prompt.includes('exactly one') && prompt.includes('REFERENCE 2')
+      },
+    ],
+    [
+      'corpus fingerprint is stable across identical pulls and moves when a body moves',
+      () => {
+        const c1: Corpus = { pulledAt: 'x', rawTriggerCount: 1, pairs: [mkPair('a', 'W', 't', 'T')], clients: [] }
+        const c2: Corpus = JSON.parse(JSON.stringify(c1))
+        const c3: Corpus = JSON.parse(JSON.stringify(c1))
+        c3.pairs[0].shipped = 'ship text.'
+        return corpusFingerprint(c1) === corpusFingerprint(c2) && corpusFingerprint(c1) !== corpusFingerprint(c3)
+      },
+    ],
+    [
+      'latinLead: bilingual sample splits at the first Arabic-dominant line',
+      () => {
+        const bilingual = 'English title here\n\nEnglish body paragraph one.\n\nماذا تعني رؤية الإمارات الاقتصادية\n\nنص عربي إضافي هنا'
+        return latinLead(bilingual) === 'English title here\n\nEnglish body paragraph one.'
+      },
+    ],
+    ['latinLead: an all-English sample passes through whole', () => latinLead('Only English.\n\nMore English.') === 'Only English.\n\nMore English.'],
+    ['latinLead: a sample that STARTS Arabic yields an empty lead', () => latinLead('نص عربي أولاً\nEnglish after') === ''],
+    [
+      'arabicDominantLine: mixed line with Latin majority is not Arabic-dominant',
+      () => !arabicDominantLine('the D33 Economic Agenda targets growth') && arabicDominantLine('أجندة دبي الاقتصادية D33'),
+    ],
+    ['seeded rng is deterministic', () => mulberry32(SEED)() === mulberry32(SEED)()],
+    ['latinDominant keeps English prose', () => latinDominant('A perfectly ordinary English paragraph about markets and policy.')],
+    ['looksPlatformGenerated fires on our Sources footnote', () => looksPlatformGenerated('Body text.\n\nSources:\n1. example.com')],
+  ]
+  let failed = 0
+  for (const [name, fn] of checks) {
+    let ok = false
+    let note = ''
+    try {
+      ok = fn()
+    } catch (err) {
+      note = ` (threw: ${(err as Error).message.slice(0, 60)})`
+    }
+    if (!ok) failed++
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${note}`)
+  }
+  console.log(`\n${checks.length} checks, ${failed} failed`)
+  process.exitCode = failed === 0 ? 0 : 1
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+mkdirSync(DIR, { recursive: true })
+const cmd = process.argv[2]
+const main: Record<string, () => void | Promise<void>> = {
+  selftest,
+  pull,
+  screen,
+  mech,
+  pair,
+  judge1: () => judge(1),
+  judge2: () => judge(2),
+  score,
+}
+if (cmd && main[cmd]) {
+  Promise.resolve(main[cmd]()).catch((err) => {
+    console.error(err)
+    process.exit(1)
+  })
+} else {
+  console.log('usage: selftest | pull | screen | mech | pair | judge1 | judge2 | score')
+}

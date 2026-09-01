@@ -26,6 +26,29 @@ import { SOCIAL_HOST_SUFFIXES, isSocialHost } from '@/lib/net/social-hosts'
 // ─── 1. Pipeline path (automation / cron): class from the backing article's research linkage ───
 
 describe('derivePipelineContentClass', () => {
+  /**
+   * ENG-336 — `library_url` gates exactly like `user_url`.
+   *
+   * The comment above RESEARCH_SOURCE_TYPES states the failure precisely: an UNREGISTERED
+   * source_type takes the `creative` arm, so a research-backed run that ended with no surviving
+   * sources would publish UNGATED, and the row would look perfectly normal while doing it. Adding a
+   * value without registering it is therefore a silent fail-open — this is the test that makes the
+   * pairing enforced rather than remembered.
+   *
+   * The empty-sources case is the load-bearing one. The `hasSources: true` case would pass for an
+   * unregistered value too, so on its own it proves nothing.
+   */
+  it('classifies library_url with NO surviving sources as factual_unverified, never creative', () => {
+    expect(derivePipelineContentClass('library_url', false)).toBe('factual_unverified')
+  })
+
+  it('classifies library_url identically to user_url in every arm', () => {
+    for (const hasSources of [true, false]) {
+      expect(derivePipelineContentClass('library_url', hasSources))
+        .toBe(derivePipelineContentClass('user_url', hasSources))
+    }
+  })
+
   it('a research-backed run with sources present is factual', () => {
     // user_topic = a research_topic / search-wizard run; sources survived → factual.
     expect(derivePipelineContentClass('user_topic', true)).toBe('factual')
@@ -213,7 +236,8 @@ describe('every content_outputs insert site sets content_class', () => {
 
 describe('every gate-read select includes content_class', () => {
   /**
-   * ⚠ DO NOT ADD `article_requirements_status` / `article_requirements_check` TO THIS LIST'S RULE.
+   * ⚠ DO NOT ADD `article_requirements_status` / `article_requirements_check` — OR ENG-371's
+   * `writing_rule_status` / `writing_rule_check` — TO THIS LIST'S RULE.
    *
    * ENG-326's two columns look like these (server-managed, written by the same pipeline insert,
    * guarded by the same trigger) and carry the OPPOSITE instruction: `repair_failed` means a piece
@@ -221,8 +245,12 @@ describe('every gate-read select includes content_class', () => {
    * surface may read them — there is no clearance path, so a refusal on this flag could never be
    * cleared, and a piece that is fine to publish would be stuck for good.
    *
+   * ENG-371's pair carries the identical instruction: `flagged` means a piece shipped breaching a
+   * cap or source minimum its client confirmed, and asks a human to look (R4, KTD1). Same table,
+   * same insert, same trigger, opposite rule.
+   *
    * `__tests__/api/content-feed/requirements-flag.test.ts` asserts the inverse of this suite for
-   * them: that no gate-read file names them at all.
+   * both pairs: that no gate-read file names them at all.
    */
   const gateReadFiles = [
     'src/lib/social/verify-ownership.ts', // social/post + x + all three linkedin routes
@@ -344,6 +372,7 @@ describe('ENG-176 — the early social-only warning uses the gate’s own predic
 describe('ENG-298 R3 — article provenance inherits onto the output', () => {
   const pipeline = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
   const mediaBridgeCallers = readFileSync(join(process.cwd(), 'src/lib/agent/agent-tools.ts'), 'utf8')
+  const singleSceneSubmitter = readFileSync(join(process.cwd(), 'src/lib/agent/video/submit-single-scene.ts'), 'utf8')
 
   it('AE2: a sourced editorial article classes factual, not creative', () => {
     expect(derivePipelineContentClass('editorial', true, true)).toBe('factual')
@@ -371,14 +400,19 @@ describe('ENG-298 R3 — article provenance inherits onto the output', () => {
   })
 
   it('AE3: the media path threads the resolved sources and class into the bridge insert', () => {
-    // Both media callers pass what resolveArticleSources returned, rather than re-deriving a class
-    // from the tool arguments — the AE11 fail-open this guards.
-    const bridgeCalls = mediaBridgeCallers.split('linkGenerationToWorkspace(').slice(1)
-    expect(bridgeCalls.length).toBeGreaterThan(0)
-    for (const call of bridgeCalls) {
-      const payload = call.split('})')[0]
-      expect(payload).toMatch(/sources: provSources/)
-      expect(payload).toMatch(/contentClass/)
-    }
+    // The active video path passes what resolveArticleSources returned into its submitter, and the
+    // submitter forwards those same values into the workspace bridge. Pin both hops so moving the
+    // bridge out of agent-tools cannot silently weaken the provenance check.
+    const submitCall = mediaBridgeCallers.split('submitSingleScene({')[1]
+    expect(submitCall).toBeDefined()
+    const submitPayload = submitCall.split('})')[0]
+    expect(submitPayload).toMatch(/sources: provSources/)
+    expect(submitPayload).toMatch(/contentClass/)
+
+    const bridgeCall = singleSceneSubmitter.split('linkGenerationToWorkspace({')[1]
+    expect(bridgeCall).toBeDefined()
+    const bridgePayload = bridgeCall.split('})')[0]
+    expect(bridgePayload).toMatch(/sources/)
+    expect(bridgePayload).toMatch(/contentClass/)
   })
 })

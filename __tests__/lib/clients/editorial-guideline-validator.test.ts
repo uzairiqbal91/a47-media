@@ -391,11 +391,15 @@ describe('validateGuidelinePayload', () => {
     })
     expect(result.valid).toBe(false)
     if (!result.valid) {
-      // 19 sections + 4 appendices declared in U2's spec.
-      const sectionIds = EDITORIAL_GUIDELINE_SECTION_SPEC.map(s => s.id)
-      for (const id of sectionIds) {
-        expect(result.missing).toContain(id)
-      }
+      // Every REQUIRED section is reported missing. ENG-404 U10 added the first section flagged
+      // `optionalInLegacyPayloads` (§20, company facts): guidelines written before it existed are
+      // valid without it, so an empty payload does not report it — and asserting that it did would
+      // pin the opposite of the behaviour that keeps 13 live clients' guidelines saveable.
+      const required = EDITORIAL_GUIDELINE_SECTION_SPEC.filter(s => !s.optionalInLegacyPayloads)
+      const optional = EDITORIAL_GUIDELINE_SECTION_SPEC.filter(s => s.optionalInLegacyPayloads)
+      expect(required.length).toBeGreaterThan(0)
+      for (const s of required) expect(result.missing).toContain(s.id)
+      for (const s of optional) expect(result.missing).not.toContain(s.id)
     }
   })
 

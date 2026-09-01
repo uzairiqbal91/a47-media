@@ -44,6 +44,9 @@ function makeClient(rows: NewsRow[], opts: { queryError?: string } = {}) {
 
   const builder = () => {
     const orFilters: string[] = []
+    // ENG-336 — the keyword filter moved from a title/summary `.ilike` disjunction to full-text on
+    // `search_tsv`, and arrives on its own `.textSearch()` call rather than as a second `.or()`.
+    let ftsQuery: string | null = null
     const chain: Record<string, unknown> = {}
     const self = () => chain
     chain.select = self
@@ -54,25 +57,31 @@ function makeClient(rows: NewsRow[], opts: { queryError?: string } = {}) {
       orFilters.push(expr)
       return chain
     }
+    chain.textSearch = (_col: string, query: string) => {
+      ftsQuery = query
+      return chain
+    }
     chain.range = (from: number, to: number) => {
       ranges.push([from, to])
       if (opts.queryError) return Promise.resolve({ data: null, error: { message: opts.queryError } })
-      // The privacy `.or()` is the one naming source_type/publisher_id; anything else is the
-      // title/summary keyword group. Both must hold — that is what AND-combining means.
+      // The privacy `.or()` is the one naming source_type/publisher_id, and it is now the ONLY
+      // `.or()` the executor issues. The keyword filter is `.textSearch()`. Both must hold — that is
+      // what AND-combining means, and it is the property that keeps a foreign publisher's article
+      // invisible no matter what the operator typed.
       const privacy = orFilters.find((f) => f.includes('source_type.eq.'))
-      const keyword = orFilters.find((f) => f !== privacy)
       const visible = rows.filter((r) => {
         if (privacy) {
           const owner = privacy.split('publisher_id.eq.')[1]
           if (!(r.source_type === 'editorial' || r.publisher_id === owner)) return false
         }
-        if (keyword) {
-          const needles = keyword
-            .split(',')
-            .map((c) => c.split('.ilike.%')[1]?.replace(/%$/, '') ?? '')
-            .filter(Boolean)
-          const hay = `${r.title} ${r.summary ?? ''}`.toLowerCase()
-          if (!needles.some((n) => hay.includes(n.toLowerCase()))) return false
+        if (ftsQuery) {
+          // Lexeme + AND semantics, matching `websearch_to_tsquery`. Whole words, so `DAP` does not
+          // match `HKDAP`; every term required, so adding a word narrows rather than widens.
+          const lex = (t: string) => (t.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+            .map((w) => w.replace(/ies$/, 'y').replace(/(?<=.{3})(es|s)$/, ''))
+          const have = new Set(lex(`${r.title} ${r.summary ?? ''}`))
+          const want = lex(ftsQuery)
+          if (!(want.length > 0 && want.every((term) => have.has(term)))) return false
         }
         return true
       })

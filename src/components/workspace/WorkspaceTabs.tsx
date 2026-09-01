@@ -1,50 +1,171 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
+import { BottomSheet } from '@/components/dashboard/BottomSheet'
+import { useWorkspace } from './WorkspaceProvider'
 
 interface WorkspaceTabsProps {
   workspaceId: string
 }
 
-const TABS = [
-  { label: 'Chat + Feed', href: '' },
-  { label: 'Content Library', href: '/library' },
+/**
+ * The six workspace destinations, declared once and rendered two ways (ENG-439 U2).
+ *
+ * The phone split is the DECLARATION — `PRIMARY_TABS` are the two the pill carries, `SECONDARY_TABS`
+ * the four behind the overflow control — and the desktop strip's `TABS` is derived by concatenating
+ * them. That direction matters: a tab cannot exist in one treatment and not the other, and the
+ * active-tab rule cannot drift between them. A second hardcoded array is how two navigations end up
+ * disagreeing about where you are.
+ *
+ * `phoneLabel` exists because the pill's segments are not the desktop words: "Chat + Feed" describes
+ * a split pane nobody sees on a phone, and "Content Library" is the desktop name for what the phone
+ * simply calls the Feed (KTD11 — on a phone those are one destination, not two).
+ */
+interface WorkspaceTab {
+  label: string
+  href: string
+}
+
+/** A tab the phone pill carries. `phoneLabel` is required here, so the split cannot silently
+ *  lose one and fall back to the desktop wording. */
+interface PrimaryTab extends WorkspaceTab {
+  phoneLabel: string
+}
+
+const PRIMARY_TABS: readonly PrimaryTab[] = [
+  { label: 'Chat + Feed', phoneLabel: 'Chat', href: '' },
+  { label: 'Content Library', phoneLabel: 'Feed', href: '/library' },
+]
+
+const SECONDARY_TABS: readonly WorkspaceTab[] = [
   { label: 'Brand Setup', href: '/brand' },
   { label: 'Automations', href: '/automations' },
   { label: 'Connectors', href: '/connectors' },
   { label: 'Agent Config', href: '/config' },
 ]
 
+/** The desktop strip's source, DERIVED from the two above rather than re-listed — so a tab cannot
+ *  exist in one treatment and not the other, and the active-tab rule cannot drift between them. */
+const TABS: readonly WorkspaceTab[] = [...PRIMARY_TABS, ...SECONDARY_TABS]
+
 export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
   const pathname = usePathname()
+  const { awaitingReviewCount } = useWorkspace()
+  const [overflowOpen, setOverflowOpen] = useState(false)
+
   const basePath = `/w/${workspaceId}`
 
-  return (
-    <div className="flex gap-0 border-b border-black/10 bg-card px-8 flex-shrink-0">
-      {TABS.map((tab) => {
-        const tabHref = `${basePath}${tab.href}`
-        const isActive =
-          tab.href === ''
-            ? pathname === basePath
-            : pathname?.startsWith(tabHref)
+  const isActive = (href: string) =>
+    href === '' ? pathname === basePath : Boolean(pathname?.startsWith(`${basePath}${href}`))
 
-        return (
+  const overflowActive = SECONDARY_TABS.some((tab) => isActive(tab.href))
+
+  return (
+    <>
+      {/* ─── Desktop: the six-tab strip, unchanged (R5) ─── */}
+      <div className="hidden lg:flex gap-0 border-b border-black/10 bg-card px-4 lg:px-8 flex-shrink-0">
+        {TABS.map((tab) => (
           <Link
             key={tab.label}
-            href={tabHref}
+            href={`${basePath}${tab.href}`}
             className={cn(
-              'px-5 py-3 text-[13px] font-medium border-b-2 transition-colors',
-              isActive
+              'shrink-0 flex items-center min-h-[44px] px-4 lg:px-5 py-3 text-[13px] font-medium border-b-2 transition-colors',
+              isActive(tab.href)
                 ? 'text-primary border-primary font-semibold'
                 : 'text-muted-foreground border-transparent hover:text-foreground'
             )}
           >
             {tab.label}
           </Link>
-        )
-      })}
-    </div>
+        ))}
+      </div>
+
+      {/* ─── Phone: a two-option pill plus an overflow control (R1, R2) ───
+          Replaces release 1's sideways-scrolling strip, which buried both primary destinations
+          among six small targets. */}
+      <div className="lg:hidden flex items-center gap-2 border-b border-black/10 bg-card px-4 py-2 flex-shrink-0">
+        <div className="flex flex-1 rounded-full border border-black/10 bg-background p-0.5">
+          {PRIMARY_TABS.map((tab) => {
+            const active = isActive(tab.href)
+            const showCount = tab.href === '/library' && awaitingReviewCount > 0
+            return (
+              <Link
+                key={tab.label}
+                href={`${basePath}${tab.href}`}
+                aria-current={active ? 'page' : undefined}
+                // Without this the segment reads as "Feed 3", which does not say what the 3 counts.
+                aria-label={showCount ? `${tab.phoneLabel}, ${awaitingReviewCount} awaiting review` : undefined}
+                className={cn(
+                  'flex flex-1 items-center justify-center gap-1.5 min-h-[44px] rounded-full px-3 text-[13px] font-semibold transition-colors',
+                  active
+                    ? 'bg-card text-foreground border border-black/10'
+                    : 'text-muted-foreground'
+                )}
+              >
+                {tab.phoneLabel}
+                {showCount && (
+                  <span
+                    aria-hidden="true"
+                    className="rounded-full bg-primary px-1.5 text-[11px] font-bold leading-5 text-primary-foreground"
+                  >
+                    {awaitingReviewCount}
+                  </span>
+                )}
+              </Link>
+            )
+          })}
+        </div>
+
+        {/*
+          NOT labelled "More". `MobileTabBar` renders a `More` button opening a sheet titled "More"
+          on every screen in this shell, including this one — two controls a thumb apart, one word,
+          two different destinations. "Setup" names what these four actually are.
+        */}
+        <button
+          type="button"
+          onClick={() => setOverflowOpen(true)}
+          aria-expanded={overflowOpen}
+          className={cn(
+            'flex min-h-[44px] shrink-0 items-center rounded-lg border px-3 text-[13px] font-semibold transition-colors',
+            overflowActive
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-black/10 bg-card text-foreground'
+          )}
+        >
+          Setup
+        </button>
+      </div>
+
+      <BottomSheet
+        open={overflowOpen}
+        onOpenChange={setOverflowOpen}
+        title="Set up this client"
+        description="These four are built for a wide screen."
+      >
+        <div className="px-6 pb-2">
+          {SECONDARY_TABS.map((tab) => (
+            <Link
+              key={tab.label}
+              href={`${basePath}${tab.href}`}
+              onClick={() => setOverflowOpen(false)}
+              className="flex min-h-[44px] items-center gap-3 border-b border-black/10 py-3 text-[14px] last:border-b-0"
+            >
+              <span className="flex-1 font-medium">{tab.label}</span>
+              {/* Marked BEFORE the tap, not after it (R2). A row that looks ordinary and then
+                  refuses reads as broken; a row that says so first reads as honest. */}
+              <span className="rounded border border-black/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                Desktop
+              </span>
+              <span aria-hidden="true" className="text-muted-foreground">
+                &rsaquo;
+              </span>
+            </Link>
+          ))}
+        </div>
+      </BottomSheet>
+    </>
   )
 }

@@ -16,6 +16,8 @@ vi.mock('@/lib/content/article-shape', async (importOriginal) => {
   }
 })
 
+import type { AgentEffectCommand } from '@/lib/agent/effects/command-contracts'
+
 vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
   getWritable: vi.fn(),
@@ -44,6 +46,38 @@ const workspaceId = '22222222-2222-4222-8222-222222222222'
 const actorUserId = '33333333-3333-4333-8333-333333333333'
 const conversationId = '44444444-4444-4444-8444-444444444444'
 
+function fatalError(message: string) {
+  const error = new Error(message)
+  error.name = 'FatalError'
+  return error
+}
+
+function carouselCheckpointResult(operationKey: string) {
+  if (
+    operationKey === 'prepare'
+    || operationKey === 'generate-angles'
+    || operationKey === 'select-angle'
+    || operationKey === 'build-storyboard'
+  ) {
+    return { runId: 'run-1' }
+  }
+  return { runId: 'run-1', contentOutputId: 'output-1' }
+}
+
+function carouselPipelineMock(failingOperation: string, error: Error) {
+  return vi.fn(async (command: AgentEffectCommand) => {
+    if (command.operationKey === failingOperation) throw error
+    return {
+      version: 1 as const,
+      ok: true as const,
+      state: 'succeeded' as const,
+      effectId: 'effect-1',
+      replayed: false,
+      result: carouselCheckpointResult(command.operationKey),
+    }
+  })
+}
+
 function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAgentRuntime {
   return {
     bindWorkflowRun: vi.fn(async () => ({ won: true, runId: 'run-1' })),
@@ -56,7 +90,10 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       status: 'dispatching',
     })),
     resolveActor: vi.fn(async () => ({ ok: true as const })),
-    buildSystemPrompt: vi.fn(async () => 'System prompt'),
+    buildSystemPrompt: vi.fn(async () => ({
+      prompt: 'System prompt',
+      enabledTools: [],
+    })),
     loadHistory: vi.fn(async () => []),
     generateConversationTitle: vi.fn(async () => 'Generated title'),
     enqueuePreferenceNap: vi.fn(async () => ({ started: false })),
@@ -199,6 +236,7 @@ describe('production agent turn', () => {
       'deriveApprovalWaitTokenFromStep',
     )
     expect(production.runAgentStream.toString()).not.toMatch(/['"]use step['"]/)
+    expect(production.runAgentStream.toString()).not.toContain('loadOfferedWorkflowToolsFromStep')
   })
 
   it('binds by task id only and returns duplicate_start before loading context', async () => {
@@ -332,8 +370,7 @@ describe('production agent turn', () => {
 
   it('skips preference nap when remember_desk_habit already handled this turn', async () => {
     const deps = runtime({
-      runAgentStream: vi.fn(async () => ({
-        messages: [
+      runAgentStream: streamReturning([
           { role: 'user' as const, content: 'can you remember that I like ice cream?' },
           {
             role: 'assistant' as const,
@@ -353,13 +390,11 @@ describe('production agent turn', () => {
                 type: 'tool-result' as const,
                 toolCallId: 'c1',
                 toolName: 'remember_desk_habit',
-                output: { kept: false },
+                output: { type: 'json' as const, value: { kept: false } },
               },
             ],
           },
-        ],
-        inputMessageCount: 1,
-      })),
+        ]),
     })
 
     await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
@@ -847,7 +882,7 @@ describe('tool_input_rejected (ENG-343)', () => {
 
 describe('workflow tool adapters', () => {
   it('requires structured text intent on new pipeline calls and dispatches current tool version 2', async () => {
-    const sendEffectCommand = vi.fn(async () => ({
+    const sendEffectCommand = vi.fn(async (_command: AgentEffectCommand) => ({
       version: 1 as const,
       ok: true as const,
       state: 'succeeded' as const,
@@ -860,6 +895,9 @@ describe('workflow tool adapters', () => {
       executeLocalTool: vi.fn(),
       sendEffectCommand,
     })
+    expect(adapters).not.toHaveProperty('generate_avatar')
+    expect(adapters).not.toHaveProperty('get_avatar_status')
+    expect(adapters.generate_video).toBeDefined()
     const base = {
       article_id: 'article-1',
       modality: 'text' as const,
@@ -883,6 +921,168 @@ describe('workflow tool adapters', () => {
       toolVersion: 2,
       args: expect.objectContaining({ text_kind: 'article' }),
     }))
+  })
+
+  it('canonicalizes a legacy carousel count before dispatching the durable effect', async () => {
+    const sendEffectCommand = vi.fn(async (_command: AgentEffectCommand) => ({
+      version: 1 as const,
+      ok: true as const,
+      state: 'succeeded' as const,
+      effectId: 'effect-1',
+      replayed: false,
+      result: { runId: 'run-1' },
+    }))
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      carousel_slide_count: '3',
+    }, { toolCallId: 'pipeline-carousel-legacy-count' })
+
+    expect(sendEffectCommand).toHaveBeenCalledWith(expect.objectContaining({
+      args: expect.objectContaining({ target_slides: '3' }),
+    }))
+    expect(sendEffectCommand.mock.calls[0]?.[0].args).not.toHaveProperty('carousel_slide_count')
+  })
+
+  it('returns the saved carousel identity instead of inviting a duplicate after a later effect error', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'render-carousel',
+      fatalError('Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: The effect outcome could not be reconciled with durable state.'),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-saved' })).resolves.toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again/),
+    })
+
+    expect(sendEffectCommand.mock.calls.at(-1)?.[0].operationKey).toBe('render-carousel')
+    expect(sendEffectCommand).toHaveBeenCalledWith(expect.objectContaining({
+      operationKey: 'generate-content',
+    }))
+  })
+
+  it('returns the saved carousel identity after a post-save EXECUTION_FAILED FatalError', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'render-carousel',
+      fatalError('EXECUTION_FAILED: Carousel render timed out'),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    const result = await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-execution-failed' })
+
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again[\s\S]*Carousel render timed out/),
+    })
+    expect(String((result as { error: string }).error)).not.toContain('EXECUTION_FAILED:')
+  })
+
+  it('returns the saved carousel identity after an exhausted step wrapping EXECUTION_FAILED', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'render-carousel',
+      fatalError(
+        'Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: EXECUTION_FAILED: Carousel render timed out',
+      ),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    const result = await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-exhausted-execution-failed' })
+
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again[\s\S]*Carousel render timed out/),
+    })
+    expect(String((result as { error: string }).error)).not.toContain('EXECUTION_FAILED:')
+    expect(String((result as { error: string }).error)).not.toContain('failed after 3 retries')
+  })
+
+  it('returns the saved carousel identity when generate-content acknowledgement is lost', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'generate-content',
+      fatalError('Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: The effect outcome could not be reconciled with durable state. (content_output_id: output-1)'),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-generate-ack' })).resolves.toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again/),
+    })
+
+    expect(sendEffectCommand.mock.calls.at(-1)?.[0].operationKey).toBe('generate-content')
+  })
+
+  it('does not invent a saved carousel when generate-content acknowledgement is lost without an output id', async () => {
+    const failure = fatalError('Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: The effect outcome could not be reconciled with durable state.')
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand: carouselPipelineMock('generate-content', failure),
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+    }, { toolCallId: 'pipeline-carousel-generate-ack-no-id' })).rejects.toBe(failure)
+  })
+
+  it('does not claim a saved carousel when the pipeline fails before an output checkpoint', async () => {
+    const failure = new Error('prepare failed')
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand: vi.fn(async () => { throw failure }),
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+    }, { toolCallId: 'pipeline-carousel-pre-save' })).rejects.toBe(failure)
   })
 
   it('routes read/local tools to the in-process executor with durable identity', async () => {

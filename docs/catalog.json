@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "documents": [
+    { "path": "AGENTS.md", "lifecycle": "canonical", "owner": "engineering", "reviewBy": "2026-11-24", "purpose": "Single cross-tool source for repository routing, agent instructions, and always-on guardrails" },
+    { "path": "README.md", "lifecycle": "canonical", "owner": "engineering", "reviewBy": "2026-11-24", "purpose": "Repository overview and setup" },
+    { "path": "docs/README.md", "lifecycle": "canonical", "owner": "engineering", "reviewBy": "2026-11-24", "purpose": "Documentation routing and authority" },
+    { "path": "docs/engineering/architecture/overview.md", "lifecycle": "canonical", "owner": "platform", "reviewBy": "2026-11-24", "purpose": "Current cross-cutting technical architecture" },
+    { "path": "docs/engineering/critical-invariants.md", "lifecycle": "canonical", "owner": "engineering", "reviewBy": "2026-11-29", "purpose": "Non-inferable safety rules for cross-cutting engineering changes" },
+    { "path": "docs/engineering/agent-runtime/architecture.md", "lifecycle": "canonical", "owner": "agent-runtime", "reviewBy": "2026-11-24", "purpose": "Durable agency agent architecture" }
+  ]
+}

@@ -53,26 +53,6 @@ async function loadContentOutput(
   )
 }
 
-async function loadAvatarGeneration(
-  client: SupabaseClient,
-  workspaceId: string,
-  avatarId: string,
-): Promise<Record<string, unknown>> {
-  const { data, error } = await client
-    .from('ai_avatar_generations')
-    .select('id, client_workspace_id, status, updated_at, external_task_id')
-    .eq('id', avatarId)
-    .eq('client_workspace_id', workspaceId)
-    .single()
-  if (error) throw new Error(`avatar approval lookup failed: ${error.message}`)
-  return assertWorkspaceResource(
-    data as Record<string, unknown> | null,
-    workspaceId,
-    'client_workspace_id',
-    'avatar generation',
-  )
-}
-
 function contentOutputVersions(row: Record<string, unknown>): Record<string, unknown> {
   return {
     contentOutputId: row.id,
@@ -109,27 +89,6 @@ export async function resolveAgentEffectApprovalAction(
         platforms,
       },
       resourceVersions: contentOutputVersions(row),
-      platform: null,
-      accountId: null,
-      maxCredits: registration.maxCredits,
-    }
-  }
-
-  if (input.toolName === 'delete_avatar') {
-    const avatarId = stringArg(input.args, 'avatar_id')
-    const row = await loadAvatarGeneration(input.client, input.task.workspaceId, avatarId)
-    return {
-      actionType: 'delete_avatar',
-      action: {
-        toolName: 'delete_avatar',
-        avatarId,
-      },
-      resourceVersions: {
-        avatarId: row.id,
-        status: row.status,
-        externalTaskId: row.external_task_id,
-        updatedAt: row.updated_at,
-      },
       platform: null,
       accountId: null,
       maxCredits: registration.maxCredits,
