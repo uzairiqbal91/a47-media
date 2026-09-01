@@ -351,7 +351,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
 
     // Progress is named, not merely spun.
     await vi.advanceTimersByTimeAsync(10_000)
-    await waitFor(() => expect(screen.getAllByText(/drawing images 2 of 5/i).length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText(/drawing 2\/5/i).length).toBeGreaterThan(0))
 
     // Twenty minutes in — past both the old age window and its derived poll budget.
     await vi.advanceTimersByTimeAsync(20 * 60 * 1000)

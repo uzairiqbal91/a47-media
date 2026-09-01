@@ -101,16 +101,25 @@ export interface FeedRenderRunFacts {
 /**
  * How long a variant-less row with a FINISHED run is given before it is called failed.
  *
- * A carousel run flips to `completed` and the render starts immediately afterwards, in the same
- * request — so there is a brief moment where the run is terminal and the first variant has not been
- * inserted yet. Declaring failure inside that moment would flash a false "Render failed" on every
- * healthy carousel, which is a worse lie than the silence this work removes.
+ * A carousel run flips to `completed` and its render starts AFTERWARDS, so there is a window where
+ * the run is terminal and no variant row exists yet. Declaring failure inside that window flashes a
+ * false "Render failed" on a perfectly healthy carousel — a worse lie than the silence this work
+ * removes, because it invites the operator to re-render something that is already working.
  *
- * Deliberately much longer than the gap it covers (seconds). This clock does not decide whether work
- * is happening — the run and the variants do that. It only delays a negative verdict, which is the
- * one direction where being slow is safe.
+ * FIFTEEN MINUTES, and the number is measured rather than assumed. The first version used two,
+ * reasoning that the gap was "seconds"; watching a live run on 2026-09-01 showed the card go
+ * rendering -> failed -> rendering as the first variant took longer than that to appear. The
+ * assumption was simply wrong, and the cost of being wrong is asymmetric: too long only delays a
+ * failure verdict on a piece already showing nothing, while too short actively lies about a healthy
+ * one.
+ *
+ * Fifteen still catches what matters. The blank carousels measured on prod are hours old, not
+ * minutes, and every one of them is far past this line.
+ *
+ * This clock does not decide whether work is happening — the run and the variants do that. It only
+ * delays a NEGATIVE verdict, which is the one direction where being slow is safe.
  */
-export const RENDER_FAILURE_GRACE_MS = 2 * 60 * 1000
+export const RENDER_FAILURE_GRACE_MS = 15 * 60 * 1000
 
 /**
  * Collapse a row's variants — and, before any exist, its run — into one state.

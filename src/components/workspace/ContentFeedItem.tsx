@@ -46,13 +46,16 @@ export function renderStateChip(
   const state = item.renderState
   if (!item.hasCarousel || !state) return null
   if (state.state === 'rendering') {
-    // "3 of 5" only when the structure declared a count. A bare "Drawing" beats an invented
+    // "3/5" only when the structure declared a count. A bare "Drawing" beats an invented
     // denominator — a wrong number reads as progress that is not happening.
+    //
+    // "0 of 5" wrapped to two lines and pushed the whole card header down, so the count is written
+    // as a fraction and the chip is `whitespace-nowrap` at both render sites.
     const progress =
       state.expectedSlides && state.expectedSlides > 0
-        ? ` ${state.renderedSlides} of ${state.expectedSlides}`
+        ? ` ${state.renderedSlides}/${state.expectedSlides}`
         : ''
-    return { label: `Drawing images${progress}`, failed: false }
+    return { label: `Drawing${progress}`, failed: false }
   }
   if (state.state === 'failed') return { label: 'Render failed', failed: true }
   return null
@@ -518,7 +521,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                 return (
                   <span
                     className={cn(
-                      'inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold',
+                      'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
                       chip.failed
                         ? 'bg-destructive/10 text-destructive'
                         : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
@@ -618,7 +621,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             return (
               <span
                 className={cn(
-                  'inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold',
+                  'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
                   chip.failed
                     ? 'bg-destructive/10 text-destructive'
                     : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',

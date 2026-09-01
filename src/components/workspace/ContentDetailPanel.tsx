@@ -1133,6 +1133,24 @@ function CarouselDetail({
     }
   }
 
+  /**
+   * ENG-475 — the render state, computed ONCE for this piece.
+   *
+   * Read by the banner AND by every empty slide frame below. They were separate reads at first, and
+   * the frames kept saying "no image" underneath a banner announcing an active render — two parts of
+   * one screen disagreeing about the same fact.
+   */
+  const renderState = deriveFeedRenderState(
+    renderVariants.map((variant) => ({
+      status: variant.status,
+      imageCount: variant.imageUrls?.length ?? 0,
+      isSelected: variant.isSelected === true,
+    })),
+    slides.length || null,
+    null,
+    fallbackUrls.length,
+  )
+
   return (
     <div className="mx-auto max-w-[1080px] space-y-6">
       {/*
@@ -1144,16 +1162,7 @@ function CarouselDetail({
         is always there is one nobody reads.
       */}
       {(() => {
-        const render = deriveFeedRenderState(
-          renderVariants.map((variant) => ({
-            status: variant.status,
-            imageCount: variant.imageUrls?.length ?? 0,
-            isSelected: variant.isSelected === true,
-          })),
-          slides.length || null,
-          null,
-          fallbackUrls.length,
-        )
+        const render = renderState
         if (render.state === 'rendering') {
           return (
             <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
@@ -1294,8 +1303,20 @@ function CarouselDetail({
               // eslint-disable-next-line @next/next/no-img-element
               <img src={it.image} alt={`Slide ${i + 1}`} className="w-full rounded-xl border border-black/10" />
             ) : (
-              <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex items-center justify-center text-xs text-muted-foreground">
-                Slide {i + 1} — no image
+              <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                {/* ENG-475: an empty frame is not self-explanatory. "no image" reads as broken while
+                    the render is working perfectly well — the operator cannot tell a slide that is
+                    coming from one that never will. */}
+                {renderState.state === 'rendering' ? (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground/70" />
+                    <span>Drawing slide {i + 1}…</span>
+                  </>
+                ) : renderState.state === 'failed' ? (
+                  <span className="text-destructive">Slide {i + 1} — not rendered</span>
+                ) : (
+                  <span>Slide {i + 1} — no image</span>
+                )}
               </div>
             )}
             {retryingSlide === i + 1 && (

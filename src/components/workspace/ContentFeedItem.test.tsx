@@ -261,7 +261,7 @@ describe('renderPlaceholderLabel', () => {
         { ...carousel, renderState: { state: 'rendering', renderedSlides: 3, expectedSlides: 5 } },
         'CAROUSEL',
       ),
-    ).toEqual({ label: 'Drawing images 3 of 5', failed: false })
+    ).toEqual({ label: 'Drawing 3/5', failed: false })
   })
 
   it('omits the denominator rather than inventing one', () => {
@@ -271,7 +271,7 @@ describe('renderPlaceholderLabel', () => {
         { ...carousel, renderState: { state: 'rendering', renderedSlides: 0, expectedSlides: null } },
         'CAROUSEL',
       ),
-    ).toEqual({ label: 'Drawing images', failed: false })
+    ).toEqual({ label: 'Drawing', failed: false })
   })
 
   it('says a failed render failed, and marks it', () => {
