@@ -46,16 +46,18 @@ const STATE_WORD: Record<ChapterView['state'], string> = {
 export function OnboardingJourney({ chapters, workspaceName, children }: OnboardingJourneyProps) {
   return (
     <div className="min-h-full bg-editorial-bg">
+      {/*
+        No masthead. It said "A47 Media — ONBOARDING — TORCHLIGHT AI" above the rail, and every
+        word of it was already known to both people looking at the screen: the operator knows which
+        product they are in, and the client knows their own name. It cost a full row of height at
+        the top of every chapter to tell nobody anything.
+
+        The rail stays, because it is the one thing here that carries information — where you are,
+        and what is left.
+      */}
       <header className="border-t-[3px] border-editorial-rust bg-editorial-bg">
         <div className="mx-auto w-full max-w-5xl px-6">
-          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2 border-b border-editorial-rule py-4">
-            <p className="font-display text-lg font-semibold text-editorial-ink">A47 Media</p>
-            <p className="font-sans text-xs uppercase tracking-[0.16em] text-editorial-muted">
-              Onboarding — {workspaceName}
-            </p>
-          </div>
-
-          <nav aria-label="Onboarding progress" className="py-5">
+          <nav aria-label={`Onboarding progress — ${workspaceName}`} className="py-5">
             <ol className="flex flex-wrap gap-x-7 gap-y-3">
               {chapters.map((chapter) => (
                 <li key={chapter.id} className="flex flex-col gap-1.5">

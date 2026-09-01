@@ -46,9 +46,6 @@ vi.mock('@/components/clients/GuidelineRefreshControl', () => ({ GuidelineRefres
 vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({
   WorkspaceCompletionBanner: () => <div />,
 }))
-vi.mock('@/components/clients/ClientConfirmationCard', () => ({
-  ClientConfirmationCard: () => <div />,
-}))
 
 beforeEach(() => {
   toastSpy.success.mockReset()

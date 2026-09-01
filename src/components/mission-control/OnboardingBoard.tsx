@@ -22,6 +22,7 @@ import {
   BOARD_WORKING_TIMEOUT_MS,
   isSkippableRow,
   type BoardRow,
+  type BoardRowId,
   type BoardRowState,
   type OnboardingBoard as BoardState,
 } from '@/lib/clients/onboarding-board'
@@ -59,6 +60,53 @@ import type { OnboardingFinding } from '@/lib/clients/onboarding-findings'
  * so a change announces once rather than on every tick. Every control is a real button. Scope is
  * desktop-first and recorded as such — the self-serve flip inherits a baseline, not a retrofit.
  */
+
+/**
+ * ENG-477 — the two brand sources, shown as ONE step called "Learning their look".
+ *
+ * Andre, from the Torchlight AI run-through: *"as long as the website or instagram link is there,
+ * it should be running. If both are not present, then it should be marked as not applicable."*
+ *
+ * The problem was never the logic — each row is already correct on its own. It was that a client
+ * with no Instagram saw a row saying "Not applicable" sitting next to a working one, which reads
+ * as something being wrong rather than as a source they simply do not have.
+ *
+ * So this groups at the PRESENTATION layer and leaves the model alone. `website` and `instagram`
+ * remain separate rows underneath, which is what keeps retry, skip and `skipped_brand_sources`
+ * working per-source — a merged row id would have meant one Retry button that could not say which
+ * of two reads to retry, and a migration for a column that keys on the old names.
+ */
+const LOOK_ROW_IDS: readonly BoardRowId[] = ['website', 'instagram']
+
+/** One thing in the list: an ordinary row, or the two brand sources shown as one step. */
+type BoardItem =
+  | { kind: 'row'; row: BoardRow }
+  | { kind: 'look'; rows: BoardRow[]; state: BoardRowState }
+
+/** What the grouped step is called, and what it is for. */
+const LOOK_LABEL = 'Learning their look'
+const LOOK_DESCRIPTION =
+  'Their website and Instagram, read for the visual style their audience already knows.'
+
+/**
+ * The combined state of the look step, and the rule is "either is enough".
+ *
+ * Order matters and is the whole point:
+ *   any done            → done. One good source is a look; the other's absence is not a failure.
+ *   all not_applicable  → not_applicable. No website AND no Instagram: nothing to read, honestly.
+ *   any working/queued  → still going.
+ *   otherwise           → the first row's state, so a genuine double failure still surfaces.
+ */
+function lookState(rows: BoardRow[]): BoardRowState {
+  const look = rows.filter((r) => LOOK_ROW_IDS.includes(r.id))
+  if (look.length === 0) return 'unknown'
+  if (look.some((r) => r.state === 'done')) return 'done'
+  if (look.every((r) => r.state === 'not_applicable')) return 'not_applicable'
+  if (look.some((r) => r.state === 'working')) return 'working'
+  if (look.some((r) => r.state === 'queued')) return 'queued'
+  if (look.every((r) => r.state === 'unknown')) return 'unknown'
+  return look.find((r) => r.state === 'failed')?.state ?? look[0].state
+}
 
 /**
  * A fingerprint of every row's state, used to decide whether the SERVER needs re-rendering.
@@ -258,6 +306,31 @@ export function OnboardingBoard({
   }, [workspaceId, board.rows, router])
 
   const rows = useMemo(() => withTimeouts(board.rows, now), [board.rows, now])
+
+  /**
+   * The rows as the operator sees them: `website` and `instagram` collapsed into one look step.
+   *
+   * A list of items rather than a list of rows, because one item now stands for two rows. The
+   * grouped item keeps both underneath so each keeps its own Retry and Skip — the model is
+   * untouched, only the presentation is joined (see `LOOK_ROW_IDS`).
+   */
+  const items = useMemo((): BoardItem[] => {
+    const look = rows.filter((r) => LOOK_ROW_IDS.includes(r.id))
+    const rest = rows.filter((r) => !LOOK_ROW_IDS.includes(r.id))
+    if (look.length === 0) return rest.map((row) => ({ kind: 'row', row }))
+
+    // The look step takes the position of the first source row, so the order the operator reads
+    // still matches the order the work happens in.
+    const firstLookIndex = rows.findIndex((r) => LOOK_ROW_IDS.includes(r.id))
+    const before = rest.filter((r) => rows.indexOf(r) < firstLookIndex)
+    const after = rest.filter((r) => rows.indexOf(r) > firstLookIndex)
+
+    return [
+      ...before.map((row) => ({ kind: 'row' as const, row })),
+      { kind: 'look' as const, rows: look, state: lookState(look) },
+      ...after.map((row) => ({ kind: 'row' as const, row })),
+    ]
+  }, [rows])
   // Recomputed from the TIMED-OUT rows, not from the server's flag: a board whose last working row
   // has just timed out is no longer in flight, and must stop polling.
   const anyInFlight = rows.some((r) => r.state === 'working' || r.state === 'queued')
@@ -356,23 +429,34 @@ export function OnboardingBoard({
             `OnboardingBoard.test.tsx`'s R30 case when this branch first shipped without it.
           */}
           <ol className="mt-4" aria-live="polite" aria-label="Build progress">
-            {rows.map((row) => (
-              <li key={row.id}>
-                <BoardRowCard
-                  row={row}
-                  onRetry={retry}
-                  onSkip={skip}
-                  onRefresh={handleManualRefresh}
-                  slot={slotFor(row, {
-                    transcriptSlot,
-                    sampleLensSlot,
-                    questionsSlot,
-                    masterLensSlot,
-                    rulebookSlot,
-                  })}
-                />
-              </li>
-            ))}
+            {items.map((item) =>
+              item.kind === 'look' ? (
+                <li key="brand_look">
+                  <LookStepCard
+                    item={item}
+                    onRetry={retry}
+                    onSkip={skip}
+                    onRefresh={handleManualRefresh}
+                  />
+                </li>
+              ) : (
+                <li key={item.row.id}>
+                  <BoardRowCard
+                    row={item.row}
+                    onRetry={retry}
+                    onSkip={skip}
+                    onRefresh={handleManualRefresh}
+                    slot={slotFor(item.row, {
+                      transcriptSlot,
+                      sampleLensSlot,
+                      questionsSlot,
+                      masterLensSlot,
+                      rulebookSlot,
+                    })}
+                  />
+                </li>
+              ),
+            )}
           </ol>
         </details>
       ) : (
@@ -386,23 +470,34 @@ export function OnboardingBoard({
           {/* No gap between rows: they are separated by their own hairline rules now, and a gap as
               well would re-introduce the stack-of-cards reading the rules exist to replace. */}
           <ol aria-live="polite" aria-label="Build progress">
-            {rows.map((row) => (
-              <li key={row.id}>
-                <BoardRowCard
-                  row={row}
-                  onRetry={retry}
-                  onSkip={skip}
-                  onRefresh={handleManualRefresh}
-                  slot={slotFor(row, {
-                    transcriptSlot,
-                    sampleLensSlot,
-                    questionsSlot,
-                    masterLensSlot,
-                    rulebookSlot,
-                  })}
-                />
-              </li>
-            ))}
+            {items.map((item) =>
+              item.kind === 'look' ? (
+                <li key="brand_look">
+                  <LookStepCard
+                    item={item}
+                    onRetry={retry}
+                    onSkip={skip}
+                    onRefresh={handleManualRefresh}
+                  />
+                </li>
+              ) : (
+                <li key={item.row.id}>
+                  <BoardRowCard
+                    row={item.row}
+                    onRetry={retry}
+                    onSkip={skip}
+                    onRefresh={handleManualRefresh}
+                    slot={slotFor(item.row, {
+                      transcriptSlot,
+                      sampleLensSlot,
+                      questionsSlot,
+                      masterLensSlot,
+                      rulebookSlot,
+                    })}
+                  />
+                </li>
+              ),
+            )}
           </ol>
 
           <FindingsStream findings={findings} />
@@ -492,6 +587,97 @@ const ROW_LABEL: Partial<Record<BoardRow['id'], string>> = {
   instagram: 'Their Instagram',
   sample_lens: 'Their writing',
   interview_questions: 'Interview questions',
+}
+
+/**
+ * The two brand sources, as one step.
+ *
+ * The combined state is the headline; each source's own state and controls sit underneath, muted.
+ * That is the shape Andre asked for — one step, with what each source gave you below it — and it
+ * is also what keeps a per-source Retry meaningful when a website blocks us and Instagram works.
+ *
+ * A source that is `not_applicable` because the client does not have one is rendered quietly
+ * rather than omitted: "no Instagram on file" is a fact worth being able to see, it just should
+ * not look like a failure sitting in the main list.
+ */
+function LookStepCard({
+  item,
+  onRetry,
+  onSkip,
+  onRefresh,
+}: {
+  item: Extract<BoardItem, { kind: 'look' }>
+  onRetry?: (rowId: BoardRow['id']) => void | Promise<void>
+  onSkip?: (rowId: BoardRow['id'], skip: boolean) => void | Promise<void>
+  onRefresh: () => void
+}) {
+  const Icon = STATE_ICON[item.state]
+
+  return (
+    <div
+      data-testid="board-row-brand_look"
+      data-state={item.state}
+      className="border-t border-editorial-rule py-4 first:border-t-0"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className={`flex items-start gap-3 ${STATE_TEXT[item.state]}`}>
+          <Icon
+            className={`mt-1 h-4 w-4 shrink-0 ${item.state === 'working' ? 'animate-spin' : ''}`}
+            aria-hidden="true"
+          />
+          <div className="space-y-1">
+            <p className="font-display text-base font-medium leading-tight text-editorial-ink">
+              {LOOK_LABEL}
+            </p>
+            <p className="max-w-prose font-sans text-[13px] leading-relaxed text-editorial-muted">
+              {LOOK_DESCRIPTION}
+            </p>
+          </div>
+        </div>
+        {/* R18 — the state in words, never colour alone. */}
+        <span
+          className={`shrink-0 font-sans text-[11px] font-semibold uppercase tracking-[0.14em] ${STATE_TEXT[item.state]}`}
+        >
+          {STATE_LABEL[item.state]}
+        </span>
+      </div>
+
+      <ul className="mt-3 space-y-2 pl-7">
+        {item.rows.map((row) => (
+          <li key={row.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-sans text-[13px] text-editorial-ink">
+              {row.id === 'website' ? 'Website' : 'Instagram'}
+            </span>
+            <span
+              className={`font-sans text-[11px] uppercase tracking-[0.12em] ${STATE_TEXT[row.state]}`}
+            >
+              {STATE_LABEL[row.state]}
+            </span>
+            {row.detail && (
+              <span className="basis-full font-sans text-[12px] leading-relaxed text-editorial-muted">
+                {row.detail}
+              </span>
+            )}
+            {row.retryable && onRetry && (
+              <Button size="sm" variant="ghost" onClick={() => void onRetry(row.id)}>
+                {row.state === 'queued' ? 'Start it' : 'Try again'}
+              </Button>
+            )}
+            {row.skippable && onSkip && (
+              <Button size="sm" variant="ghost" onClick={() => void onSkip(row.id, !row.skipped)}>
+                {row.skipped ? 'Read it after all' : 'Skip it'}
+              </Button>
+            )}
+            {row.state === 'unknown' && (
+              <Button size="sm" variant="ghost" onClick={onRefresh}>
+                Check again
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 function BoardRowCard({

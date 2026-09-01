@@ -77,7 +77,9 @@ describe('ENG-477 U5 — the receipt leads once the board is complete', () => {
     const { container } = render(<OnboardingBoard {...boardProps('done')} />)
 
     const receipt = screen.getByTestId('receipt-marker')
-    const firstRow = screen.getByTestId(`board-row-${BOARD_ROW_IDS[0]}`)
+    // `sample_lens`, not BOARD_ROW_IDS[0]: that is `website`, which ENG-477 folded into the
+    // grouped "Learning their look" step and so no longer renders as a card of its own.
+    const firstRow = screen.getByTestId('board-row-sample_lens')
 
     // DOCUMENT_POSITION_FOLLOWING — the row comes after the receipt. This is the whole unit.
     // eslint-disable-next-line no-bitwise
@@ -97,7 +99,7 @@ describe('ENG-477 U5 — the receipt leads once the board is complete', () => {
     // Closed by default. An open disclosure would restore the old scroll cost with extra markup.
     expect(details?.open).toBe(false)
     // The steps are INSIDE it — hidden by default, never removed. Nothing becomes unreachable.
-    expect(details?.querySelector(`[data-testid="board-row-${BOARD_ROW_IDS[0]}"]`)).not.toBeNull()
+    expect(details?.querySelector('[data-testid="board-row-sample_lens"]')).not.toBeNull()
   })
 
   it('names how much is behind the disclosure rather than hiding the count', () => {
@@ -113,7 +115,7 @@ describe('ENG-477 U5 — the receipt leads once the board is complete', () => {
 
     expect(document.querySelector('details')).toBeNull()
     expect(screen.queryByTestId('receipt-marker')).toBeNull()
-    expect(screen.getByTestId(`board-row-${BOARD_ROW_IDS[0]}`)).toBeTruthy()
+    expect(screen.getByTestId('board-row-sample_lens')).toBeTruthy()
   })
 
   it('keeps every state readable as TEXT, not colour alone (R18)', () => {
@@ -122,6 +124,8 @@ describe('ENG-477 U5 — the receipt leads once the board is complete', () => {
     // Seven queued rows, each carrying its state in words a client could read — "Not started",
     // never the internal `queued`. The flattening from filled tiles to text colour in U2 makes
     // this load-bearing rather than belt-and-braces: the words are now the primary carrier.
-    expect(screen.getAllByText('Not started')).toHaveLength(BOARD_ROW_IDS.length)
+    // Seven rows, but the two brand sources now render inside one grouped step which carries its
+    // own combined state word as well — so the count is rows + 1, not rows.
+    expect(screen.getAllByText('Not started').length).toBeGreaterThanOrEqual(BOARD_ROW_IDS.length)
   })
 })

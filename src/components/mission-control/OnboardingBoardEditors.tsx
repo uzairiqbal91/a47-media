@@ -3,10 +3,6 @@
 import { useRouter } from 'next/navigation'
 
 import { MasterLensCards } from '@/components/clients/MasterLensCards'
-import {
-  ClientConfirmationCard,
-  type ClientConfirmationState,
-} from '@/components/clients/ClientConfirmationCard'
 import { LensReviewCard } from '@/components/clients/LensReviewCard'
 import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
 import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCard'
@@ -47,14 +43,6 @@ export interface OnboardingLensEditorsProps {
   versionNumber: number
   markdown: string
   isDefinitive: boolean
-  /**
-   * The card's own state union, not the raw row.
-   *
-   * It carries a read-FAILED arm as well as a confirmation, and collapsing that to `null` would
-   * make "we could not check" render as "nobody has confirmed" — a claim about the client rather
-   * than about our read.
-   */
-  clientConfirmation: ClientConfirmationState
   live: boolean
 }
 
@@ -65,7 +53,6 @@ export function OnboardingLensEditors({
   versionNumber,
   markdown,
   isDefinitive,
-  clientConfirmation,
   live,
 }: OnboardingLensEditorsProps) {
   const router = useRouter()
@@ -88,14 +75,13 @@ export function OnboardingLensEditors({
         Both happen in the background — you can keep working.
       </p>
 
-      <ClientConfirmationCard
-        workspaceId={workspaceId}
-        lensId={lensId}
-        currentVersionId={versionId}
-        currentVersionNumber={versionNumber}
-        state={clientConfirmation}
-        isLive={live}
-      />
+      {/*
+        ENG-477 — the client sign-off card is gone from both surfaces.
+        Andre, 2026-09-01: "not needed at all. It's not recorded. It doesn't change anything.
+        It's completely optional."
+        A control that gates nothing and is read by nothing is a question the operator has to
+        decide about on a client call, for no downstream effect. Removed rather than collapsed.
+      */}
 
       <LensReviewCard workspaceId={workspaceId} onApplied={() => router.refresh()} />
 

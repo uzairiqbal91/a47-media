@@ -118,7 +118,11 @@ describe('R30 — every state is readable as text', () => {
       'Needs your input',
       'Could not check',
     ]) {
-      expect(screen.getByText(label)).toBeInTheDocument()
+      // `getAllByText`, not `getBy`: ENG-477 groups the website and Instagram rows into one
+      // "Learning their look" step, so a state can now legitimately appear twice — once as the
+      // step's combined state and once on the source underneath it. The claim being made here is
+      // unchanged (every state is readable as words), and one occurrence still satisfies it.
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
   })
 
