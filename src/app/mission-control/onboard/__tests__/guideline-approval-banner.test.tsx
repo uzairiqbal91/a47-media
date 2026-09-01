@@ -12,6 +12,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ReactElement } from 'react'
 
+import { deriveChapters } from '@/lib/clients/onboarding-chapter'
+
 const classifyMock = vi.fn(async () => ({ state: 'never_approved' as string, guideline: null as unknown }))
 const resolveRulesReviewMock = vi.fn(async () => ({
   guideline: { kind: 'never_reviewed' as string },
@@ -243,7 +245,22 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
       searchParams: Promise.resolve({}),
     })) as ReactElement
 
-    expect((element.type as { name?: string }).name).toBe('OnboardingIntake')
+    // ENG-477 U1 — the intake is now mounted INSIDE the journey frame rather than returned bare,
+    // so this walks to it instead of reading the top-level type. The original assertion (an
+    // un-submitted workspace gets the intake and nothing else) is unchanged and still the point;
+    // the two extra expectations below keep the rehousing from being able to weaken it.
+    expect(findByName(element, 'OnboardingIntake')).not.toBeNull()
+    expect(findByName(element, 'OnboardingBoard')).toBeNull()
+    expect((element.type as { name?: string }).name).toBe('OnboardingJourney')
+  })
+
+  it('shows the rail with only the brief open before the intake is submitted', () => {
+    // The rail is the one thing the frame adds, and a client watches it. Before anything is
+    // submitted exactly one chapter is reachable; the other four must not claim to be.
+    const chapters = deriveChapters({ intakeSubmitted: false, board: null, live: false })
+
+    expect(chapters.filter((c) => c.state === 'active').map((c) => c.id)).toEqual(['brief'])
+    expect(chapters.filter((c) => c.state === 'pending')).toHaveLength(4)
   })
 
   it('does NOT send an operator back to the intake once samples are on file', async () => {

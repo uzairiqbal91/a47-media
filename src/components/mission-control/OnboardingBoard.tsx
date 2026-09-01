@@ -14,6 +14,7 @@ import {
 
 import { Button } from '@/components/ui/button'
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
+import { CHAPTER_BODY_CLASS, ChapterHeader } from '@/components/mission-control/journey-chrome'
 import { useBoardRetry } from '@/components/mission-control/useBoardRetry'
 import { useBoardSkip } from '@/components/mission-control/useBoardSkip'
 import {
@@ -71,15 +72,28 @@ const STATE_LABEL: Record<BoardRowState, string> = {
   not_applicable: 'Not applicable',
 }
 
-const STATE_STYLE: Record<BoardRowState, string> = {
-  done: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-  working: 'border-sky-200 bg-sky-50 text-sky-800',
-  waiting_on_you: 'border-amber-300 bg-amber-50 text-amber-900',
-  needs_input: 'border-amber-300 bg-amber-50 text-amber-900',
-  queued: 'border-border bg-muted/40 text-muted-foreground',
-  failed: 'border-destructive/30 bg-destructive/5 text-destructive',
-  unknown: 'border-border bg-muted/40 text-muted-foreground',
-  not_applicable: 'border-border bg-muted/30 text-muted-foreground',
+/**
+ * The eight states' colours (DESIGN.md §3.3 — the one place non-editorial colour is allowed,
+ * because success/warning/error must read instantly).
+ *
+ * ENG-477 U2 flattened these from filled tiles to TEXT colour: the row is now a hairline in the
+ * editorial register, so the status tints the icon and the state word rather than a whole box.
+ * The semantics are untouched — same eight states, same meanings, and the state word is still
+ * present in text on every row (R18), which is what carries the state for anyone who cannot use
+ * the colour at all.
+ *
+ * `waiting_on_you` and `needs_input` share amber deliberately: both mean a person has to act. They
+ * are distinguished by their state WORD and by whether a retry button exists, never by hue.
+ */
+const STATE_TEXT: Record<BoardRowState, string> = {
+  done: 'text-emerald-700',
+  working: 'text-editorial-teal',
+  waiting_on_you: 'text-amber-700',
+  needs_input: 'text-amber-700',
+  queued: 'text-editorial-muted',
+  failed: 'text-destructive',
+  unknown: 'text-editorial-muted',
+  not_applicable: 'text-editorial-muted',
 }
 
 const STATE_ICON: Record<BoardRowState, typeof CheckCircle2> = {
@@ -235,36 +249,40 @@ export function OnboardingBoard({
   }, [refresh])
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-6 p-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl font-semibold text-foreground">
-            Building {workspaceName}
-          </h1>
-          <p className="font-sans text-sm text-muted-foreground">
-            {complete
-              ? 'Everything is ready. Check it over below.'
-              : 'This runs on its own — you can close the tab and come back.'}
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleManualRefresh}
-          disabled={refreshing}
-          className="gap-2"
-        >
-          <RefreshCw
-            className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
-            aria-hidden="true"
-          />
-          Refresh
-        </Button>
-      </header>
+    // ENG-477 U2 — the editorial register (KD11). The width comes off the journey frame now, so
+    // this no longer centres its own column; a second `mx-auto max-w-*` inside the frame's would
+    // narrow the board against every other chapter.
+    <div className={CHAPTER_BODY_CLASS}>
+      <ChapterHeader
+        kicker="The read"
+        title={complete ? `${workspaceName} is ready to review.` : `Reading ${workspaceName}.`}
+        lede={
+          complete
+            ? 'Everything below came back. Check it over, then go to the verdict.'
+            : 'This runs on its own — you can close the tab and come back. The interview does not wait for it.'
+        }
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleManualRefresh}
+            disabled={refreshing}
+            className="gap-2"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </Button>
+        }
+      />
 
       <RulesReviewNotice state={board.rulesReview} />
 
-      <ol className="space-y-3" aria-live="polite" aria-label="Build progress">
+      {/* No gap between rows: they are separated by their own hairline rules now, and a gap as well
+          would re-introduce the stack-of-cards reading the rules exist to replace. */}
+      <ol aria-live="polite" aria-label="Build progress">
         {rows.map((row) => (
           <li key={row.id}>
             <BoardRowCard
@@ -333,29 +351,43 @@ function BoardRowCard({
 }) {
   const Icon = STATE_ICON[row.state]
   return (
+    // ENG-477 U2 — a hairline row, not a filled tile (KD11). The eight states keep their §3.3
+    // status colours, which the icon and the state word carry; what changed is that the colour no
+    // longer floods a box. Seven stacked tiles read as configuration — the operator register's
+    // device — and this page is shown to a client.
     <div
       data-testid={`board-row-${row.id}`}
       data-state={row.state}
-      className={`rounded-lg border p-4 ${STATE_STYLE[row.state]}`}
+      className="border-t border-editorial-rule py-4 first:border-t-0"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
+        <div className={`flex items-start gap-3 ${STATE_TEXT[row.state]}`}>
           <Icon
-            className={`mt-0.5 h-4 w-4 shrink-0 ${row.state === 'working' ? 'animate-spin' : ''}`}
+            className={`mt-1 h-4 w-4 shrink-0 ${row.state === 'working' ? 'animate-spin' : ''}`}
             aria-hidden="true"
           />
-          <div className="space-y-0.5">
-            <p className="font-sans text-sm font-semibold">{row.label}</p>
-            <p className="font-sans text-xs opacity-80">{row.description}</p>
+          <div className="space-y-1">
+            <p className="font-display text-base font-medium leading-tight text-editorial-ink">
+              {row.label}
+            </p>
+            <p className="max-w-prose font-sans text-[13px] leading-relaxed text-editorial-muted">
+              {row.description}
+            </p>
           </div>
         </div>
-        {/* R30: the state is TEXT. Colour and icon are reinforcement, never the only signal. */}
-        <span className="rounded-sm border border-current/20 px-2 py-0.5 font-sans text-xs font-medium">
+        {/* R30/R18: the state is TEXT. Colour and icon are reinforcement, never the only signal. */}
+        <span
+          className={`shrink-0 font-sans text-[11px] font-semibold uppercase tracking-[0.14em] ${STATE_TEXT[row.state]}`}
+        >
           {STATE_LABEL[row.state]}
         </span>
       </div>
 
-      {row.detail && <p className="mt-2.5 font-sans text-sm">{row.detail}</p>}
+      {row.detail && (
+        <p className="mt-2.5 max-w-prose pl-7 font-sans text-sm leading-relaxed text-editorial-ink">
+          {row.detail}
+        </p>
+      )}
 
       <div className="mt-3 flex flex-wrap gap-2 empty:mt-0">
         {/*
@@ -392,7 +424,9 @@ function BoardRowCard({
         )}
       </div>
 
-      {slot && <div className="mt-4 border-t border-current/10 pt-4">{slot}</div>}
+      {/* The row's own editors, indented under it so the hairline above still reads as the row's
+          boundary rather than the slot's. */}
+      {slot && <div className="mt-4 border-l border-editorial-rule pl-6">{slot}</div>}
     </div>
   )
 }

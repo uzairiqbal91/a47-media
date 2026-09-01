@@ -15,7 +15,9 @@ import {
   OnboardingLensEditors,
   OnboardingRulesEditors,
 } from '@/components/mission-control/OnboardingBoardEditors'
+import { OnboardingJourney } from '@/components/mission-control/OnboardingJourney'
 import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
+import { deriveChapters } from '@/lib/clients/onboarding-chapter'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
@@ -545,17 +547,22 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   const intakeSubmitted = (workspace.sample_inputs ?? []).length > 0
   if (!intakeSubmitted) {
     return (
-      <OnboardingIntake
-        workspaceId={workspaceId}
+      <OnboardingJourney
         workspaceName={workspace.name}
-        initialContentLanguage={workspace.content_language}
-        initialContentLanguages={workspace.content_languages ?? null}
-        initialWebsiteUrl={workspace.website_url ?? null}
-        initialInstagramHandle={lastInstagramHandle}
-        initialRegulated={regulated}
-        initialJurisdiction={compliance.jurisdiction}
-        approverCount={compliance.approvers.length}
-      />
+        chapters={deriveChapters({ intakeSubmitted: false, board: null, live: false })}
+      >
+        <OnboardingIntake
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          initialContentLanguage={workspace.content_language}
+          initialContentLanguages={workspace.content_languages ?? null}
+          initialWebsiteUrl={workspace.website_url ?? null}
+          initialInstagramHandle={lastInstagramHandle}
+          initialRegulated={regulated}
+          initialJurisdiction={compliance.jurisdiction}
+          approverCount={compliance.approvers.length}
+        />
+      </OnboardingJourney>
     )
   }
 
@@ -577,8 +584,13 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterLens.jsonPayload })
     : null
 
+  // ENG-477 U1 — the chapters this workspace is in. A SET, not an index: Read and Interview are
+  // concurrently active for most of a session (KD13), because the transcript row waits on the
+  // interview row and nothing else. Derived, never stored — same reasoning as the board itself.
+  const chapters = deriveChapters({ intakeSubmitted: true, board, live })
+
   return (
-    <>
+    <OnboardingJourney workspaceName={workspace.name} chapters={chapters}>
       {/* R21 — a note, not a wall. The board stays readable on a phone; only the editing is
           better at a desk, and taking the reading away to protect the writing would be worse. */}
       <DesktopHandoffNote>
@@ -644,7 +656,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           }
         />
       </>
-    </>
+    </OnboardingJourney>
   )
 }
 
