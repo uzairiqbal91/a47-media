@@ -3,7 +3,6 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
-import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
 const MODES = [
   { label: 'Image', href: '/dashboard/ai-images' },
@@ -15,8 +14,11 @@ export function CreationModeNav() {
   const pathname = usePathname()
 
   return (
-    <CreatorPageHeader title="Create">
-      <nav aria-label="Creation mode" className="-mx-1 overflow-x-auto border-b border-border px-1">
+    <header className="mb-3 flex min-h-14 items-center gap-4 lg:gap-8">
+      <h1 className="shrink-0 text-2xl font-semibold tracking-[-0.025em] text-foreground lg:text-[2rem]">
+        Create
+      </h1>
+      <nav aria-label="Creation mode" className="min-w-0 overflow-x-auto">
         <ul className="flex min-w-max items-center gap-1">
           {MODES.map(({ label, href }) => {
             const active = pathname === href || pathname?.startsWith(`${href}/`)
@@ -26,8 +28,8 @@ export function CreationModeNav() {
                   href={href}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'flex min-h-11 items-center border-b-2 px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    active ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground',
+                    'flex min-h-11 items-center rounded-full px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                   )}
                 >
                   {label}
@@ -37,6 +39,6 @@ export function CreationModeNav() {
           })}
         </ul>
       </nav>
-    </CreatorPageHeader>
+    </header>
   )
 }

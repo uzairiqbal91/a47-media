@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
@@ -30,7 +30,20 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('debounces search but immediately refetches changed type, favorite, and sort filters', async () => {
+  it('shows the selected library filter as a soft pill without underlines', async () => {
+    fetchMock().mockResolvedValueOnce(response(libraryResponse()))
+    render(<MediaLibrary />)
+    await screen.findByText('Stone arch at dusk')
+
+    const activeFilter = screen.getByRole('tab', { name: 'All' })
+    const inactiveFilter = screen.getByRole('tab', { name: 'Images' })
+
+    expect(activeFilter).toHaveClass('rounded-full', 'bg-primary/10', 'text-primary')
+    expect(activeFilter).not.toHaveClass('border-b-2')
+    expect(inactiveFilter).not.toHaveClass('border-b-2')
+  })
+
+  it('debounces search and keeps Favourites exclusive from media-type tabs', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     fetchMock().mockResolvedValue(response(libraryResponse()))
@@ -43,10 +56,14 @@ describe('MediaLibrary', () => {
     expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=all&favorite=false&query=arch&sort=newest')
     await user.click(screen.getByRole('tab', { name: 'Videos' }))
     expect(fetchMock().mock.calls[2][0]).toBe('/api/media-library?type=video&favorite=false&query=arch&sort=newest')
-    await user.click(screen.getByRole('button', { name: 'Favourites' }))
-    expect(fetchMock().mock.calls[3][0]).toBe('/api/media-library?type=video&favorite=true&query=arch&sort=newest')
+    await user.click(screen.getByRole('tab', { name: 'Favourites' }))
+    expect(fetchMock().mock.calls[3][0]).toBe('/api/media-library?type=all&favorite=true&query=arch&sort=newest')
+    expect(screen.getByRole('tab', { name: 'Videos' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('tab', { name: 'Favourites' })).toHaveAttribute('aria-selected', 'true')
+    await user.click(screen.getByRole('tab', { name: 'Images' }))
+    expect(fetchMock().mock.calls[4][0]).toBe('/api/media-library?type=image&favorite=false&query=arch&sort=newest')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Sort library' }), 'oldest')
-    expect(fetchMock().mock.calls[4][0]).toBe('/api/media-library?type=video&favorite=true&query=arch&sort=oldest')
+    expect(fetchMock().mock.calls[5][0]).toBe('/api/media-library?type=image&favorite=false&query=arch&sort=oldest')
   })
 
   it('aborts stale requests and never lets their response replace a newer filter result', async () => {
@@ -72,7 +89,8 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toBeInTheDocument()
     expect(screen.getByText('0:42')).toBeInTheDocument()
     for (const grid of screen.getAllByLabelText('Library grid')) {
-      expect(grid).toHaveClass('grid', 'grid-cols-2', 'lg:grid-cols-5')
+      expect(grid).toHaveClass('grid', 'grid-cols-2', 'sm:grid-cols-3', 'lg:grid-cols-4')
+      expect(grid).not.toHaveClass('lg:grid-cols-5')
       expect(grid).not.toHaveClass('columns-2')
     }
 
@@ -87,19 +105,29 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toHaveClass('aspect-[4/3]')
     expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toHaveClass('aspect-[4/3]')
     expect(within(imageCard!).getByRole('img')).toHaveClass('object-contain')
-    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' }).querySelector('video')).toHaveClass('object-contain')
+    const video = screen.getByRole('button', { name: 'Open video: Ocean passage' }).querySelector('video')
+    expect(video).toHaveClass('object-contain')
+    expect(video).toHaveAttribute('preload', 'auto')
   })
 
-  it('keeps selection checkboxes separate from opening a card', async () => {
-    const user = userEvent.setup()
+  it('opens cards directly without exposing bulk selection controls', async () => {
     fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
     render(<MediaLibrary />)
     await screen.findByText(IMAGE.title)
-    await user.click(screen.getByRole('button', { name: 'Select' }))
-    await user.click(screen.getByRole('checkbox', { name: `Select ${IMAGE.title}` }))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Select' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })).toBeInTheDocument()
+  })
+
+  it('shows a useful fallback when a completed thumbnail cannot load', async () => {
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.title)
+
+    fireEvent.error(within(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })).getByRole('img'))
+    fireEvent.error(screen.getByRole('button', { name: `Open video: ${VIDEO.title}` }).querySelector('video')!)
+
+    expect(screen.getAllByText('Preview unavailable')).toHaveLength(2)
   })
 
   it('refines a library video with its supported original settings but no media URLs', async () => {

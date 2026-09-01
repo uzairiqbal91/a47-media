@@ -13,12 +13,28 @@ describe('CreationModeNav', () => {
   it('groups the three studios under Create and marks the current mode', () => {
     render(<CreationModeNav />)
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Create' })).toBeInTheDocument()
-    expect(screen.getByRole('navigation', { name: 'Creation mode' })).not.toHaveTextContent('Create')
+    const heading = screen.getByRole('heading', { level: 1, name: 'Create' })
+    const navigation = screen.getByRole('navigation', { name: 'Creation mode' })
+    expect(heading).toBeInTheDocument()
+    expect(navigation).not.toHaveTextContent('Create')
+    expect(heading.parentElement).toBe(navigation.parentElement)
     expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('href', '/dashboard/ai-images')
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('href', '/dashboard/ai-videos')
     expect(screen.getByRole('link', { name: 'Voice' })).toHaveAttribute('href', '/dashboard/ai-voice')
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('shows the current mode as a soft pill without horizontal rules', () => {
+    render(<CreationModeNav />)
+
+    const header = screen.getByRole('heading', { name: 'Create' }).parentElement
+    const activeMode = screen.getByRole('link', { name: 'Video' })
+    const inactiveMode = screen.getByRole('link', { name: 'Image' })
+
+    expect(header).not.toHaveClass('border-b')
+    expect(activeMode).toHaveClass('rounded-full', 'bg-primary/10', 'text-primary')
+    expect(activeMode).not.toHaveClass('border-b-2')
+    expect(inactiveMode).not.toHaveClass('border-b-2')
   })
 })
