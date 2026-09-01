@@ -4,9 +4,11 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { AiImageStudio } from './AiImageStudio'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { toast } from 'sonner'
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 
 const failedImage: AiImageGeneration = {
   id: 'failed-1',
@@ -38,6 +40,7 @@ const completedImage = (
 
 afterEach(() => {
   push.mockReset()
+  vi.mocked(toast.error).mockReset()
   sessionStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -181,7 +184,11 @@ describe('AiImageStudio desktop generation', () => {
     const existing = completedImage('existing', 'Existing image', '2026-08-29T10:00:00.000Z')
     const generated = completedImage('generated', 'Freshly generated image', '2026-08-30T10:00:00.000Z')
     vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce({ ok: true, status: 200 })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ images: [{ id: generated.id, status: 'completed', image_url: generated.image_url }] }),
+      })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [generated, existing] }) }))
 
     render(<AiImageStudio initialImages={[existing]} />)
@@ -217,6 +224,34 @@ describe('AiImageStudio desktop generation', () => {
 
     await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
     expect(screen.getByText('Create your first image')).toBeInTheDocument()
+  })
+
+  it('reports a content-policy rejection returned inside a successful batch response', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          images: [{
+            id: 'rejected-image',
+            status: 'failed',
+            error_message: 'Seedream API error 400: {"error":{"code":"InputTextSensitiveContentDetected","message":"blocked","request_id":"secret-request-id"}}',
+          }],
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
+
+    render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'This prompt was blocked by the image model’s safety checks.',
+      { description: 'Try rephrasing it and remove restricted or sensitive details.' },
+    ))
+    expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('secret-request-id'), expect.anything())
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
   })
 
   it('does not render persisted failed creations in image history', () => {

@@ -23,6 +23,37 @@ interface Props {
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
 }
 
+interface ImageGenerationResult {
+  status: 'completed' | 'failed'
+  error_message?: string
+}
+
+function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult | null {
+  const failed = images.filter(image => image.status === 'failed')
+  if (failed.length === 0) return null
+
+  const wasBlocked = failed.some(image =>
+    /sensitive|content policy|moderation|safety filter|prohibited|ipinfringement/i.test(image.error_message ?? '')
+  )
+  if (wasBlocked) {
+    return submitRefused(
+      failed.length === images.length
+        ? 'This prompt was blocked by the image model’s safety checks.'
+        : `${failed.length} ${failed.length === 1 ? 'image was' : 'images were'} blocked by the image model’s safety checks.`,
+      'Try rephrasing it and remove restricted or sensitive details.',
+    )
+  }
+
+  return submitRefused(
+    failed.length === images.length
+      ? 'Image generation failed.'
+      : `${failed.length} of ${images.length} images could not be generated.`,
+    failed.length === images.length
+      ? 'Please try again.'
+      : 'The successful images are available in your library.',
+  )
+}
+
 export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const router = useRouter()
   const isPhone = useIsPhoneViewport()
@@ -128,6 +159,9 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
         return submitRefused(data.error || 'Generation failed')
       }
 
+      const generationData = await res.json() as { images?: ImageGenerationResult[] }
+      const generationFailure = failedGenerationResult(generationData.images ?? [])
+
       // Refresh full list from server (replaces placeholders with real data)
       const refreshRes = await fetch('/api/ai-images')
       if (refreshRes.ok) {
@@ -138,6 +172,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
         // Fallback: just remove placeholders
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
       }
+      if (generationFailure) return generationFailure
       return submitAccepted()
     } catch (err) {
       console.error('[AiImageStudio] Generation error:', err)
