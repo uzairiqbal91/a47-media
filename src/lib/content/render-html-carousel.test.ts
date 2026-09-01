@@ -204,6 +204,64 @@ describe('slide url contracts — position-aligned out, compacted to the DB', ()
   })
 })
 
+/**
+ * ENG-476 — a slide with no real photograph is drawn as an ILLUSTRATION, not a fake photograph.
+ *
+ * When the matcher finds no photograph for a slide, the pipeline generates one. Until now it asked
+ * for "a text-free editorial news photograph", so the gap was filled with synthetic photorealism —
+ * generic AI stock at best, and at worst a fabricated depiction of a real event. On prod run
+ * b832690f the copy said "a green Ford Ranger" and the generated photograph showed a green SALOON
+ * CAR, directly beneath the reporting that names a pickup.
+ *
+ * Measured on that same slide, one variable changed: the photograph register drew a saloon car
+ * twice; the illustration register drew the pickup, with the cable coils the story describes. So
+ * illustration is not a concession — it was both more honest AND more accurate.
+ *
+ * Published newsroom policy points the same way. Deutsche Welle, VG and the Denver Post all refuse
+ * to generate photorealistic imagery while permitting illustration; AP requires AI imagery to be
+ * labelled and never presented as documentary evidence.
+ *
+ * A real photograph is untouched by any of this. The register only decides what a GENERATED image
+ * looks like, and generation only happens when the search for a real one came back empty.
+ */
+describe('buildAiImagePrompt — a generated image is an illustration, never a photograph', () => {
+  const base = {
+    position: 2,
+    total: 5,
+    articleTitle: 'Shots fired in car chase with cable thieves',
+    headline: 'Pursuit began on Kesas Highway',
+    body: 'Officers spotted suspected cable thieves in a green Ford Ranger.',
+    brandContext: 'Deep navy with gold accents.',
+  }
+
+  it('asks for an illustration and never for a photograph', () => {
+    const prompt = buildAiImagePrompt(base)
+
+    expect(prompt).toContain('ILLUSTRATION')
+    expect(prompt).toContain('not a photograph')
+    // The photograph lead is REPLACED. Leaving it in to be outvoted by a later line is how the
+    // register became whatever the model felt like — one slide came back photorealistic and another
+    // as flat silhouettes from this same function.
+    expect(prompt).not.toContain('editorial news photograph')
+  })
+
+  it('states the visual language rather than only forbidding photorealism', () => {
+    const prompt = buildAiImagePrompt(base)
+    expect(prompt).toContain('Flat vector-style shapes')
+    expect(prompt).toContain('no photorealistic texture')
+  })
+
+  it('still carries the slide copy, the text region and the identity policy', () => {
+    const prompt = buildAiImagePrompt({ ...base, protectedPersonNames: ['Fadil Marsus'] })
+
+    expect(prompt).toContain('Slide headline: Pursuit began on Kesas Highway')
+    expect(prompt).toContain('Slide meaning: Officers spotted suspected cable thieves')
+    expect(prompt).toContain('lower HTML/CSS text panel')
+    expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
+    expect(prompt).not.toContain('Fadil')
+  })
+})
+
 describe('buildAiReferencePayload', () => {
   it('keeps factual content references distinct from brand style references', () => {
     const payload = buildAiReferencePayload({
