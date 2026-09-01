@@ -7,6 +7,7 @@ import {
 } from '@/lib/workspace/staff-workspace-client'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { composeFirstArticleInstruction } from '@/lib/clients/first-article-instruction'
+import { applyOnboardingReceipt } from '@/lib/clients/apply-onboarding-receipt'
 
 /**
  * POST /api/clients/[workspaceId]/go-live-and-write — ENG-477, the last click of onboarding.
@@ -81,32 +82,47 @@ export async function POST(req: Request, { params }: Params) {
 
   if (!live) {
     /**
-     * Go-live goes through the receipt route, not through `markMasterDefinitive` directly.
+     * ENG-477 — go live by CALLING the receipt's composition, and read what it answers.
      *
-     * That route is the single writer of `onboarded_at` (ENG-421), and it also records the rules
-     * review and the writing limits as checked. Reaching around it to stamp the column would take
-     * a workspace live while leaving those records unwritten — the state the receipt exists to
-     * prevent, reached by the one caller most likely to be trusted.
+     * This used to be an internal `fetch` to `/api/clients/[id]/onboarding/receipt`, forwarding the
+     * cookie, with the result checked as `if (!applied.ok)`. Both halves were wrong, and the
+     * end-to-end run on 2026-09-02 hit both at once: `go-live-and-write` returned HTTP 200,
+     * Torchlight 9 stayed locked, and the hand-off to the workspace bounced straight back to
+     * onboarding with `?locked=master_lens`.
+     *
+     *   1. **The envelope is not the answer.** The receipt always answers 200 — whether the client
+     *      went live is the `live` FIELD in its body. `applied.ok` is "did the request succeed",
+     *      which was true of a receipt that promoted nothing.
+     *   2. **An internal fetch is not a reliable call.** It targets the deployment's own origin, so
+     *      on a protected preview it can be answered by the protection layer rather than by the
+     *      route — and that answer is indistinguishable from success to a caller reading a status
+     *      code.
+     *
+     * `applyOnboardingReceipt` is the same three writes the route performs, so ENG-421's "single
+     * writer of `onboarded_at`" still holds: one implementation, two entry points. Reaching around
+     * it to stamp the column directly would take a workspace live while leaving the constraints
+     * attestation and the rules-review record unwritten, which is the state the receipt exists to
+     * prevent.
      */
-    const origin = new URL(req.url).origin
-    const applied = await fetch(`${origin}/api/clients/${workspaceId}/onboarding/receipt`, {
-      method: 'POST',
-      headers: { cookie: req.headers.get('cookie') ?? '' },
+    const applied = await applyOnboardingReceipt(session.client, {
+      workspaceId,
+      userId: user.id,
     })
-    const appliedBody = (await applied.json().catch(() => ({}))) as {
-      ok?: boolean
-      error?: string
+
+    if (applied.status === 'nothing_to_apply') {
+      return NextResponse.json({ error: 'Their voice guide is not ready yet.' }, { status: 409 })
     }
 
-    if (!applied.ok) {
+    // The FIELD, not the call. `live` is false whenever the promotion did not land — a lens nobody
+    // named an account manager for (`no_am`), or one superseded between render and click (`stale`).
+    if (!applied.live) {
       return NextResponse.json(
         {
           error:
-            appliedBody.error === 'nothing_to_apply'
-              ? 'Their voice guide is not ready yet.'
-              : (appliedBody.error ?? 'Could not open the workspace.'),
+            applied.parts.promote.detail
+            ?? 'Their workspace could not be opened. Try again in a moment.',
         },
-        { status: applied.status === 400 ? 409 : 500 },
+        { status: 409 },
       )
     }
   }
