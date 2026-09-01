@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
 import { useWorkspace } from './WorkspaceProvider'
 import { useFirstPiece } from './useFirstPiece'
+import { FirstPieceVerdict } from './FirstPieceVerdict'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
@@ -1183,7 +1184,7 @@ export function ChatPanel() {
    * chat, and disarms the URL before it sends — see `useFirstPiece` for why each of those three
    * guards is load-bearing.
    */
-  useFirstPiece({
+  const { sentFirstPiece } = useFirstPiece({
     workspaceName: workspace.name,
     ready: !loadingMessages && canReply && !loadedArchived && !streaming,
     isEmptyConversation: conversationId === null && dbMessages.length === 0,
@@ -1573,6 +1574,17 @@ export function ChatPanel() {
             ))}
           </div>
         )}
+        {/*
+          ENG-477 U8 — the correction loop, and the criterion that makes the draft PROOF rather
+          than something to look at. Shown only once the first-article turn has actually finished:
+          a verdict on a half-written article is noise.
+        */}
+        <FirstPieceVerdict
+          workspaceId={workspace.id}
+          workspaceName={workspace.name}
+          visible={sentFirstPiece && !streaming && dbMessages.length > 0}
+        />
+
         <div className="px-4 py-3 flex items-end gap-2">
           <input
             ref={attachInputRef}

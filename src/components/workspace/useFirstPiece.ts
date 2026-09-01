@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 
 import { composeFirstArticleInstruction } from '@/lib/clients/first-article-instruction'
@@ -62,10 +62,14 @@ export function useFirstPiece({
   /** No conversation loaded and no messages: a genuinely fresh chat (guard 2). */
   isEmptyConversation: boolean
   onSend: (text: string) => void | Promise<void>
-}): void {
+}): { sentFirstPiece: boolean } {
   const searchParams = useSearchParams()
   const router = useRouter()
   const firedRef = useRef(false)
+  // Mirrors the ref as STATE, because the caller renders on it (U8's "does this sound like them?"
+  // bar). The ref is what guards the send — a ref cannot drive a render, and state cannot be read
+  // synchronously inside the effect without reintroducing the double-send this is built to avoid.
+  const [sentFirstPiece, setSentFirstPiece] = useState(false)
 
   useEffect(() => {
     if (firedRef.current) return
@@ -100,6 +104,9 @@ export function useFirstPiece({
       return
     }
 
+    setSentFirstPiece(true)
     void onSend(instruction)
   }, [ready, isEmptyConversation, searchParams, router, workspaceName, onSend])
+
+  return { sentFirstPiece }
 }
