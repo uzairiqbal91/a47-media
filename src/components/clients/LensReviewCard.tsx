@@ -36,6 +36,24 @@ export interface LensReviewCardProps {
   workspaceId: string
   /** Fired after a successful apply so the page can refresh the lens it shows. */
   onApplied?: (versionNumber: number) => void
+  /**
+   * ENG-477 — whether a human has edited this lens, so a review is worth offering.
+   *
+   * Andre, from the Torchlight AI run-through: *"this lens review section should only appear if the
+   * user has done any sort of edit on the lens itself. If they did not do any edit, then this lens
+   * review section should not even be there."*
+   *
+   * The card used to be permanently mounted, and the chain queued a run automatically, so a review
+   * greeted an operator who had touched nothing — and returned on every refresh, because the run
+   * row persists. The automatic trigger is gone (see `onboarding-lens-chain.ts`), and this prop
+   * decides whether the invitation is even shown.
+   *
+   * A card with **existing runs** still renders regardless: someone asked for that review, and its
+   * findings must not vanish on reload. So the two reveal conditions are "you edited" and "a review
+   * exists", never a version-number heuristic — a freshly generated lens and an edited one both sit
+   * at whatever version the chain left, and guessing from that is how this bug came back.
+   */
+  revealed?: boolean
 }
 
 /**
@@ -75,7 +93,7 @@ const SOURCE_LABEL: Record<LensReviewSource, string> = {
 const POLL_MS = 4_000
 const AWAIT_START_MS = 60_000
 
-export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) {
+export function LensReviewCard({ workspaceId, onApplied, revealed = false }: LensReviewCardProps) {
   const [runs, setRuns] = useState<LensReviewRunRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -158,6 +176,9 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
   }
 
   if (!runs) {
+    // Nothing at all while the first read is in flight when the card is not revealed — a spinner
+    // for a section that is about to decide it should not exist is worse than a beat of nothing.
+    if (!revealed) return null
     return (
       <section className="rounded-md border border-border p-4">
         <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />
@@ -165,6 +186,15 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
       </section>
     )
   }
+
+  /**
+   * ENG-477 — an unedited, never-reviewed lens shows NO review section.
+   *
+   * Both conditions matter. `revealed` covers "you just edited it, here is the offer"; a non-empty
+   * `runs` covers "you asked for a review earlier, and its findings must survive a reload". Hiding
+   * on the second would delete evidence an operator is mid-way through acting on.
+   */
+  if (!revealed && runs.length === 0) return null
 
   return (
     <section className="rounded-md border border-border">

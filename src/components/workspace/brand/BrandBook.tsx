@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { BookOpen, Eye, Mic, Music4, Printer, ShieldCheck } from 'lucide-react'
 
@@ -59,6 +60,14 @@ export interface BrandBookProps {
 
 export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookProps) {
   const router = useRouter()
+  /**
+   * ENG-477 — the review is offered after an edit, here as in onboarding.
+   *
+   * Both surfaces mount the same card and must behave the same way; a live client whose Brand Book
+   * showed a permanent review invitation while onboarding did not would just be the old bug with a
+   * smaller audience.
+   */
+  const [editedThisSession, setEditedThisSession] = useState(false)
 
   return (
     <div className="flex-1 space-y-10 p-6">
@@ -79,7 +88,10 @@ export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookPr
                 initialMd={data.masterLens.markdown}
                 initialVersion={data.masterLens.versionNumber}
                 isDefinitive={data.masterLens.isDefinitive}
-                onSaved={() => router.refresh()}
+                onSaved={() => {
+                  setEditedThisSession(true)
+                  router.refresh()
+                }}
               />
             ) : (
               <div className="rounded-lg border border-border bg-card p-4">
@@ -109,7 +121,11 @@ export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookPr
               decision on a call. Removed from both surfaces rather than moved again.
             */}
 
-            <LensReviewCard workspaceId={data.workspaceId} onApplied={() => router.refresh()} />
+            <LensReviewCard
+              workspaceId={data.workspaceId}
+              revealed={editedThisSession}
+              onApplied={() => router.refresh()}
+            />
 
             {/*
               Version history, kept rather than retired with the wizard that used to host it.

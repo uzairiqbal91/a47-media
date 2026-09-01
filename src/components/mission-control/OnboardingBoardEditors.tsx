@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 
 import { MasterLensCards } from '@/components/clients/MasterLensCards'
@@ -56,6 +57,16 @@ export function OnboardingLensEditors({
   live,
 }: OnboardingLensEditorsProps) {
   const router = useRouter()
+  /**
+   * ENG-477 — has a human edited this voice guide?
+   *
+   * The review offer appears only after an edit. Session state rather than a stored flag: the two
+   * things that would survive a reload are a new `lens_versions` row (which generation also
+   * creates, so it cannot tell an edit from a rebuild) and a new column (a migration for a UI
+   * affordance). A review the operator actually started leaves a run row, and that is what makes
+   * the card persist across reloads — see `LensReviewCard`'s two reveal conditions.
+   */
+  const [editedThisSession, setEditedThisSession] = useState(false)
 
   return (
     <div className="space-y-4">
@@ -65,14 +76,20 @@ export function OnboardingLensEditors({
         initialMd={markdown}
         initialVersion={versionNumber}
         isDefinitive={isDefinitive}
-        onSaved={() => router.refresh()}
+        onSaved={() => {
+          setEditedThisSession(true)
+          router.refresh()
+        }}
       />
 
       {/* R14/R13 — what a save sets off. Said plainly, because the operator is about to trigger a
-          60-90 second rebuild and a frontier-model review by editing one paragraph. */}
+          60-90 second rebuild by editing one paragraph.
+          ENG-477: it no longer says "and runs a review of the voice" — a save has never started one
+          (only `enqueueGuidelineRegen` fires here), and now that a review is something you ask for,
+          promising an automatic one would be doubly wrong. */}
       <p className="font-sans text-xs text-muted-foreground">
-        Saving a section rebuilds this client&apos;s rules from it, and runs a review of the voice.
-        Both happen in the background — you can keep working.
+        Saving a section rebuilds this client&apos;s rules from it, in the background — you can keep
+        working.
       </p>
 
       {/*
@@ -83,7 +100,11 @@ export function OnboardingLensEditors({
         decide about on a client call, for no downstream effect. Removed rather than collapsed.
       */}
 
-      <LensReviewCard workspaceId={workspaceId} onApplied={() => router.refresh()} />
+      <LensReviewCard
+        workspaceId={workspaceId}
+        revealed={editedThisSession}
+        onApplied={() => router.refresh()}
+      />
 
       {/* The same history the Brand Book's Voice chapter carries — an operator editing the voice
           during onboarding has the same reason to see what it said before. */}
