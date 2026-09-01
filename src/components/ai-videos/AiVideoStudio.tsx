@@ -236,6 +236,12 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       ids.forEach(id => pollJob(id))
       // Credit balance updates flow from the Realtime subscription on the credits row.
       return submitAccepted()
+    } catch (error) {
+      console.error('[AiVideoStudio] Submission error:', error)
+      return submitRefused(
+        'Could not reach the video service.',
+        'Check your connection and try again.',
+      )
     } finally {
       setIsSubmitting(false)
     }

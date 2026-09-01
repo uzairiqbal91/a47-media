@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { CreationResultsToolbar, type CreationResultSort } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
+import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
@@ -368,8 +369,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     void audio.play().catch(clearIfCurrent)
   }
 
-  const handleGenerate = async () => {
-    if (!canSubmit) return
+  const handleGenerate = async (): Promise<SubmitResult> => {
+    if (!canSubmit) return submitRefused('Add a script and choose an available voice before generating.')
     const inputText = text.trim()
     const payloadKey = JSON.stringify({ text: inputText, voice: selection })
     let attempt = generationAttemptRef.current
@@ -418,23 +419,20 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             ? { ...body.generation, audioUrl: body.audioUrl ?? null }
             : generation))
         }
-        toast.error(body.error ?? 'The generation outcome is unconfirmed and is still being processed. Retry safely with the same request.')
-        return
+        return submitRefused(body.error ?? 'The generation outcome is unconfirmed and is still being processed. Retry safely with the same request.')
       }
       if (!response.ok) {
         const confirmedFailure = response.status < 500 || response.status === 502 || body.outcome === 'failed'
         if (confirmedFailure) {
           setGenerations((current) => current.filter((generation) => generation.id !== attempt.id))
         }
-        toast.error(body.error ?? 'Generation failed')
         if (confirmedFailure) {
           generationAttemptRef.current = null
         }
-        return
+        return submitRefused(body.error ?? 'Generation failed')
       }
       if (!body.generation || body.generation.id !== attempt.id) {
-        toast.error('The generation outcome is unconfirmed. Refresh before starting another attempt.')
-        return
+        return submitRefused('The generation outcome is unconfirmed. Refresh before starting another attempt.')
       }
       generationAttemptRef.current = null
       setGenerations((current) => current.some((generation) => generation.id === attempt.id)
@@ -443,13 +441,22 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
           : generation)
         : [{ ...body.generation, audioUrl: body.audioUrl }, ...current])
       setText('')
-      setCreationOpen(false)
       toast.success('Voiceover ready')
+      return submitAccepted()
     } catch {
-      toast.error('Network error — the outcome is unconfirmed. Retry safely with the same request.')
+      return submitRefused('Network error — the outcome is unconfirmed. Retry safely with the same request.')
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const generateAndToast = async (): Promise<SubmitResult> => {
+    const result = await handleGenerate()
+    if (!result.accepted) {
+      if (result.detail) toast.error(result.reason, { description: result.detail })
+      else toast.error(result.reason)
+    }
+    return result
   }
 
   const handleDeleteGeneration = async (id: string) => {
@@ -820,8 +827,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     </>
   )
 
-  const generateButton = (
-    <Button onClick={handleGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
+  const generateButton = (onGenerate: () => Promise<SubmitResult>) => (
+    <Button onClick={onGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
       {submitting
         ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
         : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`}
@@ -857,7 +864,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             description="Choose a voice and write the script you want to hear."
             triggerLabel="Create voiceover"
           >
-            {() => <div className="space-y-6">{composerFields}{generateButton}</div>}
+            {(submit) => <div className="space-y-6">{composerFields}{generateButton(() => submit(handleGenerate))}</div>}
           </CreationSheet>
         </div>
         {backgroundVoiceLibrary}
@@ -876,7 +883,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
               <h2 className="mt-1 text-lg font-semibold text-foreground">Create voiceover</h2>
             </div>
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
-            <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton}</div>
+            <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton(generateAndToast)}</div>
           </section>
 
           <section aria-label="Voice creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">

@@ -977,8 +977,16 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
     const busy = await screen.findByRole('button', { name: /generating/i })
     expect(busy).toHaveAttribute('aria-busy', 'true')
 
-    release({ ok: false, status: 500, json: async () => ({ error: 'nope' }) })
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    release({
+      ok: false,
+      status: 502,
+      json: async () => ({ error: 'The voice provider could not generate this voiceover. Your credits have been refunded.' }),
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The voice provider could not generate this voiceover. Your credits have been refunded.',
+    )
+    expect(screen.getByRole('dialog', { name: 'New voiceover' })).toBeVisible()
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it('leaves the voice picker fully operable — label and sample are separate controls', async () => {

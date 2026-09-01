@@ -2,15 +2,32 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import type { SubmitFormData } from './AiVideoStudio'
 
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
 vi.mock('./VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
-vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: () => null }))
+vi.mock('./VideoGeneratorForm', () => ({
+  VideoGeneratorForm: ({ onSubmit }: { onSubmit: (data: SubmitFormData) => Promise<unknown> }) => (
+    <button
+      type="button"
+      onClick={async () => {
+        try {
+          await onSubmit({ prompt: 'A newsroom at night', model: 'seedance-2-0', options: {} })
+        } catch { /* The studio owns submission feedback. */ }
+      }}
+    >
+      Submit test video
+    </button>
+  ),
+}))
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 
 import { AiVideoStudio } from './AiVideoStudio'
+import { toast } from 'sonner'
 
 beforeEach(() => {
+  vi.clearAllMocks()
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
   Object.defineProperty(Element.prototype, 'hasPointerCapture', { configurable: true, value: vi.fn(() => false) })
   Object.defineProperty(Element.prototype, 'setPointerCapture', { configurable: true, value: vi.fn() })
@@ -62,5 +79,18 @@ describe('AiVideoStudio results controls', () => {
 
     expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('video-thumbnail')).toHaveClass('h-24', 'w-40')
+  })
+
+  it('shows actionable feedback when the video submission cannot reach the server', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+    await user.click(screen.getByRole('button', { name: 'Submit test video' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'Could not reach the video service.',
+      { description: 'Check your connection and try again.' },
+    ))
   })
 })
