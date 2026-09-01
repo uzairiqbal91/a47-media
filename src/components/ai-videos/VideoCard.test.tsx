@@ -37,6 +37,16 @@ describe('VideoCard thumbnail frame', () => {
     expect(screen.getByTestId('video-preview')).toHaveClass('h-full', 'w-full', 'object-cover')
   })
 
+  it('renders only the video thumbnail without visible metadata', () => {
+    render(<VideoCard video={video} onClick={vi.fn()} view="grid" />)
+
+    expect(screen.getByRole('button').children).toHaveLength(1)
+    expect(screen.queryByText(video.prompt)).not.toBeInTheDocument()
+    expect(screen.queryByText('720p')).not.toBeInTheDocument()
+    expect(screen.queryByText('16:9')).not.toBeInTheDocument()
+    expect(screen.queryByText('5s')).not.toBeInTheDocument()
+  })
+
   it('uses a fixed thumbnail box in list view', () => {
     render(<VideoCard video={video} onClick={vi.fn()} view="list" />)
 

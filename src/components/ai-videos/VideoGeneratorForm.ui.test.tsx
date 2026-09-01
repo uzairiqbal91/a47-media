@@ -5,6 +5,19 @@ import { VideoGeneratorForm } from './VideoGeneratorForm'
 import { submitAccepted } from '@/lib/dashboard/submit-result'
 
 describe('VideoGeneratorForm settings hierarchy', () => {
+  it('does not render camera movement or prompt guide controls beside the prompt', () => {
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+      />,
+    )
+
+    expect(screen.queryByRole('combobox', { name: 'Insert a camera move' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Prompt guide ↗')).not.toBeInTheDocument()
+  })
+
   it('keeps primary choices visible and advanced choices collapsed by default', async () => {
     const user = userEvent.setup()
     render(
