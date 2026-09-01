@@ -6,6 +6,10 @@ import {
   resolveCarouselSlideTextSlots,
 } from './carousel-style-profile'
 import {
+  clampBoxToCarouselSafeArea,
+  resolveCarouselSafeAreaContract,
+} from './carousel-safe-areas'
+import {
   parseEditableCarouselDocument,
   parseEditableCarouselManifest,
   type EditableCarouselDocument,
@@ -111,6 +115,18 @@ export function buildEditableCarouselDocument(params: {
     }
     const layout = selectedReferenceLayout(input, slide)
     const { headline, body } = resolveCarouselSlideTextSlots(input.styleProfile, slide)
+    // ENG-416: the export ships the SAME resolved geometry the renderer painted. Every editable
+    // text box below is clamped inside the safe area, so a Canva/PowerPoint import cannot carry a
+    // box the render never used.
+    const safeArea = resolveCarouselSafeAreaContract({
+      profile: input.styleProfile,
+      slide,
+      canvas: { width: input.width, height: input.height },
+      hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+      copySample: `${slide.headline} ${slide.body ?? ''}`,
+    })
+    const headlineBox = safeArea.slots.headline.box
+    const bodyBox = safeArea.slots.body.box
     const variantSlides = Array.isArray(variant.renderMetadata?.slides) ? variant.renderMetadata.slides : []
     const storedSlide = variantSlides[index] && typeof variantSlides[index] === 'object'
       ? variantSlides[index] as Record<string, unknown>
@@ -232,14 +248,15 @@ export function buildEditableCarouselDocument(params: {
     const headlineRequestedSize = storedTypography?.detected.sizePx ?? headline.typography?.sizePx ?? 64
     const headlineWeight = storedTypography?.selected.weight ?? headline.typography?.weight ?? input.theme.headingFontWeight ?? 700
     const headlineLineHeight = storedTypography?.detected.lineHeight ?? headline.typography?.lineHeight ?? 1.05
+    const headlineMaxLines = Math.min(headline.maxLines, Math.max(1, safeArea.slots.headline.budget.maxLines))
     const headlineSize = fitEditableTextSize({
       text: slide.headline, fontFamily: selectedHeadingFont, fontWeight: headlineWeight,
       requestedSizePx: headlineRequestedSize, lineHeight: headlineLineHeight,
-      maxLines: headline.maxLines, box: headline.box, canvas: input,
+      maxLines: headlineMaxLines, box: headlineBox, canvas: input,
     })
     elements.push({
       id: `slide-${slide.position}-headline`, name: 'Headline', type: 'text',
-      box: headline.box, zIndex: 30, locked: false, origin: 'operator', warnings: [],
+      box: headlineBox, zIndex: 30, locked: false, origin: 'operator', warnings: [],
       text: slide.headline,
       spans: (headline.colorSemantics?.emphasisColor || (layout?.headlineHighlightMode && layout.headlineHighlightMode !== 'none'))
         ? highlightSpans(
@@ -253,13 +270,18 @@ export function buildEditableCarouselDocument(params: {
       fontSelection: headingSubstituted ? 'substituted' : 'exact',
       requestedFontSizePx: headlineRequestedSize, fontSizePx: headlineSize,
       fontWeight: headlineWeight, lineHeight: headlineLineHeight,
-      align: headline.align, paddingPx: 0, borderRadiusPx: 0, maxLines: headline.maxLines,
+      align: headline.align, paddingPx: 0, borderRadiusPx: 0, maxLines: headlineMaxLines,
     })
 
     if (slide.eyebrow) {
       elements.push({
         id: `slide-${slide.position}-eyebrow`, name: 'Eyebrow', type: 'text',
-        box: { x: headline.box.x, y: Math.max(0, headline.box.y - 0.05), width: headline.box.width, height: 0.04 },
+        box: safeArea.slots.eyebrow.presence === 'forbidden'
+          ? clampBoxToCarouselSafeArea(
+              { x: headlineBox.x, y: Math.max(0, headlineBox.y - 0.05), width: headlineBox.width, height: 0.04 },
+              safeArea,
+            )
+          : safeArea.slots.eyebrow.box,
         zIndex: 29, locked: false, origin: 'inferred', warnings: [], text: slide.eyebrow,
         spans: [], color: input.theme.accent, fontFamily: input.theme.accentFont ?? input.theme.bodyFont,
         fontSizePx: 23, fontWeight: input.theme.accentFontWeight ?? 700, lineHeight: 1,
@@ -267,22 +289,33 @@ export function buildEditableCarouselDocument(params: {
       })
     }
 
+    const bodyMaxLines = Math.min(body.maxLines, Math.max(1, safeArea.slots.body.budget.maxLines))
     if (slide.body && body.presence !== 'forbidden') {
       elements.push({
-        id: `slide-${slide.position}-body`, name: 'Body', type: 'text', box: body.box,
+        id: `slide-${slide.position}-body`, name: 'Body', type: 'text', box: bodyBox,
         zIndex: 31, locked: false, origin: 'operator', warnings: [], text: slide.body, spans: [],
         color: body.colorSemantics?.baseColor ?? body.typography?.color ?? input.theme.foreground, fontFamily: input.theme.bodyFont,
-        fontSizePx: body.typography?.sizePx ?? 32,
+        fontSizePx: fitEditableTextSize({
+          text: slide.body, fontFamily: input.theme.bodyFont,
+          fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
+          requestedSizePx: body.typography?.sizePx ?? 32,
+          lineHeight: body.typography?.lineHeight ?? 1.25,
+          maxLines: bodyMaxLines, box: bodyBox, canvas: input,
+        }),
+        requestedFontSizePx: body.typography?.sizePx ?? 32,
         fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
         lineHeight: body.typography?.lineHeight ?? 1.25, align: body.align, paddingPx: 0,
-        borderRadiusPx: 0, maxLines: body.maxLines,
+        borderRadiusPx: 0, maxLines: bodyMaxLines,
       })
     }
 
     if (slide.attribution) {
       elements.push({
         id: `slide-${slide.position}-attribution`, name: 'Attribution', type: 'text',
-        box: { x: body.box.x, y: Math.min(0.92, body.box.y + body.box.height), width: body.box.width, height: 0.05 },
+        box: clampBoxToCarouselSafeArea(
+          { x: bodyBox.x, y: Math.min(0.92, bodyBox.y + bodyBox.height), width: bodyBox.width, height: 0.05 },
+          safeArea,
+        ),
         zIndex: 32, locked: false, origin: 'inferred', warnings: [], text: slide.attribution,
         spans: [], color: input.theme.muted, fontFamily: input.theme.bodyFont, fontSizePx: 26,
         fontWeight: 600, lineHeight: 1.2, align: body.align, paddingPx: 0, borderRadiusPx: 0, maxLines: 2,
@@ -293,7 +326,7 @@ export function buildEditableCarouselDocument(params: {
       const footer = layout?.sourceFooter
       elements.push({
         id: `slide-${slide.position}-source`, name: 'Source footer', type: 'text',
-        box: footer?.box ?? { x: 0.07, y: 0.95, width: 0.86, height: 0.03 },
+        box: safeArea.slots.footer.box,
         zIndex: 33, locked: false, origin: footer ? 'detected' : 'inferred',
         confidence: footer?.confidence, warnings: [], text: slide.sourceLine, spans: [],
         color: footer?.typography?.color ?? input.theme.muted, fontFamily: input.theme.bodyFont,

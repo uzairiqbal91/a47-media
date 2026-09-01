@@ -243,6 +243,37 @@ export function extractStrictGuidelineRules(
 }
 
 /**
+ * ─── VOICE, NOT OBEDIENCE (2026-08-31) ───
+ *
+ * The measurement above says plainly that restating a red line more forcefully does not move
+ * compliance — it sat at ~60% before the hoist and after it. So this block deliberately does NOT
+ * try again with louder wording. It adds the one thing the earlier attempt never supplied: the
+ * REFORMULATION that lets the writer keep the material and still honour the rule.
+ *
+ * Measured on Daman Markets (prod), 23 blocked pieces over 2026-08-22..30. Their red line is
+ * `Never advise readers to take an investment action`, and it drives 14 of the 40 flags — the
+ * largest single cause. Reading the flagged sentences in context, the facts were never the problem
+ * and neither was sourcing:
+ *
+ *   "Investors should group GCC countries that have less volatility connectedness while
+ *    assigning optimal portfolio weights.⁽¹⁾"
+ *
+ * That carries its citation. The study found that grouping this way worked; the sentence turns the
+ * finding into an instruction addressed to the reader. Same fact, same source, different speaker —
+ * and only one of the two is an investment recommendation.
+ *
+ * This is why the repair kept failing. 21 of the 23 blocks came back `fidelity_refused`: asked to
+ * remove advice, the repair DELETED the claim, which changes what the piece says, so the fidelity
+ * comparator correctly refused it. Re-attribution is the edit that removes the violation while
+ * leaving every fact standing, and nothing in the prompt ever asked for it.
+ *
+ * Scoped to clients that state red lines because that is where the failure lives, and because a
+ * writer with no prohibitions to honour has nothing to reformulate. Deliberately NOT phrased as
+ * "avoid advice" — an instruction to avoid a thing is what produces deletion. It names the
+ * rewrite.
+ */
+
+/**
  * The block hoisted into the writer prompt, or `''` when the client states no red lines.
  *
  * Phrased as an absolute and placed by the caller AFTER the requested format, so it is the last
@@ -260,6 +291,26 @@ optional under a tight word count. Every one of them applies to this piece. If h
 the target length conflict, honour these and let the piece run long.
 
 ${redLines}
+
+### How to honour these without losing the material
+
+A rule is almost never a reason to drop a fact. It is a reason to say the fact in the publication's
+own voice. When something you want to write would cross a line above, RE-ATTRIBUTE it — do not
+delete it:
+
+- A finding stays a finding. Say what the source established, not what the reader should do about
+  it. "The study found that grouping GCC markets by volatility connectedness improved portfolio
+  outcomes" reports the same result as "Investors should group GCC countries by volatility
+  connectedness" — but the first is reporting and the second is advice.
+- Keep the citation exactly where it was. Re-attributing changes who is speaking, never which
+  source the claim rests on.
+- Do not address the reader with an instruction about what to do, hold, buy, avoid, prioritise or
+  position. Describe what happened, what was measured, and what the people involved concluded.
+- If a whole section only works as guidance to the reader, rewrite it as analysis of the evidence.
+  Do not simply cut it, and do not hedge it into vagueness.
+
+Deleting the sentence is the wrong repair: it loses information the piece was built on. Say the
+same thing as the publication, about the world.
 `
 }
 

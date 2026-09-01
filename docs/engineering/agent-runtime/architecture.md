@@ -1,7 +1,7 @@
 # Agent Runtime Architecture
 
 **Status:** Current architectural contract
-**Last reviewed:** August 24, 2026
+**Last reviewed:** September 1, 2026
 
 The agency operating workbench uses Vercel Workflow DevKit for durable agent execution. This runtime is separate from the consumer generation platform, although approved tools may reuse existing generation services.
 
@@ -40,7 +40,7 @@ WorkflowAgent is the only supported newsroom chat runtime. Do not introduce Trig
 | Isolated effect endpoint | `src/app/api/internal/agent-effects/route.ts` |
 | Workspace chat UI | `src/components/workspace/ChatPanel.tsx` |
 
-Use the registry and its parity tests to discover the current tools. Do not copy a numbered tool inventory into documentation.
+Use the registry and its parity tests to discover the current tools. Do not copy a numbered tool inventory into documentation. Recent additions live in that registry too: `read_attachment` (operator-attached image, context only) and `ask_operator` (the only question path; stripped from unattended runs).
 
 Retired Reels/Paper Explainer and AI Avatar tools are not supported product capabilities or extension points. Historical records and storage assets remain available through the shared media library, but executable agent paths must not be restored.
 

@@ -40,7 +40,7 @@ describe('DashboardRouteGuard', () => {
   })
 
   it('redirects a locked user from a dashboard descendant not in the allowlist', async () => {
-    pathname = '/dashboard/articles'
+    pathname = '/dashboard/automations'
     render(<DashboardRouteGuard isUnlocked={false} />)
 
     await waitFor(() => expect(replace).toHaveBeenCalledWith(DEFAULT_DASHBOARD_ROUTE))

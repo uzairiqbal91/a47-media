@@ -26,7 +26,13 @@ import { uploadChatAttachment } from '@/app/w/[workspaceId]/actions'
 import {
   createA47WorkflowChatTransport,
   type ActiveAgentTaskSnapshot,
+  type PendingClarifyingQuestions,
 } from '@/lib/agent/client/a47-workflow-chat-transport'
+import {
+  formatAnswersForModel,
+  type ClarifyingAnswer,
+  type ClarifyingQuestion,
+} from '@/lib/agent/clarifying-questions'
 import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
@@ -37,6 +43,7 @@ import { streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
+import { ClarifyingQuestions, type ClarifyingQuestionsHandle } from './ClarifyingQuestions'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
@@ -276,6 +283,38 @@ function SearchResultRow({
   )
 }
 
+
+/**
+ * ENG-478 — reads the question set off the active-task payload.
+ *
+ * Fails CLOSED to `null`: a malformed set renders nothing and the operator gets the plain reply
+ * box, which still works. Rendering a half-parsed set would put an unanswerable card over the only
+ * way to reply.
+ */
+function parsePendingQuestions(value: unknown): PendingClarifyingQuestions | null {
+  if (!value || typeof value !== 'object') return null
+  const row = value as Record<string, unknown>
+  if (!Array.isArray(row.questions) || row.questions.length === 0) return null
+  const questions: ClarifyingQuestion[] = []
+  for (const entry of row.questions) {
+    if (!entry || typeof entry !== 'object') return null
+    const item = entry as Record<string, unknown>
+    if (typeof item.question !== 'string' || !Array.isArray(item.options)) return null
+    const options = item.options.filter((option): option is string => typeof option === 'string')
+    if (options.length < 2) return null
+    questions.push({ question: item.question, options })
+  }
+  return {
+    id: String(row.id ?? ''),
+    waitSequence: Number(row.waitSequence ?? 0),
+    questions,
+    expiresAt: String(row.expiresAt ?? ''),
+    // Fails CLOSED: an older server that does not send the field yields a read-only card rather
+    // than an interactive one whose every click ends in a 403.
+    canAnswer: row.canAnswer === true,
+  }
+}
+
 function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null {
   const task = (value as { task?: Record<string, unknown> | null })?.task
   if (!task) return null
@@ -287,6 +326,7 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
     waitSequence: Number(task.waitSequence ?? 0),
     streamTailIndex: Number.isInteger(task.streamTailIndex) ? Number(task.streamTailIndex) : null,
     inputWaitSequence: Number.isInteger(task.inputWaitSequence) ? Number(task.inputWaitSequence) : null,
+    pendingQuestions: parsePendingQuestions(task.pendingQuestions),
     approvals: Array.isArray(task.pendingApprovals)
       ? task.pendingApprovals.map((approval) => {
           const row = approval as Record<string, unknown>
@@ -329,6 +369,59 @@ export function ChatPanel() {
   const [jumpNote, setJumpNote] = useState<string | null>(null)
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
+  // ENG-478 — the clarifying-question walk-through's transient UI state.
+  const [answeringQuestions, setAnsweringQuestions] = useState(false)
+  const [questionError, setQuestionError] = useState<string | null>(null)
+  const [questionStep, setQuestionStep] = useState<{ index: number; total: number } | null>(null)
+  const clarifyingRef = useRef<ClarifyingQuestionsHandle | null>(null)
+
+  /**
+   * Posts a completed answer set to the SAME endpoint a typed reply uses.
+   *
+   * "No separate code path for the answer" is an acceptance criterion, not a preference: a clicked
+   * answer and a typed one must wake the task identically or the two diverge the first time one of
+   * them is changed. The prose in `message` is what the model reads; `answers` is the structured
+   * record the ask-quality measurement reads.
+   */
+  const submitClarifyingAnswers = useCallback(async (
+    taskId: string,
+    waitSequence: number,
+    questions: readonly { question: string }[],
+    answers: readonly ClarifyingAnswer[],
+  ) => {
+    setAnsweringQuestions(true)
+    setQuestionError(null)
+    try {
+      const response = await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientRequestId: crypto.randomUUID(),
+          waitSequence,
+          message: formatAnswersForModel(questions as never, answers as never),
+          answers,
+        }),
+      })
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string }
+        throw new Error(body.error ?? 'Could not send your answers')
+      }
+      setQuestionStep(null)
+      setActiveTask((current) => current
+        ? {
+            ...current,
+            status: 'dispatching',
+            currentStage: 'resuming',
+            statusReason: null,
+            pendingQuestions: null,
+          }
+        : current)
+    } catch (error) {
+      setQuestionError(error instanceof Error ? error.message : 'Could not send your answers')
+    } finally {
+      setAnsweringQuestions(false)
+    }
+  }, [workspace.id])
   const activeTaskRef = useRef(activeTask)
   activeTaskRef.current = activeTask
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
@@ -1019,6 +1112,21 @@ export function ChatPanel() {
     ) return
     if (attachments.some((attachment) => attachment.uploading)) return
 
+    // ENG-478 D4 — the composer is never locked, so whatever is typed while a question is on
+    // screen ANSWERS it. This must come before anything below: `setActiveTask(null)` would wipe
+    // the question card, and the chat route would then try to open a second turn on a
+    // conversation whose task is still non-terminal, which the
+    // `agent_tasks_one_nonterminal_conversation` unique index rejects. The operator would lose the
+    // card AND get an error, with the task left parked until it expired.
+    if (
+      text
+      && activeTask?.pendingQuestions?.canAnswer
+      && clarifyingRef.current?.answerCurrent(text)
+    ) {
+      setInput('')
+      return
+    }
+
     setInput('')
     setAttachments([])
     setActiveTask(null)
@@ -1055,7 +1163,7 @@ export function ChatPanel() {
     reattachCountRef.current = 0
     deadTurnHandledRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
-  }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
+  }, [activeTask?.pendingQuestions, attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
@@ -1224,7 +1332,7 @@ export function ChatPanel() {
 
   return (
     <div
-      className="w-full h-full bg-card border-r border-black/10 flex flex-col"
+      className="chat-container w-full h-full bg-card border-r border-black/10 flex flex-col"
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return
         event.preventDefault()
@@ -1356,16 +1464,49 @@ export function ChatPanel() {
           />
         ))}
         {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence ? (
-          <AgentTaskInputCard
-            workspaceId={workspace.id}
-            taskId={activeTask.taskId}
-            waitSequence={activeTask.inputWaitSequence}
-            onSubmitted={() => {
-              setActiveTask((current) => current
-                ? { ...current, status: 'dispatching', currentStage: 'resuming', statusReason: null }
-                : current)
-            }}
-          />
+          // A question set gets the clickable walk-through; a wait raised any other way still gets
+          // the bare textarea that has shipped since July. Both post to the same endpoint.
+          activeTask.pendingQuestions ? (
+            <div className="mx-4 mt-3">
+              <ClarifyingQuestions
+                ref={clarifyingRef}
+                questions={activeTask.pendingQuestions.questions}
+                state={activeTask.pendingQuestions.canAnswer ? 'pending' : 'locked'}
+                submitting={answeringQuestions}
+                error={questionError}
+                onStepChange={setQuestionStep}
+                onSubmit={(answers) => {
+                  void submitClarifyingAnswers(
+                    activeTask.taskId,
+                    activeTask.inputWaitSequence as number,
+                    activeTask.pendingQuestions?.questions ?? [],
+                    answers,
+                  )
+                }}
+              />
+            </div>
+          ) : (
+            <AgentTaskInputCard
+              workspaceId={workspace.id}
+              taskId={activeTask.taskId}
+              waitSequence={activeTask.inputWaitSequence}
+              onSubmitted={() => {
+                setActiveTask((current) => current
+                  ? { ...current, status: 'dispatching', currentStage: 'resuming', statusReason: null }
+                  : current)
+              }}
+            />
+          )
+        ) : null}
+        {questionStep && activeTask?.pendingQuestions?.canAnswer ? (
+          // D4 — the composer is never locked, so it has to say where a typed reply will land.
+          // Without this line the operator types an aside and is surprised it became their answer.
+          <div className="flex items-center gap-1.5 px-4 pt-2.5 text-[11px] leading-snug text-primary">
+            <span className="h-1 w-1 shrink-0 rounded-full bg-primary" aria-hidden />
+            {questionStep.total > 1
+              ? `Your reply answers question ${questionStep.index + 1} of ${questionStep.total}`
+              : 'Your reply answers the question above'}
+          </div>
         ) : null}
         {loadedArchived ? (
           <div className="px-4 pt-2.5 text-[11px] text-muted-foreground leading-snug">

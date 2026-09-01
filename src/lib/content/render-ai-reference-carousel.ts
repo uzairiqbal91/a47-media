@@ -175,6 +175,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       client: params.serviceClient,
       input: context.input,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
+      adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
       contentReferenceUrls,
       mode: referenceMode,
     })

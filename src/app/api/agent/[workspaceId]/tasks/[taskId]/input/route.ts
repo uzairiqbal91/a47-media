@@ -1,6 +1,7 @@
 import { resumeHook } from 'workflow/api'
 import { z } from 'zod'
 
+import { clarifyingAnswerSetSchema } from '@/lib/agent/clarifying-questions'
 import { createApprovalStore } from '@/lib/agent/durable/approval-store'
 import { resumeTaskAfterInput } from '@/lib/agent/durable/waits'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
@@ -9,11 +10,20 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
+/**
+ * `message` stays REQUIRED for every caller.
+ *
+ * ENG-478's clarifying answers arrive as `answers` AND as prose in `message` — the prose is what
+ * the model reads when the task wakes up, the structured set is what D9 measures. Making `answers`
+ * an alternative to `message` would have let a clarifying reply land with nothing for the model to
+ * read. The bare textarea that has shipped since July still posts `message` alone and is unchanged.
+ */
 const taskInputSchema = z
   .object({
     clientRequestId: z.string().uuid(),
     waitSequence: z.number().int().min(1).max(1000),
     message: z.string().trim().min(1).max(10_000),
+    answers: clarifyingAnswerSetSchema.optional(),
   })
   .strict()
 
@@ -58,7 +68,9 @@ export async function POST(
         actorUserId: user.id,
         clientRequestId: parsed.data.clientRequestId,
         waitSequence: parsed.data.waitSequence,
-        content: { message: parsed.data.message },
+        content: parsed.data.answers
+          ? { message: parsed.data.message, answers: parsed.data.answers }
+          : { message: parsed.data.message },
       },
     })
     return Response.json({ success: true, result })

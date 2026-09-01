@@ -110,6 +110,12 @@ export interface CarouselRenderInput {
   height: typeof CAROUSEL_RENDER_HEIGHT
   theme: CarouselRenderTheme
   styleProfile: CarouselStyleProfile
+  /**
+   * True when the operator attached a reference image for this piece. The brand's saved look has
+   * already stood down by this point (neutral style profile, no brand reference images); this flag
+   * is what stops the PROMPT from re-asserting it as authoritative colour and type guidance.
+   */
+  referenceLed?: boolean
   slides: CarouselRenderSlide[]
 }
 

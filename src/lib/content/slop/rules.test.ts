@@ -8,8 +8,10 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { CATALOGUE, patternById } from './catalogue'
-import { classifyEmDashes, classifyWithinSentence, emDashRuleFires } from './em-dash'
+import { CATALOGUE, patternById, patternIdsForSurface, type PatternId } from './catalogue'
+import { LIVE_SLOP_CONFIG } from './config'
+import { filterText } from './filter'
+import { classifyEmDashes, classifyWithinSentence } from './em-dash'
 import { RULES, countWords, flagsPerThousandWords, ruleFor, scanText, type SlopFlag } from './rules'
 import { splitSentences } from './sentences'
 
@@ -78,13 +80,39 @@ describe('disposition is per instance (R25)', () => {
     }
   })
 
+  /**
+   * ENG-447 (KTD6) narrowed this invariant, and the narrowing is the point of the change.
+   *
+   * The rule used to be: a mechanical pattern with no replacement is AMBIGUOUS — recorded, and only
+   * offered to the structural stage when another flag shares its sentence. That is still true of
+   * every pattern except the two ENG-447 must drive to zero. An `em-dash` or `title-case-heading`
+   * instance with no mechanical repair is `structural`, so it routes on its own; a lone
+   * unrepairable `robust` is still ambiguous and still costs nothing.
+   */
+  const ROUTES_WITHOUT_A_SECOND_FLAG: readonly PatternId[] = ['em-dash', 'title-case-heading']
+
   it('derives disposition from the presence of a replacement, never from the pattern alone', () => {
     for (const flag of allFlags()) {
       const repair = patternById(flag.patternId).repair
+      const unrepairableDisposition = ROUTES_WITHOUT_A_SECOND_FLAG.includes(flag.patternId)
+        ? 'structural'
+        : 'ambiguous'
       const expected =
-        repair === 'structural' ? 'structural' : flag.replacement === undefined ? 'ambiguous' : 'mechanical'
+        repair === 'structural' ? 'structural' : flag.replacement === undefined ? unrepairableDisposition : 'mechanical'
       expect(flag.disposition, `${flag.patternId} "${flag.match}"`).toBe(expected)
     }
+  })
+
+  it('the carve-out is exactly two patterns — everything else still waits for a second flag', () => {
+    // Pinned as a set so widening the carve-out is a reviewed edit rather than a side effect: every
+    // id added here turns a lone recorded instance into a model call on every short piece.
+    const structuralWhenUnrepairable = new Set(
+      allFlags()
+        .filter((f) => patternById(f.patternId).repair === 'mechanical' && f.replacement === undefined)
+        .filter((f) => f.disposition === 'structural')
+        .map((f) => f.patternId),
+    )
+    expect([...structuralWhenUnrepairable].sort()).toEqual([...ROUTES_WITHOUT_A_SECOND_FLAG].sort())
   })
 
   it('splits banned vocabulary per word: a context-free swap is mechanical, the rest are recorded', () => {
@@ -113,9 +141,25 @@ describe('disposition is per instance (R25)', () => {
 describe('em dash classification (KTD4, R25)', () => {
   const dense = (sentence: string) => `${sentence} A—B and C—D follow.`
 
-  it('does not fire below the pilot’s rate gate — one dash is punctuation, not a tell', () => {
-    expect(emDashRuleFires('A single dash — like this — is fine in a long passage of prose.')).toBe(false)
-    expect(classifyEmDashes('The budget passed — a signal to markets.')).toEqual([])
+  /**
+   * ENG-447 (R7, KTD6) — THE RATE GATE IS GONE. Rewritten rather than deleted, so the change of
+   * policy is visible in the diff at the exact assertions that used to state the old one.
+   *
+   * The pilot's gate reported nothing below 3 dashes AND 0.004 density, on the reading that a
+   * single em dash is punctuation and only clusters are a tell. Andre's decision is that every em
+   * dash goes: the 30-day measurement found 622 dashes across 93 articles, and a rule that reported
+   * none of the ones below its own floor could never reach the zero the tile has to show.
+   */
+  it('fires on a LONE dash now — the pilot’s rate gate is deleted (AE1)', () => {
+    const single = classifyEmDashes('The budget passed — a signal to markets.')
+    expect(single).toHaveLength(1)
+    expect(single[0]!.subclass).toBe('appositive')
+    // The span absorbed both surrounding spaces, so the replacement restores exactly one.
+    expect(single[0]!.replacement).toBe(', ')
+
+    // Two dashes in one long sentence: under the old gate, 2 < EM_DASH_MIN_COUNT reported nothing.
+    const two = classifyEmDashes('A single dash — like this — is fine in a long passage of prose.')
+    expect(two).toHaveLength(2)
   })
 
   const classifyOne = (sentence: string) => {
@@ -207,9 +251,14 @@ describe('em dash classification (KTD4, R25)', () => {
   })
 
   it('never edits a dash between figures', () => {
+    // ENG-447 (KTD6) — a numeric range now has a mechanical repair: the en dash it should always
+    // have been. It is the one non-appositive sub-class with a substitution that cannot change a
+    // clause's grammar, because there is no clause — and leaving it ambiguous would have parked a
+    // whole sub-class permanently in the tile's "left in, unsafe to fix" column for the sake of a
+    // character swap typography already has an answer for.
     const [flag] = classifyOne('Revenue rose over 2020—2024 across the group.')
     expect(flag!.subclass).toBe('numeric-range')
-    expect(flag!.replacement).toBeUndefined()
+    expect(flag!.replacement).toBe('–')
   })
 
   it('classifies every dash in a cluster as ambiguous', () => {
@@ -276,7 +325,9 @@ describe('title case (R8 — a repair must not damage an entity)', () => {
   it('records rather than guesses when no word appears lowercase in the body', () => {
     const text = '## Bank Negara Raises Rates\n\nपाठ.'
     const flag = ruleFor('title-case-heading').scan(text)[0]!
-    expect(flag.disposition).toBe('ambiguous')
+    // ENG-447 (R8, KTD6): still not guessed at mechanically — but no longer left alone either. It
+    // routes to sentence repair, which can settle a heading the body's own evidence cannot.
+    expect(flag.disposition).toBe('structural')
     expect(flag.replacement).toBeUndefined()
   })
 
@@ -287,7 +338,7 @@ describe('title case (R8 — a repair must not damage an entity)', () => {
     const text =
       '## The Licensing Constraint Nobody Talks About\n\nThe licensing constraint is real and the rules are strict.'
     const flag = ruleFor('title-case-heading').scan(text)[0]!
-    expect(flag.disposition).toBe('ambiguous')
+    expect(flag.disposition).toBe('structural')
     expect(flag.replacement).toBeUndefined()
   })
 
@@ -429,5 +480,151 @@ describe('the catalogue and the rule registry stay in step', () => {
     // any of them and that the default id list is the whole catalogue.
     expect(scanText(text, CATALOGUE.map((p) => p.id))).toEqual(scanText(text))
     expect(fired.size).toBeGreaterThan(8)
+  })
+})
+
+describe('ENG-447 U2 — the three rules that change when the live config is in force', () => {
+  describe('emoji-anywhere (R6, KTD7)', () => {
+    it('AE4: strips an emoji and its trailing space from a post body, changing no word', () => {
+      const text = '🚀 Big news: the fund closed its second round today.'
+      const flags = ruleFor('emoji-anywhere').scan(text)
+      expect(flags).toHaveLength(1)
+      expect(flags[0]!.replacement).toBe('')
+      const out = text.slice(0, flags[0]!.start) + flags[0]!.replacement + text.slice(flags[0]!.end)
+      expect(out).toBe('Big news: the fund closed its second round today.')
+    })
+
+    it('leaves headings to emoji-in-heading, so one emoji is never counted twice', () => {
+      // The two ids PARTITION the text. Overlapping them would double every heading emoji in
+      // `fired` and `shippedFired` — the tile's numerator — and hand the deterministic stage two
+      // edits for one span, the second of which it would skip as an overlap.
+      const text = '## 🚀 The Heading\n\nBody text with 🎯 a target.'
+      const anywhere = ruleFor('emoji-anywhere').scan(text)
+      const inHeading = ruleFor('emoji-in-heading').scan(text)
+      expect(anywhere).toHaveLength(1)
+      expect(anywhere[0]!.match).toContain('🎯')
+      expect(inHeading).toHaveLength(1)
+      expect(inHeading[0]!.match).toContain('🚀')
+      // No overlap at all between the two rules' spans.
+      expect(anywhere[0]!.start).toBeGreaterThan(inHeading[0]!.end)
+    })
+
+    it('is audience-agnostic: a voice engine reads it aloud or garbles it, so it reaches a listener', () => {
+      expect(patternById('emoji-anywhere').audience).toBe('audience_agnostic')
+      expect(patternById('emoji-anywhere').repair).toBe('mechanical')
+      expect(patternIdsForSurface('spoken')).toContain('emoji-anywhere')
+      // AE10's other half: the reader-only rules stay absent from the spoken set.
+      expect(patternIdsForSurface('spoken')).not.toContain('em-dash')
+      expect(patternIdsForSurface('spoken')).not.toContain('title-case-heading')
+      expect(patternIdsForSurface('spoken')).not.toContain('emoji-in-heading')
+    })
+
+    it('survives inside a code span, and IS removed from a link label', async () => {
+      // ENG-447's plan asked for "an emoji inside a markdown link label or a code span is PROTECTED
+      // AND RECORDED". Two corrections, both from the code rather than the plan:
+      //
+      //   1. A fully-protected span is not "recorded" and cannot be. The deterministic stage scans
+      //      a MASKED copy, so a rule never sees a protected character at all — there is no flag to
+      //      record. Only a match that STRADDLES a protected boundary reaches `skip('protected-
+      //      range')`. Recording the inside of a code span would need a second scan of the unmasked
+      //      text, which is precisely the leak masking exists to prevent.
+      //   2. A link LABEL is not protected, and should not be. `protected-ranges.ts` covers the
+      //      `(url)` target and deliberately not the text. Deleting an emoji from a label changes no
+      //      destination and no word; protecting link text would exempt a large share of social copy
+      //      from every rule in the catalogue.
+      const text = 'Use `emoji 🚀 here` in code, and [🎯 read more](https://example.com/a) after.'
+      const result = await filterText({
+        text,
+        surface: 'written',
+        language: 'en',
+        config: LIVE_SLOP_CONFIG,
+        disclaimerTexts: [],
+        outletNames: [],
+        rewrite: (async () => {
+          throw new Error('no rewrite expected')
+        }) as never,
+      })
+      expect(result.text).toBe('Use `emoji 🚀 here` in code, and [read more](https://example.com/a) after.')
+      expect(result.record.edits).toHaveLength(1)
+      expect(result.record.edits[0]!.before).toBe('🎯 ')
+      // And the URL is byte-identical, which is the protection that was actually at stake.
+      expect(result.text).toContain('https://example.com/a')
+    })
+
+    it('flags a run of emoji as one instance, and several runs separately', () => {
+      const flags = ruleFor('emoji-anywhere').scan('Great 🎉🎊 news, and more 🚀 later.')
+      expect(flags).toHaveLength(2)
+    })
+  })
+
+  describe('every em dash is classified now (R7, KTD6)', () => {
+    it('a lone independent-clause dash is STRUCTURAL, so it routes on its own (AE2, AE10)', () => {
+      // Today a span needs a SECOND flag in its sentence before the structural stage is offered it
+      // (R25's cost rule). A dash that must go and has no mechanical repair has to be able to route
+      // by itself, or R7's "every em dash is removed" is unreachable for seven of the eight
+      // sub-classes.
+      const flags = ruleFor('em-dash').scan('Talks collapsed — the company withdrew.')
+      expect(flags).toHaveLength(1)
+      expect(flags[0]!.subclass).toBe('independent-clause')
+      expect(flags[0]!.disposition).toBe('structural')
+      expect(flags[0]!.replacement).toBeUndefined()
+    })
+
+    it('an appositive dash stays MECHANICAL — a free repair is not sent to a model', () => {
+      const text = 'The regulator moved first — a rare step.'
+      const flags = ruleFor('em-dash').scan(text)
+      expect(flags[0]!.disposition).toBe('mechanical')
+      // AE1: the dash becomes a comma and every other character is unchanged.
+      expect(text.slice(0, flags[0]!.start) + flags[0]!.replacement + text.slice(flags[0]!.end)).toBe(
+        'The regulator moved first, a rare step.',
+      )
+    })
+
+    it('a numeric range is mechanical and becomes an en dash', () => {
+      const text = 'Revenue rose over 2019—2021 across the group.'
+      const flags = ruleFor('em-dash').scan(text)
+      expect(flags[0]!.disposition).toBe('mechanical')
+      const out = text.slice(0, flags[0]!.start) + flags[0]!.replacement + text.slice(flags[0]!.end)
+      expect(out).toBe('Revenue rose over 2019–2021 across the group.')
+    })
+
+    it.each(['colon-substitute', 'paired-with-comma', 'paired-no-comma', 'cluster'] as const)(
+      'the %s sub-class is structural, not ambiguous',
+      (subclass) => {
+        const samples: Record<string, string> = {
+          'colon-substitute': 'The plan had three parts — money, land, and time, all contested.',
+          'paired-with-comma': 'The plan — long, contested — finally passed.',
+          'paired-no-comma': 'The plan — two years in the making — finally passed.',
+          cluster: 'It was fast — cheap — and simple — somehow.',
+        }
+        const flags = ruleFor('em-dash').scan(samples[subclass]!)
+        expect(flags.length).toBeGreaterThan(0)
+        expect(flags.every((f) => f.subclass === subclass)).toBe(true)
+        expect(flags.every((f) => f.disposition === 'structural')).toBe(true)
+      },
+    )
+  })
+
+  describe('an unsettled Title Case heading routes on its own (R8, KTD6)', () => {
+    it('AE3: a heading the body can settle is down-cased mechanically', () => {
+      const text =
+        '## Why This Transmission Channel Matters\n\nRates move slowly, and this transmission channel matters because it works.'
+      const flags = ruleFor('title-case-heading').scan(text)
+      expect(flags).toHaveLength(1)
+      expect(flags[0]!.disposition).toBe('mechanical')
+      expect(flags[0]!.replacement).toBe('Why this transmission channel matters')
+    })
+
+    it('AE3: a heading carrying a proper noun the body never lowercases is STRUCTURAL', () => {
+      // "Bank Negara Raises Rates" must not become "Bank negara raises rates". The all-or-nothing
+      // rule already refuses the partial down-case; ENG-447 changes what happens to the refusal —
+      // it becomes a structural candidate that routes to sentence repair, rather than an ambiguous
+      // flag that is recorded and left.
+      const text = '## Bank Negara Raises Rates\n\nThe central bank moved on Tuesday.'
+      const flags = ruleFor('title-case-heading').scan(text)
+      expect(flags).toHaveLength(1)
+      expect(flags[0]!.disposition).toBe('structural')
+      expect(flags[0]!.replacement).toBeUndefined()
+    })
   })
 })

@@ -5,10 +5,12 @@ import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
+  READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { clarifyingQuestionSetSchema } from '@/lib/agent/clarifying-questions'
 import type {
   AgentToolRegistration,
   RegistrationInput,
@@ -640,6 +642,28 @@ export function createAgentToolRegistry(
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_image'],
     }),
     register({
+      name: 'read_attachment',
+      label: 'Reading the attachment',
+      description:
+        'Look at an image the operator attached in THIS chat and describe it, including reading any '
+        + 'text in it. Pass the exact path from the attachment manifest. Use this when they ask what '
+        + 'an image shows, says, or contains. To STYLE a generation on the image instead, do NOT call '
+        + 'this — forward the path as reference_images to generate_full_pipeline. What you read here '
+        + 'is context for the conversation, NEVER a citable source: it is not a fetched page, so it can '
+        + 'never appear in a piece’s sources.',
+      inputSchema: z.object({
+        path: z.string().trim().min(1).max(4_000).describe(
+          'The exact own-storage path from the attachment manifest, e.g. '
+          + 'agent-chat-attachments/{workspaceId}/{uuid}.png. A brand-kit asset path works too.',
+        ),
+        question: z.string().trim().max(500).optional()
+          .describe('Optional focus for the read, in the operator’s own words.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: READ_ATTACHMENT_CREDIT_COST, timeoutMs: 180_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['analyze_attachment'],
+    }),
+    register({
       name: 'watch_video',
       label: 'Watching the video',
       description:
@@ -665,6 +689,37 @@ export function createAgentToolRegistry(
       }),
       executionClass: 'control', approval: 'never', availability: 'default',
       maxCredits: 0, timeoutMs: 30_000, retry: 'none', operationKeys: [],
+    }),
+    register({
+      name: 'ask_operator',
+      label: 'Asking you',
+      // ENG-478. HALF of the guard, and the weaker half. `forbidden` strips the tool from an
+      // unattended run's definitions, but tool-policy.ts's own docblock says a model can emit a
+      // call for a name it was never offered — so the executor refuses this tool again,
+      // independently, when the task is unattended. Precedent: #733, nine consecutive hourly runs
+      // that produced nothing because the agent needed a human and there was none.
+      headless: 'forbidden',
+      description:
+        'Ask the operator up to three short questions and pause until they answer. Each question '
+        + 'carries 2-4 distinct clickable answers; the interface always adds its own free-text '
+        + 'escape, so never write an "other" or "something else" option yourself. '
+        + 'ALWAYS call this once before you start a new piece of work, before any research or '
+        + 'generation, and use their answers to shape it. After that, call it again only when '
+        + 'something is genuinely ambiguous and guessing wrong would waste the work. '
+        + 'Ask about choices only the operator can make — angle, length, audience, destination, '
+        + 'which of two readings they meant. Never ask what you can look up, and never ask them '
+        + 'to confirm something you already know. One question is better than three; ask for what '
+        + 'changes the output, not for completeness.',
+      inputSchema: z.object({
+        questions: clarifyingQuestionSetSchema.describe(
+          'One to three questions, asked in order. The operator sees one at a time.',
+        ),
+      }),
+      executionClass: 'control', approval: 'never', availability: 'default',
+      // Not local: a control tool runs inside a `'use step'`, and a step cannot await a durable
+      // hook. The adapter routes this one to the turn's own `askOperator`, exactly as it routes an
+      // approval to `requestApproval`.
+      maxCredits: 0, timeoutMs: 10_000, retry: 'none', operationKeys: [],
     }),
     register({
       name: 'complete_task',

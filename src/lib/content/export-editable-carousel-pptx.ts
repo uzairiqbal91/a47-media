@@ -3,6 +3,7 @@ import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { EditableCarouselDocument, EditableCarouselElement } from './editable-carousel-manifest'
 import { parseEditableCarouselDocument } from './editable-carousel-manifest'
+import { fitEditableTextSize } from './build-editable-carousel-document'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
@@ -268,6 +269,31 @@ async function padContainedImage(data: string, box: { w: number; h: number }): P
   return `data:image/png;base64,${padded.toString('base64')}`
 }
 
+/**
+ * PowerPoint and Canva resolve `fontFace` against THEIR font list, not ours. A face we measured at
+ * export time can be substituted on import for a wider one, and `fit: 'shrink'` is a viewer
+ * behaviour we cannot rely on across both apps. Re-measure every text element against the widest
+ * plausible substitute so the size written into the file already fits its box (ENG-416).
+ */
+const SUBSTITUTE_WIDTH_MARGIN = 1.08
+
+function substitutionSafeFontSize(
+  element: Extract<EditableCarouselElement, { type: 'text' }>,
+  canvas: { width: number; height: number },
+): number {
+  const fitted = fitEditableTextSize({
+    text: element.text,
+    fontFamily: element.fontFamily,
+    fontWeight: element.fontWeight,
+    requestedSizePx: element.fontSizePx,
+    lineHeight: element.lineHeight,
+    maxLines: element.maxLines,
+    box: element.box,
+    canvas,
+  })
+  return Math.max(1, Math.min(element.fontSizePx, fitted / SUBSTITUTE_WIDTH_MARGIN))
+}
+
 function textRuns(element: Extract<EditableCarouselElement, { type: 'text' }>) {
   const spans = element.spans.length > 0 ? element.spans : [{ text: element.text }]
   return spans.map((span) => ({
@@ -359,7 +385,7 @@ export async function exportEditableCarouselPptx(params: {
           ...box,
           objectName: element.name,
           fontFace: element.fontFamily,
-          fontSize: element.fontSizePx * pxToPt,
+          fontSize: substitutionSafeFontSize(element, manifest.canvas) * pxToPt,
           bold: element.fontWeight >= 600,
           color: color(element.color),
           breakLine: false,

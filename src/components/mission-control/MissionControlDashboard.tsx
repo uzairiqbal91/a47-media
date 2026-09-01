@@ -5,9 +5,11 @@ import { HealthLine } from '@/components/mission-control/launchpad/HealthLine'
 import { ClientTileGrid } from '@/components/mission-control/launchpad/ClientTileGrid'
 import { LaunchpadFolds } from '@/components/mission-control/launchpad/LaunchpadFolds'
 import { ByTheNumbers } from '@/components/mission-control/launchpad/ByTheNumbers'
+import { SlopTellsTile } from '@/components/mission-control/launchpad/SlopTellsTile'
 import { StaffOnlyNotice } from '@/components/mission-control/launchpad/StaffOnlyNotice'
 import { Button } from '@/components/ui/button'
 import type { LaunchpadModel } from '@/lib/mission-control/launchpad'
+import type { SlopTellsModel } from '@/lib/mission-control/slop-tells'
 import type { OpsAlertList } from '@/lib/mission-control/ops-alerts'
 
 /**
@@ -43,12 +45,15 @@ export function MissionControlDashboard({
   userId,
   model,
   opsAlerts = EMPTY_ALERTS,
+  slopTells,
 }: {
   isStaff: boolean
   userId: string
   /** Absent for a non-staff visitor — the page does not load one for them. */
   model?: LaunchpadModel
   opsAlerts?: OpsAlertList
+  /** ENG-447 — absent for a non-staff visitor; the page does not load one for them. */
+  slopTells?: SlopTellsModel
 }) {
   // The folds own the accordion state; the health line needs to be able to open one. The callback
   // is registered upward on mount rather than lifting the whole accordion state into this component,
@@ -117,6 +122,14 @@ export function MissionControlDashboard({
       />
 
       {!clientsFailed && <ByTheNumbers totals={model.totals} clients={model.live} />}
+
+      {/* ENG-447 U8 (R17) — beside the other totals, at the bottom. The dashboard's order exists so
+          an account manager reaches the client list without scrolling past stat cards; F4's check
+          ("is the number falling?") is one scroll to the strip they already come here for.
+
+          Rendered from its OWN load, so a failure in it cannot blank the client surfaces and a
+          failure in the client query cannot silently zero it. */}
+      {slopTells && <SlopTellsTile model={slopTells} />}
     </div>
   )
 }

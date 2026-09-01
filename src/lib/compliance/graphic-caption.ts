@@ -49,8 +49,27 @@ export function isGraphicContent(content: unknown): boolean {
 
 /** The caption as stored on the `infographic_image` jsonb, or null when there is none. */
 export function graphicCaption(infographicImage: unknown): string | null {
-  if (!infographicImage || typeof infographicImage !== 'object') return null;
-  const caption = (infographicImage as Record<string, unknown>).caption;
+  return captionField(infographicImage);
+}
+
+/**
+ * The caption as stored on `carousel_copy`, or null when there is none (ENG-451).
+ *
+ * A carousel ships this string beside its slides, taken from the request body on five of the six
+ * publish surfaces — the same unhashed-caption hazard `graphicCaption` exists for.
+ *
+ * Unlike a graphic's, this caption is genuinely OPTIONAL: 933 of 1101 carousels in production carry
+ * none. So `null` here is an ordinary carousel, never a defect — see the control table on
+ * `PieceArtifact.publishableCaption` for which rules may and may not refuse on it.
+ */
+export function carouselCaption(carouselCopy: unknown): string | null {
+  return captionField(carouselCopy);
+}
+
+/** Shared reader: a non-empty `caption` string on a jsonb column, else null. */
+function captionField(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null;
+  const caption = (value as Record<string, unknown>).caption;
   return typeof caption === 'string' && caption.trim() ? caption : null;
 }
 

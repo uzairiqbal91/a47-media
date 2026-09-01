@@ -416,6 +416,64 @@ const COMMISSION_CLAIM =
  * control violations from both calibration runs: 12 carry a quoted commission claim, 8 would be
  * dropped, and all 8 are the same fabricated phrase. No genuine violation was affected.
  */
+/**
+ * ─── THE SCOPE CHECK: a first-person rule cannot be broken by a passage with no first person ───
+ *
+ * The third member of the grounding family, and the same fail-open shape as the two above: it may
+ * only kill a violation whose OWN quoted evidence checkably lacks the property the rule names.
+ *
+ * The failure it fixes, measured on Daman Markets 2026-08-31. Their rule
+ * `Never use personal opinion framing ("we believe", "I think", "in our view")` produced 3 flags in
+ * 40, and at least two were plainly wrong — it flagged "why GCC investors must monitor monthly core
+ * PCE data" and "Understanding this transmission chain does not predict the next peg adjustment",
+ * neither of which contains a first-person word. One flag's own `reason` even said the text "is
+ * explicitly acceptable under the rule".
+ *
+ * WHY THIS IS IN CODE AND NOT IN THE CLIENT'S WORDING. The obvious fix — reword the rule so the
+ * judge stops over-reaching — was measured and abandoned. Four wordings were tried against a 25-body
+ * corpus, each swapped into the run's own `brand_context_cache`; every one of them reshuffled which
+ * OTHER rules fired, at 24–40% against an 8% no-change control. A meaning-preserving PARAPHRASE
+ * moved 28%, more than the narrowest real candidate. All §15 categories are judged in one prompt, so
+ * changing any rule's tokens changes the whole block the model conditions on, and a flag-set
+ * comparison across two rule texts cannot tell a meaning change from a text change. Harness and
+ * numbers: `scripts/eng313-advice-reformulation.ts`.
+ *
+ * SCOPE IS DERIVED FROM THE RULE, NEVER HARDCODED. A rule qualifies only if it quotes at least two
+ * example phrases and EVERY one of them is first-person. That is the client stating the rule's own
+ * scope by example: Daman's three examples are all first-person, while their hype rule's
+ * ("shocking", "devastating") are not, so this never touches it. A rule that quotes no examples is
+ * untouched — an unexemplified rule has not told us what it is about.
+ *
+ * THE FAILURE DIRECTION IS THE DANGEROUS ONE, so the conditions are deliberately narrow. Dropping a
+ * flag is more permissive, and on a CMA-regulated publisher a wrongly-dropped flag is regulatory
+ * exposure. A violation is only dropped when ALL of: the rule is first-person by its own examples,
+ * the evidence is present and non-empty, and the evidence contains no first-person token at all. A
+ * passage containing "our" anywhere — even innocently, as in "our region" — KEEPS its flag.
+ */
+const FIRST_PERSON_TOKEN = /\b(?:we|us|our|ours|ourselves|i|me|my|mine)\b/i
+const QUOTED_EXAMPLE = /["“]([^"”]{2,60})["”]/g
+
+/** True when the rule names its scope by example and every example is first-person. */
+function ruleScopeIsFirstPerson(redLine: string): boolean {
+  const examples = [...redLine.matchAll(QUOTED_EXAMPLE)].map((m) => m[1]!).filter(Boolean)
+  // Two, not one: a single quoted phrase is as likely to be a stray quotation in the rule's prose
+  // as a deliberate example list.
+  if (examples.length < 2) return false
+  return examples.every((e) => FIRST_PERSON_TOKEN.test(e))
+}
+
+/**
+ * True when this violation cites a first-person rule against a passage with no first person in it.
+ * `evidence` absent or null returns false — an omission has no passage to check, exactly as in the
+ * ENG-384 check above.
+ */
+function violationOutOfRuleScope(violation: RedLineViolation): boolean {
+  const evidence = typeof violation.evidence === 'string' ? violation.evidence.trim() : ''
+  if (!evidence) return false
+  if (!ruleScopeIsFirstPerson(violation.redLine)) return false
+  return !FIRST_PERSON_TOKEN.test(evidence)
+}
+
 function claimedPhraseAbsentFromBody(body: string, reason: string): string | null {
   for (const match of reason.matchAll(COMMISSION_CLAIM)) {
     const phrase = match[1]
@@ -549,14 +607,18 @@ Which of the rules above, if any, does this article breach or fail to satisfy?`
     //   2. ENG-401 — the `reason` claims the article USES a phrase the body checkably lacks. The
     //      evidence can be a perfectly real sentence and the claim about it still false, which is
     //      how `d4421098` was blocked despite check 1 passing.
+    //   3. The scope check — the evidence is a real sentence, really in the body, and simply does
+    //      not exhibit the property the rule names. See `violationOutOfRuleScope`: a rule whose own
+    //      examples are all first-person cannot be broken by a passage containing no first person.
     //
-    // A violation that fails EITHER is ungrounded. Both only ever fire on a claim the judge itself
-    // made and the body contradicts, so the fail-open direction is preserved.
+    // A violation that fails ANY is ungrounded. All three only ever fire on a claim the judge
+    // itself made and the body or the rule contradicts, so the fail-open direction is preserved.
     const evidenceMissing =
       typeof violation.evidence === 'string' && !passageOccursIn(body, violation.evidence)
     const claimMissing = claimedPhraseAbsentFromBody(body, violation.reason) !== null
+    const outOfScope = violationOutOfRuleScope(violation)
 
-    if (evidenceMissing || claimMissing) {
+    if (evidenceMissing || claimMissing || outOfScope) {
       ungrounded.push(violation)
     } else {
       grounded.push(violation)

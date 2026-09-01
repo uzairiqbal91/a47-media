@@ -88,8 +88,34 @@ export function parseDeclaration(payload: unknown): SlopFilterDeclaration {
   if (unknown.length > 0) throw new UnknownDeclaredPatternError(unknown)
   return {
     ...(typeof value.disabled === 'boolean' ? { disabled: value.disabled } : {}),
-    declared_patterns: patterns,
+    declared_patterns: mirrorEmojiDeclaration(patterns),
   }
+}
+
+/**
+ * ENG-447 (KTD7) — declaring either emoji id declares both.
+ *
+ * The catalogue used to carry ONE emoji rule, scoped to headings. A masthead that declared
+ * `emoji-in-heading` was saying "we use emoji", at a time when that was the only emoji statement
+ * available to them. Honouring the letter of that payload after the split would silently WITHDRAW
+ * the body half of an exemption the client already holds — the filter would start editing prose
+ * they had explicitly told us to leave alone, and nothing in the payload or the record would
+ * explain why.
+ *
+ * Mirrored HERE rather than in `resolveRuleSet` so the change record's `declaredPatterns` lists
+ * both ids. The record is what staff read when a client complains, and it has to show what was
+ * actually exempted rather than what the payload happened to spell.
+ *
+ * Bidirectional, because the statement is symmetric: `emoji-anywhere` is the broader claim and
+ * plainly covers headings too.
+ */
+function mirrorEmojiDeclaration(patterns: readonly string[]): string[] {
+  const out = new Set(patterns)
+  if (out.has('emoji-in-heading') || out.has('emoji-anywhere')) {
+    out.add('emoji-in-heading')
+    out.add('emoji-anywhere')
+  }
+  return [...out]
 }
 
 export interface ResolvedRuleSet {

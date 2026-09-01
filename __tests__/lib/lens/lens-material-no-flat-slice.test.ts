@@ -26,14 +26,13 @@
  * cut, document throw) are the second net under that gap.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 /** Every file U13 converged, plus the two lens-lib modules the bounds live in. */
 const SCANNED_FILES = [
   'src/lib/agent/agent-tools.ts',
   'src/lib/agent/video/build-storyboard.ts',
-  'src/lib/content/render-native-graphic.ts',
   'src/lib/lens/lens-brief.ts',
   'src/lib/lens/lens-assembly.ts',
   'src/lib/brand/brand-brief.ts',
@@ -80,7 +79,17 @@ function flatLensSlices(rawSource: string, label: string): string[] {
 describe('no flat slice of lens material in the U13-converged files', () => {
   for (const file of SCANNED_FILES) {
     it(`${file} carries none`, () => {
-      const source = readFileSync(resolve(process.cwd(), file), 'utf8')
+      // A file deleted out from under this list used to surface as a bare ENOENT, which reads like a
+      // broken test rather than a stale entry. `render-native-graphic.ts` was removed in #738 and
+      // left main red exactly that way — the run that should have caught it was scoped to
+      // `src/lib/lens` and this suite lives in the OTHER test tree.
+      const path = resolve(process.cwd(), file)
+      if (!existsSync(path)) {
+        throw new Error(
+          `${file} is in SCANNED_FILES but no longer exists — delete the entry if the file was removed on purpose, or restore the file.`,
+        )
+      }
+      const source = readFileSync(path, 'utf8')
       expect(flatLensSlices(source, file)).toEqual([])
     })
   }

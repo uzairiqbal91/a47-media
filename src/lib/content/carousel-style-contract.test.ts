@@ -37,24 +37,42 @@ describe('resolveCarouselStyleContract', () => {
     })
   })
 
-  it('enforces the selected two-slide carousel over a five-slide request', () => {
+  it('gives the operator the count they asked for, over the selected style', () => {
+    // POLICY REVERSAL (Andre, 2026-08-30): what the operator states in chat supersedes a saved
+    // brand default. This branch used to ship the reference's count and explain itself in
+    // `warning` — "5 slides" against a saved 9-slide reference produced NINE on staging, and the
+    // documented escape needed the model to ask first and set two flags. It never asked.
+    //
+    // The structural cost is not hidden, it is recorded: `exactPositionMapping` is false because
+    // slides beyond the reference positions are extrapolated rather than matched.
     expect(resolveCarouselStyleContract({
       selectedReferenceAssetIds: ['cover', 'second'],
       requestedSlideCount: 5,
     })).toEqual({
-      slideCount: 2,
+      slideCount: 5,
       requestedSlideCount: 5,
       requestedSlideCountSource: 'operator_request',
       source: 'selected_style',
       selectedReferenceCount: 2,
       referenceSlideCount: 2,
       referenceComplete: null,
-      fidelityMode: 'exact_reference',
+      fidelityMode: 'brand_adapted',
       countMismatch: true,
-      exactPositionMapping: true,
-      reasonCode: 'selected_style_slide_count_enforced',
-      warning: expect.stringContaining('Generated 2 instead of the requested 5'),
+      exactPositionMapping: false,
+      reasonCode: 'selected_style_count_override_confirmed',
+      warning: expect.stringContaining('the requested 5 were generated'),
     })
+  })
+
+  it('a matching count is still an exact position-for-position render', () => {
+    const contract = resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['cover', 'second'],
+      requestedSlideCount: 2,
+    })
+    expect(contract.slideCount).toBe(2)
+    expect(contract.exactPositionMapping).toBe(true)
+    expect(contract.fidelityMode).toBe('exact_reference')
+    expect(contract.warning).toBeNull()
   })
 
   it('honors a different requested count only after the brand-adapted override is acknowledged', () => {
@@ -140,11 +158,17 @@ describe('resolveCarouselStyleContract', () => {
     })
   })
 
-  it('uses only unique usable reference ids for the contract count', () => {
-    expect(resolveCarouselStyleContract({
+  it('uses only unique usable reference ids when counting the references', () => {
+    // Duplicates and blanks must not inflate the reference count. Asserted on
+    // `selectedReferenceCount` rather than `slideCount`, which now follows the operator's request —
+    // the dedupe is what this test is actually about, and it kept working when the policy changed.
+    const contract = resolveCarouselStyleContract({
       selectedReferenceAssetIds: ['cover', 'cover', 'second', null, ''],
       requestedSlideCount: 7,
-    }).slideCount).toBe(2)
+    })
+    expect(contract.selectedReferenceCount).toBe(2)
+    expect(contract.referenceSlideCount).toBe(2)
+    expect(contract.slideCount).toBe(7)
   })
 
   it('preserves the requested or preset count when no style is selected', () => {

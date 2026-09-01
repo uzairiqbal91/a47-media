@@ -18,8 +18,12 @@ export const EXPECTED_AGENT_TOOLS = [
   'resolve_partial_video',
   'reframe_as_opinion',
   'read_image_url',
+  'read_attachment',
   'watch_video',
   'remember_desk_habit',
+  // ENG-478 — the only way the agent asks the operator anything. Never offered to an unattended
+  // run: `headless: 'forbidden'` strips it, and the executor refuses it again independently.
+  'ask_operator',
   'complete_task',
 ] as const
 

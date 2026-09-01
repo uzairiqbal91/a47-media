@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { CATALOGUE, patternIdsForSurface } from './catalogue'
-import { FULL_AGGRESSION_CONFIG } from './config'
+import { FULL_AGGRESSION_CONFIG, LIVE_SLOP_CONFIG } from './config'
 import {
   SLOP_FILTER_PAYLOAD_KEY,
   UnknownDeclaredPatternError,
@@ -234,5 +234,48 @@ describe('mocks stay honest', () => {
   it('does not leave a spy installed', () => {
     vi.restoreAllMocks()
     expect(true).toBe(true)
+  })
+})
+
+describe('ENG-447 (KTD7) — a declared emoji-in-heading declares emoji-anywhere too', () => {
+  /**
+   * ENG-447 split one emoji rule into two ids. A masthead that declared `emoji-in-heading` said
+   * "we use emoji" at a time when that was the only emoji id there was; honouring the letter of
+   * the old declaration after the split would silently WITHDRAW the half of their exemption that
+   * covers body text — an edit to a client's prose that they had already told us not to make.
+   *
+   * The mirror runs at parse time rather than at resolve time so the record's `declaredPatterns`
+   * lists both ids: the operator reading the record after a complaint needs to see what was
+   * actually exempted, not what the payload happened to spell.
+   */
+  it('AE5: declaring the heading id exempts body emoji as well, and records both ids', () => {
+    const declaration = parseDeclaration({
+      [SLOP_FILTER_PAYLOAD_KEY]: { declared_patterns: ['emoji-in-heading'] },
+    })
+    expect([...(declaration.declared_patterns ?? [])].sort()).toEqual(['emoji-anywhere', 'emoji-in-heading'])
+
+    const resolved = resolveRuleSet({ surface: 'written', declaration, config: LIVE_SLOP_CONFIG })
+    expect(resolved.declared).toContain('emoji-anywhere')
+    expect(resolved.declared).toContain('emoji-in-heading')
+    expect(resolved.patternIds).not.toContain('emoji-anywhere')
+  })
+
+  it('declaring only emoji-anywhere exempts body and heading alike', () => {
+    // The other direction needs no mirror in the payload — `emoji-anywhere` is the broader
+    // statement — but the rule set must still drop both, or a workspace that declared the new id
+    // would keep losing heading emoji for a reason nobody could explain from the payload.
+    const declaration = parseDeclaration({
+      [SLOP_FILTER_PAYLOAD_KEY]: { declared_patterns: ['emoji-anywhere'] },
+    })
+    const resolved = resolveRuleSet({ surface: 'written', declaration, config: LIVE_SLOP_CONFIG })
+    expect(resolved.patternIds).not.toContain('emoji-anywhere')
+    expect(resolved.patternIds).not.toContain('emoji-in-heading')
+  })
+
+  it('mirrors nothing when neither emoji id is declared', () => {
+    const declaration = parseDeclaration({
+      [SLOP_FILTER_PAYLOAD_KEY]: { declared_patterns: ['em-dash'] },
+    })
+    expect(declaration.declared_patterns).toEqual(['em-dash'])
   })
 })

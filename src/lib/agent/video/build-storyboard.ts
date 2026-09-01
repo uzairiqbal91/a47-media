@@ -234,6 +234,13 @@ async function filterNarration(
     seam: 'agent-video-script',
     surface: 'spoken',
     workspaceId: input.clientWorkspaceId,
+    // ENG-447 (R14, KTD8) — REQUIRED. This builder receives a workspace id but no run row, so it
+    // has nothing to resolve a language FROM: `resolveRunLanguage` reads a run's metadata and its
+    // joined workspace, neither of which is in scope here. `null` is the honest answer and it means
+    // record, do not edit. Threading a language through `BuildStoryboardInput` is the fix when an
+    // agent-built video needs its narration filtered in a non-English workspace; until then this
+    // seam records what it finds and changes nothing, which is the safe half of the trade.
+    language: null,
     client,
     metadata: null,
     disclaimerTexts: [],

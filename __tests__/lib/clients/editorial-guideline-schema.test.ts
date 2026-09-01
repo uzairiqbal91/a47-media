@@ -41,6 +41,9 @@ const EXPECTED_SPEC_FIELD_KEYS: ReadonlyArray<string> = [
   'section_9.min_independent_sources',
   'section_9.anonymous_source_policy',
   'section_9.correction_policy',
+  // ENG-339 — RESTORED after ENG-241 deleted it. Listed here like every other field; what makes it
+  // different is its reader (`research_ranking`) and that the read is gated on its own marker.
+  'section_9.region_specific_tier1_sources',
   'section_10.sponsor_sensitive_topics',
   'section_10.political_alignment',
   'section_10.coi_disclosures',
@@ -71,7 +74,7 @@ function specFieldKeys(): string[] {
 // ────────────────────────────────────────────────────────────
 
 describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
-  it('carries EXACTLY the twenty wired field keys — deleting or adding one reds this test', () => {
+  it('carries EXACTLY the twenty-one wired field keys — deleting or adding one reds this test', () => {
     // Sorted compare, so a reorder in either list is not a failure but a membership change is.
     expect([...specFieldKeys()].sort()).toEqual([...EXPECTED_SPEC_FIELD_KEYS].sort())
   })
@@ -110,8 +113,20 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
     // point was never that there is exactly one consumer, it was that a consumer cannot arrive
     // without being declared.
     // ENG-421 U11 added `human_review` — a field that reaches no model at all, only the document a
-    // person reads and confirms. A fourth `via` still reds this test.
-    const DECLARED_CONSUMERS = new Set(['generation_view', 'confirmed_facts', 'human_review'])
+    // person reads and confirms.
+    //
+    // ENG-339 added `research_ranking` — a field that reaches no prompt and no document, but
+    // changes which sources get CITED: `authorityScore` raises a source whose outlet the client's
+    // CONFIRMED tier-1 list names. It is deliberately not `generation_view`, for the same reason
+    // ENG-404 U10 routed company facts elsewhere — the generation view is MARKER-BLIND, and all
+    // twelve stored tier-1 lists are `INFERRED` seeder drafts dense with Reuters, Bloomberg and
+    // the WSJ. Rendering those into the writer's context would push exactly the global-masthead
+    // bias ENG-335 R8/KD3 forbids, on twelve clients, with nobody having agreed to any of it.
+    //
+    // A fifth `via` still reds this test.
+    const DECLARED_CONSUMERS = new Set([
+      'generation_view', 'confirmed_facts', 'human_review', 'research_ranking',
+    ])
     for (const [key, evidence] of Object.entries(WIRED_FIELD_EVIDENCE)) {
       expect(DECLARED_CONSUMERS.has(evidence.via), `${key} via=${evidence.via}`).toBe(true)
     }

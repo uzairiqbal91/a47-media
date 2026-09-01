@@ -1,16 +1,15 @@
+import {
+  isCarouselStyleContractReason,
+  type CarouselStyleContractReason,
+} from '@/lib/content/carousel-style-contract-reasons'
 import { clampSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES } from '@/lib/content/format-intent'
 import type { CarouselFidelityMode } from '@/lib/content/format-intent'
 
-export type CarouselStyleContractReason =
-  | 'selected_style_slide_count_enforced'
-  | 'selected_style_count_defaulted'
-  | 'selected_style_count_matches'
-  | 'selected_style_count_override_confirmed'
-  | 'brand_adapted_acknowledgement_missing'
-  | 'partial_style_reference_adapted'
-  | 'single_image_seed_adapted'
-  | 'requested_count_exceeded_supported_max'
-  | 'no_selected_style_count'
+export {
+  CAROUSEL_STYLE_CONTRACT_REASONS,
+  isCarouselStyleContractReason,
+  type CarouselStyleContractReason,
+} from '@/lib/content/carousel-style-contract-reasons'
 
 export interface CarouselStyleContract {
   slideCount: number
@@ -26,23 +25,6 @@ export interface CarouselStyleContract {
   reasonCode: CarouselStyleContractReason
   warning: string | null
 }
-
-/**
- * Exported so the agent output contract can be proven to carry every reason a contract can hold —
- * `tool-output-contracts` enumerates them STRICTLY, and a code it omits fails the whole
- * `generate_full_pipeline` output union rather than degrading (ENG-427).
- */
-export const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
-  'selected_style_slide_count_enforced',
-  'selected_style_count_defaulted',
-  'selected_style_count_matches',
-  'selected_style_count_override_confirmed',
-  'brand_adapted_acknowledgement_missing',
-  'partial_style_reference_adapted',
-  'single_image_seed_adapted',
-  'requested_count_exceeded_supported_max',
-  'no_selected_style_count',
-])
 
 /** Read persisted JSON without letting malformed client-writable metadata reach agent/UI output. */
 export function readCarouselStyleContract(value: unknown): CarouselStyleContract | null {
@@ -67,8 +49,7 @@ export function readCarouselStyleContract(value: unknown): CarouselStyleContract
     || !Number.isInteger(referenceSlideCount) || referenceSlideCount < 0 || referenceSlideCount > 100
     || (source !== 'selected_style' && source !== 'request_or_preset')
     || (fidelityMode !== 'exact_reference' && fidelityMode !== 'brand_adapted')
-    || typeof reasonCode !== 'string'
-    || !CAROUSEL_STYLE_CONTRACT_REASONS.has(reasonCode as CarouselStyleContractReason)
+    || !isCarouselStyleContractReason(reasonCode)
     || typeof record.countMismatch !== 'boolean'
     || typeof record.exactPositionMapping !== 'boolean'
     || (record.referenceComplete !== null && typeof record.referenceComplete !== 'boolean')
@@ -309,6 +290,40 @@ function resolveAgainstSelectedStyle(
       }
     }
 
+    // THE OPERATOR'S COUNT WINS (Andre, 2026-08-30). It used to lose: this branch shipped the
+    // reference's count and merely explained itself in `warning`, so "5 slides" against a saved
+    // 9-slide reference produced NINE. The documented escape needed the model to ask first and then
+    // set two flags; it did not ask, and an operator should not have to negotiate with a default
+    // they never set.
+    //
+    // The structural cost is real and still recorded rather than hidden: with fewer slides than
+    // reference positions there is no position-for-position match, so `exactPositionMapping` is
+    // false and the extra slides are extrapolated from the same design language. That is a worse
+    // STRUCTURAL match and a better answer to what was actually asked for.
+    // Compare like with like. `requestedSlideCount` here is already clamped to the FORMAT ceiling,
+    // so a deck deeper than that ceiling (12 references, 10-slide max) would otherwise read as the
+    // operator wanting fewer and lose its deliberate deeper-deck render. The operator only wants
+    // something different when their own clamped ask differs from the reference's own count.
+    const operatorWantsDifferentCount =
+      clampSlideCount(input.requestedSlideCount) !== resolvedReferenceSlideCount
+    if (countMismatch && operatorWantsDifferentCount) {
+      return {
+        slideCount: requestedSlideCount,
+        requestedSlideCount,
+        requestedSlideCountSource,
+        source: 'selected_style',
+        selectedReferenceCount,
+        referenceSlideCount,
+        referenceComplete,
+        fidelityMode: 'brand_adapted',
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'selected_style_count_override_confirmed',
+        warning:
+          `Selected style has ${referenceSlideCount} reference slide(s); the requested ${requestedSlideCount} were generated. `
+          + 'Slides without a matching reference position are extrapolated from the same design language.',
+      }
+    }
     return {
       slideCount: resolvedReferenceSlideCount,
       requestedSlideCount,
@@ -318,14 +333,10 @@ function resolveAgainstSelectedStyle(
       referenceSlideCount,
       referenceComplete,
       fidelityMode: 'exact_reference',
-      countMismatch,
+      countMismatch: false,
       exactPositionMapping: true,
-      reasonCode: countMismatch
-        ? 'selected_style_slide_count_enforced'
-        : 'selected_style_count_matches',
-      warning: countMismatch
-        ? `Selected style has ${referenceSlideCount} reference slide(s). Generated ${resolvedReferenceSlideCount} instead of the requested ${requestedSlideCount} to preserve exact position-by-position structure.`
-        : null,
+      reasonCode: 'selected_style_count_matches',
+      warning: null,
     }
   }
 

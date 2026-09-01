@@ -20,6 +20,7 @@ import {
 import {
   MAX_CHAT_ATTACHMENT_BYTES,
   sniffRasterImage,
+  uploadFailureMessage,
 } from '@/lib/agent/chat-attachments'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
 
@@ -79,7 +80,7 @@ export async function uploadChatAttachment(
       .upload(objectPath, buffer, { contentType: sniffed.mime, upsert: false })
     if (uploadError) {
       console.error('[chat-attachments] upload failed:', uploadError.message)
-      return { ok: false, error: 'Upload failed — try again' }
+      return { ok: false, error: uploadFailureMessage(uploadError.message) }
     }
 
     // A short-lived signed URL for the preview chip — the bucket is private with zero storage
@@ -97,7 +98,9 @@ export async function uploadChatAttachment(
       size: file.size,
     }
   } catch (e) {
+    // A throw rather than a returned error — a network drop, or storage itself unreachable. Same
+    // triage: the message says whether another attempt is worth making.
     console.error('[chat-attachments] action failed:', (e as Error).message)
-    return { ok: false, error: 'Upload failed — try again' }
+    return { ok: false, error: uploadFailureMessage((e as Error).message) }
   }
 }

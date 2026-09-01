@@ -14,10 +14,17 @@ import {
   type CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
+import {
+  resolveCarouselSafeAreaContract,
+  type CarouselSafeAreaContract,
+} from '@/lib/content/carousel-safe-areas'
 
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v7'
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v2'
-export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 3
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v8'
+// v3, not v2: upstream shipped its own raw-v2 (the no-content-reference identity rule) while this
+// branch was open. The raw prompt now carries BOTH that rule and the ENG-416 safe-area block, so it
+// is a different prompt from either v2 and must not reuse the name.
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v3'
+export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 4
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
 
@@ -37,6 +44,8 @@ interface CarouselAiTextSlotGuidance {
   maxLines: number
   minWords: number
   maxWords: number
+  /** Measured capacity of the box at the stated type size, not a stylistic suggestion. */
+  maxCharacters: number
   typography?: CarouselTextSlotContract['typography']
   colorSemantics?: CarouselTextSlotContract['colorSemantics']
 }
@@ -67,6 +76,16 @@ export interface CarouselAiGuidanceContract {
     total: number
     role: string
   }
+  /** ENG-416. The one geometry rule the generator may never break. */
+  safeArea: {
+    enforcement: 'hard'
+    canvasPx: { width: number; height: number }
+    box: CarouselNormalizedBox
+    margins: CarouselSafeAreaContract['margins']
+    marginsPx: { top: number; right: number; bottom: number; left: number }
+    source: CarouselSafeAreaContract['source']
+    note: string
+  }
   copy: {
     enforcement: 'hard'
     fields: Record<string, string>
@@ -74,6 +93,8 @@ export interface CarouselAiGuidanceContract {
   layout: {
     source: 'reference_layout' | 'archetype_fallback'
     confidence: number | null
+    /** Advisory: the LAYOUT reference decides where these sit. Do not cover them with copy. */
+    protectedRegions: Array<{ kind: string; box: CarouselNormalizedBox }>
     media?: CarouselAiGuidanceValue<CarouselNormalizedBox>
     headline: CarouselAiGuidanceValue<CarouselAiTextSlotGuidance>
     body: CarouselAiGuidanceValue<CarouselAiTextSlotGuidance>
@@ -168,16 +189,22 @@ function fontGuidance(params: {
   }
 }
 
-function textSlotGuidance(slot: CarouselTextSlotContract): CarouselAiTextSlotGuidance {
+function textSlotGuidance(
+  slot: CarouselTextSlotContract,
+  resolved: CarouselSafeAreaContract['slots'][keyof CarouselSafeAreaContract['slots']],
+): CarouselAiTextSlotGuidance {
   return {
     presence: slot.presence,
-    box: slot.box,
+    // The RESOLVED box: clamped inside the safe area, so the generator is never handed a
+    // rectangle it would have to break the safe area to fill.
+    box: resolved.box,
     align: slot.align,
     verticalAlign: slot.verticalAlign,
     targetLines: slot.targetLines,
-    maxLines: slot.maxLines,
-    minWords: slot.minWords,
-    maxWords: slot.maxWords,
+    maxLines: Math.min(slot.maxLines, Math.max(1, resolved.budget.maxLines)),
+    minWords: Math.min(slot.minWords, resolved.budget.maxWords),
+    maxWords: Math.min(slot.maxWords, resolved.budget.maxWords),
+    maxCharacters: resolved.budget.maxCharacters,
     ...(slot.typography ? { typography: slot.typography } : {}),
     ...(slot.colorSemantics ? { colorSemantics: slot.colorSemantics } : {}),
   }
@@ -207,6 +234,13 @@ export function buildCarouselAiGuidanceContract(params: {
   const profile = input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE
   const resolvedSlots = resolveCarouselSlideTextSlots(profile, slide)
   const referenceLayout = resolveCarouselReferenceEntry(profile, slide)?.layout
+  const safeAreaContract = resolveCarouselSafeAreaContract({
+    profile,
+    slide,
+    canvas: { width: input.width, height: input.height },
+    hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    copySample: `${slide.headline} ${slide.body ?? ''}`,
+  })
   const layoutSource = referenceLayout ? 'reference_layout' : 'archetype_fallback'
   const layoutConfidence = boundedConfidence(referenceLayout?.confidence)
   const copyFields = Object.fromEntries([
@@ -237,6 +271,14 @@ export function buildCarouselAiGuidanceContract(params: {
       enforcement: resolved.enforcement,
     }
   }
+
+  /** A colour the model may see but must not treat as a spec — the attached reference decides. */
+  const referenceLedColor = (value: string): CarouselAiGuidanceValue<string> => ({
+    value,
+    source: 'attached_style_reference',
+    confidence: 0,
+    enforcement: 'visual_only',
+  })
 
   const layoutValue = <T>(params: {
     value: T
@@ -269,10 +311,28 @@ export function buildCarouselAiGuidanceContract(params: {
       total: input.slides.length,
       role: slide.styleArchetypeRole ?? slide.kind,
     },
+    safeArea: {
+      enforcement: 'hard',
+      canvasPx: { width: input.width, height: input.height },
+      box: safeAreaContract.safeArea,
+      margins: safeAreaContract.margins,
+      marginsPx: {
+        top: Math.round(safeAreaContract.margins.top * input.height),
+        right: Math.round(safeAreaContract.margins.right * input.width),
+        bottom: Math.round(safeAreaContract.margins.bottom * input.height),
+        left: Math.round(safeAreaContract.margins.left * input.width),
+      },
+      source: safeAreaContract.source,
+      note: 'No glyph of any text element may cross this rectangle, at any font size.',
+    },
     copy: { enforcement: 'hard', fields: copyFields },
     layout: {
       source: layoutSource,
       confidence: layoutConfidence,
+      protectedRegions: safeAreaContract.protectedRegions.map((region) => ({
+        kind: region.kind,
+        box: region.box,
+      })),
       ...(referenceLayout?.mediaBox
         ? {
             media: layoutValue({
@@ -283,14 +343,14 @@ export function buildCarouselAiGuidanceContract(params: {
           }
         : {}),
       headline: layoutValue({
-        value: textSlotGuidance(resolvedSlots.headline),
+        value: textSlotGuidance(resolvedSlots.headline, safeAreaContract.slots.headline),
         source: referenceLayout?.headlineSlot
           ? 'reference_layout.headline'
           : 'archetype_fallback.headline',
         layoutSource: referenceLayout?.headlineSlot ? 'reference_layout' : 'archetype_fallback',
       }),
       body: layoutValue({
-        value: textSlotGuidance(resolvedSlots.body),
+        value: textSlotGuidance(resolvedSlots.body, safeAreaContract.slots.body),
         source: referenceLayout?.bodySlot
           ? 'reference_layout.body'
           : 'archetype_fallback.body',
@@ -353,11 +413,23 @@ export function buildCarouselAiGuidanceContract(params: {
           })
         : { source: 'layout_reference', enforcement: 'visual_only' },
     },
-    colors: {
-      background: color(input.theme.background, 'background'),
-      foreground: color(input.theme.foreground, 'text'),
-      accent: color(input.theme.accent, 'accent'),
-    },
+    // With an operator attachment in play the theme is the neutral house default, not this
+    // client's look. Handing those hexes over at their usual strength is the channel that beat the
+    // reference on staging 2026-08-30 — a prescribed `#586435` outranks any instruction to follow
+    // an image. Same shape, so the contract is unchanged; what drops is the AUTHORITY: sourced to
+    // the attachment, zero confidence, `visual_only`, which is the level the layout reference
+    // already uses for "look at this, do not obey it as a spec".
+    colors: input.referenceLed
+      ? {
+          background: referenceLedColor(input.theme.background),
+          foreground: referenceLedColor(input.theme.foreground),
+          accent: referenceLedColor(input.theme.accent),
+        }
+      : {
+          background: color(input.theme.background, 'background'),
+          foreground: color(input.theme.foreground, 'text'),
+          accent: color(input.theme.accent, 'accent'),
+        },
     fonts: {
       heading: params.typographyResolution
         ? {
@@ -421,7 +493,15 @@ export function buildCarouselAiReferencePrompt(params: {
     ['Source footer', slide.sourceLine],
   ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
 
-  return `Create one finished editorial Instagram carousel slide at 1080 x 1350 pixels (4:5 portrait).
+  const safe = guidance.safeArea
+  const safeAreaBlock = `TEXT SAFE AREA — HARD CONSTRAINT:
+- The canvas is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels.
+- Every glyph of every text element — headline, highlighted phrase, eyebrow, body, attribution, date badge, source footer, CTA — must sit entirely inside the rectangle x ${safe.box.x} to ${Number((safe.box.x + safe.box.width).toFixed(4))}, y ${safe.box.y} to ${Number((safe.box.y + safe.box.height).toFixed(4))} in normalized coordinates.
+- In pixels that is a clear margin of at least ${safe.marginsPx.top}px top, ${safe.marginsPx.right}px right, ${safe.marginsPx.bottom}px bottom and ${safe.marginsPx.left}px left. Nothing readable may enter those margins.
+- No text may be cropped, bleed off an edge, or be cut by the canvas border. If the supplied copy will not fit, reduce the type size within the stated box rather than letting a single character leave the safe area.
+- Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.`
+
+  return `Create one finished editorial Instagram carousel slide at ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels (4:5 portrait).
 
 REFERENCE-LED AUTHORITY POLICY:
 1. Exact supplied copy and user-locked settings are hard constraints.
@@ -454,6 +534,8 @@ BRAND ISOLATION — HARD CONSTRAINT:
 - If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
 - The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
 
+${safeAreaBlock}
+
 ${roleGuide}
 
 Slide position: ${slide.position} of ${input.slides.length}
@@ -470,7 +552,10 @@ Hard constraints:
 - One complete flat social graphic, not a mockup, screenshot, poster hanging in a room, or UI preview.
 - Preserve the reference's empty regions and image/text proportions instead of filling space with invented elements.
 - Do not add any words beyond the visible copy block.
-- Keep all required text inside safe margins and legible at mobile size.
+- The TEXT SAFE AREA above outranks every layout, style and detection cue. When the reference's own copy sits closer to an edge than the safe area allows, move the copy inward and keep the reference's alignment and hierarchy.
+- Keep every text element inside the box named for it in layout.headline.value.box / layout.body.value.box, and inside its stated maxLines and maxCharacters. Those are measured capacities of the real text box.
+- layout.protectedRegions marks the logo, date pill and photographic elements the reference reserves. Do not lay copy over them.
+- Keep all required text legible at mobile size.
 - If a reference conflicts with the exact supplied copy, preserve its geometry and replace its words with the supplied copy.
 - Never reproduce branding from LAYOUT, STYLE, or CONTENT references; only the explicit LOGO reference is approved brand artwork.
 - Treat the CONTENT photograph as preserved source material, not a prompt to create a similar photograph.
@@ -501,7 +586,26 @@ export function buildCarouselAiRawReferencePrompt(params: {
     ['Source footer', slide.sourceLine],
   ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
 
-  return `Create one finished editorial Instagram carousel slide at 1080 x 1350 pixels (4:5 portrait).
+  const safeArea = resolveCarouselSafeAreaContract({
+    profile: input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
+    slide,
+    canvas: { width: input.width, height: input.height },
+    hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    copySample: `${slide.headline} ${slide.body ?? ''}`,
+  })
+  const marginsPx = {
+    top: Math.round(safeArea.margins.top * input.height),
+    right: Math.round(safeArea.margins.right * input.width),
+    bottom: Math.round(safeArea.margins.bottom * input.height),
+    left: Math.round(safeArea.margins.left * input.width),
+  }
+
+  return `Create one finished editorial Instagram carousel slide at ${input.width} x ${input.height} pixels (4:5 portrait).
+
+TEXT SAFE AREA — HARD CONSTRAINT:
+- Every glyph of every text element must keep a clear margin of at least ${marginsPx.top}px from the top, ${marginsPx.right}px from the right, ${marginsPx.bottom}px from the bottom and ${marginsPx.left}px from the left edge.
+- No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
+- Decorative shapes and the brand mark may extend past it. Text may not.
 
 Use the attached references according to their labels:
 ${roleGuide}
@@ -525,7 +629,8 @@ ${visibleCopy || '(No visible copy supplied.)'}
 OUTPUT RULES:
 - Return one complete flat social graphic, not a mockup, screenshot, UI, contact sheet, or poster in a room.
 - Closely follow STYLE's overall visual rhythm and proportions, but adapt the layout naturally to this new copy rather than tracing approximate detection boxes.
-- Keep all required copy legible at mobile size and inside safe margins.
+- The TEXT SAFE AREA outranks STYLE. Where STYLE sets copy closer to an edge, move it inward and keep STYLE's alignment.
+- Keep all required copy legible at mobile size.
 - Preserve intentional empty space. Do not fill gaps with invented elements.
 - When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.
 - Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.

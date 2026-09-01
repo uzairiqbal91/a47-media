@@ -28,6 +28,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter } from '@/lib/ai'
 import { LENS_REVIEW_PROMPT } from '@/lib/ai/lens-prompts'
+import { classifyEditorialGuidelineApproval } from '@/lib/brand/brand-identity'
 import { getCurrentLensVersion } from './lens-persistence'
 
 /**
@@ -77,21 +78,68 @@ export const LENS_REVIEW_CATEGORIES = [
   'sample_disproves',
   'interview_dropped',
   'too_vague',
+  // ENG-391 — the Lens contradicting the client's EDITORIAL GUIDELINE, which is a different
+  // document with a different author. See `editorial_guideline` in LENS_REVIEW_SOURCES below.
+  'guideline_conflict',
 ] as const
 export type LensReviewCategory = (typeof LENS_REVIEW_CATEGORIES)[number]
 
-/** The four labelled blocks the model is given, and the only values `evidence.source` may take. */
+/**
+ * The labelled blocks the model is given, and the only values `evidence.source` may take.
+ *
+ * ─── Why `editorial_guideline` is here (ENG-391) ───
+ *
+ * The other four are all descriptions of the client's VOICE, and a reviewer holding only those can
+ * find a Lens that argues with itself. It cannot find a Lens that argues with the client's
+ * operational RULES, because until now it was never shown them — and the writer prompt carries
+ * BOTH documents on every run.
+ *
+ * Daman Markets is the live case. Their editorial guideline §15 says *"Do not use overly technical
+ * language or jargon… explain what it means, such that it makes sense to a beginner-level reader"*.
+ * Their Master Lens says the opposite five times, once by naming the exact five terms to leave
+ * undefined. A writer handed a general rule and a specific counter-rule follows the specific one.
+ * Nothing could see that, because the two halves were never read by the same reader.
+ *
+ * The conflict is not exotic: the "terms used without definition" line is written by our own lens
+ * extractor from the client's samples, while the plain-language rule is typed by an operator into
+ * a different form. Two authors, two documents, and — before this — no reader of both.
+ */
 export const LENS_REVIEW_SOURCES = [
   'master_lens',
   'sample_lens',
   'qa_lens',
   'interview_answers',
+  'editorial_guideline',
 ] as const
 export type LensReviewSource = (typeof LENS_REVIEW_SOURCES)[number]
 
 export interface LensReviewEvidence {
   source: LensReviewSource
   quote: string
+  /**
+   * ENG-469 — a replacement for THIS passage, when the finding needs more than one changed.
+   *
+   * The finding-level `proposedRewrite` replaces `evidence[0]` and nothing else. That was a
+   * deliberate safety property (the model nominates the passage it edits, rather than the apply
+   * guessing) with an unexamined consequence: a finding routinely cites two or three passages, and
+   * the second is often the OTHER HALF of the contradiction. Applying rewrote the first, the card
+   * vanished marked `accepted`, and the conflict stayed live.
+   *
+   * Measured on Daman Markets 2026-08-31: an operator accepted all six findings and **four** left
+   * their second passage untouched — including one still instructing the writer to end articles
+   * with a source list, which gets the piece DISCARDED.
+   *
+   * So a passage that must also change carries its own replacement here. Same safety property —
+   * the model still nominates every passage it edits, explicitly, one rewrite per passage.
+   *
+   * Only meaningful on `master_lens` entries: the other four sources are evidence ABOUT the client,
+   * not documents we may edit. Enforced in {@link parseLensReviewFindings}.
+   *
+   * ABSENT means "this passage is fine as it is" — the common case, and the reason this is optional
+   * rather than required. An empty string is rejected rather than treated as a deletion; deleting a
+   * passage outright is not something to express by omission.
+   */
+  rewrite?: string
 }
 
 export interface LensReviewFinding {
@@ -114,21 +162,34 @@ export type LensReviewResult =
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * The four blocks the reviewer reads.
+ * The five blocks the reviewer reads.
  *
  * `master_lens` is the version under review — passed in by id rather than re-derived, because the
  * on-demand path reviews the version the WRITER reads (KTD10) and the auto path reviews the version
  * just generated, and those are not always the same row.
  *
- * The other three are the current ones. A missing block is supplied as an empty string rather than
+ * The other four are the current ones. A missing block is supplied as an empty string rather than
  * omitted: the model must still see the label, or "the interview said nothing about X" and "there
  * is no interview" become the same input, and it will report the second as `interview_dropped`.
+ *
+ * ─── The guideline is read through the resolver the WRITER uses (ENG-391, ENG-170) ───
+ *
+ * `classifyEditorialGuidelineApproval` is the same read as `loadApprovedEditorialGuideline` — the
+ * one `prepareRun` calls to build `brand_context_cache` — differing only in that it never raises
+ * the never-approved alert, which is right here: rendering a review is not a generation run
+ * (ENG-316 · KTD1). Going through it rather than querying the table means the reviewer judges the
+ * EXACT string the writer is handed. ENG-170 is the recorded case of a gate and a writer reading
+ * two derivations of one document and silently disagreeing; a second query here would rebuild that.
+ *
+ * Note it deliberately returns the CURRENT SAVED guideline, not the last approved one (ENG-404):
+ * an operator's unapproved edit is live to the writer, so it must be live to the reviewer too, or
+ * the review would clear a conflict that is presently reaching the model.
  */
 export async function loadLensReviewSources(
   client: SupabaseClient,
   params: { workspaceId: string; masterLensMarkdown: string },
 ): Promise<LensReviewSourceTexts> {
-  const [sample, qa, interview] = await Promise.all([
+  const [sample, qa, interview, guideline] = await Promise.all([
     getCurrentLensVersion(client, { workspaceId: params.workspaceId, lensType: 'sample' }),
     getCurrentLensVersion(client, { workspaceId: params.workspaceId, lensType: 'qa' }),
     client
@@ -139,6 +200,7 @@ export async function loadLensReviewSources(
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle(),
+    classifyEditorialGuidelineApproval(params.workspaceId, client),
   ])
 
   return {
@@ -148,6 +210,7 @@ export async function loadLensReviewSources(
     interview_answers: renderInterviewAnswers(
       (interview.data as { captured_answers: unknown } | null)?.captured_answers,
     ),
+    editorial_guideline: guideline.guideline?.markdown ?? '',
   }
 }
 
@@ -255,7 +318,36 @@ export function parseLensReviewFindings(raw: string | null): LensReviewFinding[]
       if (typeof ev.quote !== 'string' || ev.quote.trim() === '') {
         throw new LensReviewParseError(`finding ${i} evidence ${j} had no quote`)
       }
-      return { source: ev.source as LensReviewSource, quote: ev.quote }
+      // ENG-469 — a per-passage replacement. Absent is the normal case ("this passage is fine").
+      //
+      // `null` counts as absent. A model told a field exists routinely emits an explicit null for
+      // the case it was told to omit, and null here MEANS what absence means. Throwing on it would
+      // fail the whole run — `LensReviewParseError` is caught by the runner, which marks the review
+      // `failed` and discards every other finding — so reviews that pass today would start dying
+      // wholesale over a field that carried no instruction. An empty STRING is still rejected:
+      // that is a model trying to express a deletion by omission, which it may not do.
+      if (ev.rewrite !== undefined && ev.rewrite !== null) {
+        if (typeof ev.rewrite !== 'string' || ev.rewrite.trim() === '') {
+          throw new LensReviewParseError(
+            `finding ${i} evidence ${j} carried an empty rewrite — omit the field instead`,
+          )
+        }
+        // The other four sources are evidence ABOUT the client (their samples, their interview,
+        // their guideline). They are not ours to edit, and the apply path only ever writes the
+        // lens. A rewrite attached to one of them is a model error worth failing on rather than
+        // ignoring: silently dropping it would leave the operator believing it applied.
+        if (ev.source !== 'master_lens') {
+          throw new LensReviewParseError(
+            `finding ${i} evidence ${j} proposed a rewrite for ${String(ev.source)}, `
+            + 'which is not a document we may edit',
+          )
+        }
+      }
+      return {
+        source: ev.source as LensReviewSource,
+        quote: ev.quote,
+        ...(typeof ev.rewrite === 'string' ? { rewrite: ev.rewrite } : {}),
+      }
     })
 
     const rewrite = f.proposedRewrite

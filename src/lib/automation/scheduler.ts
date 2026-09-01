@@ -72,10 +72,22 @@ function getCurrentMinuteInTimezone(timezone: string): number {
 export async function getDueAutomations(
   client: SupabaseClient
 ): Promise<Automation[]> {
+  // An ARCHIVED workspace never runs, whatever an automation's own status says. The DB trigger
+  // (20260830_01) pauses these at the moment of archiving, but it fires only on that TRANSITION —
+  // an automation toggled back on afterwards, or one created against an already-archived workspace,
+  // would otherwise be due again. This is the fail-closed backstop at the point of execution: the
+  // workspace, not the automation row, is the authority on whether the client is still live.
+  //
+  // `client_workspaces!inner` makes the join a FILTER: an automation whose workspace is archived
+  // drops out of the result. It also drops legacy rows with a NULL `client_workspace_id`, which is
+  // correct and deliberate — the agent-driven engine cannot run them at all (the cron's own
+  // `no_workspace` branch already refuses them), so selecting them only bought a pointless claim
+  // write every minute.
   const { data: automations, error } = await client
     .from('automations')
-    .select('*')
+    .select('*, client_workspaces!inner(archived_at)')
     .eq('status', 'active')
+    .is('client_workspaces.archived_at', null)
 
   if (error) {
     console.error('[Scheduler] Failed to fetch automations:', error)

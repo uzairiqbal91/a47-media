@@ -78,7 +78,11 @@ describe('rewriteCarouselCopyToFit', () => {
     expect(result?.headline).toContain(result?.highlightPhrase)
     expect(openRouterMock).toHaveBeenCalledWith(
       expect.any(String),
-      expect.stringContaining('target 2 rendered lines'),
+      // "at most 3", not 2: the ceiling is the archetype's declared `maxLines`, because the
+      // compositor shrink-fits a headline to 0.7x before it ellipsizes and the box holds 3 lines
+      // at that size. Budgeting at the DECLARED size instead reported 2 and clamped the rewrite
+      // to a line the renderer never needed to drop.
+      expect.stringContaining('target 2 and at most 3 rendered lines'),
       expect.objectContaining({ maxRetries: 1, responseFormat: { type: 'json_object' } }),
     )
   })

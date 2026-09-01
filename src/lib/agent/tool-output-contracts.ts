@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
+import { CAROUSEL_STYLE_CONTRACT_REASONS } from '@/lib/content/carousel-style-contract-reasons'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
@@ -34,23 +35,9 @@ const carouselStyleContractOutputSchema = z.object({
   fidelityMode: z.enum(['exact_reference', 'brand_adapted']),
   countMismatch: z.boolean(),
   exactPositionMapping: z.boolean(),
-  // Every member of `CarouselStyleContractReason` must appear here. This enum is the STRICT layer;
-  // the safe projection below types `reasonCode` as a plain status string, so a code missing HERE
-  // alone fails the whole `generate_full_pipeline` output union and the model gets nothing.
-  // `single_image_seed_adapted` was already missing when ENG-427 added its own code — a
-  // single-image-seed carousel could not report its contract at all. `carousel-style-contract`'s
-  // own test asserts these two lists agree.
-  reasonCode: z.enum([
-    'selected_style_slide_count_enforced',
-    'selected_style_count_defaulted',
-    'selected_style_count_matches',
-    'selected_style_count_override_confirmed',
-    'brand_adapted_acknowledgement_missing',
-    'partial_style_reference_adapted',
-    'single_image_seed_adapted',
-    'requested_count_exceeded_supported_max',
-    'no_selected_style_count',
-  ]),
+  // ENG-420 — derived, never restated. A missing member here rejects the whole
+  // generate_full_pipeline result at finalize.
+  reasonCode: z.enum(CAROUSEL_STYLE_CONTRACT_REASONS),
   warning: z.string().max(1_000).nullable(),
 })
 
@@ -297,6 +284,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     bytes: z.number().int().nonnegative(),
     note: z.string(),
   })),
+  read_attachment: outputSchema(z.object({
+    description: z.string(),
+    path: z.string(),
+    note: z.string(),
+  })),
   watch_video: outputSchema(z.object({
     transcript: z.string(),
     breakdown: z.string(),
@@ -311,6 +303,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     signature: z.string(),
     drop_reason: z.string(),
     operator_note: z.string(),
+  })),
+  // ENG-478. `answers` is the prose the model acts on; `skipped` tells it to say what it assumed
+  // rather than quietly inventing an answer the operator never gave.
+  ask_operator: outputSchema(z.object({
+    answers: z.string(),
+    skipped: z.boolean(),
   })),
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
 }
@@ -771,6 +769,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
     note: safeText,
   })),
+  read_attachment: safeOutputContract(safeObject({
+    description: safeText,
+    path: safeUrl,
+    note: safeText,
+  })),
   watch_video: safeOutputContract(safeObject({
     transcript: safeText,
     breakdown: safeText,
@@ -785,6 +788,10 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     signature: safeString(64),
     drop_reason: safeString(120),
     operator_note: safeString(400),
+  })),
+  ask_operator: safeOutputContract(safeObject({
+    answers: safeString(8_000),
+    skipped: safeValue(z.boolean()),
   })),
   complete_task: safeOutputContract(
     safeObject({ summary: safeString(4_000) }),

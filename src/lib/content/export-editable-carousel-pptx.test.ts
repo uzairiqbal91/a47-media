@@ -99,7 +99,9 @@ describe('exportEditableCarouselPptx', () => {
     expect(xml).toContain('Workspace primary logo')
     expect(xml).toContain('Loke ')
     expect(xml).toContain('Steps Down')
-    expect(xml).toContain('sz="3413"')
+    // ENG-416: written one notch under the measured fit, so an import-time face substitution
+    // cannot push the headline out of its box.
+    expect(xml).toContain('sz="3160"')
     expect((xml.match(/<p:pic>/g) ?? []).length).toBe(2)
     expect((xml.match(/<p:sp>/g) ?? []).length).toBeGreaterThanOrEqual(2)
   })

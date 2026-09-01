@@ -110,16 +110,36 @@ export async function buildCarouselReferenceManifests(params: {
   styleReferenceAssetIds: string[]
   /** Stable image URLs materialized from the already-resolved real/AI slide assets. */
   contentReferenceUrls?: Array<string | undefined>
+  /**
+   * Signed URLs of images the operator attached in chat. When present they REPLACE the workspace's
+   * configured style references for this piece — they do not join them.
+   *
+   * Why replace: the style/layout anchors below are what each slide is actually conditioned on, and
+   * they were read from `visual_identity.style_reference_asset_ids` alone. An attachment could
+   * never appear among them — it is a transient storage path, not a `brand_kit_assets` row — so
+   * "use this style" reached the palette text and nothing that the renderer looked at. Verified
+   * 2026-08-30: the run carried the attachment, every slide anchored to the brand's own style
+   * assets, and 8 of 9 came out on-brand.
+   */
+  adHocStyleReferenceUrls?: string[]
   mode?: CarouselAiReferenceMode
 }): Promise<CarouselReferenceManifest[]> {
-  const styleUrls = await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+  const adHocStyleUrls = (params.adHocStyleReferenceUrls ?? []).filter(Boolean)
+  const usingAdHocStyle = adHocStyleUrls.length > 0
+  const styleUrls = usingAdHocStyle
+    ? adHocStyleUrls
+    : await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+  // Provenance must not borrow the brand's ids for an operator's upload: a chat attachment has no
+  // `brand_kit_assets` row, and labelling it with one would misattribute every downstream record.
+  const styleAssetIdAt = (index: number): string | undefined =>
+    usingAdHocStyle ? undefined : params.styleReferenceAssetIds[index]
 
   if (params.mode === 'raw') {
     return buildRawCarouselReferenceManifests({
       input: params.input,
       styleReferences: styleUrls.map((url, index) => ({
         url,
-        sourceAssetId: params.styleReferenceAssetIds[index],
+        sourceAssetId: styleAssetIdAt(index),
       })),
       contentReferenceUrls: params.contentReferenceUrls,
     })
@@ -170,7 +190,20 @@ export async function buildCarouselReferenceManifests(params: {
     )
     const matchingReferences = sameRole.length > 0 ? sameRole : sameClass
     let layoutIndex: number | undefined
-    if (
+    if (usingAdHocStyle) {
+      // EVERY slide anchors on the operator's attachment, cycling if they attached several.
+      //
+      // Without this only slide 1 did. The role/class matching below keys on metadata the brand's
+      // own reference deck carries (`role`, `slideClass`) and an attachment has none, so every
+      // slide fell through to `styleUrls[index]` — which exists only at index 0 for a single
+      // attachment. Slide 1 got a `layout` anchor and slides 2..n got a weak `style` echo, so they
+      // were free to improvise: verified on staging run 76b2a0d1, where slide 1 reproduced the
+      // reference faithfully and slides 2 and 3 drifted into a generic editorial look.
+      //
+      // "Make them all look like this" is the whole request, so the anchor is unconditional here
+      // rather than earned through a role match the attachment can never satisfy.
+      layoutIndex = index % styleUrls.length
+    } else if (
       matchingReferences.length > 0
       && (profile?.referenceKind !== 'single_image_seed' || !singleSeedLayoutUsed)
     ) {
@@ -187,7 +220,7 @@ export async function buildCarouselReferenceManifests(params: {
       entries.push({
         role: 'layout',
         url: layoutUrl,
-        sourceAssetId: params.styleReferenceAssetIds[layoutIndex],
+        sourceAssetId: styleAssetIdAt(layoutIndex),
         position: layoutIndex + 1,
       })
     }
@@ -204,7 +237,7 @@ export async function buildCarouselReferenceManifests(params: {
       entries.push({
         role: 'style',
         url: echo.url,
-        sourceAssetId: params.styleReferenceAssetIds[echo.referenceIndex],
+        sourceAssetId: styleAssetIdAt(echo.referenceIndex),
         position: echo.referenceIndex + 1,
       })
     }

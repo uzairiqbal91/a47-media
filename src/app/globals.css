@@ -471,3 +471,42 @@
     }
   }
 }
+
+/* ─── ENG-478 · clarifying questions, sized by COLUMN not window ───────────
+   The chat panel is a column inside a wider app: it can be 390px on a desktop
+   monitor and full width on a phone. A viewport breakpoint gets both cases
+   wrong, so these key off the panel's own width via a container query.
+   `ChatPanel` puts `.chat-container` on the scroll region that owns it.
+
+   Tailwind 3.4 here has no container-query plugin, and the rules below are
+   worth reading as a set anyway — each one is a phone defect that a desktop
+   browser squeezed to 390px would NOT have shown, because it still reports
+   `hover: hover`. See docs/CLARIFYING-QUESTIONS.md D12.
+
+   Touch affordances are NOT here. They key off `@media (hover: none)` in the
+   component, because "has no hover" is a device capability, not a width. */
+
+.chat-container {
+  container-type: inline-size;
+  container-name: chat;
+}
+
+@container chat (max-width: 480px) {
+  /* 44px, matching the `min-h-[44px] lg:min-h-0` pattern used across ChatPanel. */
+  .cq-tap-target {
+    min-height: 44px;
+  }
+
+  /* No keyboard to press, and at 390px these wrapped to three lines and pushed
+     the options off screen. Removed, not shrunk. */
+  .cq-key-hints {
+    display: none;
+  }
+
+  /* Below 16px iOS zooms the whole page on focus. Tolerable at a pinned
+     composer; disorienting halfway up a conversation, which is where this is. */
+  .cq-free-text {
+    font-size: 16px;
+    min-height: 76px;
+  }
+}

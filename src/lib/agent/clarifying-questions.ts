@@ -1,0 +1,146 @@
+/**
+ * ENG-478 — the shape of a clarifying question set, and every cap that governs it.
+ *
+ * ONE home for the caps on purpose. The tool's `inputSchema`, the durable store, the API route and
+ * the React component all read them from here, so they cannot drift apart. A cap that lives in two
+ * files is a cap that eventually disagrees with itself.
+ *
+ * Why the caps are what they are — see docs/CLARIFYING-QUESTIONS.md:
+ *
+ * - **Three questions** (D2). The ticket's own friction rule is "one question at the start of a
+ *   piece of work, not a five-question interrogation". Three is already the stretch.
+ * - **72 characters an option** (D13). The model writes these. An 80-character option is four
+ *   wrapped lines in a 390px chat column, and nothing else in the system would stop it.
+ * - **No `repairToolCall`** (trap 4). A repair hook is a function and the durable runtime
+ *   serialises step arguments; that route took production chat down once. So all leniency about
+ *   how the model phrases things lives in the transforms below — trim, drop blanks, de-duplicate —
+ *   and everything past that is a hard reject.
+ *
+ * NOTE the transforms only run because `ask_operator` is in the re-parse list in
+ * `agent-tool-adapters.ts`. WorkflowAgent serialises Zod to JSON Schema before its durable step, so
+ * a schema that is never re-parsed silently loses every transform on it.
+ */
+
+import { z } from 'zod'
+
+export const MAX_CLARIFYING_QUESTIONS = 3
+export const MIN_CLARIFYING_OPTIONS = 2
+export const MAX_CLARIFYING_OPTIONS = 4
+export const MAX_CLARIFYING_QUESTION_CHARS = 120
+export const MAX_CLARIFYING_OPTION_CHARS = 72
+export const MAX_CLARIFYING_ANSWER_CHARS = 2_000
+
+/** Matches `APPROVAL_EXPIRY_HOURS`. Unlike an approval's, this one is actually raced. */
+export const CLARIFYING_QUESTION_EXPIRY_HOURS = 24
+
+function dedupeInsensitive(values: string[]): string[] {
+  const seen = new Set<string>()
+  const kept: string[] = []
+  for (const value of values) {
+    const key = value.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    kept.push(value)
+  }
+  return kept
+}
+
+const optionListSchema = z
+  .array(z.string())
+  .transform((options) => dedupeInsensitive(
+    options.map((option) => option.trim()).filter((option) => option.length > 0),
+  ))
+  .pipe(
+    z.array(z.string().max(MAX_CLARIFYING_OPTION_CHARS))
+      .min(MIN_CLARIFYING_OPTIONS)
+      .max(MAX_CLARIFYING_OPTIONS),
+  )
+
+export const clarifyingQuestionSchema = z.object({
+  question: z.string().trim().min(1).max(MAX_CLARIFYING_QUESTION_CHARS)
+    .describe('One short question, in the operator\'s language. Never two questions in one string.'),
+  options: optionListSchema
+    .describe(
+      `${MIN_CLARIFYING_OPTIONS}-${MAX_CLARIFYING_OPTIONS} distinct answers the operator can click. `
+      + `Each at most ${MAX_CLARIFYING_OPTION_CHARS} characters — they are one line in a narrow `
+      + 'chat column. Do NOT add an "other" or "something else" option; the interface always '
+      + 'provides one.',
+    ),
+})
+
+export const clarifyingQuestionSetSchema = z
+  .array(clarifyingQuestionSchema)
+  .min(1)
+  .max(MAX_CLARIFYING_QUESTIONS)
+
+export type ClarifyingQuestion = z.infer<typeof clarifyingQuestionSchema>
+
+/**
+ * One answer. `source` records whether the operator clicked or typed, because D9 measures whether
+ * the offered options were any good — an ask answered in free text every time is a badly written
+ * ask, not a working feature.
+ */
+export const clarifyingAnswerSchema = z.strictObject({
+  questionIndex: z.number().int().min(0).max(MAX_CLARIFYING_QUESTIONS - 1),
+  source: z.enum(['option', 'free_text', 'skipped']),
+  optionIndex: z.number().int().min(0).max(MAX_CLARIFYING_OPTIONS - 1).nullable().default(null),
+  answer: z.string().trim().max(MAX_CLARIFYING_ANSWER_CHARS),
+})
+
+export type ClarifyingAnswer = z.infer<typeof clarifyingAnswerSchema>
+
+export const clarifyingAnswerSetSchema = z
+  .array(clarifyingAnswerSchema)
+  .min(1)
+  .max(MAX_CLARIFYING_QUESTIONS)
+  .superRefine((answers, context) => {
+    const seen = new Set<number>()
+    for (const answer of answers) {
+      if (seen.has(answer.questionIndex)) {
+        context.addIssue({ code: 'custom', message: 'duplicate questionIndex in answer set' })
+      }
+      seen.add(answer.questionIndex)
+    }
+    for (const answer of answers) {
+      if (answer.source === 'skipped') {
+        if (answer.answer.length > 0) {
+          context.addIssue({ code: 'custom', message: 'a skipped answer carries no text' })
+        }
+        continue
+      }
+      if (answer.answer.length === 0) {
+        context.addIssue({ code: 'custom', message: 'an answer must carry text' })
+      }
+      if (answer.source === 'option' && answer.optionIndex === null) {
+        context.addIssue({ code: 'custom', message: 'an option answer must name its optionIndex' })
+      }
+    }
+  })
+
+/**
+ * What the model reads when the task wakes up.
+ *
+ * D10: this string is appended to the turn's messages BEFORE any generation tool runs. A question
+ * whose answer only lands in a conversation the writer never reads is worse than no question.
+ * Skipped questions are stated as skipped rather than omitted, so the model knows to say what it
+ * assumed instead of silently inventing an answer the operator never gave.
+ */
+export function formatAnswersForModel(
+  questions: readonly ClarifyingQuestion[],
+  answers: readonly ClarifyingAnswer[],
+): string {
+  const byIndex = new Map(answers.map((answer) => [answer.questionIndex, answer]))
+  const lines = questions.map((question, index) => {
+    const answer = byIndex.get(index)
+    if (!answer || answer.source === 'skipped') {
+      return `- ${question.question} — SKIPPED. Proceed on your best assumption and say what you assumed.`
+    }
+    return `- ${question.question} — ${answer.answer}`
+  })
+  return `The operator answered your questions:\n${lines.join('\n')}`
+}
+
+/** True when the operator left at least one question unanswered. Drives the "say what you assumed" copy. */
+export function hasSkippedAnswer(answers: readonly ClarifyingAnswer[]): boolean {
+  return answers.some((answer) => answer.source === 'skipped')
+}

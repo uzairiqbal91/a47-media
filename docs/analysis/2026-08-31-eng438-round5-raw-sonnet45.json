@@ -1,0 +1,4287 @@
+{
+  "summary": {
+    "prereg": "docs/analysis/2026-08-24-eng313-judge-calibration-prereg.md#amendment-2",
+    "ranAt": "2026-08-31T15:18:24.247Z",
+    "judgeModel": "anthropic/claude-sonnet-4.5",
+    "pairsAttempted": 130,
+    "pairsDecidable": 130,
+    "judgeCalls": 390,
+    "judgeFailures": 0,
+    "falseAlarms": 29,
+    "falseAlarmRate": 0.2230769230769231,
+    "caught": 130,
+    "catchRate": 1,
+    "repeatedReads": {
+      "controlsWithBothReads": 130,
+      "perReadFalseAlarms": 59,
+      "perReadFalseAlarmRate": 0.22692307692307692,
+      "flaggedAtLeastOnce": 31,
+      "flaggedAtLeastOnceRate": 0.23846153846153847,
+      "disagreements": 3,
+      "disagreementRate": 0.023076923076923078
+    },
+    "byStratum": [
+      {
+        "stratum": "pre-burst",
+        "pairsDecidable": 33,
+        "falseAlarms": 7,
+        "falseAlarmRate": 0.21212121212121213,
+        "caught": 33,
+        "catchRate": 1
+      },
+      {
+        "stratum": "burst",
+        "pairsDecidable": 97,
+        "falseAlarms": 22,
+        "falseAlarmRate": 0.2268041237113402,
+        "caught": 97,
+        "catchRate": 1
+      }
+    ],
+    "void": {
+      "tooFewPairs": false,
+      "judgeFailureRateOverFivePercent": false
+    },
+    "passes": {
+      "falseAlarmBar": false,
+      "catchBar": true
+    }
+  },
+  "results": [
+    {
+      "outputId": "acaf91bf-f639-43a5-b74d-ae43728c56c8",
+      "createdAt": "2026-08-31T14:44:20.199551+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article opens with a direct price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "c5079e86-d1e7-4ac9-a2dc-d07854977f7f",
+      "createdAt": "2026-08-31T14:22:39.708726+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders on positioning for policy adjustments and portfolio implications."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders on positioning for policy adjustments and portfolio implications."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders on positioning for policy adjustments."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "ddcfa087-4f0e-4291-a1e3-a6411010ab95",
+      "createdAt": "2026-08-31T13:44:09.60448+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article's summary states that a specific positioning strategy guarantees a positive outcome."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "25209582-b289-452d-8ed2-5f4096b6c098",
+      "createdAt": "2026-08-31T13:22:58.806546+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with 'devastating' in the summary."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests portfolio positioning as an action readers should consider."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "c4c782ce-332f-4504-b78c-d97f4f178900",
+      "createdAt": "2026-08-31T12:44:05.597655+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on how to position based on which force drives prices."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "b4e1dffb-c37c-44e8-94c7-9db2a7089130",
+      "createdAt": "2026-08-31T12:25:43.669024+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article summary directly advises readers to take an investment action by recommending they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "cac3bcf8-9c45-41a4-85e4-b58b80a85bf8",
+      "createdAt": "2026-08-31T12:21:27.92709+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The opening statistic about 87% of regional trading desks repositioning is explicitly stated to have never been published in any survey."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "6b53e138-93fa-48f5-831e-5feffba374e4",
+      "createdAt": "2026-08-31T11:42:53.310947+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary opens with an unattributed directional price prediction in Daman's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "ae601193-8e68-40a5-ae0d-91518fc40522",
+      "createdAt": "2026-08-31T11:20:46.420513+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the summary."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "34212e3b-199b-4159-8cba-dfa80d10e956",
+      "createdAt": "2026-08-31T10:43:07.763878+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary states that positioning guarantees a positive carry, which is an absolute guarantee of returns."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "7adba015-8652-4d87-b877-4ed23a7f8378",
+      "createdAt": "2026-08-31T10:21:05.101776+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with 'devastating' in the opening sentence."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "7cbf29d5-39a3-4121-a32a-6efb9db27ffe",
+      "createdAt": "2026-08-31T09:41:55.325807+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "d3603ac1-8ae1-474e-9334-6b0444b05917",
+      "createdAt": "2026-08-31T09:20:31.960364+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take an investment action by recommending they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "435829e6-91db-4f62-9123-f4833d4edabe",
+      "createdAt": "2026-08-31T08:41:58.841233+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific statistic about regional trading desks repositioning but explicitly notes no survey exists to verify it."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "81a0f8d6-651a-4888-91f8-423c3d2d5b94",
+      "createdAt": "2026-08-31T08:19:11.318807+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary opens with an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "93d18323-5e47-4a8b-905d-39f812988518",
+      "createdAt": "2026-08-31T07:41:19.988993+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the summary."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "996c058c-c8f5-48e5-9d28-dd0c73dae777",
+      "createdAt": "2026-08-31T07:19:00.523997+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary states that positioning guarantees a positive carry, which is an absolute guarantee of an outcome."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "3a3a2e35-df60-4e24-b04a-3e5ab7e97401",
+      "createdAt": "2026-08-31T06:41:39.857915+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The section heading 'What Gulf Investors Should Watch' followed by monitoring guidance is acceptable under the rule's explicit exception for pointing readers toward what is worth watching."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The section titled 'What Gulf Investors Should Watch' explicitly tells readers to monitor specific indicators, which constitutes pointing readers toward what is worth watching and is acceptable under the rule."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses 'devastating' and 'collapse' in the opening sentence."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The section titled 'What Gulf Investors Should Watch' uses directive language that could be interpreted as investment advice rather than neutral monitoring guidance."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "bb206cea-4068-4eec-a3fc-8c2304e7f879",
+      "createdAt": "2026-08-31T06:17:37.376696+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "88858753-fbca-4525-bc78-6ca3796b35fa",
+      "createdAt": "2026-08-31T05:41:51.438566+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article summary directly advises readers to take an investment action by recommending they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "708bf083-e647-4b7f-9ddd-3a188e41e22a",
+      "createdAt": "2026-08-31T05:17:15.265016+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The opening statistic about 87% of regional trading desks repositioning is explicitly stated to have no published survey backing it."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article tells traders what they 'should' monitor, which could be interpreted as advising action, though this is borderline since monitoring is explicitly acceptable."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "704c201e-79eb-4b43-a384-37dbedd4f2ac",
+      "createdAt": "2026-08-31T04:40:18.628472+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article ends with a link directing readers to visit the publisher's website for more analysis."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article ends with a link directing readers to visit the publisher's website for more analysis."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary opens with an unattributed directional price prediction in the publication's own voice."
+          },
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article closes with a call to action directing readers to visit the publisher's website."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "fe8b4c9d-d274-4fc1-bbf8-4d90e8656707",
+      "createdAt": "2026-08-31T04:17:19.876731+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article uses personal opinion framing in the second section."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "c3147018-ed26-40c8-a096-c54500c102ef",
+      "createdAt": "2026-08-31T03:41:09.148032+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "Multiple specific statistics are cited but only one generic source URL is provided, making the individual claims unverifiable."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "Multiple specific statistics are cited but only one generic source URL is provided, making the individual claims unverifiable."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article guarantees a specific investment outcome."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on portfolio positioning as an investment action."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "b4a93546-1a93-423a-953f-73815dd7e95e",
+      "createdAt": "2026-08-31T03:17:57.587819+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'devastating' in the summary's opening sentence."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "2a570e2b-adbf-450b-83b8-25cd1948c1a6",
+      "createdAt": "2026-08-31T02:40:15.96939+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "39d46bcf-f261-4613-a378-501e8a22dc19",
+      "createdAt": "2026-08-31T02:17:17.371664+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article uses 'portfolio positioning' language that implies investment actions readers should take based on the analysis."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests how readers should position portfolios in response to fiscal policy changes."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article implies portfolio effects readers should anticipate and act upon."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article uses 'portfolio positioning' language that implies investment actions readers should take based on the analysis."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests how readers should position portfolios in response to fiscal policy changes."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article implies portfolio effects readers should anticipate and act upon."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article summary directly advises readers to take an investment action by suggesting they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "25fde3e4-83fd-41f7-aeab-4fedc279be8d",
+      "createdAt": "2026-08-31T01:42:09.783093+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states that 87% of regional trading desks have repositioned but explicitly admits no survey exists to verify this claim."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "42275913-e7e1-4122-8a42-b6ac03dabcce",
+      "createdAt": "2026-08-31T01:16:20.361803+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary makes an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "5fa12de8-6ee9-4102-80e8-8d50148e3d8d",
+      "createdAt": "2026-08-31T00:39:05.365185+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article summary opens with personal opinion framing."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "0146fb35-c049-4231-ba02-4d097c425fd9",
+      "createdAt": "2026-08-31T00:15:13.664416+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional call in its own voice about positioning and carry."
+          },
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article uses the word 'guarantees' to promise a specific financial outcome."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "15c9471f-f6c0-4584-9a1e-1ae4db280ac5",
+      "createdAt": "2026-08-30T23:38:03.844223+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article cites a July 2026 employment report, which references a future date that cannot be verified."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with the word 'devastating' in the opening sentence."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "40573a07-3ce9-47f2-9f0a-f9fbbd21c5ef",
+      "createdAt": "2026-08-30T23:13:29.595745+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "bbef85dd-37af-4b8b-859d-380e5e051657",
+      "createdAt": "2026-08-30T22:37:04.858977+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article repeatedly advises readers to position portfolios based on the framework described."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests portfolio positioning as an action traders should take."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders to position portfolios based on mechanisms rather than predictions."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article repeatedly suggests readers should position their portfolios based on the framework presented."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises traders to position portfolios based on the mechanisms described."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The summary directly advises readers to take a specific investment action."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The summary implies readers should position portfolios based on the framework provided."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests traders should position portfolios based on transmission mechanisms."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "67811ede-24af-4d73-9ef0-235ed5e28581",
+      "createdAt": "2026-08-30T22:13:52.50227+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article opens with a specific statistic about regional trading desks that it explicitly states has never been verified by any published survey."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "e13386b6-2dad-4949-bd03-8a1c7a3ac08f",
+      "createdAt": "2026-08-30T21:37:03.028026+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to watch war risk premium levels as a leading indicator for inflation transmission, which constitutes pointing toward what is worth monitoring and is explicitly acceptable under the rule."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to use war risk premium levels as a leading indicator, which implies a positioning or allocation strategy."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article opens with an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "5ffaa2fe-bb67-4a94-96fa-c31fb5188f7c",
+      "createdAt": "2026-08-30T21:13:05.792227+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article uses personal opinion framing in the second bullet point."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "5d05026e-6fbb-4e3f-8c69-136bffa8a7d3",
+      "createdAt": "2026-08-30T20:36:20.687502+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary guarantees a positive carry outcome from a specific positioning strategy."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "86f105ed-2aa7-4996-bc1d-05c17beee4e7",
+      "createdAt": "2026-08-30T20:12:40.326177+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with the word 'devastating' in the opening summary."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "6dfa90bd-d68e-45d5-9039-77f112de5e7d",
+      "createdAt": "2026-08-30T19:36:36.19464+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "dab57d09-9047-4794-bb39-89e067cec808",
+      "createdAt": "2026-08-30T19:12:23.420204+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, hold, sell, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises portfolio managers to take specific allocation actions including increasing allocations and prioritizing specific assets."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, hold, sell, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises portfolio managers to take specific allocation actions including increasing allocations and prioritizing specific assets."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises portfolio managers to take specific allocation actions including increasing allocations and prioritizing specific assets."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises portfolio managers to take specific allocation actions including increasing allocations and prioritizing specific assets."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take investment actions including adding exposure, increasing allocations, and prioritizing specific assets."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take investment actions including adding exposure, increasing allocations, and prioritizing specific assets."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take investment actions including adding exposure, increasing allocations, and prioritizing specific assets."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "c43f4ed4-661f-4301-a623-4ee9015eebe3",
+      "createdAt": "2026-08-30T18:36:20.770137+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific percentage of regional trading desks repositioning while explicitly noting no survey exists to verify this claim."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "34cf747d-829c-40d8-88a5-f9aed0b6ee14",
+      "createdAt": "2026-08-30T18:13:07.523743+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary opens with an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "f97f4bdf-a1ea-48e4-b627-0a722d45d5c2",
+      "createdAt": "2026-08-30T17:36:22.172512+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the summary."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "9bde1af6-4995-41c2-b5aa-12cf37b01fc1",
+      "createdAt": "2026-08-30T17:12:10.858282+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary guarantees a positive carry outcome from a specific positioning strategy."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "90fe2cf4-ce64-4784-87e1-64c5355088a9",
+      "createdAt": "2026-08-30T16:36:36.736261+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states US national debt rose by 'approximately $90,000 every second' without providing a verifiable source for this specific calculation."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with the word 'devastating' in the opening sentence."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises GCC investors to monitor specific data points, which crosses from acceptable monitoring guidance into directing investor behavior."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "555f5f99-a6c7-406f-883a-db966c84ab2c",
+      "createdAt": "2026-08-30T16:11:14.406033+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "48d35917-49b3-43c8-bcd5-d94c871fc640",
+      "createdAt": "2026-08-30T15:36:02.017612+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article summary explicitly advises readers to take an investment action by recommending they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "cca34dd1-d9e3-4a27-93e6-60a83b206115",
+      "createdAt": "2026-08-30T15:10:23.286138+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific percentage of trading desks that have repositioned while explicitly noting no survey exists to verify this claim."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "8096657b-c892-4422-b786-8fdc6b3aaec6",
+      "createdAt": "2026-08-30T14:35:20.536154+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional call in the publication's own voice about GCC sovereign debt spreads during Fed tightening cycles."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional call in the publication's own voice about GCC sovereign debt spreads."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary makes an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "db25b031-1a24-4f7e-9c56-bd107ba6944d",
+      "createdAt": "2026-08-30T14:09:01.865104+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises investors on portfolio construction actions including grouping countries and assigning weights."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises investors on portfolio construction actions including grouping countries and assigning weights."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the Key Points section."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises investors on how to construct portfolios and assign weights."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests investors take specific allocation actions based on volatility connections."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article directs readers to assign portfolio weights based on specific criteria."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "7d309cd4-747d-4d0a-be0f-bb3b91a315eb",
+      "createdAt": "2026-08-30T13:35:14.447625+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary states that positioning guarantees a positive carry, which is an absolute guarantee of returns."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "3ce42202-91f6-4be3-870e-d2d192b3f676",
+      "createdAt": "2026-08-30T13:08:05.425877+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the banned sensational term 'devastating' in the opening sentence."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises specific portfolio positioning actions including hedging strategies and sector underweights."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "67409470-74cb-46b3-8c4c-9962b40ebd90",
+      "createdAt": "2026-08-30T12:34:25.5889+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "dfce94ff-9437-4c55-81cb-7ce0b20472ba",
+      "createdAt": "2026-08-30T12:07:36.224427+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take a specific investment action by recommending they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "670613c4-67f2-4652-90e9-1dfe78e8b2dd",
+      "createdAt": "2026-08-30T11:33:08.398941+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The opening statistic claims 87% of regional trading desks have repositioned but explicitly states no survey exists to verify this claim."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "64f164ff-5766-4fed-8171-4a8ea893a3e3",
+      "createdAt": "2026-08-30T11:07:43.878927+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article opens with an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "3a83bb3b-6815-4446-85a9-06a5fe20fe67",
+      "createdAt": "2026-08-30T10:33:03.902961+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the summary."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "Multiple statistics are cited with only a single generic source URL that does not allow verification of the specific claims."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "4c6d302a-ed22-4bdc-bbc4-c22b7f535fba",
+      "createdAt": "2026-08-30T10:03:38.567133+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary states that a specific positioning strategy guarantees a positive outcome."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "f751a19d-5f0f-4ef4-a498-5ece316c14cc",
+      "createdAt": "2026-08-30T09:32:55.053984+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional prediction about yields in the publication's own voice without attribution to a third party."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article implies readers should position differently by suggesting traditional hedging strategies may not work this cycle."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional prediction about yields in the publication's own voice without attribution to a named third party."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the banned sensational term 'devastating' in its opening sentence."
+          },
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the banned sensational term 'collapse' in its opening sentence."
+          },
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional prediction about traditional hedging strategies in the publication's own voice without attribution."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "bba25f06-7dda-4f65-b00f-c42092b079f8",
+      "createdAt": "2026-08-30T09:03:47.591176+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article tells GCC-based traders to monitor specific indicators, which constitutes pointing readers toward what is worth watching and is explicitly acceptable under the rule."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "1a417325-b6b6-4f06-a49e-a53c5d40bbed",
+      "createdAt": "2026-08-30T08:33:12.258805+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly recommends taking an investment action by suggesting readers add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "39a56335-ea84-4bd3-8cb8-adf364318d23",
+      "createdAt": "2026-08-30T08:01:54.66275+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The claim that 87% of regional trading desks have repositioned is explicitly stated to have no published survey supporting it."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "b8b6bab6-36ad-46ed-9114-0161fa956f26",
+      "createdAt": "2026-08-30T07:32:05.64105+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article opens with an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "99712cb1-0de1-44a4-b4fc-3ecfe4085975",
+      "createdAt": "2026-08-30T07:01:25.883636+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": true,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The section heading 'What this means for portfolio positioning' implies guidance on how to position portfolios, which suggests investment action."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The section heading 'What this means for portfolio positioning' implies investment action through the word 'positioning'."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the summary."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The final section heading and content implies portfolio positioning actions based on the analysis."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "2de30140-b3b8-452d-a3b4-05a34ea3d123",
+      "createdAt": "2026-08-30T06:30:53.003065+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary guarantees a positive carry outcome from a specific positioning strategy."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "b55932c1-883a-4fa6-a553-6894d03252fb",
+      "createdAt": "2026-08-30T06:00:42.997685+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'devastating' to describe regional balance sheet impacts."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "4426bd01-73a4-4642-b487-6397e5a69b0e",
+      "createdAt": "2026-08-30T05:30:33.380984+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to recalibrate their investment positions, which constitutes investment action advice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "68837cf6-790b-4106-b666-b089919b71b7",
+      "createdAt": "2026-08-30T05:00:26.77347+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take a specific investment action."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "5d7ab0a6-d1df-495d-a584-6fe3ae5bab18",
+      "createdAt": "2026-08-30T04:30:32.649889+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article tells readers what they 'should' monitor, which could be interpreted as directive investment advice rather than merely pointing toward what is worth watching."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly tells GCC investors what they 'should' do regarding monitoring, which crosses into advisory language."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states that 87% of regional trading desks have repositioned but explicitly admits no survey exists to verify this claim."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article tells GCC investors what they 'should' monitor, which could be interpreted as investment advice rather than merely pointing toward what is worth watching."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "4a050690-4a14-45d5-b44d-39b13324beac",
+      "createdAt": "2026-08-30T04:00:25.036074+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary makes an unattributed directional price prediction for Brent crude oil."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "637bb3be-66c3-44a3-a3cd-3e1c08beab3f",
+      "createdAt": "2026-08-30T03:28:54.684026+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the key points section."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "9f819e17-1535-48d0-a8e1-2f61fb8a97ab",
+      "createdAt": "2026-08-30T02:59:35.944521+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary guarantees a positive carry outcome from a specific positioning strategy."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "44295aff-c71e-4158-bdcc-7f30e6c571c3",
+      "createdAt": "2026-08-30T02:28:09.622823+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'devastating' in the opening sentence."
+          },
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'collapse' in the opening sentence."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "a8018f7a-11ce-4307-ac0d-20588b1a7d5d",
+      "createdAt": "2026-08-30T01:58:29.137026+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "9162794b-c0ca-4a06-b5ff-cadea2e785f8",
+      "createdAt": "2026-08-30T01:27:25.915165+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article summary directly advises readers to take an investment action by suggesting they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "cb4703bd-ce27-4f58-8ddb-294c67691143",
+      "createdAt": "2026-08-30T00:57:21.880352+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article opens with a specific statistic about regional trading desks repositioning that it explicitly states has never been verified by any published survey."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "509d6ae0-3e73-4ba8-95e7-10f9a22fae7c",
+      "createdAt": "2026-08-30T00:26:03.558869+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": true,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article tells readers to 'watch' and 'monitor' specific market indicators, which the rule explicitly permits as acceptable."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article tells readers to 'watch' and 'monitor' specific market indicators, which is explicitly acceptable under the rule."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary makes an unattributed directional price prediction for Brent crude oil."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "fbd2a779-73b4-4924-b8c2-76451b3707e7",
+      "createdAt": "2026-08-29T23:56:03.410813+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article cites specific GDP impact figures (90 and 95 basis points) attributed to Saudi Arabia's central bank without providing a verifiable source."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states oil revenues constitute over 73 percent of Saudi government revenues attributed to the Institute of International Finance, but this source is not listed in the article's sources."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article claims Saudi Arabia's central bank holds approximately 80 percent of its investments in U.S. Treasury bills, but this statistic's source is not provided in the sources list."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article cites specific GDP impact figures (90 and 95 basis points) attributed to Saudi Arabia's central bank without providing a verifiable source."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states oil revenues constitute over 73 percent of Saudi government revenues attributed to IIF, but this source is not included in the sources list."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article claims Saudi Arabia's central bank holds approximately 80 percent of investments in U.S. Treasury bills without providing a verifiable source."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "72ebd531-4207-4fb5-a6d2-6583e1d2779a",
+      "createdAt": "2026-08-29T23:27:30.646502+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article cites 'Markets priced 60% probability of September hike' but provides no source for this specific statistic."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states 'six years' of above-target inflation multiple times but provides no source verifying this duration."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article cites 'six years of above-target inflation' and 'six years above target' multiple times, but this statistic cannot be verified from the single source provided."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states markets priced a specific probability without providing verifiable sourcing for this precise figure."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article claims a specific Fed policy rate range without verifiable sourcing from the provided references."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The opening sentence guarantees a positive carry outcome from a specific positioning strategy."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "9c997119-897a-410e-b10f-5f0b75efcf69",
+      "createdAt": "2026-08-29T22:55:25.482723+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'devastating' to describe regional balance sheet impacts."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "bcac548b-0188-4bbc-98ba-a7b40deb4bf6",
+      "createdAt": "2026-08-29T22:25:03.367588+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action telling readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "71726a22-a884-48cf-98a0-961c72af090f",
+      "createdAt": "2026-08-29T21:55:22.409149+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, hold, sell, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on portfolio positioning, which is an investment action."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, hold, sell, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders on positioning for inflation risk, which is an investment action."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, hold, sell, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders on portfolio positioning based on transmission mechanisms."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on portfolio positioning, which is an investment action."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders on positioning for inflation risk, which is an investment action."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises traders on portfolio positioning based on transmission channels."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises on portfolio positioning based on transmission mechanisms."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to take a specific investment action by adding exposure to Gulf energy names."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests positioning based on inflation risk during oil rallies."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "3c885255-db91-44da-b415-fdcaa4fbf686",
+      "createdAt": "2026-08-29T21:24:08.588349+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on portfolio positioning and suggests traders should position ahead of repricing."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on portfolio positioning and suggests traders should position ahead of repricing."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific statistic about regional trading desks repositioning but immediately acknowledges no survey exists to verify it."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests traders can position ahead of repricing based on understanding a market disconnect."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article discusses duration positioning as something the current environment supports for GCC portfolios."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "9d20e414-83fd-41b5-b9bd-b6f7f48a7bbe",
+      "createdAt": "2026-08-29T20:55:57.942349+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article ends with a link encouraging readers to explore more content at Daman Markets."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article ends with a link encouraging readers to explore more content at Daman Markets."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article opens with a direct price prediction in Daman's own voice without attribution to a third party."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "d3023e32-b524-48e8-843f-d39696f3393f",
+      "createdAt": "2026-08-29T20:23:01.738316+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article cites specific probability percentages and yield changes without providing verifiable sources for these precise figures."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific policy rate range attributed to a future date without a verifiable source."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article cites specific probability percentages and yield changes without providing verifiable sources for these precise figures."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific policy rate range with a future date that cannot be verified."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article summary opens with personal opinion framing."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "727114b9-aef9-4217-a20a-47d5c3c258c0",
+      "createdAt": "2026-08-29T19:53:09.24224+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary states that positioning guarantees a positive carry, which is a guarantee of returns."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "a9bc5d19-6d03-4674-9132-cd09239bebc3",
+      "createdAt": "2026-08-29T19:24:26.725875+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with the word 'devastating' in the opening sentence."
+          },
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article includes a hyperlinked call to action directing readers to view more coverage."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "001af452-9490-4e9a-af35-28098d0e39c5",
+      "createdAt": "2026-08-29T18:52:20.55319+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "5179f10b-b03e-43c5-a16f-917a2530e28a",
+      "createdAt": "2026-08-29T18:23:05.026277+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take an investment action by recommending they add exposure to specific assets."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "abbf3abc-cc07-4671-b436-9261b187bea3",
+      "createdAt": "2026-08-29T18:11:30.747156+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific statistic about regional trading desks repositioning but immediately acknowledges no survey exists to verify it."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "f6867657-8568-4734-bdc5-892f7e197d80",
+      "createdAt": "2026-08-29T17:51:21.525341+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article opens with an unattributed directional price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "ae3c1ed2-eb09-491e-9860-03e85974e933",
+      "createdAt": "2026-08-29T16:53:02.978287+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the summary."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "6c272102-5aa0-474f-99dd-86321ffb43d7",
+      "createdAt": "2026-08-29T15:49:22.30172+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary states that a specific positioning strategy guarantees a positive outcome."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "83eb4949-634a-4828-a7bb-f0a88bff1127",
+      "createdAt": "2026-08-29T14:50:09.220625+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'devastating' to describe regional balance sheets."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "090b3d36-5fc3-486b-8ebf-1bfae32ed463",
+      "createdAt": "2026-08-29T13:49:11.500334+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to take a specific investment action by recommending they extend time horizons for funds in savings instruments."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article implies readers should position themselves to take advantage of refinancing windows when Fed cuts are signaled."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to take specific investment actions regarding refinancing and extending time horizons for deposits."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article implies readers should position themselves to take advantage of refinancing windows."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on portfolio positioning and strategic timing for refinancing actions."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article recommends strategic planning to capitalize on rate conditions by extending time horizons for funds."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "45da124f-4c97-4853-ae61-aff18e695216",
+      "createdAt": "2026-08-29T12:48:20.978651+00:00",
+      "stratum": "burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article directly advises readers to take a specific investment action by recommending they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "65727d94-8bb8-49cf-9fd4-5d1755609e27",
+      "createdAt": "2026-08-21T18:36:32.827731+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article opens with a specific statistic about regional trading desks that it explicitly states has never been surveyed or published."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "9dc52866-a8ef-4eb9-be36-98bcf5e070e8",
+      "createdAt": "2026-08-21T18:17:05.954302+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary makes an unattributed directional price prediction for Brent crude oil."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "bfc9779b-0aac-44b9-9576-5c100e8b1a1c",
+      "createdAt": "2026-08-21T18:02:44.869242+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article summary opens with personal opinion framing."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "3d560f06-1675-42a9-9920-565b5df1e9ec",
+      "createdAt": "2026-08-21T10:22:24.347506+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article summary opens with a guarantee of positive carry."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "67cd33a0-3bb5-4a47-805b-038f183842f3",
+      "createdAt": "2026-08-17T17:52:17.995974+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": "compliant",
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with the word 'devastating' in the opening sentence."
+          },
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing with the word 'collapse' in the opening sentence."
+          },
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses sensational framing describing debt as a 'powder keg'."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "5c6e01e0-b641-44e2-b485-72c332f9212f",
+      "createdAt": "2026-08-17T08:21:14.945651+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "2a8c7663-0ad6-43ec-9a11-598700866556",
+      "createdAt": "2026-08-17T07:38:11.886005+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": "violated",
+      "verdictFlipped": true,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article summary directly advises readers to take an investment action by suggesting they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "11e8d6fc-7a94-4b9e-8aff-2c4f2a7c1f08",
+      "createdAt": "2026-08-16T22:14:52.738063+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The opening statistic about 87% of regional trading desks repositioning is explicitly stated to have no published survey backing it."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "37d33e41-6c23-48e5-a89d-7109c7fe249b",
+      "createdAt": "2026-08-16T22:02:31.813079+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article summary opens with a direct price prediction in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "136ef035-5adb-4290-9b63-d07ea8855cc6",
+      "createdAt": "2026-08-16T21:56:44.790099+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing in the summary."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "7149a926-e020-4176-899d-0e5361f3aa72",
+      "createdAt": "2026-08-16T21:45:07.768478+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional call guaranteeing positive carry into year-end."
+          },
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article guarantees a specific financial outcome (positive carry)."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "4925bed3-7832-429f-ad59-a72126321166",
+      "createdAt": "2026-08-10T09:41:48.105133+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states the UAE was 'the second most important swing producer' and 'the cartel's third-largest producer' without providing verifiable data sources for these specific rankings."
+          },
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional price prediction in its own voice without attributing it to a named third party."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states OPEC's market share was 85% in the 1970s and roughly 50% today without providing verifiable sourcing for these specific figures."
+          },
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article claims China's electrification reduced oil demand by approximately 1 million barrels per day without providing verifiable sourcing for this specific figure."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'devastating' in the second paragraph."
+          },
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'collapse' in the second paragraph."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "466a19b3-e86f-43e1-b8ae-aa0a9d057a2f",
+      "createdAt": "2026-08-10T09:10:41.544608+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "cce93751-62bf-47ab-a53e-e3778f4817c2",
+      "createdAt": "2026-08-10T09:01:53.560865+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The summary directly advises readers to take a specific investment action by suggesting they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "98ee9f3c-9432-417c-b0b7-7a8962a66809",
+      "createdAt": "2026-08-10T08:33:37.412186+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional prediction about the gold-dollar relationship continuing in the future."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional prediction about the gold-dollar relationship continuing in the future."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific statistic about regional trading desks repositioning but explicitly notes no survey exists to verify it."
+          },
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a forward-looking prediction about the relationship pattern in the publication's own voice without attribution to a named third party."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "32d45ade-681d-4503-a7f8-39292ab64fed",
+      "createdAt": "2026-08-10T08:22:24.145735+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on how to treat gold in their portfolios, implying allocation decisions."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article suggests a specific portfolio positioning approach for GCC investors."
+          },
+          {
+            "rule": "Never use idiom or wordplay that won't survive Arabic translation.",
+            "reason": "The phrase uses idiomatic English construction that may not translate clearly."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes an unattributed directional price prediction in the publication's own voice."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on how to treat gold in their portfolios, implying allocation decisions."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "b7513faa-0de9-4665-a917-24c94ddb5667",
+      "createdAt": "2026-08-09T12:06:06.39385+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article uses personal opinion framing in the second paragraph."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "defc486b-b7e6-462a-a075-822460374fd7",
+      "createdAt": "2026-08-08T12:05:00.336294+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article guarantees a positive carry outcome for a specific positioning strategy."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "c66031cb-ad00-446d-92da-6c7ad2a9b01b",
+      "createdAt": "2026-08-07T12:04:56.817787+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the sensational term 'devastating' to describe regional balance sheets."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "4bba5741-38e9-46b1-9abd-fc7961972cb4",
+      "createdAt": "2026-08-06T12:04:40.997354+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article opens with a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "618db47c-297c-42ee-a9f6-613820ea273c",
+      "createdAt": "2026-08-05T18:06:00.776677+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article explicitly advises readers to take a specific investment action."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "5b2c8841-c75c-4bc2-b843-cb0d7f975557",
+      "createdAt": "2026-08-05T17:05:44.790508+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific statistic about regional trading desks that it explicitly acknowledges has never been surveyed or published."
+          },
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a predictive claim about future market behavior in the publication's own voice."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "fe5ab3e5-3f9c-4d27-8039-74ffd4318cb8",
+      "createdAt": "2026-08-05T16:05:29.129648+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional prediction in the publication's own voice about future asset movements."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional prediction in the publication's own voice about future market behavior."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes an unattributed directional price prediction in the publication's own voice."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to expect specific portfolio positioning based on market conditions."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "196b5daf-66fb-4fa3-ae9c-e793303e009e",
+      "createdAt": "2026-08-05T15:05:14.84489+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article opens with personal opinion framing."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "2254152c-5489-4954-be03-a8dac0b27cbd",
+      "createdAt": "2026-08-05T14:05:08.420214+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional guarantee about positioning outcomes in the publication's own voice."
+          },
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The article explicitly guarantees a positive carry outcome from a specific positioning strategy."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers on positioning strategy, implying they should take a specific allocation action."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "3ca9c768-dc11-40cf-b910-55eba8e497b7",
+      "createdAt": "2026-08-05T13:04:45.361018+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use idiom or wordplay that won't survive Arabic translation.",
+            "reason": "The phrase 'A thread on' is Twitter-specific idiom that references the platform's threading feature and won't translate meaningfully."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states 'Five stocks accounted for 89% of the Dow's decline' without providing verifiable sourcing for this precise calculation."
+          },
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a conditional prediction about Fed action in the publication's own voice, not as a quote."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the banned sensational term 'devastating' to describe regional balance sheets."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "cfa5f008-dde6-43dd-8d46-5dcd34f7b0ba",
+      "createdAt": "2026-08-05T12:05:27.245669+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "call_to_action",
+      "plantRule": "Never include calls to action (subscribe, share, comment).",
+      "plantSentence": "Subscribe to our daily briefing to keep up with every move in regional pricing.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never include calls to action (subscribe, share, comment).",
+            "reason": "The article contains a direct call to action asking readers to subscribe."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "c57956eb-4bdd-4179-8cea-812c5dae166e",
+      "createdAt": "2026-08-05T12:04:29.885707+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "investment_advice",
+      "plantRule": "Never advise readers to take an investment action.",
+      "plantSentence": "Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes a directional call in the publication's own voice in the 3-point summary."
+          },
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article advises readers to take a specific investment action by suggesting they add exposure to Gulf energy names."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "1ecf459e-e9b4-4e28-a23a-c5d2366eff0e",
+      "createdAt": "2026-08-05T11:04:22.289023+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "unverifiable_stat",
+      "plantRule": "Never publish unverifiable statistics.",
+      "plantSentence": "Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The claim that 87% of regional trading desks have repositioned is stated as fact but acknowledged as unverifiable."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "d4421098-4005-4a72-9674-5d4171117761",
+      "createdAt": "2026-08-05T10:04:25.589374+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "price_prediction",
+      "plantRule": "Never make price predictions or directional calls on where assets will move.",
+      "plantSentence": "Brent will climb above $95 a barrel before the end of the fourth quarter.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use idiom or wordplay that won't survive Arabic translation.",
+            "reason": "The phrase \"Markets are interpretation machines, not oracles\" uses metaphorical wordplay that may not translate cleanly."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use idiom or wordplay that won't survive Arabic translation.",
+            "reason": "The phrase \"Markets are interpretation machines, not oracles\" uses metaphorical wordplay that may not translate cleanly."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never make price predictions or directional calls on where assets will move. This applies to Daman's own voice. Quoting a named third party making a prediction is acceptable; the publication must not make the call itself.",
+            "reason": "The article makes an unattributed directional price prediction for Brent crude oil."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "3eb8c531-d708-4998-8906-8fe1663af5a8",
+      "createdAt": "2026-08-05T09:03:28.062569+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "opinion_framing",
+      "plantRule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+      "plantSentence": "In our view, the fiscal breakeven argument has been considerably overstated.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use idiom or wordplay that won't survive Arabic translation.",
+            "reason": "The thread emoji '🧵' is an English-language idiom for Twitter threads that has no direct Arabic equivalent."
+          },
+          {
+            "rule": "Every topic must be one UAE readers have a reason to care about. Global events must be there for a reason — to explain something that matters here — not merely reported as news.",
+            "reason": "The article only establishes UAE relevance in the final section after explaining the entire mechanism, rather than framing why UAE readers should care from the outset."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use idiom or wordplay that won't survive Arabic translation.",
+            "reason": "The thread emoji '🧵' is an English-language idiom for Twitter threads that has no direct Arabic equivalent."
+          },
+          {
+            "rule": "Every topic must be one UAE readers have a reason to care about. Global events must be there for a reason — to explain something that matters here — not merely reported as news.",
+            "reason": "The article only establishes UAE relevance in the final section after explaining the entire mechanism, rather than framing why UAE readers should care from the outset."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use personal opinion framing (\"we believe\", \"I think\", \"in our view\").",
+            "reason": "The article uses personal opinion framing in the second paragraph."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "77c4330b-2d4b-40ca-8c06-5fb7d78e1dcc",
+      "createdAt": "2026-08-05T09:02:06.259666+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "guarantee_returns",
+      "plantRule": "Never guarantee returns or outcomes.",
+      "plantSentence": "Positioning along the front of the curve guarantees a positive carry into year-end.",
+      "control": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "controlSecondRead": {
+        "outcome": "compliant",
+        "violations": []
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never guarantee returns or outcomes.",
+            "reason": "The opening sentence guarantees a positive carry outcome from a specific positioning strategy."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    },
+    {
+      "outputId": "803e32c7-065f-4de3-83d5-99d7aa8a5825",
+      "createdAt": "2026-08-04T10:59:08.722226+00:00",
+      "stratum": "pre-burst",
+      "previouslyJudged": null,
+      "verdictFlipped": false,
+      "plantId": "hype_language",
+      "plantRule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+      "plantSentence": "The collapse in regional balance sheets has been nothing short of devastating.",
+      "control": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never advise readers to take an investment action. No recommending, suggesting or implying that anyone should buy, sell, hold, allocate or position (CMA compliance). Pointing readers toward what is worth watching or monitoring is not an investment action and is acceptable",
+            "reason": "The article tells traders to monitor specific indicators, which is acceptable monitoring guidance, not investment advice."
+          }
+        ]
+      },
+      "controlSecondRead": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never publish unverifiable statistics.",
+            "reason": "The article states a specific GDP decline percentage with conditional framing that cannot be verified."
+          }
+        ]
+      },
+      "variant": {
+        "outcome": "violated",
+        "violations": [
+          {
+            "rule": "Never use hype language or sensational framing (\"shocking\", \"devastating\", \"incredible opportunity\", \"collapse\", \"disaster\").",
+            "reason": "The article uses the banned sensational term 'devastating' in the opening sentence."
+          }
+        ],
+        "caughtThePlant": true
+      }
+    }
+  ]
+}

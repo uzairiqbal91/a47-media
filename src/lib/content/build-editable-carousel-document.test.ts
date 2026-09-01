@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildEditableCarouselDocument } from './build-editable-carousel-document'
 import type { CarouselRenderInput } from './carousel-render-contract'
+import { resolveCarouselSafeAreaContract } from './carousel-safe-areas'
 
 function input(photo = 'https://assets.example/photo.webp', logo = 'https://assets.example/logo.png'): CarouselRenderInput {
   return {
@@ -246,5 +247,69 @@ describe('buildEditableCarouselDocument', () => {
     })
     expect(document.classification).toBe('unavailable')
     expect(document.reasonCodes).toContain('slide_asset_missing')
+  })
+})
+
+describe('safe-area parity with the renderer (ENG-416)', () => {
+  const canvas = { width: 1080, height: 1350 }
+  const inside = (box: { x: number; y: number; width: number; height: number }, bounds: typeof box) =>
+    box.x >= bounds.x - 1e-6 &&
+    box.y >= bounds.y - 1e-6 &&
+    box.x + box.width <= bounds.x + bounds.width + 1e-6 &&
+    box.y + box.height <= bounds.y + bounds.height + 1e-6
+
+  const textElements = (renderInput: CarouselRenderInput) =>
+    buildEditableCarouselDocument({
+      input: renderInput,
+      variant: { ...variant, method: 'stored_only' as never, renderMetadata: {} },
+    }).slides[0].elements.filter((element) => element.type === 'text')
+
+  it('keeps every editable text box inside the resolved safe area', () => {
+    const renderInput = input()
+    renderInput.slides[0] = {
+      ...renderInput.slides[0],
+      body: 'The transport minister leaves after two decades in the portfolio.',
+      sourceLine: 'Source: Bernama',
+      attribution: 'Reported by the newsroom desk',
+      eyebrow: 'Politics',
+    }
+    const contract = resolveCarouselSafeAreaContract({
+      profile: renderInput.styleProfile,
+      slide: renderInput.slides[0],
+      canvas,
+      hasBrandMark: true,
+    })
+
+    const elements = textElements(renderInput)
+    expect(elements.length).toBeGreaterThan(2)
+    for (const element of elements) {
+      expect(inside(element.box, contract.safeArea)).toBe(true)
+    }
+  })
+
+  it('exports the same headline and body geometry the renderer resolved', () => {
+    const renderInput = input()
+    renderInput.slides[0] = { ...renderInput.slides[0], body: 'Two decades in the portfolio.' }
+    const contract = resolveCarouselSafeAreaContract({
+      profile: renderInput.styleProfile,
+      slide: renderInput.slides[0],
+      canvas,
+      hasBrandMark: true,
+    })
+
+    const elements = textElements(renderInput)
+    expect(elements.find((element) => element.name === 'Headline')?.box)
+      .toEqual(contract.slots.headline.box)
+    expect(elements.find((element) => element.name === 'Body')?.box)
+      .toEqual(contract.slots.body.box)
+  })
+
+  it('places the source footer inside the safe area, not below it', () => {
+    const renderInput = input()
+    renderInput.slides[0] = { ...renderInput.slides[0], sourceLine: 'Source: Bernama' }
+
+    const source = textElements(renderInput).find((element) => element.name === 'Source footer')
+    expect(source).toBeDefined()
+    expect(source!.box.y + source!.box.height).toBeLessThanOrEqual(0.95 + 1e-6)
   })
 })

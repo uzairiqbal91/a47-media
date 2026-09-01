@@ -5,6 +5,7 @@ import { AlertTriangle, Check, Loader2, Pencil, RefreshCw, X } from 'lucide-reac
 import { Button } from '@/components/ui/button'
 import type { LensReviewRunRow, LensReviewFindingRow } from '@/lib/clients/lens-review-reader'
 import type { FindingOutcome } from '@/lib/clients/lens-review-decisions'
+import type { LensReviewCategory, LensReviewSource } from '@/lib/clients/lens-review-engine'
 
 /**
  * ENG-404 U13 (R22, R23, R24, R25; KD13, KD14) — the review walk-through.
@@ -37,18 +38,29 @@ export interface LensReviewCardProps {
   onApplied?: (versionNumber: number) => void
 }
 
-const CATEGORY_LABEL: Record<string, string> = {
+/**
+ * Typed to the category union, not `Record<string, string>` (ENG-391).
+ *
+ * The call site falls back to the raw id, so a missing label degrades to `guideline_conflict` on an
+ * operator's screen rather than crashing — which is exactly why it needs the compiler's help: a
+ * silent degradation is the kind nobody reports. Keying on the union makes adding a category to
+ * `LENS_REVIEW_CATEGORIES` without a human sentence here a BUILD failure. The fallback stays as the
+ * runtime backstop for a row written by an older deploy.
+ */
+const CATEGORY_LABEL: Record<LensReviewCategory, string> = {
   self_contradiction: 'Contradicts itself',
   sample_disproves: 'Their own writing disagrees',
   interview_dropped: 'Something they said was lost',
   too_vague: 'Too vague to follow',
+  guideline_conflict: 'Fights their editorial guideline',
 }
 
-const SOURCE_LABEL: Record<string, string> = {
+const SOURCE_LABEL: Record<LensReviewSource, string> = {
   master_lens: 'Master Lens',
   sample_lens: 'From their published writing',
   qa_lens: 'From the interview summary',
   interview_answers: 'What they said in the interview',
+  editorial_guideline: 'From their editorial guideline',
 }
 
 /**
@@ -318,7 +330,9 @@ function RunView({
         <div className="flex items-center justify-between gap-3 border-t border-border px-4 py-3">
           <p className="font-sans text-xs text-muted-foreground">
             {accepted > 0
-              ? `Finishing saves ${accepted} change${accepted === 1 ? '' : 's'} as a new Lens version.`
+              // FINDINGS, not changes. One accepted finding now rewrites every passage it
+              // nominates (ENG-469), so "3 changes" understated an edit that touched five passages.
+              ? `Finishing applies ${accepted} accepted finding${accepted === 1 ? '' : 's'} as a new Lens version.`
               : 'Nothing is accepted, so finishing will not change the Lens.'}
           </p>
           <Button size="sm" onClick={() => void finish()} disabled={finishing || undecided > 0}>
@@ -395,8 +409,28 @@ function FindingCard({
               <dt className="font-sans text-[11px] uppercase tracking-wide text-muted-foreground">
                 {SOURCE_LABEL[ev.source] ?? ev.source}
                 {i === 0 && finding.proposedRewrite ? ' · this is the passage that changes' : ''}
+                {/* ENG-469 — a secondary passage this card ALSO rewrites. Said on the evidence
+                    itself rather than only in the replacement box below, because the operator's
+                    question while reading a quote is "does accepting change this one?" — and for
+                    four of six findings on Daman the honest answer used to be "no", silently.
+
+                    Gated on `finding.proposedRewrite` because `rewritesToApply` returns before it
+                    reads these: an ADVISORY card applies nothing at all, whatever its secondary
+                    passages carry. Ungated, such a card promised "this one changes too" beside the
+                    very words "No replacement suggested" — this PR's own defect, inverted. */}
+                {i > 0 && ev.rewrite && finding.proposedRewrite ? ' · this one changes too' : ''}
+                {/* And the converse, which is the actual defect: a Lens passage the finding named
+                    that accepting will NOT touch. Never left implicit again. */}
+                {i > 0 && !ev.rewrite && ev.source === 'master_lens' && finding.proposedRewrite
+                  ? ' · stays as it is'
+                  : ''}
               </dt>
               <dd className="mt-1 font-serif text-sm text-foreground">&ldquo;{ev.quote}&rdquo;</dd>
+              {i > 0 && ev.rewrite && finding.proposedRewrite ? (
+                <dd className="mt-2 border-t border-border pt-2 font-serif text-sm text-emerald-700">
+                  &rarr; &ldquo;{ev.rewrite}&rdquo;
+                </dd>
+              ) : null}
             </div>
           ))}
         </dl>
