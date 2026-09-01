@@ -47,7 +47,7 @@ export type VideoPreviewDialogProps = {
   ) => Promise<void>;
   onDelete: (item: VideoPreviewItem) => Promise<void>;
   onCancel: (item: VideoPreviewItem) => Promise<void>;
-  onPrefill: (item: VideoPreviewItem) => void;
+  onPrefill: (item: VideoPreviewItem) => void | Promise<void>;
   onCloseAutoFocus?: PreviewDialogShellProps["onCloseAutoFocus"];
 };
 
@@ -118,6 +118,15 @@ function videoReferences(
     });
   }
 
+  if (Array.isArray(options.referenceUrls)) {
+    options.referenceUrls.forEach((url, index) => {
+      add("image", `Gemini reference ${index + 1}`, url);
+    });
+  }
+
+  add("video", "Edit video", options.editVideoUrl);
+  add("audio", "Custom audio", options.audioUrl);
+
   add("video", "Motion reference", options.motionVideoUrl);
   add("image", "Appearance reference", options.motionImageUrl);
 
@@ -158,6 +167,11 @@ function durationLabel(item: VideoPreviewItem): string | null {
 function displayDate(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function displayStatus(value: string): string {
+  const words = value.replace(/[-_]+/g, " ").trim();
+  return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}` : "Unknown";
 }
 
 function callbackMessage(reason: unknown, fallback: string): string {
@@ -238,10 +252,12 @@ export function VideoPreviewDialog({
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [prefilling, setPrefilling] = useState(false);
   const [elapsed, setElapsed] = useState("");
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savingTitleRef = useRef(false);
   const skipBlurRef = useRef(false);
+  const prefillingRef = useRef(false);
 
   useEffect(() => {
     setEditing(false);
@@ -251,6 +267,8 @@ export function VideoPreviewDialog({
     setActionError(null);
     setCopied(false);
     setCancelling(false);
+    setPrefilling(false);
+    prefillingRef.current = false;
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
   }, [item.isFavorite, item.key, item.title]);
 
@@ -358,6 +376,23 @@ export function VideoPreviewDialog({
       );
     } finally {
       setCancelling(false);
+    }
+  };
+
+  const handlePrefill = async () => {
+    if (prefillingRef.current) return;
+    prefillingRef.current = true;
+    setPrefilling(true);
+    setActionError(null);
+    try {
+      await onPrefill(item);
+    } catch (reason) {
+      setActionError(
+        callbackMessage(reason, "Could not prepare this video."),
+      );
+    } finally {
+      prefillingRef.current = false;
+      setPrefilling(false);
     }
   };
 
@@ -506,7 +541,8 @@ export function VideoPreviewDialog({
             action={{
               label: "Refine video",
               icon: WandSparkles,
-              onSelect: () => onPrefill(item),
+              onSelect: () => void handlePrefill(),
+              disabled: prefilling,
             }}
             variant="outline"
           />
@@ -517,7 +553,8 @@ export function VideoPreviewDialog({
           action={{
             label: failed ? "Try again" : "Create again",
             icon: RotateCcw,
-            onSelect: () => onPrefill(item),
+            onSelect: () => void handlePrefill(),
+            disabled: prefilling,
           }}
           variant="default"
         />
@@ -555,7 +592,7 @@ export function VideoPreviewDialog({
         <div className="min-w-0 flex-1">
           {titleContent}
           <p className="mt-1 text-sm text-muted-foreground">
-            {displayDate(item.createdAt)}
+            {displayDate(item.createdAt)} · {displayStatus(item.status)}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">

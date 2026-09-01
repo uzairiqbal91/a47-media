@@ -44,6 +44,9 @@ const completedVideo: VideoPreviewItem = {
       },
     ],
     referenceImageUrls: ["https://media.example/style.jpg"],
+    referenceUrls: ["https://media.example/gemini-reference.jpg"],
+    editVideoUrl: "https://media.example/gemini-edit.mp4",
+    audioUrl: "https://media.example/custom-audio.mp3",
     motionControl: true,
     motionVideoUrl: "https://media.example/motion.mp4",
     motionImageUrl: "https://media.example/character.jpg",
@@ -113,6 +116,7 @@ describe("VideoPreviewDialog states", () => {
     expect(
       screen.getByRole("button", { name: "Close video preview" }),
     ).toBeInTheDocument();
+    expect(screen.getByText(/2026.*· Completed/)).toBeInTheDocument();
 
     const media = screen.getByTestId("video-preview-media");
     expect(media).toHaveClass("rounded-[22px]", "overflow-hidden");
@@ -139,6 +143,14 @@ describe("VideoPreviewDialog states", () => {
     );
     expect(screen.getByLabelText("Camera reference").tagName).toBe("VIDEO");
     expect(screen.getByLabelText("Sound reference")).toBeInTheDocument();
+    expect(screen.getByAltText("Gemini reference 1")).toHaveAttribute(
+      "src",
+      "https://media.example/gemini-reference.jpg",
+    );
+    expect(screen.getByLabelText("Edit video").tagName).toBe("VIDEO");
+    expect(screen.getByLabelText("Custom audio").querySelector("svg")).toHaveClass(
+      "lucide-audio-lines",
+    );
 
     const actions = within(
       screen.getByTestId("video-preview-actions"),
@@ -373,5 +385,52 @@ describe("VideoPreviewDialog interactions", () => {
 
     await user.click(screen.getByRole("button", { name: label }));
     expect(onPrefill).toHaveBeenCalledWith(item);
+  });
+
+  it.each([
+    {
+      status: "completed",
+      label: "Refine video",
+      onPrefill: () => {
+        throw new Error("Refinement could not be prepared");
+      },
+      message: "Refinement could not be prepared",
+    },
+    {
+      status: "failed",
+      label: "Try again",
+      onPrefill: () => Promise.reject(new Error("Retry could not be prepared")),
+      message: "Retry could not be prepared",
+    },
+    {
+      status: "cancelled",
+      label: "Create again",
+      onPrefill: () =>
+        Promise.reject(new Error("Creation could not be prepared")),
+      message: "Creation could not be prepared",
+    },
+  ])("surfaces $label prefill failures inside the dialog", async ({
+    status,
+    label,
+    onPrefill,
+    message,
+  }) => {
+    const user = userEvent.setup();
+    renderDialog({
+      item: {
+        ...completedVideo,
+        status,
+        mediaUrl: status === "completed" ? completedVideo.mediaUrl : null,
+      },
+      onPrefill,
+    });
+
+    await user.click(screen.getByRole("button", { name: label }));
+
+    expect(
+      await within(
+        screen.getByRole("complementary", { name: "Video details" }),
+      ).findByRole("alert"),
+    ).toHaveTextContent(message);
   });
 });
