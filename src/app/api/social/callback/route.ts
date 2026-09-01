@@ -90,6 +90,19 @@ export async function GET(req: NextRequest) {
     })
 
     if (accounts.length === 0) {
+      // The upstream connection succeeded (Post for Me redirected here with
+      // account ids) but nothing matched the identity we looked under. The
+      // usual cause is a lost connect context: without it a workspace connect
+      // is searched for under the operator's user id rather than
+      // `workspace:<id>`, so a genuinely connected client account reads as
+      // "Not connected" on the Connectors page. Log what we searched for —
+      // otherwise the only symptom is a card that never flips.
+      console.error('[social-callback] connected upstream but nothing matched', {
+        searchedExternalId: externalId,
+        hadConnectContext: !!connectContext,
+        workspaceScoped: !!workspaceContext,
+        accountIdsFromProvider: req.nextUrl.searchParams.get('accountIds'),
+      })
       settingsUrl.searchParams.set('error', 'no_account_found')
       return redirectAndClear(settingsUrl)
     }
