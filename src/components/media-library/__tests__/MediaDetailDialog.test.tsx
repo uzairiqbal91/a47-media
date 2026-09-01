@@ -59,6 +59,16 @@ describe('MediaDetailDialog', () => {
     expect(document.querySelector(`video[src="${video.mediaUrl}"]`)).toHaveAttribute('autoplay')
   })
 
+  it('uses the shared focused video preview without credit details', () => {
+    render(<MediaDetailDialog open item={video} items={[video]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+
+    expect(screen.getByRole('button', { name: 'Download' })).toHaveClass('bg-primary', 'rounded-[14px]')
+    expect(screen.getByRole('button', { name: 'Refine video' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Copy prompt' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
+    expect(screen.queryByText(/credits? (?:charged|refunded)/i)).not.toBeInTheDocument()
+  })
+
   it('validates inline rename and rolls a favorite update back when it fails', async () => {
     const user = userEvent.setup(); const onUpdate = vi.fn().mockRejectedValueOnce(new Error('Save failed'))
     render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={onUpdate} onDelete={vi.fn()} onCreate={vi.fn()} />)
@@ -75,7 +85,7 @@ describe('MediaDetailDialog', () => {
     const user = userEvent.setup(); const onCreate = vi.fn()
     render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={onCreate} />)
     await user.click(screen.getByRole('button', { name: action }))
-    expect(onCreate).toHaveBeenCalledWith(item)
+    expect(onCreate).toHaveBeenCalledWith(...(item.type === 'video' ? [item, 'video'] as const : [item] as const))
   })
 
   it('hands image regeneration to the supported image creation flow', async () => {
