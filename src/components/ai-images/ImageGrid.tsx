@@ -34,6 +34,7 @@ export function ImageGrid({ images, onImageClick, onDelete, onRetry, onCreate, v
             onClick={() => onImageClick(index)}
             onDelete={() => onDelete(image.id)}
             onRetry={() => onRetry(image)}
+            view={view}
           />
         </div>
       ))}

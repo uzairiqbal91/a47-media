@@ -52,6 +52,10 @@ describe('VideoCard thumbnail frame', () => {
 
     expect(screen.getByTestId('video-thumbnail')).toHaveClass('h-24', 'w-40', 'shrink-0')
     expect(screen.getByTestId('video-preview')).toHaveClass('h-full', 'w-full', 'object-cover')
+    expect(screen.getByText(video.prompt)).toBeVisible()
+    expect(screen.getByText('Seedance 2.0')).toBeVisible()
+    expect(screen.getByText(/5s · 720p · 16:9/)).toBeVisible()
+    expect(screen.getByText('Aug 30, 2026')).toBeVisible()
   })
 })
 

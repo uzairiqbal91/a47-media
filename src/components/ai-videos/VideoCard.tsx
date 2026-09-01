@@ -6,6 +6,7 @@ import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { GenerationWaves } from '@/components/shared/GenerationWaves'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { formatElapsed } from './utils'
+import { videoModelDisplay } from '@/lib/ai/ai-video-models'
 import { cn } from '@/lib/utils'
 
 interface Props {
@@ -63,6 +64,40 @@ function thumbnailFrameClass(view: 'grid' | 'list') {
     : 'relative aspect-video w-full overflow-hidden bg-muted'
 }
 
+function creationDate(createdAt: string) {
+  const date = new Date(createdAt)
+  if (Number.isNaN(date.getTime())) return 'Date unavailable'
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+function VideoListDetails({ video }: { video: AiVideoGeneration }) {
+  const title = video.display_name?.trim() || video.prompt
+  const model = videoModelDisplay(video.model)?.label ?? video.model
+  const duration = typeof video.duration_sec === 'number'
+    ? `${video.duration_sec}s`
+    : typeof video.options.duration === 'number'
+      ? `${video.options.duration}s`
+      : undefined
+  const specifications = [duration, video.options.resolution, video.options.ratio]
+    .filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')
+    .join(' · ')
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 px-4 py-3">
+      <p className="line-clamp-1 text-sm font-medium text-foreground">{title}</p>
+      <p className="line-clamp-1 text-xs text-muted-foreground">
+        <span>{model}</span>{specifications && <span> · {specifications}</span>}
+      </p>
+      <time dateTime={video.created_at} className="text-xs text-muted-foreground">{creationDate(video.created_at)}</time>
+    </div>
+  )
+}
+
 function ProcessingCard({ video, onClick, view }: { video: AiVideoGeneration; onClick: () => void; view: 'grid' | 'list' }) {
   const [elapsed, setElapsed] = useState('')
 
@@ -99,6 +134,7 @@ function ProcessingCard({ video, onClick, view }: { video: AiVideoGeneration; on
           </div>
         </div>
       </div>
+      {view === 'list' && <VideoListDetails video={video} />}
     </CardShell>
   )
 }
@@ -112,6 +148,7 @@ function FailedCard({ video, onClick, view }: { video: AiVideoGeneration; onClic
         <AlertCircle className="h-6 w-6 text-destructive" />
         <p className="text-xs text-destructive text-center line-clamp-2">{label}</p>
       </div>
+      {view === 'list' && <VideoListDetails video={video} />}
     </CardShell>
   )
 }
@@ -122,6 +159,7 @@ function CancelledCard({ video, onClick, view }: { video: AiVideoGeneration; onC
       <div data-testid="video-thumbnail" className={cn(thumbnailFrameClass(view), 'flex items-center justify-center')}>
         <XIcon className="h-6 w-6 text-muted-foreground/40" />
       </div>
+      {view === 'list' && <VideoListDetails video={video} />}
     </CardShell>
   )
 }
@@ -172,6 +210,7 @@ function CompletedCard({ video, onClick, view }: { video: AiVideoGeneration; onC
           </span>
         </div>
       </div>
+      {view === 'list' && <VideoListDetails video={video} />}
     </CardShell>
   )
 }
