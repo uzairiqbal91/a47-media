@@ -38,7 +38,7 @@ import {
   MAX_CHAT_ATTACHMENT_BYTES,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
-import { streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
+import { formatAgentTaskProgress, streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
 
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
@@ -111,35 +111,6 @@ export function reconcileMessages(
   return merged
 }
 
-/**
- * ENG-491 — did the refetch actually pick up the turn that is on screen?
- *
- * `refreshPersistedMessages` clears the SDK's copy of the turn so no row is rendered twice. That is
- * only correct once the database HOLDS what the SDK was showing. A turn that ends by PARKING — the
- * agent asks a question and its stream closes — has not had its agent rows written yet, so the
- * refetch comes back with the operator's own message and nothing else. Clearing on that answer
- * erased the agent's text and its progress chips, leaving a client staring at their own message
- * and an idle composer while the run was very much alive.
- *
- * So: if the live turn put agent output on screen, require the refetch to have ADDED at least one
- * agent-side row. If it did not, keep the streamed rows — a visible turn beats an empty one, the
- * same principle the failed-fetch path already follows.
- *
- * `done-*` rows are excluded from both counts: they are client-only completion notes that
- * `reconcileMessages` re-appends into `dbMessages`, so counting them would compare a list that has
- * them against a raw database list that never can.
- */
-export function persistedCoversLiveTurn(
-  before: readonly ChatMessageData[],
-  persisted: readonly ChatMessageData[],
-  liveRows: readonly ChatMessageData[],
-): boolean {
-  const agentRows = (rows: readonly ChatMessageData[]) =>
-    rows.filter((row) => row.role !== 'user' && !row.id.startsWith('done-')).length
-  if (agentRows(liveRows) === 0) return true
-  return agentRows(persisted) > agentRows(before)
-}
-
 function promoteDispatchingTask(
   task: ActiveAgentTaskSnapshot | null,
 ): ActiveAgentTaskSnapshot | null {
@@ -157,34 +128,87 @@ export interface AnsweredQuestionSet {
   waitSequence: number
 }
 
+/** Local decisions the poll must not undo — it reads the server, which has not seen them yet. */
+export interface LocalTaskEdits {
+  answered: AnsweredQuestionSet | null
+  decidedApprovalIds: readonly string[]
+}
+
 /**
- * ENG-491 — merge a server snapshot into task state without undoing what the operator just did.
+ * ENG-491 — MERGE a server snapshot into task state. Not a replacement: the poll reads a row that
+ * has not yet seen what the operator just did, so applying it verbatim walks their actions back.
  *
- * The poll is the only thing that ever learns a task has parked on a question, so its snapshot has
- * to reach state. But it can arrive a beat after an answer was posted, still carrying the set that
- * was just answered — applying that verbatim re-opens the card on top of the reply box.
+ * Three things are preserved or corrected on the way in:
  *
- * `answered` is dropped only against the SAME task. Wait sequences count from the start of each
- * task, so comparing the number alone would let one task's answered sequence 3 suppress the next
- * task's genuine question 1 — the card would silently never appear again in that conversation.
+ * 1. **Answered waits.** A poll in flight when an answer is posted still carries that wait, and
+ *    re-opening the card on top of the reply box is the same defect from the other side. Matched on
+ *    the SAME task — wait sequences restart per task, so a bare number would let one task's
+ *    answered sequence suppress the next task's genuine question 1, forever. The task is then shown
+ *    as RESUMING rather than left on `waiting`, because `AgentTaskStatus` hides `waiting` outright:
+ *    stripping the card without that would leave a blank panel, which is the very symptom this
+ *    ticket exists to remove.
+ *
+ * 2. **Decided approvals.** `AgentApprovalCard` removes an approval optimistically once its POST
+ *    lands. The server still lists it, so restoring the array remounts a live, clickable card for a
+ *    decision already made — and a second click posts a second decision.
+ *
+ * 3. **`streamTailIndex`.** The active-task route does not return it (only the stream's response
+ *    header carries it), so a raw snapshot writes `null` over the value `onStreamTailIndex` set and
+ *    a later reconnect asks for the wrong offset.
+ *
+ * Returns `current` unchanged when nothing moved, so an 8-second poll on a long task does not
+ * re-render the panel — and does not hand `ClarifyingQuestions`/`AgentApprovalCard` fresh array
+ * identities — every tick for minutes on end.
  */
-export function applyPolledTaskSnapshot(
+export function mergePolledTaskSnapshot(
+  current: ActiveAgentTaskSnapshot | null,
   snapshot: ActiveAgentTaskSnapshot,
-  answered: AnsweredQuestionSet | null,
+  local: LocalTaskEdits,
 ): ActiveAgentTaskSnapshot {
-  const promoted = promoteDispatchingTask(snapshot) as ActiveAgentTaskSnapshot
-  if (!answered || answered.taskId !== promoted.taskId) return promoted
-  // The whole WAIT is spent, not just its question set — the plain textarea path answers a wait
-  // that carries no questions at all, and re-showing that reply box is the same defect. The server
-  // reports the wait until it has processed the answer, so this covers the gap.
-  const waitAnswered = (promoted.inputWaitSequence ?? promoted.pendingQuestions?.waitSequence ?? null)
-  if (waitAnswered === null || waitAnswered > answered.waitSequence) return promoted
-  return {
-    ...promoted,
-    statusReason: null,
-    inputWaitSequence: null,
-    pendingQuestions: null,
+  let next = promoteDispatchingTask(snapshot) as ActiveAgentTaskSnapshot
+
+  next = {
+    ...next,
+    streamTailIndex: next.streamTailIndex ?? current?.streamTailIndex ?? null,
+    approvals: next.approvals.filter((a) => !local.decidedApprovalIds.includes(a.id)),
   }
+
+  const answered = local.answered
+  const wait = next.inputWaitSequence ?? next.pendingQuestions?.waitSequence ?? null
+  if (
+    answered
+    && answered.taskId === next.taskId
+    && wait !== null
+    && wait <= answered.waitSequence
+  ) {
+    next = {
+      ...next,
+      status: 'running',
+      currentStage: 'resuming',
+      statusReason: null,
+      inputWaitSequence: null,
+      pendingQuestions: null,
+    }
+  }
+
+  return sameTaskSnapshot(current, next) ? (current as ActiveAgentTaskSnapshot) : next
+}
+
+/** Field-wise compare of the parts the panel renders. Cheap, and avoids a per-tick re-render. */
+function sameTaskSnapshot(
+  a: ActiveAgentTaskSnapshot | null,
+  b: ActiveAgentTaskSnapshot,
+): boolean {
+  if (!a) return false
+  return a.taskId === b.taskId
+    && a.status === b.status
+    && a.currentStage === b.currentStage
+    && a.statusReason === b.statusReason
+    && a.waitSequence === b.waitSequence
+    && a.streamTailIndex === b.streamTailIndex
+    && a.inputWaitSequence === b.inputWaitSequence
+    && JSON.stringify(a.pendingQuestions) === JSON.stringify(b.pendingQuestions)
+    && JSON.stringify(a.approvals) === JSON.stringify(b.approvals)
 }
 
 function formatRelativeTime(dateStr: string): string {
@@ -205,6 +229,9 @@ function formatRelativeTime(dateStr: string): string {
  * of forever. Real turns land far inside it: the longest measured is 470s, or two attaches.
  */
 const MAX_STREAM_REATTACHES = 5
+
+/** Statuses where "Online" is the honest badge — the task is over. Mirrors `AgentTaskStatus`. */
+const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
 export const ACTIVE_TASK_POLL_MS = 8_000
 export const ACTIVE_TASK_GONE_POLLS = 2
@@ -494,11 +521,23 @@ export function ChatPanel() {
   }, [workspace.id])
   const activeTaskRef = useRef(activeTask)
   activeTaskRef.current = activeTask
-  /** Mirrors `dbMessages` so the reconcile can compare before/after outside a state updater. */
-  const dbMessagesRef = useRef<ChatMessageData[]>(dbMessages)
-  dbMessagesRef.current = dbMessages
-  /** ENG-491 — set below; the transport's `onChatEnd` reaches the snapshot refresh through it. */
-  const refreshActiveTaskSnapshotRef = useRef<(() => Promise<void>) | null>(null)
+  /** ENG-491 — approvals decided here; the poll's snapshot has not seen the decision yet. */
+  const decidedApprovalsRef = useRef<string[]>([])
+  /** ENG-491 — one-shot re-check after a finish, for the race where the row flips late. */
+  const parkRecheckRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /**
+   * ENG-491 — the local edits above are all scoped to ONE conversation's task. Carrying them across
+   * a switch would suppress the next conversation's genuine question or approval, and that failure
+   * is silent: the card simply never appears again.
+   */
+  const resetLocalTaskEdits = useCallback(() => {
+    answeredWaitRef.current = null
+    decidedApprovalsRef.current = []
+    if (parkRecheckRef.current) {
+      clearTimeout(parkRecheckRef.current)
+      parkRecheckRef.current = null
+    }
+  }, [])
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   /**
@@ -589,15 +628,16 @@ export function ChatPanel() {
         setActiveTask((current) => current ? { ...current, streamTailIndex } : current)
       },
       onChatEnd: () => {
-        if (!isCurrent()) return
-        // ENG-491 — the STREAM ending is not the TASK ending.
+        // ENG-491 — deliberately EMPTY, and not the place to clear the task.
         //
-        // A turn that pauses to ask the operator something closes its stream and parks the task in
-        // `waiting`. Clearing the task here asserted the opposite: the badge dropped to "Online",
-        // the active-task poll stopped (its first guard reads exactly this value), and the question
-        // set was never fetched — so the card only ever appeared after a reload, which runs
-        // `loadActiveTask` on mount. Ask the server what the task is doing instead of assuming.
-        void refreshActiveTaskSnapshotRef.current?.()
+        // The stream ending is not the task ending: a turn that pauses to ask the operator
+        // something closes its stream and parks in `waiting`. `setActiveTask(null)` here asserted
+        // the opposite and killed the active-task poll, whose first guard reads exactly that value
+        // — so nothing was left that could ever discover the question. `handleTurnFinish` owns the
+        // decision now, and owns it ALONE: `@ai-sdk/workflow` calls this callback only when a
+        // finish chunk arrived (`onFinish(gotFinish)`), which is the same condition that gives
+        // `onFinish` its `finishReason`. Doing the work in both fired two concurrent reads of the
+        // same row and let their writes race.
       },
     })
   }, [chatKey, setActiveConversationId, workspace.id])
@@ -636,47 +676,60 @@ export function ChatPanel() {
         || conversationIdRef.current !== conversation
         || !data?.messages
       ) return
-      const persisted = (data.messages as DbMessage[]).map(mapDbMessage)
-      const before = dbMessagesRef.current
-      setDbMessages(reconcileMessages(before, persisted))
-      // ENG-491 — only hand the turn over to the database once the database has it. A turn that
-      // parked on a question has not written its agent rows yet, and clearing here erased them.
-      if (persistedCoversLiveTurn(
-        before,
-        persisted,
-        uiMessagesToChatMessages(chatRef.current?.messages ?? []),
-      )) {
-        chatRef.current?.setMessages([])
-      }
+      setDbMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
+      chatRef.current?.setMessages([])
     } catch {
       // Best effort — the streamed turn stays on screen until the next load.
     }
   }, [workspace.id])
 
   /**
-   * ENG-491 — snapshot-only refresh: what `loadActiveTask` does MINUS the re-attach.
+   * ENG-491 — read the task WITHOUT re-attaching, and adopt it only if it has PARKED.
    *
-   * Used wherever the stream has just ended. Calling `loadActiveTask` there would `resumeStream()`
-   * onto a task that is waiting and therefore has no stream to join; that ends immediately, calls
-   * back into `onChatEnd`, and loops. Reading the task without re-attaching is what tells the panel
-   * the turn is WAITING rather than over — which is what puts the question card on screen and keeps
-   * the header badge honest.
+   * Two deliberate restrictions, both learned the hard way in review:
+   *
+   * `loadActiveTask` cannot be reused here because it calls `resumeStream()`. A waiting task has no
+   * stream to join, so that ends immediately and calls back into the same handler — a loop.
+   *
+   * And only `waiting` is adopted. `src/workflows/agent-turn.ts` emits the UI `finish` chunk when
+   * the model stream ends, then persists, then generates a conversation title with an LLM call,
+   * and only THEN calls `markTaskTerminal`. So for seconds after a perfectly ordinary turn ends,
+   * this endpoint still answers `running`. Adopting that would re-install a progress spinner on a
+   * finished turn, which the 8-second poll would then take two missed ticks to clear — trading the
+   * bug this ticket is about for a new one on every single turn.
    */
-  const refreshActiveTaskSnapshot = useCallback(async () => {
+  const fetchParkedTask = useCallback(async (): Promise<ActiveAgentTaskSnapshot | null> => {
     const conversation = conversationIdRef.current
-    if (!conversation) return
+    if (!conversation) return null
+    const scope = streamScopeRef.current
     try {
       const response = await fetch(
         `/api/agent/${workspace.id}/conversations/${conversation}/active-task`,
       )
-      if (!response.ok || conversationIdRef.current !== conversation) return
+      if (!response.ok) return null
       const snapshot = snapshotFromActiveTask(await response.json())
-      setActiveTask(snapshot ? applyPolledTaskSnapshot(snapshot, answeredWaitRef.current) : null)
+      // The scope guard `loadActiveTask` already carries: `handleStop`, `settleDeadTurn` and
+      // `detachCurrentStream` all bump it and clear the task WITHOUT changing the conversation id,
+      // so a response in flight across one of those would re-install a task the panel just settled
+      // — and restart the poll, whose first guard reads exactly that value.
+      if (streamScopeRef.current !== scope || conversationIdRef.current !== conversation) return null
+      // Narrower than "any wait" on purpose. `ChatPanel-workflow.test.tsx` pins the invariant that
+      // a finished stream hands its rows over to the database, and an APPROVAL wait already relies
+      // on that handover. Only a `user_input` park — the case this ticket is about, and the one
+      // whose rows are demonstrably not persisted yet — is allowed to skip it.
+      if (!snapshot || snapshot.status !== 'waiting' || snapshot.statusReason !== 'user_input') {
+        return null
+      }
+      return mergePolledTaskSnapshot(null, snapshot, {
+        answered: answeredWaitRef.current,
+        decidedApprovalIds: decidedApprovalsRef.current,
+      })
     } catch {
-      // Best effort — the poll comes round again.
+      return null
     }
   }, [workspace.id])
-  refreshActiveTaskSnapshotRef.current = refreshActiveTaskSnapshot
+  const fetchParkedTaskRef = useRef(fetchParkedTask)
+  fetchParkedTaskRef.current = fetchParkedTask
 
   const settleDeadTurn = useCallback((notice: string) => {
     if (deadTurnHandledRef.current) return
@@ -733,11 +786,27 @@ export function ChatPanel() {
     reattachCountRef.current = 0
     bumpFeedRefresh()
     refreshConversationsRef.current?.()
+
+    // ENG-491 — a `finish` chunk ends the STREAM, and the task behind it may have PARKED on a
+    // question rather than completed. Ask before deciding, because the two need opposite handling:
+    // a finished turn hands over to the database, a parked one must not, since the loop has not
+    // written that turn's rows yet and reconciling against them is what blanked the transcript.
+    const parked = await fetchParkedTaskRef.current?.()
+    if (parked) {
+      setActiveTask(parked)
+      return
+    }
+
+    setActiveTask(null)
     await refreshPersistedMessages()
-    // ENG-491 — a `finish` chunk ends the STREAM. The task behind it may have parked on a question
-    // rather than completed, and only the server knows which. Belt and braces with `onChatEnd`:
-    // both paths end a stream, both must leave the panel showing what the task is actually doing.
-    await refreshActiveTaskSnapshotRef.current?.()
+
+    // One late re-check, for the narrow race where the row has not flipped to `waiting` by the time
+    // the stream closed. Bounded to a single shot and adopting only a parked task, so the worst it
+    // can do is surface a card a beat late — never resurrect a spinner on a finished turn.
+    if (parkRecheckRef.current) clearTimeout(parkRecheckRef.current)
+    parkRecheckRef.current = setTimeout(() => {
+      void fetchParkedTaskRef.current?.().then((late) => { if (late) setActiveTask(late) })
+    }, 2_500)
   }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
   const chat = useChat({
@@ -787,6 +856,26 @@ export function ChatPanel() {
     }
     return streamingHeaderActivityLabel({ streaming, runningToolLabel, sawToolGroup })
   }, [messages, streaming])
+
+  /**
+   * ENG-491 — "Online" means idle, and it was being shown over live work.
+   *
+   * The badge read `chat.status` alone. A parked turn has no open stream, so `streaming` is false
+   * and the badge said "Online" while the agent sat waiting for an answer — the audit's third
+   * symptom, and one an earlier draft of this fix wrongly claimed to have closed by keeping
+   * `activeTask` alive. Keeping the task alive is necessary but not sufficient: the badge has to
+   * READ it. Terminal statuses fall through to "Online", which is then true.
+   */
+  const headerTaskLabel = useMemo(() => {
+    if (streaming || !activeTask) return null
+    if (TERMINAL_TASK_STATUSES.has(activeTask.status)) return null
+    const { primary } = formatAgentTaskProgress({
+      status: activeTask.status,
+      currentStage: activeTask.currentStage,
+      statusReason: activeTask.statusReason,
+    })
+    return primary ? `${primary}...` : null
+  }, [activeTask, streaming])
 
   // Auto-scroll only when new messages are added (not on content updates)
   useEffect(() => {
@@ -844,7 +933,10 @@ export function ChatPanel() {
           // clarifying question set and using it only as a liveness ping, so the one component
           // that learns a task has parked on a question threw that away every eight seconds. The
           // card could not appear until a reload re-ran `loadActiveTask`.
-          setActiveTask(applyPolledTaskSnapshot(snapshot, answeredWaitRef.current))
+          setActiveTask((current) => mergePolledTaskSnapshot(current, snapshot, {
+            answered: answeredWaitRef.current,
+            decidedApprovalIds: decidedApprovalsRef.current,
+          }))
           return
         }
         if (!seenTaskId && !activeTaskRef.current?.taskId) return
@@ -903,6 +995,7 @@ export function ChatPanel() {
   useEffect(() => () => {
     streamScopeRef.current += 1
     resumeAbortRef.current?.abort()
+    if (parkRecheckRef.current) clearTimeout(parkRecheckRef.current)
     void chatRef.current?.stop()
     // ENG-439 U5 — clearing the pending pair is part of detaching, not an extra.
     //
@@ -973,6 +1066,7 @@ export function ChatPanel() {
     // `detachCurrentStream` spent the previous one on the way out of the last conversation.
     reattachCountRef.current = 0
     deadTurnHandledRef.current = false
+    resetLocalTaskEdits()
     void loadActiveTask(conversationId)
   }, [conversationId, loadActiveTask])
 
@@ -1000,6 +1094,7 @@ export function ChatPanel() {
     })
     reattachCountRef.current = 0
     deadTurnHandledRef.current = false
+    resetLocalTaskEdits()
 
     try {
       const res = await fetch(
@@ -1488,7 +1583,9 @@ export function ChatPanel() {
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
             <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0 max-w-[9rem] truncate">
-              {streaming && activityLabel ? `${activityLabel}...` : 'Online'}
+              {streaming && activityLabel
+                ? `${activityLabel}...`
+                : headerTaskLabel ?? 'Online'}
             </span>
           </button>
 
@@ -1584,6 +1681,10 @@ export function ChatPanel() {
             workspaceId={workspace.id}
             approval={approval}
             onSubmitted={() => {
+              // ENG-491 — the poll now writes server snapshots into this state, and the server has
+              // not seen this decision yet. Without the record it restores the approval array and
+              // remounts a live, clickable card for a decision already made.
+              decidedApprovalsRef.current = [...decidedApprovalsRef.current, approval.id]
               setActiveTask((current) => current
                 ? { ...current, approvals: current.approvals.filter((item) => item.id !== approval.id) }
                 : current)

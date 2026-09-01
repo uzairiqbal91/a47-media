@@ -37,11 +37,9 @@ vi.mock('../WorkspaceProvider', () => ({
 
 import {
   ChatPanel,
-  persistedCoversLiveTurn,
-  applyPolledTaskSnapshot,
+  mergePolledTaskSnapshot,
   ACTIVE_TASK_POLL_MS,
 } from '../ChatPanel'
-import type { ChatMessageData } from '../ChatMessage'
 import type { ActiveAgentTaskSnapshot } from '@/lib/agent/client/a47-workflow-chat-transport'
 
 const CONV = '11111111-2222-4333-8444-555555555555'
@@ -184,45 +182,9 @@ describe('ENG-491 R2 — an answered wait is not re-opened by a poll already in 
   })
 })
 
-// ─── The two pure guards ────────────────────────────────────────────────────────────────────
+// ─── The merge ──────────────────────────────────────────────────────────────────────────────
 
-function row(id: string, role: ChatMessageData['role']): ChatMessageData {
-  return { id, role, messageType: 'text', content: 'x' }
-}
-
-describe('ENG-491 R3 — persistedCoversLiveTurn', () => {
-  it('a parked turn whose agent rows are NOT persisted yet keeps its streamed rows', () => {
-    // Exactly the audit's frame: the refetch came back with the operator's own message and nothing
-    // else, while the screen was showing the agent's reply and its progress chips.
-    const before = [row('m1', 'user')]
-    const persisted = [row('m1', 'user')]
-    const live = [row('agent-1-0', 'agent'), row('tool-abc', 'agent')]
-    expect(persistedCoversLiveTurn(before, persisted, live)).toBe(false)
-  })
-
-  it('a turn the database DID pick up hands over', () => {
-    const before = [row('m1', 'user')]
-    const persisted = [row('m1', 'user'), row('m2', 'agent')]
-    const live = [row('agent-1-0', 'agent')]
-    expect(persistedCoversLiveTurn(before, persisted, live)).toBe(true)
-  })
-
-  it('a live turn with no agent output of its own has nothing to protect', () => {
-    expect(persistedCoversLiveTurn([row('m1', 'user')], [row('m1', 'user')], [])).toBe(true)
-  })
-
-  it('client-only done- notes do not count as persisted agent rows', () => {
-    // `reconcileMessages` re-appends these into dbMessages, so counting them would compare a list
-    // that has them against a raw database list that never can — and would report cover that the
-    // database has not actually given.
-    const before = [row('m1', 'user'), row('done-1', 'agent')]
-    const persisted = [row('m1', 'user')]
-    const live = [row('agent-1-0', 'agent')]
-    expect(persistedCoversLiveTurn(before, persisted, live)).toBe(false)
-  })
-})
-
-describe('ENG-491 R4 — applyPolledTaskSnapshot', () => {
+describe('ENG-491 R3 — mergePolledTaskSnapshot does not walk back what the operator just did', () => {
   const snapshot = (over: Partial<ActiveAgentTaskSnapshot> = {}): ActiveAgentTaskSnapshot => ({
     taskId: TASK,
     status: 'waiting',
@@ -241,30 +203,66 @@ describe('ENG-491 R4 — applyPolledTaskSnapshot', () => {
     approvals: [],
     ...over,
   })
+  const none = { answered: null, decidedApprovalIds: [] }
 
   it('passes an unanswered set straight through', () => {
-    expect(applyPolledTaskSnapshot(snapshot(), null).pendingQuestions).not.toBeNull()
+    expect(mergePolledTaskSnapshot(null, snapshot(), none).pendingQuestions).not.toBeNull()
   })
 
-  it('drops a set this panel has already answered', () => {
-    const applied = applyPolledTaskSnapshot(snapshot(), { taskId: TASK, waitSequence: 1 })
+  it('drops a set this panel has already answered, and shows it RESUMING', () => {
+    const applied = mergePolledTaskSnapshot(null, snapshot(), {
+      answered: { taskId: TASK, waitSequence: 1 },
+      decidedApprovalIds: [],
+    })
     expect(applied.pendingQuestions).toBeNull()
-    // The whole wait is spent, not just its questions — otherwise the bare reply card takes over.
+    // The whole wait is spent — the plain textarea path answers a wait carrying no questions.
     expect(applied.statusReason).toBeNull()
     expect(applied.inputWaitSequence).toBeNull()
+    // And it must NOT be left on `waiting`: AgentTaskStatus hides that status outright, so the
+    // operator would see no card and no spinner — the very blank panel this ticket is about.
+    expect(applied.status).not.toBe('waiting')
+    expect(applied.currentStage).toBe('resuming')
   })
 
   it('does NOT drop another task’s set at the same sequence', () => {
     // Wait sequences restart per task. Comparing the number alone would let one task's answered
     // sequence silently suppress the next task's first genuine question, forever.
-    const applied = applyPolledTaskSnapshot(snapshot(), { taskId: 'other-task', waitSequence: 1 })
+    const applied = mergePolledTaskSnapshot(null, snapshot(), {
+      answered: { taskId: 'other-task', waitSequence: 1 },
+      decidedApprovalIds: [],
+    })
     expect(applied.pendingQuestions).not.toBeNull()
   })
 
+  it('keeps a decided approval off the screen', () => {
+    const withApproval = snapshot({
+      approvals: [{ id: 'ap-1', toolCallId: null, actionType: 'publish', safeSummary: 'Publish it' }],
+    })
+    const applied = mergePolledTaskSnapshot(null, withApproval, {
+      answered: null,
+      decidedApprovalIds: ['ap-1'],
+    })
+    // Restoring it would remount a live, clickable card for a decision already made — and a second
+    // click posts a second decision against it.
+    expect(applied.approvals).toHaveLength(0)
+  })
+
+  it('preserves streamTailIndex, which the active-task route never returns', () => {
+    const current = snapshot({ streamTailIndex: 42 })
+    const applied = mergePolledTaskSnapshot(current, snapshot({ streamTailIndex: null }), none)
+    expect(applied.streamTailIndex).toBe(42)
+  })
+
+  it('returns the SAME object when nothing moved, so an idle poll does not re-render', () => {
+    const current = mergePolledTaskSnapshot(null, snapshot(), none)
+    expect(mergePolledTaskSnapshot(current, snapshot(), none)).toBe(current)
+  })
+
   it('promotes a dispatching task so the badge does not sit on a stale stage', () => {
-    const applied = applyPolledTaskSnapshot(
-      snapshot({ status: 'dispatching', currentStage: 'dispatching', pendingQuestions: null }),
+    const applied = mergePolledTaskSnapshot(
       null,
+      snapshot({ status: 'dispatching', currentStage: 'dispatching', pendingQuestions: null }),
+      none,
     )
     expect(applied.status).toBe('running')
   })
