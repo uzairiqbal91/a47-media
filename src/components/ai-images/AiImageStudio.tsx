@@ -203,6 +203,17 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
   }, [isPhone])
 
+  const handleCreateVariation = useCallback((image: AiImageGeneration) => {
+    setReferenceImages([])
+    setLightboxIndex(null)
+    if (isPhone) {
+      setIsCreateOpen(true)
+      setTimeout(() => promptBarRef.current?.setPrompt(image.prompt), 50)
+      return
+    }
+    promptBarRef.current?.setPrompt(image.prompt)
+  }, [isPhone])
+
   const handleAnimate = useCallback((image: AiImageGeneration) => {
     saveCreationPrefill({ mode: 'video', prompt: image.prompt })
     router.push('/dashboard/ai-videos')
@@ -301,7 +312,8 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       currentIndex={resolvedLightboxIndex}
       onClose={() => setLightboxIndex(null)}
       onDelete={handleDelete}
-      onCreateVariation={handleRetry}
+      onCreateVariation={handleCreateVariation}
+      onRegenerate={handleRetry}
       onAnimate={handleAnimate}
       onUpdate={handleUpdateMetadata}
     />

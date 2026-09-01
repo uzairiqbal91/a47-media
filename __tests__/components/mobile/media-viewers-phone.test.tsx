@@ -62,6 +62,7 @@ describe('R11 — every remaining viewer closes through a control with an access
         onClose={vi.fn()}
         onDelete={vi.fn()}
         onCreateVariation={vi.fn()}
+        onRegenerate={vi.fn()}
         onAnimate={vi.fn()}
         onUpdate={vi.fn().mockResolvedValue(undefined)}
       />

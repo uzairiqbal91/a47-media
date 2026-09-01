@@ -5,6 +5,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import type { LucideIcon } from 'lucide-react'
 import { ChevronLeft, ChevronRight, Ellipsis, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ProviderMark } from '@/components/shared/ProviderMark'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,7 +26,7 @@ export type ImagePreviewData = {
   title: string
   prompt?: string | null
   createdAt: string
-  model?: string | null
+  model?: { label: string; provider: string } | null
   size?: string | null
   quality?: string | null
   references?: string[]
@@ -41,7 +42,7 @@ export type ImagePreviewDialogProps = {
   previousLabel?: string
   nextLabel?: string
   primaryAction: ImagePreviewAction
-  secondaryActions: [ImagePreviewAction, ImagePreviewAction]
+  secondaryActions: ImagePreviewAction[]
   moreActions?: ImagePreviewAction[]
   headerActions?: ReactNode
   titleContent?: ReactNode
@@ -225,7 +226,15 @@ export function ImagePreviewDialog({
 
             {(image.model || image.size || image.quality) && (
               <dl className="mt-5 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-border/70 pt-5 text-xs">
-                {image.model && <div><dt className="text-muted-foreground">Model</dt><dd className="mt-1 font-medium text-foreground">{image.model}</dd></div>}
+                {image.model && (
+                  <div>
+                    <dt className="text-muted-foreground">Model</dt>
+                    <dd className="mt-2 flex items-center gap-2 font-medium text-foreground">
+                      <ProviderMark provider={image.model.provider} />
+                      <span>{image.model.label}</span>
+                    </dd>
+                  </div>
+                )}
                 {image.size && <div><dt className="text-muted-foreground">Size</dt><dd className="mt-1 font-medium text-foreground">{image.size}</dd></div>}
                 {image.quality && <div><dt className="text-muted-foreground">Quality</dt><dd className="mt-1 font-medium capitalize text-foreground">{image.quality}</dd></div>}
               </dl>
@@ -249,8 +258,9 @@ export function ImagePreviewDialog({
               <ActionButton action={primaryAction} variant="default" />
               <div className="mt-2 flex items-stretch gap-2">
                 <div className="grid min-w-0 flex-1 grid-cols-1 gap-2">
-                  <ActionButton action={secondaryActions[0]} variant="outline" />
-                  <ActionButton action={secondaryActions[1]} variant="outline" />
+                  {secondaryActions.map(action => (
+                    <ActionButton key={action.label} action={action} variant="outline" />
+                  ))}
                 </div>
                 {moreActions.length > 0 && (
                   <DropdownMenu>
@@ -294,7 +304,7 @@ export function ImagePreviewDialog({
                   variant="ghost"
                   disabled={deleting}
                   onClick={() => setConfirmDelete(true)}
-                  className="min-h-11 w-full justify-start rounded-[14px] px-3 text-destructive hover:bg-destructive/5 hover:text-destructive"
+                  className="min-h-11 w-full justify-center rounded-[14px] px-3 text-destructive hover:bg-destructive/5 hover:text-destructive"
                   aria-label="Delete image"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />

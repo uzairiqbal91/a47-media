@@ -10,7 +10,7 @@ const image = {
   title: 'Blue editorial poster',
   prompt: 'A blue editorial poster with geometric shapes',
   createdAt: '2026-09-01T08:00:00.000Z',
-  model: 'Seedream 5.0',
+  model: { label: 'Seedream 5.0', provider: 'BytePlus' },
   size: '2K',
   quality: 'High',
 }
@@ -27,6 +27,7 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof ImagePrevie
     secondaryActions: [
       { label: 'First secondary', icon: ImagePlus, onSelect: vi.fn() },
       { label: 'Second secondary', icon: Copy, onSelect: vi.fn() },
+      { label: 'Regenerate', icon: Copy, onSelect: vi.fn() },
     ],
     moreActions: [{ label: 'Copy URL', icon: Copy, onSelect: vi.fn() }],
     onDelete,
@@ -55,6 +56,8 @@ describe('ImagePreviewDialog', () => {
     expect(screen.getByRole('heading', { name: 'References' })).toHaveClass('!font-sans')
     expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).toHaveClass('grid-cols-1')
     expect(screen.getByRole('button', { name: 'First secondary' }).parentElement).not.toHaveClass('sm:grid-cols-2')
+    expect(screen.getByText('Seedream 5.0').closest('dd')?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+    expect(screen.getByRole('button', { name: 'Delete image' })).toHaveClass('justify-center')
   })
 
   it('places infrequent actions in the More menu', async () => {
@@ -91,6 +94,7 @@ describe('ImagePreviewDialog', () => {
         secondaryActions={[
           { label: 'First secondary', icon: ImagePlus, onSelect: vi.fn() },
           { label: 'Second secondary', icon: Copy, onSelect: vi.fn() },
+          { label: 'Regenerate', icon: Copy, onSelect: vi.fn() },
         ]}
         onDelete={onDelete}
       />,
@@ -138,6 +142,7 @@ describe('ImagePreviewDialog', () => {
         secondaryActions={[
           { label: 'First secondary', icon: ImagePlus, onSelect: vi.fn() },
           { label: 'Second secondary', icon: Copy, onSelect: vi.fn() },
+          { label: 'Regenerate', icon: Copy, onSelect: vi.fn() },
         ]}
         onDelete={vi.fn().mockResolvedValue(undefined)}
       />,

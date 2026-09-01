@@ -22,11 +22,13 @@ describe('MediaDetailDialog', () => {
     expect(screen.getByRole('complementary', { name: 'Image details' })).toHaveClass('bg-card')
     expect(screen.getByRole('dialog')).toHaveClass('lg:rounded-[28px]')
     expect(screen.getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary', 'rounded-[14px]')
+    expect(screen.getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Animate in Video' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Use as reference' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Favourite Stone arch' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
+    expect(screen.getByText('GPT Image 2').closest('dd')?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
     for (const title of screen.getAllByRole('heading', { name: image.title })) expect(title).toHaveClass('!font-sans')
   })
 
@@ -74,6 +76,13 @@ describe('MediaDetailDialog', () => {
     render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={onCreate} />)
     await user.click(screen.getByRole('button', { name: action }))
     expect(onCreate).toHaveBeenCalledWith(item)
+  })
+
+  it('hands image regeneration to the supported image creation flow', async () => {
+    const user = userEvent.setup(); const onCreate = vi.fn()
+    render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={onCreate} />)
+    await user.click(screen.getByRole('button', { name: 'Regenerate' }))
+    expect(onCreate).toHaveBeenCalledWith(image)
   })
 
   it('renders a truthful voice player and failed/refunded state without invented timestamps', () => {

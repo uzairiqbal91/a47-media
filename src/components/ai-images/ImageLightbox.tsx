@@ -12,6 +12,7 @@ interface Props {
   onClose: () => void
   onDelete: (id: string) => Promise<void>
   onCreateVariation: (image: AiImageGeneration) => void
+  onRegenerate: (image: AiImageGeneration) => void
   onAnimate: (image: AiImageGeneration) => void
   onUpdate: (image: AiImageGeneration, update: { title?: string; isFavorite?: boolean }) => Promise<void>
 }
@@ -22,6 +23,7 @@ export function ImageLightbox({
   onClose,
   onDelete,
   onCreateVariation,
+  onRegenerate,
   onAnimate,
   onUpdate,
 }: Props) {
@@ -51,6 +53,7 @@ export function ImageLightbox({
       }}
       onUpdate={(_item, update) => onUpdate(image, update)}
       onDelete={() => onDelete(image.id)}
+      onRegenerate={() => onRegenerate(image)}
       onCreate={(_item, mode) => {
         if (mode === 'video') onAnimate(image)
         else onCreateVariation(image)

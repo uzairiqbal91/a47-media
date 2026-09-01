@@ -68,6 +68,24 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
   },
 }
 
+export type ImageModelDisplay = { label: string; provider: string }
+
+export function imageModelDisplay(model: string | null | undefined): ImageModelDisplay | null {
+  if (!model) return null
+  const id: ImageModelId | null = model === 'seedream' || model === SEEDREAM_MODEL
+    ? 'seedream'
+    : model === 'seedream-pro' || model === SEEDREAM_PRO_MODEL
+      ? 'seedream-pro'
+      : model === 'gpt-image-2'
+        ? 'gpt-image-2'
+        : model === 'nano-banana-pro' || model === NANO_BANANA_PRO_MODEL
+          ? 'nano-banana-pro'
+          : null
+  if (!id) return { label: model, provider: 'Image model' }
+  const display = AI_IMAGE_MODELS[id]
+  return { label: display.label, provider: display.provider }
+}
+
 export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-pro'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const

@@ -1,12 +1,13 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Download, Heart, ImageIcon, Pencil, Video, WandSparkles } from 'lucide-react'
+import { Download, Heart, ImageIcon, Pencil, RotateCcw, Video, WandSparkles } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { GenerationStatePanel } from '@/components/shared/GenerationStatePanel'
 import { ImagePreviewDialog } from '@/components/shared/ImagePreviewDialog'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
+import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 
 type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
 
@@ -19,6 +20,7 @@ type Props = {
   onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>
   onDelete: (item: MediaLibraryItem) => Promise<void>
   onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void
+  onRegenerate?: (item: MediaLibraryItem) => void
 }
 
 function filename(item: MediaLibraryItem) {
@@ -34,6 +36,7 @@ export function LibraryImagePreview({
   onUpdate,
   onDelete,
   onCreate,
+  onRegenerate,
 }: Props) {
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(item.title)
@@ -162,7 +165,7 @@ export function LibraryImagePreview({
         title: item.title,
         prompt: item.prompt ?? 'No prompt available.',
         createdAt: item.createdAt,
-        model: item.model,
+        model: imageModelDisplay(item.model),
       }}
       onOpenChange={onOpenChange}
       onPrevious={previous && onOpenItem ? () => onOpenItem(previous) : undefined}
@@ -175,6 +178,11 @@ export function LibraryImagePreview({
         onSelect: () => onCreate(item),
       }}
       secondaryActions={[
+        {
+          label: 'Regenerate',
+          icon: RotateCcw,
+          onSelect: () => (onRegenerate ?? onCreate)(item),
+        },
         {
           label: 'Download',
           icon: Download,

@@ -69,11 +69,14 @@ describe('AiImageStudio desktop generation', () => {
 
     const dialog = screen.getByRole('dialog', { name: image.prompt })
     expect(within(dialog).getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary')
+    expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Animate in Video' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: `Favourite ${image.prompt}` })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
+    expect(within(dialog).queryByText('seedream-5-0-260128')).not.toBeInTheDocument()
+    expect(within(dialog).getByText('Seedream 5.0').closest('dd')?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
     expect(within(dialog).queryByRole('button', { name: 'Use as reference' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Reuse settings' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument()
@@ -115,7 +118,7 @@ describe('AiImageStudio desktop generation', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('creates a variation with the selected creation prompt, references, model, quality, and aspect ratio', async () => {
+  it('regenerates with the selected creation prompt, references, model, quality, and aspect ratio', async () => {
     const user = userEvent.setup()
     const image: AiImageGeneration = {
       ...completedImage('gpt-result', 'Glass architecture under a blue sky', '2026-08-30T10:00:00.000Z'),
@@ -127,7 +130,7 @@ describe('AiImageStudio desktop generation', () => {
 
     render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
-    await user.click(screen.getByRole('button', { name: 'Create variation' }))
+    await user.click(screen.getByRole('button', { name: 'Regenerate' }))
 
     expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2')
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue(image.prompt)
