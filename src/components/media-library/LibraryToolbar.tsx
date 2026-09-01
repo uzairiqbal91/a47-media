@@ -24,17 +24,17 @@ export function LibraryToolbar({ filters, onChange }: { filters: LibraryFilters;
       <span className="sr-only">Search creations</span>
       <input aria-label="Search creations" type="search" value={filters.query} onChange={(event) => onChange({ ...filters, query: event.target.value })} placeholder="Search your creations" className="h-12 w-full rounded-full border border-border bg-card pl-12 pr-4 text-base text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
     </label>
-    <div className="-mx-1 overflow-x-auto pb-1" role="tablist" aria-label="Media type">
-      <div className="flex min-w-max gap-1 px-1">
-        {tabs.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={!filters.favorite && filters.type === tab.value} onClick={() => onChange({ ...filters, type: tab.value, favorite: false })} className={cn('min-h-11 rounded-full px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-4 sm:text-base', !filters.favorite && filters.type === tab.value ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted hover:text-primary')}>
-          {tab.label}
-        </button>)}
-        <button type="button" role="tab" aria-selected={filters.favorite} onClick={() => onChange({ ...filters, type: 'all', favorite: true })} className={cn('inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-2 sm:px-4 sm:text-base', filters.favorite ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted hover:text-primary')}>
-          <Heart className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" /> Favourites
-        </button>
+    <div className="flex items-center gap-3">
+      <div className="min-w-0 flex-1 overflow-x-auto pb-1" role="tablist" aria-label="Media type">
+        <div className="flex min-w-max gap-1 px-1">
+          {tabs.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={!filters.favorite && filters.type === tab.value} onClick={() => onChange({ ...filters, type: tab.value, favorite: false })} className={cn('min-h-11 rounded-full px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-4 sm:text-base', !filters.favorite && filters.type === tab.value ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted hover:text-primary')}>
+            {tab.label}
+          </button>)}
+          <button type="button" role="tab" aria-selected={filters.favorite} onClick={() => onChange({ ...filters, type: 'all', favorite: true })} className={cn('inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-2 sm:px-4 sm:text-base', filters.favorite ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted hover:text-primary')}>
+            <Heart className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" /> Favourites
+          </button>
+        </div>
       </div>
-    </div>
-    <div className="flex items-center justify-between gap-3">
       <Select value={filters.sort} onValueChange={(value) => onChange({ ...filters, sort: value as MediaSort })}>
         <SelectTrigger aria-label="Sort library" className="h-9 w-[7.25rem] rounded-lg border-border bg-card px-3 text-xs text-foreground shadow-none">
           <SelectValue />
