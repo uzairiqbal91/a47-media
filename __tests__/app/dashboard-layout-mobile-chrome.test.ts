@@ -54,6 +54,10 @@ describe('dashboard layout — mobile chrome wiring', () => {
   it('reserves the tab bar height in the scroll region', () => {
     expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
   })
+
+  it('matches the desktop content inset to the expanded sidebar width', () => {
+    expect(source).toContain('lg:pl-48 lg:peer-data-[collapsed=true]:pl-24')
+  })
 })
 
 describe('globals.css — the mobile shell utilities are defined once', () => {

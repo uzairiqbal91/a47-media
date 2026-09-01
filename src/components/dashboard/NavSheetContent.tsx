@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/tooltip'
 // The nav arrays live in a plain data module so server-side consumers can read the live nav
 // without importing this `'use client'` component.
-import { accountMenuItems, navItems } from '@/lib/dashboard/nav-items'
+import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 import { DEFAULT_DASHBOARD_ROUTE, isDashboardRouteActive } from '@/lib/dashboard/routes'
 
 function isRouteActive(pathname: string | null, href: string): boolean {
@@ -25,21 +25,19 @@ interface NavSheetContentProps {
   showLabels?: boolean
   headerAction?: React.ReactNode
   footer?: React.ReactNode
+  isStaff?: boolean
 }
 
-const helpItem = accountMenuItems.find((item) => item.href === '/dashboard/help')!
-
-/**
- * The creator rail is intentionally identical for every account. Staff reach
- * Mission Control from the account menu so the primary navigation stays focused.
- */
+/** Staff get one additional primary destination without changing the creator rows. */
 export function NavSheetContent({
   onClose,
   showLabels = true,
   headerAction,
   footer,
+  isStaff = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
+  const visibleNavItems = isStaff ? [...navItems, ...staffOnlyNavItems] : navItems
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -50,19 +48,21 @@ export function NavSheetContent({
       >
         <div
           className={cn(
-            'flex min-h-[73px] items-center justify-between border-b border-border py-5',
-            showLabels ? 'px-5' : 'px-2'
+            'flex min-h-[73px] items-center py-5',
+            showLabels ? 'justify-between px-5' : 'justify-center px-2'
           )}
         >
-          <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex items-center" onClick={onClose}>
-            <A47Logo variant="icon" className="flex-shrink-0 text-foreground" />
-          </Link>
+          {showLabels && (
+            <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex items-center" onClick={onClose}>
+              <A47Logo variant="icon" className="flex-shrink-0 text-foreground" />
+            </Link>
+          )}
           {headerAction}
         </div>
 
         <div className="flex-1 space-y-2 px-3 py-5">
           <div className="space-y-2">
-            {navItems.map((item) => {
+            {visibleNavItems.map((item) => {
               const active = isRouteActive(pathname, item.href)
               const Icon = item.icon
               return (
@@ -90,26 +90,6 @@ export function NavSheetContent({
               )
             })}
           </div>
-        </div>
-
-        <div className="border-t border-border px-3 py-3">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Link
-                href={helpItem.href}
-                onClick={onClose}
-                aria-label={!showLabels ? helpItem.label : undefined}
-                className={cn(
-                  'flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
-                  showLabels ? 'justify-start' : 'justify-center'
-                )}
-              >
-                <helpItem.icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
-                {showLabels && <span className="whitespace-nowrap">{helpItem.label}</span>}
-              </Link>
-            </TooltipTrigger>
-            {!showLabels && <TooltipContent side="right">{helpItem.label}</TooltipContent>}
-          </Tooltip>
         </div>
 
         {footer}

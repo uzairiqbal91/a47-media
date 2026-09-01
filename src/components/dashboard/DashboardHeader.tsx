@@ -2,7 +2,6 @@
 
 import { useRouter } from 'next/navigation'
 import { Zap } from 'lucide-react'
-import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { A47Logo } from '@/components/brand/A47Logo'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
@@ -22,7 +21,7 @@ function formatCredits(balance: number | null): string {
   return creditFormatter.format(Math.max(0, balance))
 }
 
-export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps) {
+export function DashboardHeader({ user }: DashboardHeaderProps) {
   const router = useRouter()
   const { balance: creditBalance } = useCreditBalance()
 
@@ -44,10 +43,7 @@ export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps)
               {formatCredits(creditBalance)}
             </span>
           </button>
-          <div className="text-muted-foreground [&_button]:text-muted-foreground [&_button:hover]:text-foreground">
-            <NotificationBell />
-          </div>
-          <DashboardAccountMenu user={user} isStaff={isStaff} />
+          <DashboardAccountMenu user={user} />
         </div>
       </div>
     </header>

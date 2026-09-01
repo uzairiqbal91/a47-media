@@ -31,7 +31,7 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(links.filter((label) => PRIMARY_NAV.includes(label as string))).toEqual(PRIMARY_NAV)
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/dashboard')
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('link', { name: 'Help & docs' })).toHaveAttribute('href', '/dashboard/help')
+    expect(screen.queryByRole('link', { name: 'Help & docs' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
 
     for (const label of REMOVED_FROM_SIDEBAR) {
@@ -44,12 +44,40 @@ describe('NavSheetContent — simplified navigation', () => {
   })
 
   it('keeps every destination accessible when the sidebar labels are collapsed', () => {
-    render(<NavSheetContent showLabels={false} />)
+    render(<NavSheetContent showLabels={false} headerAction={<button>Expand sidebar</button>} />)
 
+    expect(screen.queryByRole('link', { name: 'A47' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Expand sidebar' }).parentElement).toHaveClass(
+      'justify-center'
+    )
     expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Create' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Library' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Help & docs' })).toBeInTheDocument()
+  })
+
+  it('adds staff Mission Control as the fourth primary row', () => {
+    render(<NavSheetContent isStaff />)
+
+    const navLinks = screen
+      .getAllByRole('link')
+      .map((link) => link.textContent?.trim())
+      .filter(
+        (label): label is string =>
+          Boolean(label) && [...PRIMARY_NAV, 'Mission Control'].includes(label as string)
+      )
+
+    expect(navLinks).toEqual(['Home', 'Create', 'Library', 'Mission Control'])
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      '/mission-control'
+    )
+  })
+
+  it('does not draw horizontal separators between sidebar sections', () => {
+    const { container } = render(<NavSheetContent isStaff footer={<div>Footer</div>} />)
+
+    expect(container.querySelector('[class*="border-t"]')).not.toBeInTheDocument()
+    expect(container.querySelector('[class*="border-b"]')).not.toBeInTheDocument()
   })
 
   it('marks Create active instead of Home on every creator route', () => {

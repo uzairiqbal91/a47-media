@@ -26,7 +26,6 @@ vi.mock('@/lib/supabase/client', () => ({
   createClient: () => ({ auth: { signOut: vi.fn() } }),
 }))
 
-// The bell polls /api/notifications on mount; it is not under test here.
 vi.mock('@/components/notifications/NotificationBell', () => ({
   NotificationBell: () => <div data-testid="notification-bell" />,
 }))
@@ -141,21 +140,29 @@ describe('DashboardHeader — account menu', () => {
     expect(push).toHaveBeenCalledWith('/dashboard/settings')
   })
 
-  it('does not duplicate Help & docs in the avatar menu', async () => {
+  it('offers Settings and Help & docs without a duplicate Profile row', async () => {
     render(<DashboardHeader user={user} />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
 
-    expect(screen.queryByRole('menuitem', { name: 'Help & docs' })).not.toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Help & docs' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Profile' })).not.toBeInTheDocument()
   })
 
-  it('keeps staff Mission Control in the account menu instead of the creator rail', async () => {
+  it('does not duplicate staff Mission Control in the account menu', async () => {
     render(<DashboardHeader user={user} isStaff />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Mission Control' }))
+    expect(screen.queryByRole('menuitem', { name: 'Mission Control' })).not.toBeInTheDocument()
+  })
+})
 
-    expect(push).toHaveBeenCalledWith('/mission-control')
+describe('DashboardHeader — notifications removed', () => {
+  it('does not render the notification control in the mobile creator header', () => {
+    render(<DashboardHeader user={user} />)
+
+    expect(screen.queryByTestId('notification-bell')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /activity/i })).not.toBeInTheDocument()
   })
 })

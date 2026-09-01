@@ -108,6 +108,31 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(entry?.answer).toMatch(/images, videos, and voiceovers/i)
     expect(entry?.answer).not.toMatch(/avatar|stor(?:y|ies)|reels|content workflow/i)
   })
+
+  it('does not claim generation content is never handled by third-party providers', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'security-and-privacy')
+
+    expect(entry?.answer).not.toMatch(/never share.*third part/i)
+    expect(entry?.answer).toMatch(/generation providers/i)
+  })
+
+  it('does not promise a refund without referring users to the recorded credit outcome', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'generation-failure')
+
+    expect(entry?.answer).not.toMatch(/credits are refunded automatically/i)
+    expect(entry?.answer).toMatch(/credit activity/i)
+    expect(entry?.answer).toMatch(/Settings → Usage/i)
+    expect(entry?.action).toEqual({ label: 'View credit activity', href: '/dashboard/settings?tab=usage' })
+  })
+
+  it('takes refund questions to Usage while keeping credit purchase prompts on Credits', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'credits-and-refunds')
+    const purchaseEntry = FAQ_ENTRIES.find((item) => item.id === 'buy-credits')
+
+    expect(entry?.answer).toMatch(/Settings → Usage/i)
+    expect(entry?.action).toEqual({ label: 'View credit activity', href: '/dashboard/settings?tab=usage' })
+    expect(purchaseEntry?.action).toEqual({ label: 'Buy credits', href: '/dashboard/settings?tab=credits' })
+  })
 })
 
 describe('FAQ entries — structural integrity after the extraction', () => {
@@ -134,7 +159,17 @@ describe('FAQ entries — structural integrity after the extraction', () => {
     expect(FAQ_ENTRIES.length).toBeGreaterThan(0)
     for (const entry of FAQ_ENTRIES) {
       expect(entry.question.trim()).not.toBe('')
+      expect(entry.summary.trim()).not.toBe('')
       expect(entry.answer.trim()).not.toBe('')
+      expect(entry.summary).not.toBe(entry.answer)
+    }
+  })
+
+  it('keeps article actions inside the product', () => {
+    for (const entry of FAQ_ENTRIES) {
+      if (!entry.action) continue
+      expect(entry.action.label.trim()).not.toBe('')
+      expect(entry.action.href.startsWith('/dashboard/')).toBe(true)
     }
   })
 
@@ -184,7 +219,7 @@ describe('FAQ entries — structural integrity after the extraction', () => {
       '/dashboard/ai-videos',
       '/dashboard/ai-voice',
       '/dashboard/library',
-      '/dashboard/settings',
+      '/dashboard/settings?tab=credits',
     ])
   })
 
@@ -224,5 +259,16 @@ describe('the page is a renderer, not a third copy of the facts', () => {
   it('does not import or render a chatbot', () => {
     expect(pageSource).not.toContain('FAQChatWidget')
     expect(pageSource).not.toContain('/api/help/chat')
+  })
+
+  it('does not present OpenAI infrastructure as A47 system status', () => {
+    const componentSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/help/HelpSearch.tsx'),
+      'utf8'
+    )
+    const source = `${pageSource}\n${componentSource}`
+
+    expect(source).not.toContain('status.openai.com')
+    expect(source).not.toMatch(/all systems operational|check system status/i)
   })
 })

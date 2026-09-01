@@ -1,7 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { LayoutDashboard, LogOut } from 'lucide-react'
+import { LogOut } from 'lucide-react'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/client'
 import {
@@ -14,21 +14,18 @@ import {
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { accountMenuItems } from '@/lib/dashboard/nav-items'
+import { cn } from '@/lib/utils'
 
 interface DashboardAccountMenuProps {
   user: SupabaseUser
-  isStaff?: boolean
   side?: 'top' | 'right' | 'bottom' | 'left'
+  showLabel?: boolean
 }
-
-const desktopAccountMenuItems = accountMenuItems.filter(
-  (item) => item.href !== '/dashboard/help'
-)
 
 export function DashboardAccountMenu({
   user,
-  isStaff = false,
   side = 'bottom',
+  showLabel = false,
 }: DashboardAccountMenuProps) {
   const router = useRouter()
   const displayName = user.user_metadata?.display_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'User'
@@ -46,29 +43,30 @@ export function DashboardAccountMenu({
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
-          className="relative h-9 w-9 rounded-full p-0"
-          aria-label="Open account menu"
+          className={cn(
+            'h-auto min-h-11 text-muted-foreground hover:bg-muted hover:text-foreground',
+            showLabel
+              ? 'w-full justify-start gap-3 rounded-xl px-2 py-1'
+              : 'w-11 rounded-xl p-1'
+          )}
+          aria-label={showLabel ? `Open account menu for ${displayName}` : 'Open account menu'}
         >
           <Avatar className="h-9 w-9 cursor-pointer border border-border">
             <AvatarFallback className="bg-secondary text-xs font-bold text-white">
               {initials}
             </AvatarFallback>
           </Avatar>
+          {showLabel && <span className="min-w-0 truncate text-sm font-medium">{displayName}</span>}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        className="w-56"
+        className="w-48 rounded-xl p-1.5"
         side={side}
-        sideOffset={side === 'right' ? 8 : 4}
+        sideOffset={side === 'bottom' ? 4 : 8}
         align="end"
         forceMount
       >
-        <div className="px-2 py-1.5">
-          <p className="text-sm font-medium">{displayName}</p>
-          <p className="truncate text-xs text-muted-foreground">{user.email}</p>
-        </div>
-        <DropdownMenuSeparator />
-        {desktopAccountMenuItems.map((item) => {
+        {accountMenuItems.map((item) => {
           const Icon = item.icon
           return (
             <DropdownMenuItem key={item.href} onClick={() => router.push(item.href)}>
@@ -77,12 +75,6 @@ export function DashboardAccountMenu({
             </DropdownMenuItem>
           )
         })}
-        {isStaff && (
-          <DropdownMenuItem onClick={() => router.push('/mission-control')}>
-            <LayoutDashboard className="mr-2 h-4 w-4" />
-            Mission Control
-          </DropdownMenuItem>
-        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={handleSignOut}

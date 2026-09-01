@@ -17,7 +17,7 @@ describe('HelpSearch', () => {
     expect(screen.getByRole('button', { name: /How do I buy more credits/i })).toBeInTheDocument()
   })
 
-  it('shows a no-results state and lets a topic link limit the visible entries', async () => {
+  it('shows a no-results state and lets a topic control limit the visible entries', async () => {
     const user = userEvent.setup()
     render(<HelpSearch entries={FAQ_ENTRIES} />)
 
@@ -25,7 +25,7 @@ describe('HelpSearch', () => {
     expect(screen.getByText('No help articles match that search.')).toBeInTheDocument()
 
     await user.clear(screen.getByRole('searchbox', { name: 'Search guides and answers' }))
-    await user.click(screen.getByRole('link', { name: /^Voice$/ }))
+    await user.click(screen.getByRole('button', { name: /^Voice$/ }))
     expect(screen.getByRole('heading', { name: 'Voice' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /How do I generate voice/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /How do I generate an AI image/i })).not.toBeInTheDocument()
@@ -35,7 +35,9 @@ describe('HelpSearch', () => {
     const user = userEvent.setup()
     render(<HelpSearch entries={FAQ_ENTRIES} />)
 
-    const rows = screen.getAllByRole('button', { name: /generation|credits|download/i })
+    const rows = screen
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-controls'))
     expect(rows.slice(0, 4).map((row) => row.textContent)).toEqual([
       expect.stringContaining('Why is my generation taking longer?'),
       expect.stringContaining('What happens if my generation fails?'),
@@ -50,6 +52,42 @@ describe('HelpSearch', () => {
     expect(failureButton).toHaveFocus()
     await user.keyboard('{Enter}')
     expect(failureButton).toHaveAttribute('aria-expanded', 'true')
-    expect(within(failureButton.closest('article')!).getByText(/^If a generation fails, your credits are refunded automatically/)).toBeInTheDocument()
+    expect(within(failureButton.closest('article')!).getByText(/^When a generation fails, the app records the outcome/)).toBeInTheDocument()
+  })
+
+  it('offers direct paths into the product without presenting a third-party status check', () => {
+    render(<HelpSearch entries={FAQ_ENTRIES} />)
+
+    expect(screen.getByRole('link', { name: /Create images/i })).toHaveAttribute(
+      'href',
+      '/dashboard/ai-images'
+    )
+    expect(screen.getByRole('link', { name: /Manage credits/i })).toHaveAttribute(
+      'href',
+      '/dashboard/settings?tab=credits'
+    )
+    expect(screen.queryByText(/systems operational|system status/i)).not.toBeInTheDocument()
+  })
+
+  it('keeps the full answer collapsed, then exposes a relevant in-product action', async () => {
+    const user = userEvent.setup()
+    render(<HelpSearch entries={FAQ_ENTRIES} />)
+
+    const failureButton = screen.getByRole('button', {
+      name: /What happens if my generation fails/i,
+    })
+    expect(
+      screen.queryByText(/^When a generation fails, the app records the outcome/)
+    ).not.toBeVisible()
+
+    await user.click(failureButton)
+
+    expect(
+      screen.getByText(/^When a generation fails, the app records the outcome/)
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /View credit activity/i })).toHaveAttribute(
+      'href',
+      '/dashboard/settings?tab=usage'
+    )
   })
 })
