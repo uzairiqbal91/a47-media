@@ -59,14 +59,33 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
 
     const dialog = screen.getByRole('dialog', { name: 'Image preview' })
-    expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: 'Copy URL' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Download' })).toHaveClass('bg-primary')
     expect(within(dialog).getByRole('button', { name: 'Use as reference' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Reuse settings' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Copy URL' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'More actions' }))
+    expect(screen.getByRole('menuitem', { name: 'Copy URL' })).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: /upscale/i })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: /animate/i })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: /variation/i })).not.toBeInTheDocument()
+  })
+
+  it('hides navigation controls at image boundaries', async () => {
+    const user = userEvent.setup()
+    const first = completedImage('first', 'First image', '2026-08-29T10:00:00.000Z')
+    const second = completedImage('second', 'Second image', '2026-08-30T10:00:00.000Z')
+
+    render(<AiImageStudio initialImages={[first, second]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${first.prompt}` }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Image preview' })
+    expect(within(dialog).queryByRole('button', { name: 'Previous image' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Next image' })).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Next image' }))
+    expect(within(dialog).getByRole('button', { name: 'Previous image' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Next image' })).not.toBeInTheDocument()
   })
 
   it('reuses the selected creation prompt, references, model, quality, and aspect ratio', async () => {
