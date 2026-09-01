@@ -1,6 +1,4 @@
-'use client'
-
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 
@@ -39,17 +37,15 @@ import { chapterHref, nextChapter, previousChapter } from '@/lib/clients/onboard
  * exist yet, so opening it would render an empty state that reads as a fault rather than as a step
  * that has not started.
  *
- * ─── Why this frame is a CLIENT component ───
+ * ─── The navigation lock is GONE (ENG-477, seventh run-through) ───
  *
- * Only for the lock. Screen 7 writes the client's first article — a two-to-three minute run that
- * cannot be resumed and is not idempotent. Andre, fourth run-through: *"I can still press back...
- * I'm not sure if the article here is being written at all."* Leaving mid-write abandoned a run
- * that kept going, and coming back showed no sign of it.
+ * This frame briefly held a `useJourneyNavLock` context so screen 7 could shut Back and the rail
+ * while it wrote the first article — a run that could not be resumed and was not idempotent.
  *
- * So the screen doing the work can shut the way out, through {@link useJourneyNavLock}. The lock
- * lives here rather than in that screen because Back and the rail live here — a screen cannot
- * disable navigation it does not render. Everything below the lock is still ordinary server work:
- * `children` is server-rendered and passed straight through.
+ * Screen 7 no longer writes anything. It takes the workspace live and hands off to the client's own
+ * chat, where the article is written in the product they will actually use. There is nothing left
+ * on this page that must not be interrupted, so the lock had no caller — and a context with no
+ * consumer is a mechanism waiting to be misused, not a safety net.
  *
  * ─── Accessibility (R18, R19) ───
  *
@@ -61,28 +57,6 @@ import { chapterHref, nextChapter, previousChapter } from '@/lib/clients/onboard
  * A locked rail is `inert`, not merely dimmed: the mouse, the keyboard and a screen reader all lose
  * the links at once, so there is no path out that the screen has not accounted for.
  */
-
-interface JourneyNavLock {
-  locked: boolean
-  setLocked: (locked: boolean) => void
-}
-
-const JourneyNavLockContext = createContext<JourneyNavLock>({
-  // Outside a journey — a screen mounted on its own, or in a test — locking is a no-op rather than
-  // a crash. The screen still renders; it simply has no navigation to shut.
-  locked: false,
-  setLocked: () => {},
-})
-
-/**
- * Shut the way out of the current screen while it is doing something that must not be interrupted.
- *
- * Used by screen 7 for the duration of the first-article write. Call `setLocked(false)` in the same
- * component's cleanup — a lock nobody lifts is a page nobody can leave.
- */
-export function useJourneyNavLock(): JourneyNavLock {
-  return useContext(JourneyNavLockContext)
-}
 
 export interface OnboardingJourneyProps {
   chapters: ChapterView[]
@@ -114,11 +88,8 @@ export function OnboardingJourney({
 }: OnboardingJourneyProps) {
   const next = nextChapter(chapters, current)
   const back = previousChapter(chapters, current)
-  const [locked, setLocked] = useState(false)
-  const lock = useMemo(() => ({ locked, setLocked }), [locked])
 
   return (
-    <JourneyNavLockContext.Provider value={lock}>
     <div className="min-h-full bg-editorial-bg">
       {/*
         No masthead. It said "A47 Media — ONBOARDING — {CLIENT}" above the rail, and every word was
@@ -141,12 +112,7 @@ export function OnboardingJourney({
               />
             </div>
 
-            <ol
-              className={`mt-3 grid grid-cols-4 gap-x-4 gap-y-2 sm:grid-cols-7 ${
-                locked ? 'opacity-50' : ''
-              }`}
-              inert={locked || undefined}
-            >
+            <ol className="mt-3 grid grid-cols-4 gap-x-4 gap-y-2 sm:grid-cols-7">
               {chapters.map((chapter, index) => {
                 const isCurrent = chapter.id === current
                 const reachable = chapter.state !== 'pending'
@@ -191,7 +157,7 @@ export function OnboardingJourney({
 
       <main className="mx-auto w-full max-w-5xl px-6 pb-16 pt-8">{children}</main>
 
-      {(back || (next && !hideNext)) && !locked && (
+      {(back || (next && !hideNext)) && (
         <footer className="mx-auto w-full max-w-5xl px-6 pb-16">
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-editorial-rule pt-6">
             {back ? (
@@ -219,7 +185,6 @@ export function OnboardingJourney({
         </footer>
       )}
     </div>
-    </JourneyNavLockContext.Provider>
   )
 }
 

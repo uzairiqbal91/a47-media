@@ -65,6 +65,46 @@ describe('the first-piece param has a reader, and the reader is mounted', () => 
 
     expect(hook).toContain('composeFirstArticleInstruction')
   })
+
+  /**
+   * ENG-477, seventh run-through — onboarding's LAST screen is the emitter now.
+   *
+   * Andre: *"as soon as the user clicks 'go live', it should link out directly to the client's
+   * workspace chat. The prompt for the first content already input on the chat and the research is
+   * happening. This way the client can see in action where and how the content is actually
+   * created."*
+   *
+   * Screen 7 used to run the turn itself — open a chat stream from the onboarding page, read it to
+   * completion, poll for the article and render it there. Every one of those pieces was a
+   * reconstruction of work happening in a product the client had never seen. The assertions below
+   * are that the hand-off exists AND that the reconstruction is gone, because leaving both would
+   * mean two paths writing the same first article.
+   */
+  it('screen 7 hands off through the shared href rather than a hand-built one', () => {
+    const screen = read('components/mission-control/OnboardingFirstArticle.tsx')
+
+    expect(screen).toContain('firstPieceTopicHref')
+    expect(screen).not.toMatch(/router\.push\(`\/w\/\$\{/)
+  })
+
+  it('screen 7 no longer runs the turn itself', () => {
+    const screen = read('components/mission-control/OnboardingFirstArticle.tsx')
+
+    // The chat transport, the article poll and the stage labels all belonged to the old in-page
+    // run. A second path that writes the first article is a second place for it to go wrong, and
+    // the client would be watching the wrong one.
+    expect(screen).not.toContain('/api/agent/')
+    expect(screen).not.toContain('first-article')
+    expect(screen).not.toContain('advanceStage')
+  })
+
+  it('screen 7 still takes the workspace live BEFORE handing off', () => {
+    // The O6 gate refuses to drive a workspace that has not gone live, so arriving in the chat of a
+    // locked workspace produces a refusal instead of an article.
+    const screen = read('components/mission-control/OnboardingFirstArticle.tsx')
+
+    expect(screen).toContain('go-live-and-write')
+  })
 })
 
 describe('the param helpers fail closed', () => {
