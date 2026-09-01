@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Copy, Download, ImagePlus } from "lucide-react";
 import { describe, expect, it, vi } from "vitest";
@@ -62,10 +62,10 @@ describe("ImagePreviewDialog", () => {
       "rounded-[14px]",
     );
     expect(
-      screen.queryByRole("button", { name: "Previous image" }),
+      screen.queryByRole("button", { name: "Previous creation" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Next image" }),
+      screen.getByRole("button", { name: "Next creation" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "More actions" })).toHaveClass(
       "rounded-full",
@@ -165,12 +165,12 @@ describe("ImagePreviewDialog", () => {
   });
 
   it("navigates with the arrow keys", async () => {
-    const user = userEvent.setup();
     const onPrevious = vi.fn();
     const onNext = vi.fn();
     renderDialog({ onPrevious, onNext });
 
-    await user.keyboard("{ArrowLeft}{ArrowRight}");
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(onPrevious).toHaveBeenCalledTimes(1);
     expect(onNext).toHaveBeenCalledTimes(1);
   });

@@ -182,10 +182,11 @@ export function PreviewDialogShell({
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
       if (
-        target instanceof HTMLElement &&
-        (target.matches("input, textarea, select") || target.isContentEditable)
-      )
-        return;
+        target instanceof Element &&
+        target.closest(
+          "button, a, input, textarea, select, video, audio, [contenteditable='true'], [role='button'], [role='slider'], [role='menuitem'], [tabindex]:not([tabindex='-1'])",
+        )
+      ) return;
       if (event.key === "ArrowLeft") onPrevious?.();
       if (event.key === "ArrowRight") onNext?.();
     };

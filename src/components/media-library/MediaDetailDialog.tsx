@@ -12,7 +12,7 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/VideoPreviewDialog'
 
 type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
-type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void }
+type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCancelVideo?: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void }
 function filename(item: MediaLibraryItem) { return `${item.type}-${item.id.slice(0, 8)}.${item.type === 'video' ? 'mp4' : 'mp3'}` }
 
 export function MediaDetailDialog(props: Props) {
@@ -22,7 +22,7 @@ export function MediaDetailDialog(props: Props) {
     if (props.open && !focusReturnKeyRef.current && item) focusReturnKeyRef.current = item.key
     if (!props.open) focusReturnKeyRef.current = null
   }, [props.open, item])
-  if (item?.type === 'image') return <LibraryImagePreview {...props} item={item} />
+  if (item?.type === 'image') return <LibraryImagePreview {...props} item={item} focusReturnKey={focusReturnKeyRef.current} />
   if (item?.type === 'video') {
     const videoItem = item as VideoPreviewItem
     const index = props.items.findIndex(candidate => candidate.key === item.key)
@@ -36,7 +36,7 @@ export function MediaDetailDialog(props: Props) {
       onNext={next ? () => props.onOpenItem?.(next) : undefined}
       onUpdate={props.onUpdate}
       onDelete={props.onDelete}
-      onCancel={props.onDelete}
+      onCancel={props.onCancelVideo ?? props.onDelete}
       onPrefill={(item) => props.onCreate(item, 'video')}
       onCloseAutoFocus={(event) => {
         const origin = document.querySelector<HTMLButtonElement>(`[data-media-key="${focusReturnKeyRef.current}"]`)

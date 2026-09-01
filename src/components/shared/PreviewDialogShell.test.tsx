@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { PreviewDeleteControl, PreviewDialogShell } from "./PreviewDialogShell";
@@ -65,7 +65,8 @@ describe("PreviewDialogShell", () => {
       onEscapeKeyDown,
     });
 
-    await user.keyboard("{ArrowLeft}{ArrowRight}");
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(onPrevious).toHaveBeenCalledOnce();
     expect(onNext).toHaveBeenCalledOnce();
 
@@ -76,6 +77,18 @@ describe("PreviewDialogShell", () => {
 
     await user.keyboard("{Escape}");
     expect(onEscapeKeyDown).toHaveBeenCalledOnce();
+  });
+
+  it("leaves arrow keys to native media and interactive descendants", () => {
+    const { onPrevious, onNext } = renderShell({
+      media: <video aria-label="Preview player" controls />,
+      details: <button type="button"><span>Nested control</span></button>,
+    });
+
+    fireEvent.keyDown(screen.getByLabelText("Preview player"), { key: "ArrowLeft" });
+    fireEvent.keyDown(screen.getByText("Nested control"), { key: "ArrowRight" });
+    expect(onPrevious).not.toHaveBeenCalled();
+    expect(onNext).not.toHaveBeenCalled();
   });
 });
 

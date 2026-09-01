@@ -21,6 +21,7 @@ type Props = {
   onDelete: (item: MediaLibraryItem) => Promise<void>
   onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void
   onRegenerate?: (item: MediaLibraryItem) => void
+  focusReturnKey?: string | null
 }
 
 function filename(item: MediaLibraryItem) {
@@ -37,6 +38,7 @@ export function LibraryImagePreview({
   onDelete,
   onCreate,
   onRegenerate,
+  focusReturnKey,
 }: Props) {
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(item.title)
@@ -216,7 +218,7 @@ export function LibraryImagePreview({
       error={error}
       onDelete={deleteImage}
       onCloseAutoFocus={(event) => {
-        const origin = document.querySelector<HTMLButtonElement>(`[data-media-key="${item.key}"]`)
+        const origin = document.querySelector<HTMLButtonElement>(`[data-media-key="${focusReturnKey ?? item.key}"]`)
         if (origin) {
           event.preventDefault()
           origin.focus()

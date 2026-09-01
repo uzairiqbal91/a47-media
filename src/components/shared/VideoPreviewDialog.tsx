@@ -715,8 +715,8 @@ export function VideoPreviewDialog({
       onOpenChange={onOpenChange}
       onPrevious={onPrevious}
       onNext={onNext}
-      previousLabel="Previous video"
-      nextLabel="Next video"
+      previousLabel="Previous creation"
+      nextLabel="Next creation"
       onCloseAutoFocus={onCloseAutoFocus}
       onEscapeKeyDown={(event) => {
         if (editing) {

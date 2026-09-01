@@ -130,6 +130,24 @@ describe('MediaLibrary', () => {
     expect(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })).toBeInTheDocument()
   })
 
+  it('cancels a processing video without removing it or closing its preview', async () => {
+    const user = userEvent.setup()
+    const processing = { ...VIDEO, status: 'processing' as const, mediaUrl: null }
+    fetchMock()
+      .mockResolvedValueOnce(response(libraryResponse([processing])))
+      .mockResolvedValueOnce(response({ status: 'cancelled' }))
+    render(<MediaLibrary />)
+
+    await user.click(await screen.findByRole('button', { name: `Open video: ${VIDEO.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Cancel generation' }))
+
+    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
+    expect(await screen.findByText('Generation cancelled')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: VIDEO.title })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close video preview' }))
+    expect(screen.getByRole('button', { name: `Open video: ${VIDEO.title}` })).toBeInTheDocument()
+  })
+
   it('shows a useful fallback when a completed thumbnail cannot load', async () => {
     fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
     render(<MediaLibrary />)

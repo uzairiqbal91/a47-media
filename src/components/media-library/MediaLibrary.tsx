@@ -80,6 +80,11 @@ export function MediaLibrary() {
     if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not delete creation.') }
     setItems(previous => previous.filter(candidate => candidate.key !== item.key)); setOpenKey(null)
   }
+  const cancelVideo = async (item: MediaLibraryItem) => {
+    const response = await fetch(`/api/ai-videos/${item.id}`, { method: 'DELETE' })
+    if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not cancel generation.') }
+    setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, status: 'cancelled', mediaUrl: null } : candidate))
+  }
   const createWith = (item: MediaLibraryItem, mode: MediaLibraryItem['type'] = item.type) => {
     if (mode === 'voice') { saveCreationPrefill({ mode: 'voice', script: item.prompt ?? '' }); router.push('/dashboard/ai-voice') }
     else if (mode === 'video') {
@@ -100,7 +105,7 @@ export function MediaLibrary() {
       {state === 'ready' && items.length === 0 && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
       {state === 'ready' && items.length > 0 && <><LibraryGrid items={items} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
-    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCreate={createWith} />
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />
   </div>
 }
 

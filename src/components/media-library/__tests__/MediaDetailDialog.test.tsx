@@ -90,9 +90,30 @@ describe('MediaDetailDialog', () => {
 
     const videoOrigin = screen.getByRole('button', { name: 'Video origin' })
     await user.click(videoOrigin)
-    await user.click(screen.getByRole('button', { name: 'Next video' }))
+    await user.click(screen.getByRole('button', { name: 'Next creation' }))
     expect(screen.getByTestId('voice-preview')).toBeInTheDocument()
 
+    await user.keyboard('{Escape}')
+    expect(videoOrigin).toHaveFocus()
+  })
+
+  it('preserves the original video opener when navigation switches to an image preview', async () => {
+    const user = userEvent.setup()
+    function Controlled() {
+      const [open, setOpen] = useState(false)
+      const [current, setCurrent] = useState<MediaLibraryItem>(video)
+      return <>
+        <button data-media-key={video.key} type="button" onClick={() => { setCurrent(video); setOpen(true) }}>Video origin</button>
+        <button data-media-key={image.key} type="button">Image origin</button>
+        <MediaDetailDialog open={open} item={current} items={[video, image]} onOpenChange={setOpen} onOpenItem={setCurrent} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />
+      </>
+    }
+    render(<Controlled />)
+
+    const videoOrigin = screen.getByRole('button', { name: 'Video origin' })
+    await user.click(videoOrigin)
+    await user.click(screen.getByRole('button', { name: 'Next creation' }))
+    expect(screen.getByRole('region', { name: 'Image viewer' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
     expect(videoOrigin).toHaveFocus()
   })
