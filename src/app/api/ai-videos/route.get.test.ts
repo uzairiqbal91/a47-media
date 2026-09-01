@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { mockCreateClient, mockListOrder } = vi.hoisted(() => ({
+const { mockCreateClient, mockListOrder, mockListNeq } = vi.hoisted(() => ({
   mockCreateClient: vi.fn(),
   mockListOrder: vi.fn(),
+  mockListNeq: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -33,15 +34,41 @@ describe('GET /api/ai-videos sorting', () => {
     mockListOrder.mockReset()
     const listQuery = queryThatResolves({ data: [], error: null, count: 0 })
     listQuery.order = mockListOrder.mockImplementation(() => listQuery)
+    listQuery.neq = mockListNeq.mockImplementation(() => listQuery)
     const activeQuery = queryThatResolves({ count: 0 })
+    const metadataQuery = queryThatResolves({ data: [] })
     const from = vi.fn()
       .mockReturnValueOnce(listQuery)
       .mockReturnValueOnce(activeQuery)
+      .mockReturnValueOnce(metadataQuery)
 
     mockCreateClient.mockResolvedValue({
       auth: { getUser: async () => ({ data: { user: { id: 'user-1' } } }) },
       from,
     })
+  })
+
+  it('includes failed rows and merges their saved metadata', async () => {
+    const failed = { id: 'video-1', prompt: 'Launch', status: 'failed', account_index: 1, provider: 'byteplus' }
+    const listQuery = queryThatResolves({ data: [failed], error: null, count: 1 })
+    const activeQuery = queryThatResolves({ count: 0 })
+    const metadataQuery = queryThatResolves({ data: [{ generation_id: 'video-1', display_name: 'Launch cut', is_favorite: true }] })
+    const from = vi.fn()
+      .mockReturnValueOnce(listQuery)
+      .mockReturnValueOnce(activeQuery)
+      .mockReturnValueOnce(metadataQuery)
+    mockCreateClient.mockResolvedValue({
+      auth: { getUser: async () => ({ data: { user: { id: 'user-1' } } }) },
+      from,
+    })
+
+    const response = await GET(new NextRequest('http://localhost/api/ai-videos'))
+    const body = await response.json()
+
+    expect(listQuery.neq).not.toHaveBeenCalledWith('status', 'failed')
+    expect(body.videos[0]).toMatchObject({ id: 'video-1', display_name: 'Launch cut', is_favorite: true })
+    expect(body.videos[0]).not.toHaveProperty('account_index')
+    expect(body.videos[0]).not.toHaveProperty('provider')
   })
 
   it('requests the oldest page from the database when sort=oldest', async () => {

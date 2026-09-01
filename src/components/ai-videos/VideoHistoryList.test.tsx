@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { VideoHistoryList } from './VideoHistoryList'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -6,7 +7,7 @@ import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 const failedVideo = {
   id: 'failed-video',
   publisher_id: 'publisher-1',
-  prompt: 'A failed video that should stay hidden',
+  prompt: 'A failed video that should stay visible',
   model: 'seedance-1.5-pro',
   status: 'failed',
   options: {},
@@ -17,15 +18,17 @@ const failedVideo = {
 describe('VideoHistoryList empty state', () => {
   it('uses the shared empty state with a creation action', () => {
     const onCreate = vi.fn()
-    render(<VideoHistoryList videos={[]} onDelete={vi.fn()} onRetry={vi.fn()} onRefine={vi.fn()} onSubmitRefined={vi.fn()} availableSlots={1} onCreate={onCreate} />)
+    render(<VideoHistoryList videos={[]} onDelete={vi.fn()} onPrefill={vi.fn()} onUpdateMetadata={vi.fn()} onCreate={onCreate} />)
     screen.getByRole('button', { name: 'Create something' }).click()
     expect(onCreate).toHaveBeenCalledOnce()
   })
 
-  it('treats a failed-only history as empty', () => {
-    render(<VideoHistoryList videos={[failedVideo]} onDelete={vi.fn()} onRetry={vi.fn()} onRefine={vi.fn()} onSubmitRefined={vi.fn()} availableSlots={1} onCreate={vi.fn()} />)
+  it('keeps failed generations visible and opens the shared preview', async () => {
+    const user = userEvent.setup()
+    render(<VideoHistoryList videos={[failedVideo]} onDelete={vi.fn()} onPrefill={vi.fn()} onUpdateMetadata={vi.fn()} onCreate={vi.fn()} />)
 
-    expect(screen.queryByText(failedVideo.prompt)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Create something' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: `Open video: ${failedVideo.prompt}` }))
+    expect(screen.getByRole('dialog', { name: failedVideo.prompt })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   })
 })

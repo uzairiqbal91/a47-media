@@ -1,15 +1,29 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 10 }) }))
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
-vi.mock('./VideoHistoryList', () => ({ VideoHistoryList: () => null }))
+vi.mock('./VideoHistoryList', () => ({
+  VideoHistoryList: ({ videos, onPrefill, onUpdateMetadata }: {
+    videos: AiVideoGeneration[]
+    onPrefill: (video: AiVideoGeneration) => void
+    onUpdateMetadata: (video: AiVideoGeneration, update: { title?: string; isFavorite?: boolean }) => void
+  }) => videos[0] ? (
+    <div>
+      <button onClick={() => onPrefill(videos[0])}>Prefill selected video</button>
+      <button onClick={() => onUpdateMetadata(videos[0], { title: 'Renamed cut', isFavorite: true })}>Update selected video</button>
+      <output data-testid="video-metadata">{JSON.stringify({ title: videos[0].display_name, favorite: videos[0].is_favorite })}</output>
+    </div>
+  ) : null,
+}))
 vi.mock('./VideoRefinementChat', () => ({ VideoRefinementChat: () => null }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
 vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData }: { prefillData: unknown }) => <output data-testid="video-prefill">{JSON.stringify(prefillData)}</output> }))
 
 import { AiVideoStudio } from './AiVideoStudio'
+import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
 describe('AiVideoStudio creation prefill', () => {
   beforeEach(() => sessionStorage.clear())
@@ -32,5 +46,46 @@ describe('AiVideoStudio creation prefill', () => {
     expect(screen.getByRole('combobox', { name: 'Sort videos' })).toHaveTextContent('Newest')
     expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByText(/credits$/i)).not.toBeInTheDocument()
+  })
+
+  it('prefills the ordinary form with sanitized original settings', async () => {
+    const user = userEvent.setup()
+    const video = {
+      id: 'video-1', publisher_id: 'publisher-1', prompt: 'Original prompt', model: 'seedance-2-0',
+      negative_prompt: 'No text', options: { ratio: '9:16', duration: 8, firstFrameUrl: 'https://unsafe.example/frame.png' },
+      status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+      credit_cost: 10, credits_refunded: false, storage_provider: 'supabase',
+    } as AiVideoGeneration
+    render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
+
+    await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
+
+    expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: 'Original prompt', model: 'seedance-2-0', negativePrompt: 'No text', options: { ratio: '9:16', duration: 8 },
+    })
+  })
+
+  it('persists rename and favourite metadata and updates the source collection', async () => {
+    const user = userEvent.setup()
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ metadata: { displayName: 'Renamed cut', isFavorite: true } }),
+    })
+    vi.stubGlobal('fetch', fetch)
+    const video = {
+      id: 'video-1', publisher_id: 'publisher-1', prompt: 'Original prompt', model: 'seedance-2-0',
+      options: {}, status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+      credit_cost: 10, credits_refunded: false, storage_provider: 'supabase',
+    } as AiVideoGeneration
+    render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
+
+    await user.click(screen.getByRole('button', { name: 'Update selected video' }))
+
+    await waitFor(() => expect(screen.getByTestId('video-metadata')).toHaveTextContent('Renamed cut'))
+    expect(fetch).toHaveBeenCalledWith('/api/media-library/video/video-1/metadata', expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ displayName: 'Renamed cut', isFavorite: true }),
+    }))
+    expect(screen.getByTestId('video-metadata')).toHaveTextContent('"favorite":true')
   })
 })

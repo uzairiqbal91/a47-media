@@ -18,6 +18,8 @@ import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
+import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
+import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -136,7 +138,6 @@ export async function GET(request: NextRequest) {
       .from('ai_video_generations')
       .select('*', { count: 'exact' })
       .eq('publisher_id', user.id)
-      .neq('status', 'failed')
       // Exclude Story Studio clips (they live in their own project view). Keep
       // NULL legacy rows AND any future non-story-studio source — i.e. source
       // IS DISTINCT FROM 'story-studio', not NULL-only.
@@ -152,12 +153,26 @@ export async function GET(request: NextRequest) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 
+  const videoRows = (data ?? []) as AiVideoGeneration[]
+  const videoIds = videoRows.map(video => video.id)
+  const { data: metadataRows } = videoIds.length
+    ? await (supabase.from('media_asset_metadata' as never) as any)
+      .select('generation_id,display_name,is_favorite')
+      .eq('publisher_id', user.id)
+      .eq('media_type', 'video')
+      .in('generation_id', videoIds)
+    : { data: [] }
+
   const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
   const availableSlots = Math.max(0, maxConcurrent - (activeCount ?? 0))
 
   // Strip internal fields from client response
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const videos = (data ?? []).map(({ account_index, provider, ...rest }: Record<string, unknown>) => rest)
+  const videos = mergeAiVideoMetadata(videoRows, (metadataRows ?? []) as AiVideoMetadataRow[])
+    .map(video => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { account_index, provider, ...rest } = video as AiVideoGeneration & { account_index?: number; provider?: string }
+      return rest
+    })
 
   const hasMore = (totalCount ?? 0) > offset + PAGE_SIZE
 

@@ -3,17 +3,16 @@
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { VideoCard } from './VideoCard'
-import { VideoLightbox } from './VideoLightbox'
+import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/VideoPreviewDialog'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { normalizeVideo } from '@/lib/media-library/normalize'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { cn } from '@/lib/utils'
 interface VideoHistoryListProps {
   videos: AiVideoGeneration[]
   onDelete: (id: string) => Promise<void>
-  onRetry: (video: AiVideoGeneration) => void
-  onRefine: (video: AiVideoGeneration) => void
-  onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
-  availableSlots: number
+  onPrefill: (video: AiVideoGeneration) => void | Promise<void>
+  onUpdateMetadata: (video: AiVideoGeneration, update: { title?: string; isFavorite?: boolean }) => Promise<void>
   hasMore?: boolean
   isLoadingMore?: boolean
   onLoadMore?: () => void
@@ -21,9 +20,9 @@ interface VideoHistoryListProps {
   view?: 'grid' | 'list'
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore, onCreate, view = 'grid' }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onPrefill, onUpdateMetadata, hasMore, isLoadingMore, onLoadMore, onCreate, view = 'grid' }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
-  const visibleVideos = videos.filter(video => video.status !== 'failed')
+  const visibleVideos = videos
 
   if (visibleVideos.length === 0) {
     return <CreatorEmptyState kind="empty" onAction={onCreate} />
@@ -67,24 +66,22 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
       )}
 
       {lightboxIndex !== null && (
-        <VideoLightbox
-          videos={visibleVideos}
-          currentIndex={lightboxIndex}
-          onClose={() => setLightboxIndex(null)}
-          onDelete={async (id) => {
-            await onDelete(id)
+        <VideoPreviewDialog
+          open
+          item={normalizeVideo(visibleVideos[lightboxIndex] as unknown as Record<string, unknown>, {
+            display_name: visibleVideos[lightboxIndex].display_name ?? null,
+            is_favorite: visibleVideos[lightboxIndex].is_favorite === true,
+          }) as VideoPreviewItem}
+          onOpenChange={(open) => { if (!open) setLightboxIndex(null) }}
+          onPrevious={lightboxIndex > 0 ? () => setLightboxIndex(lightboxIndex - 1) : undefined}
+          onNext={lightboxIndex < visibleVideos.length - 1 ? () => setLightboxIndex(lightboxIndex + 1) : undefined}
+          onUpdate={(_, update) => onUpdateMetadata(visibleVideos[lightboxIndex], update)}
+          onDelete={() => onDelete(visibleVideos[lightboxIndex].id)}
+          onCancel={() => onDelete(visibleVideos[lightboxIndex].id)}
+          onPrefill={async () => {
+            await onPrefill(visibleVideos[lightboxIndex])
             setLightboxIndex(null)
           }}
-          onRetry={(video) => {
-            setLightboxIndex(null)
-            onRetry(video)
-          }}
-          onRefine={onRefine}
-          onSubmitRefined={(video, prompt, options) => {
-            setLightboxIndex(null)
-            onSubmitRefined(video, prompt, options)
-          }}
-          availableSlots={availableSlots}
         />
       )}
     </>

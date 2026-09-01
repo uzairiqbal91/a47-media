@@ -5,19 +5,18 @@ import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
-import { VideoRefinementChat } from './VideoRefinementChat'
 import {
   CreationResultsToolbar,
   type CreationResultSort,
   type CreationResultView,
 } from '@/components/creation/CreationResultsToolbar'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
-import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
+import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
-import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
+import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
   prompt: string
@@ -66,8 +65,6 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
-  const [isRefining, setIsRefining] = useState(false)
-  const [refinementVideo, setRefinementVideo] = useState<AiVideoGeneration | null>(null)
   // Derive available slots from local video state — always in sync
   const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
   const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
@@ -110,7 +107,11 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
           if (res.ok) {
             const video: AiVideoGeneration = await res.json()
-            setVideos(prev => prev.map(v => v.id === id ? video : v))
+            setVideos(prev => prev.map(v => v.id === id ? {
+              ...video,
+              display_name: v.display_name,
+              is_favorite: v.is_favorite,
+            } : v))
 
             if (['completed', 'failed', 'cancelled'].includes(video.status)) break
           }
@@ -281,18 +282,26 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         setTotalVideoCount(previous => Math.max(0, previous - 1))
       }
     } else {
-      toast.error('Failed to delete video')
+      const body = await res.json().catch(() => ({})) as { error?: string }
+      throw new Error(body.error || 'Failed to delete video')
     }
   }
 
-  const handleRetry = useCallback((video: AiVideoGeneration) => {
-    setRetryData({
+  const handlePreviewPrefill = useCallback((video: AiVideoGeneration) => {
+    const prefill = sanitizeVideoCreationPrefill({
+      mode: 'video',
       prompt: video.prompt,
-      negativePrompt: video.negative_prompt ?? undefined,
       model: video.model,
+      negativePrompt: video.negative_prompt ?? undefined,
       options: video.options,
     })
-    setIsRefining(false)
+    if (!prefill) throw new Error('Could not prepare this video.')
+    setRetryData({
+      prompt: prefill.prompt,
+      negativePrompt: prefill.negativePrompt,
+      model: prefill.model,
+      options: prefill.options ?? {},
+    })
     // On a phone the prefilled form lives in the creation sheet, so retry has to open it —
     // otherwise the prompt is loaded into a form the user cannot see.
     if (isPhone) setIsCreateOpen(true)
@@ -300,21 +309,26 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setTimeout(() => formRef.current?.focusPrompt(), 50)
   }, [isPhone])
 
-  const handleRefine = useCallback((video: AiVideoGeneration) => {
-    setRefinementVideo(video)
-    setIsRefining(true)
-    // Same reason as retry: on a phone the refinement chat is a sheet, not a side panel.
-    if (isPhone) setIsCreateOpen(true)
-  }, [isPhone])
-
-  function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) {
-    // Raised from inside the lightbox, which covers the whole screen and has no creation
-    // sheet open behind it — so the toast, not the sheet, is where a refusal belongs.
-    submitAndToast(
-      { prompt, model: video.model, options },
-      { parentVideoId: video.id }
-    )
-  }
+  const handleUpdateMetadata = useCallback(async (
+    video: AiVideoGeneration,
+    update: { title?: string; isFavorite?: boolean },
+  ) => {
+    const response = await fetch(`/api/media-library/video/${video.id}/metadata`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite }),
+    })
+    const body = await response.json().catch(() => ({})) as {
+      error?: string
+      metadata?: { displayName?: string; isFavorite?: boolean }
+    }
+    if (!response.ok) throw new Error(body.error || 'Could not save video metadata.')
+    setVideos(previous => previous.map(candidate => candidate.id === video.id ? {
+      ...candidate,
+      display_name: body.metadata?.displayName ?? update.title ?? candidate.display_name,
+      is_favorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.is_favorite,
+    } : candidate))
+  }, [])
 
   async function handleLoadMore() {
     if (isLoadingMore || !hasMore) return
@@ -368,48 +382,13 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     }
   }
 
-  function handleRefineComplete(
-    prompt: string,
-    options: Record<string, unknown>,
-    action: 'prefill' | 'generate',
-    /** On a phone the refinement chat lives inside the creation sheet, so its refusals
-     *  render there. Absent on desktop, where `submitAndToast` is the path. */
-    viaSheet?: CreationSubmit
-  ) {
-    if (!refinementVideo) return
-
-    if (action === 'prefill') {
-      setRetryData({ prompt, options, model: refinementVideo.model })
-      setIsRefining(false)
-      setRefinementVideo(null)
-      setTimeout(() => formRef.current?.focusPrompt(), 50)
-    } else {
-      const payload = { prompt, model: refinementVideo.model, options }
-      const meta = { parentVideoId: refinementVideo.id }
-      if (viaSheet) {
-        viaSheet(() => submitGeneration(payload, meta))
-      } else {
-        submitAndToast(payload, meta)
-      }
-      setIsRefining(false)
-      setRefinementVideo(null)
-    }
-  }
-
-  const handleRefineBack = useCallback(() => {
-    setIsRefining(false)
-    setRefinementVideo(null)
-  }, [])
-
   const resultsList = (
     <VideoHistoryList
       videos={videos}
       onDelete={handleDelete}
-      onRetry={handleRetry}
-      onRefine={handleRefine}
-      onSubmitRefined={handleSubmitRefined}
+      onPrefill={handlePreviewPrefill}
+      onUpdateMetadata={handleUpdateMetadata}
       onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
-      availableSlots={availableSlots}
       hasMore={hasMore}
       isLoadingMore={isLoadingMore}
       onLoadMore={handleLoadMore}
@@ -451,34 +430,19 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         <CreationSheet
           open={isCreateOpen}
           onOpenChange={setIsCreateOpen}
-          title={isRefining && refinementVideo ? 'Refine video' : 'New video'}
-          description={
-            isRefining && refinementVideo
-              ? 'Adjust the prompt, then generate again.'
-              : 'Describe the shot you want.'
-          }
+          title="New video"
+          description="Describe the shot you want."
           triggerLabel="Create video"
         >
-          {(submit) =>
-            isRefining && refinementVideo ? (
-              <VideoRefinementChat
-                video={refinementVideo}
-                onComplete={(prompt, options, action) =>
-                  handleRefineComplete(prompt, options, action, submit)
-                }
-                onBack={handleRefineBack}
-                availableSlots={availableSlots}
-              />
-            ) : (
-              <VideoGeneratorForm
-                ref={formRef}
-                onSubmit={(formData) => submit(() => submitGeneration(formData))}
-                isSubmitting={isSubmitting}
-                prefillData={retryData ?? creationPrefill}
-                availableSlots={availableSlots}
-              />
-            )
-          }
+          {(submit) => (
+            <VideoGeneratorForm
+              ref={formRef}
+              onSubmit={(formData) => submit(() => submitGeneration(formData))}
+              isSubmitting={isSubmitting}
+              prefillData={retryData ?? creationPrefill}
+              availableSlots={availableSlots}
+            />
+          )}
         </CreationSheet>
       </div>
     )
@@ -492,26 +456,17 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         <section aria-label="Video creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
           <div className="border-b border-border px-6 py-5">
             <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-              {isRefining && refinementVideo ? 'Refine video' : 'Create video'}
+              Create video
             </h2>
           </div>
           <div className="min-h-0 flex-1">
-            {isRefining && refinementVideo ? (
-              <VideoRefinementChat
-                video={refinementVideo}
-                onComplete={handleRefineComplete}
-                onBack={handleRefineBack}
-                availableSlots={availableSlots}
-              />
-            ) : (
-              <VideoGeneratorForm
-                ref={formRef}
-                onSubmit={submitAndToast}
-                isSubmitting={isSubmitting}
-                prefillData={retryData ?? creationPrefill}
-                availableSlots={availableSlots}
-              />
-            )}
+            <VideoGeneratorForm
+              ref={formRef}
+              onSubmit={submitAndToast}
+              isSubmitting={isSubmitting}
+              prefillData={retryData ?? creationPrefill}
+              availableSlots={availableSlots}
+            />
           </div>
         </section>
 
