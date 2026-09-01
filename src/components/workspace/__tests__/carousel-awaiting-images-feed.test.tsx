@@ -324,7 +324,11 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
 
     // And the operator is TOLD, rather than left with the format name on a grey card.
-    await waitFor(() => expect(screen.getByText(/render failed/i)).toBeInTheDocument())
+    // getAllByText: the state shows in TWO places on a card with no thumbnail — the chip beside the
+    // format badge, and the empty picture slot. The chip is the load-bearing one, because a carousel
+    // mid-render usually DOES have a thumbnail (the scraped article image), which takes the image
+    // branch and never renders the slot's label at all.
+    await waitFor(() => expect(screen.getAllByText(/render failed/i).length).toBeGreaterThan(0))
 
     // Then it stops: a terminal answer needs no further asking.
     const afterAnswer = statusCalls.length
@@ -347,7 +351,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
 
     // Progress is named, not merely spun.
     await vi.advanceTimersByTimeAsync(10_000)
-    await waitFor(() => expect(screen.getByText(/drawing 2 of 5/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByText(/drawing images 2 of 5/i).length).toBeGreaterThan(0))
 
     // Twenty minutes in — past both the old age window and its derived poll budget.
     await vi.advanceTimersByTimeAsync(20 * 60 * 1000)

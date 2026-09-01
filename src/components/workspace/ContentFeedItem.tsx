@@ -21,19 +21,41 @@ export function renderPlaceholderLabel(
   item: Pick<FeedItem, 'hasCarousel' | 'renderState'>,
   fallback: string,
 ): { label: string; failed: boolean } {
+  const chip = renderStateChip(item)
+  return chip ? { label: chip.label, failed: chip.failed } : { label: fallback, failed: false }
+}
+
+/**
+ * The render state as a CHIP, shown beside the format badge whether or not there is a thumbnail.
+ *
+ * The picture slot alone was not enough, and the reason is easy to miss: a carousel mid-render
+ * usually DOES have a thumbnail. The feed's chain falls back to the scraped article image, so the
+ * card draws that photo, takes the image branch, and the placeholder label — the only thing saying
+ * a render was happening — never rendered at all. The operator saw a finished-looking card with
+ * someone else's photo on it and no indication anything was still running.
+ *
+ * So the state lives in the badge row, which always renders. The placeholder keeps the same words
+ * for the case where there is genuinely nothing to show.
+ *
+ * Returns null when there is nothing to say: a non-carousel, a state not yet answered, or a
+ * finished render. A chip on a finished piece is noise, and noise is what gets ignored.
+ */
+export function renderStateChip(
+  item: Pick<FeedItem, 'hasCarousel' | 'renderState'>,
+): { label: string; failed: boolean } | null {
   const state = item.renderState
-  if (!item.hasCarousel || !state) return { label: fallback, failed: false }
+  if (!item.hasCarousel || !state) return null
   if (state.state === 'rendering') {
-    // "3 of 5" only when the structure declared a count. A bare "Drawing" is better than an
-    // invented denominator — a wrong number is read as progress that is not happening.
+    // "3 of 5" only when the structure declared a count. A bare "Drawing" beats an invented
+    // denominator — a wrong number reads as progress that is not happening.
     const progress =
       state.expectedSlides && state.expectedSlides > 0
         ? ` ${state.renderedSlides} of ${state.expectedSlides}`
         : ''
-    return { label: `Drawing${progress}`, failed: false }
+    return { label: `Drawing images${progress}`, failed: false }
   }
   if (state.state === 'failed') return { label: 'Render failed', failed: true }
-  return { label: fallback, failed: false }
+  return null
 }
 
 export interface FeedItem {
@@ -490,6 +512,22 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
               <span className={cn('inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold', badge.className)}>
                 {badge.label}
               </span>
+              {(() => {
+                const chip = renderStateChip(item)
+                if (!chip) return null
+                return (
+                  <span
+                    className={cn(
+                      'inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold',
+                      chip.failed
+                        ? 'bg-destructive/10 text-destructive'
+                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                    )}
+                  >
+                    {chip.label}
+                  </span>
+                )
+              })()}
               {item.fromAutomation && (
                 <span
                   className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
@@ -574,6 +612,22 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           >
             {badge.label}
           </span>
+          {(() => {
+            const chip = renderStateChip(item)
+            if (!chip) return null
+            return (
+              <span
+                className={cn(
+                  'inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold',
+                  chip.failed
+                    ? 'bg-destructive/10 text-destructive'
+                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                )}
+              >
+                {chip.label}
+              </span>
+            )
+          })()}
           {item.fromAutomation && (
             <span
               className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"

@@ -16,6 +16,7 @@ import { CopyArticleButton } from '@/components/content-display/CopyArticleButto
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
 import type { CarouselQaSnapshot, CarouselQaStatus } from '@/lib/content/carousel-qa-snapshot'
+import { deriveFeedRenderState, type FeedRenderStatus } from '@/lib/content/feed-image-status'
 import {
   carouselStyleContractTitle,
   readCarouselStyleContract,
@@ -57,6 +58,31 @@ const TextArticleEditor = dynamic(
     ),
   },
 )
+
+/**
+ * How often the open piece re-reads itself while its render is live (ENG-475).
+ *
+ * Slower than the feed's 5s: this is one open piece, the render takes minutes (prod p50 3.2m), and
+ * `/detail` is a heavier read than the narrow image-status question the feed asks.
+ */
+const DETAIL_RENDER_POLL_MS = 10_000
+
+/**
+ * The open piece's render state, from the SAME derivation the feed uses.
+ *
+ * `renderVariants` is already on the detail payload, and the route synthesises a legacy variant for
+ * a pre-table row that has images — so a legacy piece reads `ready` here rather than `unknown`, and
+ * nothing polls for a render that finished long ago.
+ */
+function readDetailRenderState(detail: ContentDetail): FeedRenderStatus {
+  return deriveFeedRenderState(
+    (detail.renderVariants ?? []).map((variant) => ({
+      status: variant.status,
+      imageCount: variant.imageUrls?.length ?? 0,
+    })),
+    detail.carouselCopy?.slides?.length ?? null,
+  )
+}
 
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
@@ -228,6 +254,43 @@ export function ContentDetailPanel({
       cancelled = true
     }
   }, [contentOutputId])
+
+  /**
+   * Keep the OPEN piece current while its pictures are still being drawn — ENG-475.
+   *
+   * The effect above runs once per `contentOutputId`, so a piece opened mid-render showed its empty
+   * slide frames until the operator closed and re-opened it. That is the surface an operator goes to
+   * PRECISELY BECAUSE the card looked blank, which made it the worst possible place for a one-shot
+   * read.
+   *
+   * Bounded by the STATE, not a clock, for the same reason the feed's poll is: the variant rows say
+   * whether work is happening, and only `rendering` keeps this alive. A finished or failed render
+   * stops it on the next state read, and a piece with no variants never starts it.
+   *
+   * Silent: no `setLoading`, no error surface. This refreshes something already on screen, and a
+   * spinner or an error banner replacing a readable piece because one background poll failed is
+   * worse than showing the slightly older copy until the next tick.
+   */
+  const detailRenderState = detail ? readDetailRenderState(detail) : null
+  const detailIsRendering = detailRenderState?.state === 'rendering'
+  useEffect(() => {
+    if (!detailIsRendering) return
+    let cancelled = false
+    const timer = setInterval(() => {
+      fetch(`/api/content-feed/${contentOutputId}/detail`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: ContentDetail | null) => {
+          if (!cancelled && data) setDetail(data)
+        })
+        .catch(() => {
+          // Transient. The next tick asks again; the piece on screen stays readable meanwhile.
+        })
+    }, DETAIL_RENDER_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [detailIsRendering, contentOutputId])
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -1069,6 +1132,54 @@ function CarouselDetail({
 
   return (
     <div className="mx-auto max-w-[1080px] space-y-6">
+      {/*
+        ENG-475 — the banner that says whether anything is still happening.
+        FIRST in the panel, above the render controls, because it is the question an operator opened
+        this piece to answer. Below it they see empty slide frames, and empty frames alone cannot
+        distinguish a render three minutes in from one that died an hour ago.
+        Absent entirely once the render is done: a finished piece needs no status, and a banner that
+        is always there is one nobody reads.
+      */}
+      {(() => {
+        const render = deriveFeedRenderState(
+          renderVariants.map((variant) => ({
+            status: variant.status,
+            imageCount: variant.imageUrls?.length ?? 0,
+          })),
+          slides.length || null,
+        )
+        if (render.state === 'rendering') {
+          return (
+            <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+              <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin text-amber-700 dark:text-amber-400" />
+              <div>
+                <p className="text-[13px] font-medium text-amber-800 dark:text-amber-300">
+                  Drawing the images
+                  {render.expectedSlides ? ` — ${render.renderedSlides} of ${render.expectedSlides} slides` : ''}
+                </p>
+                {/* The measured range, so a four-minute wait reads as normal rather than broken.
+                    prod 2026-09-01: p50 3.2m, p90 7.8m. */}
+                <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
+                  This usually takes 3–8 minutes. Slides appear here as they finish — no need to reload.
+                </p>
+              </div>
+            </div>
+          )
+        }
+        if (render.state === 'failed') {
+          return (
+            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3">
+              <p className="text-[13px] font-medium text-destructive">
+                The images were not rendered
+              </p>
+              <p className="text-[11px] text-destructive/80">
+                The copy below is saved and safe to edit. Use Render to draw the slides again.
+              </p>
+            </div>
+          )
+        }
+        return null
+      })()}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
