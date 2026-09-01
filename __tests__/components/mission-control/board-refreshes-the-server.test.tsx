@@ -62,7 +62,12 @@ function boardState(overrides: Partial<Record<string, BoardRowState>> = {}) {
 
 function renderBoard(initial: ReturnType<typeof boardState>) {
   return render(
-    <OnboardingBoard workspaceId="ws-1" workspaceName="Torchlight AI" initial={initial} />,
+    <OnboardingBoard
+      workspaceId="ws-1"
+      workspaceName="Torchlight AI"
+      chapter="read"
+      initial={initial}
+    />,
   )
 }
 

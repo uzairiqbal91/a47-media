@@ -38,11 +38,39 @@ function row(overrides: Partial<BoardRow> & Pick<BoardRow, 'id' | 'state'>): Boa
   }
 }
 
+/**
+ * ENG-477 — the board renders ONE chapter's rows at a time, so a test has to say which.
+ *
+ * Defaulted to the chapter that owns the first row supplied, so each case below still exercises the
+ * rows it was written for without repeating itself. Row-to-chapter mapping is the component's own
+ * `CHAPTER_ROW_IDS`.
+ */
+/** One row in each of the six states an operator can act on, spanning all three chapters. */
+const ALL_STATE_ROWS: BoardRow[] = [
+  { id: 'website', state: 'done', label: 'A step', description: 'What it does.', detail: null, startedAt: null, retryable: false, skippable: false, skipped: false },
+  { id: 'instagram', state: 'not_applicable', label: 'A step', description: 'What it does.', detail: null, startedAt: null, retryable: false, skippable: false, skipped: false },
+  { id: 'sample_lens', state: 'working', label: 'A step', description: 'What it does.', detail: null, startedAt: new Date().toISOString(), retryable: false, skippable: false, skipped: false },
+  { id: 'transcript', state: 'waiting_on_you', label: 'A step', description: 'What it does.', detail: null, startedAt: null, retryable: false, skippable: false, skipped: false },
+  { id: 'master_lens', state: 'needs_input', label: 'A step', description: 'What it does.', detail: 'Missing Tone & Style.', startedAt: null, retryable: false, skippable: false, skipped: false },
+  { id: 'rulebook', state: 'unknown', label: 'A step', description: 'What it does.', detail: null, startedAt: null, retryable: false, skippable: false, skipped: false },
+]
+
+const CHAPTER_OF: Record<string, 'read' | 'interview' | 'verdict'> = {
+  website: 'read',
+  instagram: 'read',
+  sample_lens: 'read',
+  interview_questions: 'interview',
+  transcript: 'interview',
+  master_lens: 'verdict',
+  rulebook: 'verdict',
+}
+
 function renderBoard(rows: BoardRow[], extras: Partial<React.ComponentProps<typeof OnboardingBoard>> = {}) {
   return render(
     <OnboardingBoard
       workspaceId={WS}
       workspaceName="south asian desk"
+      chapter={CHAPTER_OF[rows[0]?.id] ?? 'read'}
       initial={{
         rows,
         complete: rows.every((r) => r.state === 'done' || r.state === 'not_applicable'),
@@ -101,14 +129,17 @@ describe('R8 — a working row past its timeout is a retryable failure, not a sp
 
 describe('R30 — every state is readable as text', () => {
   it('labels each state in words, not only in colour', () => {
-    renderBoard([
-      row({ id: 'website', state: 'done' }),
-      row({ id: 'instagram', state: 'not_applicable' }),
-      row({ id: 'sample_lens', state: 'working', startedAt: new Date().toISOString() }),
-      row({ id: 'transcript', state: 'waiting_on_you' }),
-      row({ id: 'master_lens', state: 'needs_input', detail: 'Missing Tone & Style.' }),
-      row({ id: 'rulebook', state: 'unknown' }),
-    ])
+    // ENG-477 — the six rows span three chapters now, and the board shows one at a time. So this
+    // renders each chapter and asserts the union: the claim ("every state is readable as words,
+    // never colour alone") is about the STATES, not about them fitting on one screen.
+    const seen = new Set<string>()
+    for (const chapter of ['read', 'interview', 'verdict'] as const) {
+      const { unmount } = renderBoard(ALL_STATE_ROWS, { chapter })
+      for (const el of document.querySelectorAll('span, p')) {
+        if (el.textContent) seen.add(el.textContent.trim())
+      }
+      unmount()
+    }
 
     for (const label of [
       'Done',
@@ -118,11 +149,7 @@ describe('R30 — every state is readable as text', () => {
       'Needs your input',
       'Could not check',
     ]) {
-      // `getAllByText`, not `getBy`: ENG-477 groups the website and Instagram rows into one
-      // "Learning their look" step, so a state can now legitimately appear twice — once as the
-      // step's combined state and once on the source underneath it. The claim being made here is
-      // unchanged (every state is readable as words), and one occurrence still satisfies it.
-      expect(screen.getAllByText(label).length).toBeGreaterThan(0)
+      expect(seen, `"${label}" must appear as words somewhere in the flow`).toContain(label)
     }
   })
 
@@ -193,6 +220,7 @@ describe('polling', () => {
 describe('the receipt appears only when the board is finished (R18)', () => {
   it('is absent while anything is outstanding', () => {
     renderBoard([row({ id: 'transcript', state: 'waiting_on_you' })], {
+      chapter: 'verdict',
       receiptSlot: <div data-testid="receipt" />,
     })
 
@@ -202,7 +230,8 @@ describe('the receipt appears only when the board is finished (R18)', () => {
   it('appears once every row is done or not-applicable', () => {
     renderBoard(
       [row({ id: 'website', state: 'not_applicable' }), row({ id: 'transcript', state: 'done' })],
-      { receiptSlot: <div data-testid="receipt" /> },
+      // ENG-477 — the receipt lives on the VERDICT chapter; the read screen has no decision to show.
+      { chapter: 'verdict', receiptSlot: <div data-testid="receipt" /> },
     )
 
     expect(screen.getByTestId('receipt')).toBeInTheDocument()
@@ -210,6 +239,7 @@ describe('the receipt appears only when the board is finished (R18)', () => {
 
   it('stays absent while a row is UNKNOWN — a step we could not read is not a finished one', async () => {
     renderBoard([row({ id: 'website', state: 'unknown' }), row({ id: 'transcript', state: 'done' })], {
+      chapter: 'verdict',
       receiptSlot: <div data-testid="receipt" />,
     })
 
@@ -307,7 +337,8 @@ describe('skipping an optional source', () => {
         row({ id: 'website', state: 'not_applicable', skippable: true, skipped: true }),
         row({ id: 'transcript', state: 'done' }),
       ],
-      { receiptSlot: <div data-testid="receipt" /> },
+      // ENG-477 — the receipt lives on the VERDICT chapter; the read screen has no decision to show.
+      { chapter: 'verdict', receiptSlot: <div data-testid="receipt" /> },
     )
 
     expect(screen.getByTestId('receipt')).toBeInTheDocument()

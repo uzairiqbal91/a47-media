@@ -109,6 +109,30 @@ function lookState(rows: BoardRow[]): BoardRowState {
 }
 
 /**
+ * Rows, with the two brand sources collapsed into one "Learning their look" item.
+ *
+ * Shared by the chapter-scoped list and the verdict's full-build disclosure, so the grouping cannot
+ * differ between the two places an operator sees the same rows.
+ */
+function groupLook(rows: BoardRow[]): BoardItem[] {
+  const look = rows.filter((r) => LOOK_ROW_IDS.includes(r.id))
+  const rest = rows.filter((r) => !LOOK_ROW_IDS.includes(r.id))
+  if (look.length === 0) return rest.map((row) => ({ kind: 'row', row }))
+
+  // The look step takes the position of the first source row, so the order the operator reads still
+  // matches the order the work happens in.
+  const firstLookIndex = rows.findIndex((r) => LOOK_ROW_IDS.includes(r.id))
+  const before = rest.filter((r) => rows.indexOf(r) < firstLookIndex)
+  const after = rest.filter((r) => rows.indexOf(r) > firstLookIndex)
+
+  return [
+    ...before.map((row) => ({ kind: 'row' as const, row })),
+    { kind: 'look' as const, rows: look, state: lookState(look) },
+    ...after.map((row) => ({ kind: 'row' as const, row })),
+  ]
+}
+
+/**
  * A fingerprint of every row's state, used to decide whether the SERVER needs re-rendering.
  *
  * Only a change here can mean new content exists — a row that went `working → done` has produced
@@ -168,9 +192,65 @@ const STATE_ICON: Record<BoardRowState, typeof CheckCircle2> = {
   not_applicable: MinusCircle,
 }
 
+/**
+ * ENG-477 — which rows belong to which chapter.
+ *
+ * The board still resolves ALL seven rows and still polls all of them: the read must keep running
+ * while the operator works on the interview (KD13), so filtering the DATA would be the same
+ * false dependency the chapter derivation exists to avoid. Only the rendering is scoped.
+ */
+export const CHAPTER_ROW_IDS: Record<'read' | 'interview' | 'verdict', readonly BoardRowId[]> = {
+  read: ['website', 'instagram', 'sample_lens'],
+  interview: ['interview_questions', 'transcript'],
+  verdict: ['master_lens', 'rulebook'],
+}
+
+/**
+ * What each chapter's screen says about itself.
+ *
+ * One place, because three chapters now share this component, and copy invented at each call site
+ * is how a flow ends up telling an operator three different things about the same machine.
+ */
+const CHAPTER_COPY: Record<
+  'read' | 'interview' | 'verdict',
+  {
+    kicker: string
+    title: (name: string, complete: boolean) => string
+    lede: (complete: boolean) => string
+  }
+> = {
+  read: {
+    kicker: 'The read',
+    title: (name) => `Reading ${name}.`,
+    // Says out loud that leaving is allowed. Moving on while a machine is working is exactly what
+    // an operator hesitates over, and the whole point of the concurrency is that they need not.
+    lede: () =>
+      'This runs on its own. You can go to the interview now — it does not wait for this, and neither do you.',
+  },
+  interview: {
+    kicker: 'The interview',
+    title: (name) => `What ${name} told you.`,
+    lede: () =>
+      'Take the questions to the call, then paste the transcript. It builds their voice guide directly.',
+  },
+  verdict: {
+    kicker: 'The verdict',
+    title: (name, complete) => (complete ? `${name} is ready to go live.` : `Building ${name}.`),
+    lede: (complete) =>
+      complete
+        ? 'Read it over, pick their first story, and open the workspace.'
+        : 'Their voice guide and rules are still being built. This opens as soon as they are ready.',
+  },
+}
+
 export interface OnboardingBoardProps {
   workspaceId: string
   workspaceName: string
+  /**
+   * The chapter on screen. The board renders that chapter's rows only — the rest are still polled,
+   * still advancing, and still counted for `complete`.
+   */
+  chapter: 'read' | 'interview' | 'verdict'
   /** Server-rendered first paint, so the board is never blank while the first poll lands. */
   initial: BoardState & { rulesReview: RulesReviewState }
   /** Rendered under the transcript row — the one place a human is expected to act (R7). */
@@ -242,6 +322,7 @@ export function withTimeouts(rows: BoardRow[], now: number): BoardRow[] {
 export function OnboardingBoard({
   workspaceId,
   workspaceName,
+  chapter,
   initial,
   transcriptSlot,
   sampleLensSlot,
@@ -314,23 +395,21 @@ export function OnboardingBoard({
    * grouped item keeps both underneath so each keeps its own Retry and Skip — the model is
    * untouched, only the presentation is joined (see `LOOK_ROW_IDS`).
    */
-  const items = useMemo((): BoardItem[] => {
-    const look = rows.filter((r) => LOOK_ROW_IDS.includes(r.id))
-    const rest = rows.filter((r) => !LOOK_ROW_IDS.includes(r.id))
-    if (look.length === 0) return rest.map((row) => ({ kind: 'row', row }))
+  // ENG-477 — render THIS chapter's rows. The rest are still polled and still advancing; only the
+  // display is scoped, because the read must keep running while the operator works on the
+  // interview (KD13).
+  const items = useMemo(
+    () => groupLook(rows.filter((r) => CHAPTER_ROW_IDS[chapter].includes(r.id))),
+    [rows, chapter],
+  )
 
-    // The look step takes the position of the first source row, so the order the operator reads
-    // still matches the order the work happens in.
-    const firstLookIndex = rows.findIndex((r) => LOOK_ROW_IDS.includes(r.id))
-    const before = rest.filter((r) => rows.indexOf(r) < firstLookIndex)
-    const after = rest.filter((r) => rows.indexOf(r) > firstLookIndex)
-
-    return [
-      ...before.map((row) => ({ kind: 'row' as const, row })),
-      { kind: 'look' as const, rows: look, state: lookState(look) },
-      ...after.map((row) => ({ kind: 'row' as const, row })),
-    ]
-  }, [rows])
+  /**
+   * Every row, grouped — the full build record behind the verdict's disclosure.
+   *
+   * The main list is scoped to the chapter; this deliberately is not. "Show how we got here" means
+   * the whole build, not the two rows that happen to belong to the screen you are standing on.
+   */
+  const allItems = useMemo(() => groupLook(rows), [rows])
   // Recomputed from the TIMED-OUT rows, not from the server's flag: a board whose last working row
   // has just timed out is no longer in flight, and must stop polling.
   const anyInFlight = rows.some((r) => r.state === 'working' || r.state === 'queued')
@@ -369,13 +448,9 @@ export function OnboardingBoard({
     // narrow the board against every other chapter.
     <div className={CHAPTER_BODY_CLASS}>
       <ChapterHeader
-        kicker="The read"
-        title={complete ? `${workspaceName} is ready to review.` : `Reading ${workspaceName}.`}
-        lede={
-          complete
-            ? 'Everything below came back. Check it over, then go to the verdict.'
-            : 'This runs on its own — you can close the tab and come back. The interview does not wait for it.'
-        }
+        kicker={CHAPTER_COPY[chapter].kicker}
+        title={CHAPTER_COPY[chapter].title(workspaceName, complete)}
+        lede={CHAPTER_COPY[chapter].lede(complete)}
         actions={
           <Button
             variant="outline"
@@ -393,7 +468,9 @@ export function OnboardingBoard({
         }
       />
 
-      <RulesReviewNotice state={board.rulesReview} />
+      {/* The rules-review notice belongs to the verdict, where the rules are signed off. On the
+          read or interview screens it is a warning about a document that does not exist yet. */}
+      {chapter === 'verdict' && <RulesReviewNotice state={board.rulesReview} />}
 
       {/*
         ENG-477 U5 — THE DECISION COMES FIRST once there is one to make.
@@ -412,9 +489,9 @@ export function OnboardingBoard({
         While the board is NOT complete the old order stands, because then the rows are the whole
         story and there is no conclusion yet to put above them.
       */}
-      {complete && receiptSlot}
+      {chapter === 'verdict' && complete && receiptSlot}
 
-      {complete ? (
+      {chapter === 'verdict' && complete ? (
         <details className="group border-t border-editorial-rule pt-4">
           <summary className="cursor-pointer list-none font-sans text-sm font-medium text-editorial-rust marker:content-none hover:text-editorial-rust-hover">
             <span className="group-open:hidden">
@@ -429,7 +506,7 @@ export function OnboardingBoard({
             `OnboardingBoard.test.tsx`'s R30 case when this branch first shipped without it.
           */}
           <ol className="mt-4" aria-live="polite" aria-label="Build progress">
-            {items.map((item) =>
+            {allItems.map((item) =>
               item.kind === 'look' ? (
                 <li key="brand_look">
                   <LookStepCard
@@ -466,7 +543,13 @@ export function OnboardingBoard({
         // time — the build is 2–3 minutes, measured — so it earns its place only by being true:
         // every line is read back from a table that already stores it (KD5), and a step with
         // nothing specific to say contributes nothing rather than filling the space (R6).
-        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-12">
+        <div
+          className={
+            chapter === 'read'
+              ? 'grid gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-12'
+              : 'grid gap-8'
+          }
+        >
           {/* No gap between rows: they are separated by their own hairline rules now, and a gap as
               well would re-introduce the stack-of-cards reading the rules exist to replace. */}
           <ol aria-live="polite" aria-label="Build progress">
@@ -500,7 +583,9 @@ export function OnboardingBoard({
             )}
           </ol>
 
-          <FindingsStream findings={findings} />
+          {/* Only on the read. On the interview screen the machine is not the story, and a column
+              of what a finished read noticed would compete with the transcript for attention. */}
+          {chapter === 'read' && <FindingsStream findings={findings} />}
         </div>
       )}
     </div>

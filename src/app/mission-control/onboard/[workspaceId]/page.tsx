@@ -18,6 +18,7 @@ import {
 import { OnboardingJourney } from '@/components/mission-control/OnboardingJourney'
 import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
 import { deriveChapters } from '@/lib/clients/onboarding-chapter'
+import { resolveCurrentChapter } from '@/lib/clients/onboarding-step-param'
 import { deriveFindings } from '@/lib/clients/onboarding-findings'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
@@ -78,7 +79,7 @@ import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 type Params = {
   params: Promise<{ workspaceId: string }>
-  searchParams: Promise<{ locked?: string | string[] }>
+  searchParams: Promise<{ locked?: string | string[]; step?: string | string[] }>
 }
 
 export default async function OnboardClientPage({ params, searchParams }: Params) {
@@ -86,7 +87,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // `?locked=master_lens` — appended by both locked-workspace redirects (`/w/[workspaceId]` layout,
   // `/dashboard/clients/[workspaceId]`) so this page can explain the bounce. Strict equality fails
   // closed on an array or any other value: no notice rather than a wrong one.
-  const { locked } = await searchParams
+  const { locked, step } = await searchParams
   const supabase = await createClient()
   const {
     data: { user },
@@ -518,6 +519,10 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       <OnboardingJourney
         workspaceName={workspace.name}
         chapters={deriveChapters({ intakeSubmitted: false, board: null, live: false })}
+        current="brief"
+        // The brief owns its own way forward — its Submit is what starts everything. A Next beside
+        // it would be a second, weaker button pointing at a screen with nothing on it yet.
+        hideNext
       >
         <OnboardingIntake
           workspaceId={workspaceId}
@@ -579,8 +584,22 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     questionSections,
   })
 
+  // ENG-477 — which chapter is on screen. Derived state says what is REACHABLE; the URL says what
+  // is being looked at. In the URL rather than component state because the board fires a
+  // `router.refresh()` whenever a step finishes, and that would otherwise snap the operator back to
+  // whatever the derivation thought was current, mid-task.
+  const currentChapter = resolveCurrentChapter(chapters, step)
+  const boardChapter =
+    currentChapter === 'read' || currentChapter === 'interview' ? currentChapter : 'verdict'
+
   return (
-    <OnboardingJourney workspaceName={workspace.name} chapters={chapters}>
+    <OnboardingJourney
+      workspaceName={workspace.name}
+      chapters={chapters}
+      current={currentChapter}
+      // The verdict's way forward is "Looks right — apply", which does far more than move a screen.
+      hideNext={currentChapter === 'verdict'}
+    >
       {/* R21 — a note, not a wall. The board stays readable on a phone; only the editing is
           better at a desk, and taking the reading away to protect the writing would be worse. */}
       <DesktopHandoffNote>
@@ -591,6 +610,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         <OnboardingBoard
           workspaceId={workspaceId}
           workspaceName={workspace.name}
+          chapter={boardChapter}
           findings={findings}
           initial={{ ...board, rulesReview }}
           sampleLensSlot={

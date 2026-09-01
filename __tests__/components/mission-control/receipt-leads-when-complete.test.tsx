@@ -68,6 +68,8 @@ function boardProps(state: BoardRowState) {
         writingRules: { kind: 'unconfirmed' as const },
       },
     },
+    // The verdict chapter — the only one where a receipt exists to lead.
+    chapter: 'verdict' as const,
     receiptSlot: <div data-testid="receipt-marker">the verdict</div>,
   }
 }
@@ -77,9 +79,10 @@ describe('ENG-477 U5 — the receipt leads once the board is complete', () => {
     const { container } = render(<OnboardingBoard {...boardProps('done')} />)
 
     const receipt = screen.getByTestId('receipt-marker')
-    // `sample_lens`, not BOARD_ROW_IDS[0]: that is `website`, which ENG-477 folded into the
-    // grouped "Learning their look" step and so no longer renders as a card of its own.
-    const firstRow = screen.getByTestId('board-row-sample_lens')
+    // `master_lens`, not BOARD_ROW_IDS[0]: that is `website`, which ENG-477 folded into the
+    // grouped "Learning their look" step, and which now belongs to the READ chapter rather than
+    // this one. The verdict's own rows are the lens and the rulebook.
+    const firstRow = screen.getByTestId('board-row-master_lens')
 
     // DOCUMENT_POSITION_FOLLOWING — the row comes after the receipt. This is the whole unit.
     // eslint-disable-next-line no-bitwise
@@ -99,7 +102,7 @@ describe('ENG-477 U5 — the receipt leads once the board is complete', () => {
     // Closed by default. An open disclosure would restore the old scroll cost with extra markup.
     expect(details?.open).toBe(false)
     // The steps are INSIDE it — hidden by default, never removed. Nothing becomes unreachable.
-    expect(details?.querySelector('[data-testid="board-row-sample_lens"]')).not.toBeNull()
+    expect(details?.querySelector('[data-testid="board-row-master_lens"]')).not.toBeNull()
   })
 
   it('names how much is behind the disclosure rather than hiding the count', () => {
@@ -115,17 +118,18 @@ describe('ENG-477 U5 — the receipt leads once the board is complete', () => {
 
     expect(document.querySelector('details')).toBeNull()
     expect(screen.queryByTestId('receipt-marker')).toBeNull()
-    expect(screen.getByTestId('board-row-sample_lens')).toBeTruthy()
+    expect(screen.getByTestId('board-row-master_lens')).toBeTruthy()
   })
 
   it('keeps every state readable as TEXT, not colour alone (R18)', () => {
     render(<OnboardingBoard {...boardProps('queued')} />)
 
-    // Seven queued rows, each carrying its state in words a client could read — "Not started",
-    // never the internal `queued`. The flattening from filled tiles to text colour in U2 makes
-    // this load-bearing rather than belt-and-braces: the words are now the primary carrier.
-    // Seven rows, but the two brand sources now render inside one grouped step which carries its
-    // own combined state word as well — so the count is rows + 1, not rows.
-    expect(screen.getAllByText('Not started').length).toBeGreaterThanOrEqual(BOARD_ROW_IDS.length)
+    // Each row carries its state in words a client could read — "Not started", never the internal
+    // `queued`. The flattening from filled tiles to text colour in U2 makes this load-bearing
+    // rather than belt-and-braces: the words are now the primary carrier.
+    //
+    // Two rows, not seven: the verdict chapter shows the lens and the rulebook. The other five are
+    // still polled and still advancing, they just belong to earlier screens.
+    expect(screen.getAllByText('Not started').length).toBeGreaterThanOrEqual(2)
   })
 })

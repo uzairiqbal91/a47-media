@@ -57,6 +57,7 @@ function renderWithLook(website: BoardRowState, instagram: BoardRowState) {
     <OnboardingBoard
       workspaceId="ws-1"
       workspaceName="Torchlight AI"
+      chapter="read"
       initial={{
         rows,
         complete: false,
