@@ -72,31 +72,79 @@ export interface FeedRenderVariantFacts {
 }
 
 /**
- * Collapse a row's variants into one state.
+ * What is known about the RUN behind the row, for the window before any variant exists.
+ *
+ * A carousel's row is written before its render starts, so there is a real period with no variant
+ * rows at all — and it is exactly when an operator is watching hardest. Variants alone cannot speak
+ * for it, so the run does.
+ */
+export interface FeedRenderRunFacts {
+  /** The run is still working — `generating`, `awaiting_image` or `rendering`. */
+  inFlight: boolean
+  /** Age of the content row. Used ONLY to hold back a failure verdict, never to declare one. */
+  rowAgeMs: number | null
+}
+
+/**
+ * How long a variant-less row with a FINISHED run is given before it is called failed.
+ *
+ * A carousel run flips to `completed` and the render starts immediately afterwards, in the same
+ * request — so there is a brief moment where the run is terminal and the first variant has not been
+ * inserted yet. Declaring failure inside that moment would flash a false "Render failed" on every
+ * healthy carousel, which is a worse lie than the silence this work removes.
+ *
+ * Deliberately much longer than the gap it covers (seconds). This clock does not decide whether work
+ * is happening — the run and the variants do that. It only delays a negative verdict, which is the
+ * one direction where being slow is safe.
+ */
+export const RENDER_FAILURE_GRACE_MS = 2 * 60 * 1000
+
+/**
+ * Collapse a row's variants — and, before any exist, its run — into one state.
  *
  * Order matters and is not arbitrary:
  *   1. Any variant carrying images is READY. A selected variant is the piece; a later failed retry
  *      beside it does not un-render pictures the operator can already see.
  *   2. Otherwise an in-flight variant is RENDERING, so an attempt genuinely working outranks a
  *      sibling that already gave up.
- *   3. Otherwise, variants that all failed is FAILED — the state that must never read as "slow".
- *   4. No variants at all is UNKNOWN.
+ *   3. Otherwise, variants that all produced nothing is FAILED — the state that must never read as
+ *      "slow".
+ *   4. With NO variants, the run answers: still working, or finished producing nothing.
  */
 export function deriveFeedRenderState(
   variants: readonly FeedRenderVariantFacts[],
   expectedSlides: number | null = null,
+  run: FeedRenderRunFacts | null = null,
 ): FeedRenderStatus {
   const renderedSlides = variants.reduce((most, v) => Math.max(most, v.imageCount), 0)
   const base = { renderedSlides, expectedSlides }
 
-  if (variants.length === 0) return { ...base, state: 'unknown' }
-  if (renderedSlides > 0) return { ...base, state: 'ready' }
-  if (variants.some((v) => v.status === 'queued' || v.status === 'rendering')) {
-    return { ...base, state: 'rendering' }
+  if (variants.length > 0) {
+    if (renderedSlides > 0) return { ...base, state: 'ready' }
+    if (variants.some((v) => v.status === 'queued' || v.status === 'rendering')) {
+      return { ...base, state: 'rendering' }
+    }
+    // `pass`/`needs_review` carrying no images is still a failure to the only person who matters:
+    // there is no picture. Calling it anything softer is how 14% of carousels stayed invisible.
+    return { ...base, state: 'failed' }
   }
-  // `pass`/`needs_review` carrying no images is still a failure to the only person who matters:
-  // there is no picture. Calling it anything softer is how 14% of carousels stayed invisible.
-  return { ...base, state: 'failed' }
+
+  // ─── No variants yet. This is the window the first version of this function left silent ───
+  //
+  // It reasoned that "no record" means we know nothing, so say nothing. That was wrong for the case
+  // that matters most: a carousel seconds old, its copy on screen, its pictures not started. The
+  // operator is watching a card that looks finished and is not — the exact confusion this ticket is
+  // about — and the run knows the answer even though no variant does.
+  if (!run) return { ...base, state: 'unknown' }
+  if (run.inFlight) return { ...base, state: 'rendering' }
+  // The run is DONE and produced no variant at all. That is the 14.4% measured on prod 2026-09-01:
+  // the render threw, the catch wrote nothing, and the run reported success anyway. Held back by the
+  // grace period so the moment between run completion and the first variant insert cannot flash a
+  // false failure.
+  if (run.rowAgeMs !== null && run.rowAgeMs > RENDER_FAILURE_GRACE_MS) {
+    return { ...base, state: 'failed' }
+  }
+  return { ...base, state: 'rendering' }
 }
 
 /**
