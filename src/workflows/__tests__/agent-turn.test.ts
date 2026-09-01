@@ -980,8 +980,8 @@ describe('workflow tool adapters', () => {
       executeLocalTool: vi.fn(),
       sendEffectCommand,
     })
-    expect(adapters.generate_avatar).toBeUndefined()
-    expect(adapters.get_avatar_status).toBeUndefined()
+    expect(adapters).not.toHaveProperty('generate_avatar')
+    expect(adapters).not.toHaveProperty('get_avatar_status')
     expect(adapters.generate_video).toBeDefined()
     const base = {
       article_id: 'article-1',

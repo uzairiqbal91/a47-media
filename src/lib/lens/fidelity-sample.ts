@@ -14,7 +14,7 @@
  * **6 carry a percentage or a million/billion figure**, and 3 carry quotation marks.
  *
  * The synthesiser prompt does tell the model to frame the sample hypothetically and invent no
- * names, numbers or quotes (`docs/master-lens-sysprompt.md`, rules 6 and 7). That is an
+ * names, numbers or quotes (`src/lib/ai/prompt-assets/master-lens.md`, rules 6 and 7). That is an
  * instruction, not a guard, and it was written to protect the CLIENT's reading of the sample — not
  * to survive the sample being handed to a second model as context. AE3 is the requirement that no
  * figure appearing only in the fidelity sample appears in the output.
@@ -218,7 +218,7 @@ function scanLines(document: string): ScannedDocument {
  *
  * No fence fallback lives here any more. An earlier version remembered the first H2 it skipped
  * because of fence state and returned it when no unfenced terminator existed — which fired on the
- * CANONICAL production shape, because `docs/master-lens-sysprompt.md` puts the fidelity sample LAST.
+ * CANONICAL production shape, because `src/lib/ai/prompt-assets/master-lens.md` puts the fidelity sample LAST.
  * A sample that legitimately contained a fenced `## ` example then had no unfenced H2 after it, so
  * the fallback cut the section at the fenced one and leaked the sample's tail. Malformed fences are
  * handled once, in {@link containFidelitySample}, by distrusting fence state wholesale.

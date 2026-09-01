@@ -147,7 +147,7 @@ describe('desktop is untouched (R5)', () => {
   })
 })
 
-describe('every phone control meets the 44px floor (DESIGN.md §14)', () => {
+describe('every phone control meets the 44px floor', () => {
   it('holds for both pill segments and the overflow button', () => {
     const { container } = render(<WorkspaceTabs workspaceId="ws-1" />)
     const row = phoneRow(container)

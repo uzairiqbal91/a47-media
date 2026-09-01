@@ -1,6 +1,6 @@
 import { Fraunces, Inter } from 'next/font/google'
 
-// Unified type system (both surfaces) — see DESIGN.md §4.
+// Unified type system (both surfaces) — see the design tokens and component contract
 // Fraunces = headlines/display; Inter = body/UI + kicker (600).
 // Saira Semi Condensed and Montserrat were retired from the UI in May 2026.
 // The self-hosted carousel faces ('Saira SemiCondensed Carousel' /

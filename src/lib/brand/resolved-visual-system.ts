@@ -20,7 +20,7 @@
  * `brand_kits.visual_identity` — written by `store-visual-identity.ts`, and already what
  * `client-image-branding.ts` and `brand-brief.ts` generate from. Repoint
  * `resolveApprovedVisualSystem` and `load-resolved-visual-system.ts` at the brand kit; do not
- * reintroduce a §16. CLAUDE.md and docs/ARCHITECTURE.md used to assert that generation "must
+ * reintroduce a §16. CLAUDE.md and the adjacent code and CLAUDE.md used to assert that generation "must
  * consume `loadResolvedVisualSystem()`"; both now carry this correction instead, so the rule no
  * longer points at an entry point that throws.
  *

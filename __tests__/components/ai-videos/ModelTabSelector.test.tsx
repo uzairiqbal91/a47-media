@@ -67,7 +67,7 @@ describe('ModelTabSelector', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model family' }))
 
     const families = screen.getByRole('listbox', { name: 'Video model families' })
-    // Rust (`primary`) is the only saturated accent DESIGN.md allows, and it marks state
+    // Rust (`primary`) is the only saturated accent the design tokens and component contract allows, and it marks state
     // (which family is active), never identity (which family a row is).
     expect(within(families).getByRole('option', { name: /Wan/ }).querySelector('.bg-primary')).toBeInTheDocument()
     expect(within(families).getByRole('option', { name: /Kling/ }).querySelector('.bg-primary')).not.toBeInTheDocument()

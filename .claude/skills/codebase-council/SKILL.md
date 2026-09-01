@@ -50,4 +50,4 @@ Task with subagent_type="explore", prompt="[User's question or:] Explore this co
 
 ## Project Context
 
-Load `a47-ecosystem` first. Reference `.cursor/rules/a47-newsroom.mdc` and `CLAUDE.md`. The council goes deeper than the rules — implementation details and non-obvious patterns.
+Load `a47-ecosystem` first. Reference `AGENTS.md` and the current engineering docs. The council goes deeper than the rules — implementation details and non-obvious patterns.

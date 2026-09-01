@@ -38,7 +38,7 @@ const TAB_CLASS =
  * eats a whole column — a bug this repo has already shipped once
  * (docs/solutions/ui-bugs/mobile-sidebar-blank-column-flex-layout.md).
  *
- * Takes the sidebar's `z-40` slot from DESIGN.md §7.4: it is the sidebar's mobile
+ * Takes the sidebar's `z-40` slot from the design tokens and component contract: it is the sidebar's mobile
  * counterpart and the two never render together.
  */
 export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
@@ -149,7 +149,7 @@ function TabLink({ item, active }: { item: NavItem; active: boolean }) {
 }
 
 /**
- * The rust rule above the selected tab. DESIGN.md §12 forbids signalling state by
+ * The rust rule above the selected tab. the design tokens and component contract forbids signalling state by
  * colour alone, so the selected tab is marked by the presence of this rule as well
  * as by its own colour — and by `aria-current` for anything not reading pixels.
  */

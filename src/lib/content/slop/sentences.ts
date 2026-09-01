@@ -15,8 +15,8 @@
  *
  * So a boundary change here is a production change to the rewriter, and both directions of it have
  * to be counted before it ships: violations that disappear AND violations newly surfaced. ENG-377's
- * marker fix was gated on exactly that measurement — `scripts/eng377-splitter-before-after.ts` and
- * `docs/analysis/2026-08-22-eng377-splitter-before-after.md`. Change a boundary the same way.
+ * marker fix was gated on exactly that measurement via
+ * `scripts/eng377-splitter-before-after.ts`. Change a boundary the same way.
  */
 
 /** Abbreviations whose trailing period does not end a sentence. */

@@ -202,4 +202,4 @@ If you see it again, check in this order:
 3. Is it genuinely older than the Workflow store's retention? Then the run really is gone, and
    settling it `failed` is correct.
 
-Background: [`docs/plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md`](../plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md)
+Background: Linear ENG-188 / git history (`docs/plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md` on the originating branch).

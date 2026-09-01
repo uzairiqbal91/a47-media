@@ -1,10 +1,8 @@
 /**
- * Lightweight per-user, in-memory sliding-window rate limiter for the unmetered LLM front-door
- * routes (`/api/reels/from-url`, `/api/reels/plan`) — issue #295. Those run OpenRouter calls with
- * no credit charge, so an authenticated user could loop them to burn provider budget.
+ * Lightweight per-user, in-memory sliding-window rate limiter for unmetered LLM front doors.
  *
  * Deliberately IN-MEMORY (module scope), matching the codebase's existing best-effort guards (the
- * `inFlight` Sets in submit-reel / process-paper-explainer).
+ * existing in-memory guards).
  *
  * CAVEAT — state is PER SERVERLESS INSTANCE: it caps burst on a warm instance (Vercel keeps a
  * caller's rapid sequential requests on the same warm lambda) and is a real, proportionate

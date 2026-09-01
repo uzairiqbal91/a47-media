@@ -1,8 +1,0 @@
-node_modules/
-renders/
-out/
-.cache/
-.venv/
-*.log
-# Heavy raw media — keep produced assets <8MB and only commit the final web-bound cut
-assets/raw/

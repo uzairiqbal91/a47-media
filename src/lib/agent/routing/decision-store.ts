@@ -36,17 +36,12 @@ function assertResult<T>(result: { data: T | null; error: { message: string } | 
 /** Map Phase A policy route names onto production `generate_video` routes. */
 export function toProductionVideoRoute(
   selectedRoute: VideoRoutingResult['selectedRoute'],
-): 'avatar' | 'single_scene' | 'multi_scene' | null {
+): 'single_scene' | 'multi_scene' | null {
   if (selectedRoute === null) return null
   switch (selectedRoute) {
-    case 'avatar':
-      return 'avatar'
     case 'single_scene':
       return 'single_scene'
     case 'multi_scene_storyboard':
-      return 'multi_scene'
-    case 'paper_explainer':
-      // Planned route — production still falls through to multi_scene storyboard review.
       return 'multi_scene'
     default: {
       const _exhaustive: never = selectedRoute
@@ -56,8 +51,8 @@ export function toProductionVideoRoute(
 }
 
 export function assertExecutedRouteMatches(
-  selectedProductionRoute: 'avatar' | 'single_scene' | 'multi_scene',
-  executedRoute: 'avatar' | 'single_scene' | 'multi_scene',
+  selectedProductionRoute: 'single_scene' | 'multi_scene',
+  executedRoute: 'single_scene' | 'multi_scene',
 ): void {
   if (selectedProductionRoute !== executedRoute) {
     throw new Error(

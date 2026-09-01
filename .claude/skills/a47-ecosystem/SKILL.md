@@ -15,7 +15,7 @@ Three products, three repos. **Pick the repo first** — wrong checkout wastes h
 | Task | Repo | Key paths | Notes |
 |------|------|-----------|-------|
 | Agency workbench, workspace chat, House Lens, supported AI video/images/voice, social publish, mission control | **a47-newsroom-platform-andre** | `src/app/`, `src/lib/agent/`, `src/lib/ai/`, `src/lib/social/` | Supabase; Vercel Workflow agent |
-| Retired Story Studio, Reels/Paper Explainer, or AI Avatar incident/security/removal work | **a47-newsroom-platform-andre** | Legacy `src/app/`, `src/lib/story-studio/`, `src/lib/reel/`, avatar paths | Unsupported product areas; do not extend or route new feature work here |
+| Retired Story Studio, Reels/Paper Explainer, or AI Avatar incident/security/data-preservation work | **a47-newsroom-platform-andre** | Redirect routes, `src/app/api/media-library/`, retained database/storage contracts | Executable product paths are removed; preserve historical user media and do not revive these products |
 | Public A47 News site, Verify/Briefing, admin, Clerk, mobile APIs | **a47news-nextjs** | `src/pages/`, `src/components/`, `src/pages/api/` | Pages Router; Neon `story` reads |
 | RSS ingest, clustering, intel agents, podcast, SEO monitor, client news pipelines | **a47-trigger** | `src/trigger/`, `src/intel/` | Trigger project `proj_ntbjbrjuxjuduajhliae` |
 | menafintech / southera / newsroom-agent Trigger paths | **a47-trigger** | `src/trigger/clients/`, `src/intel/…` | Same Engine project — not this newsroom App Router |
@@ -61,11 +61,10 @@ See `.cursor/rules/linear-tickets.mdc`.
 
 | Task | Doc |
 |------|-----|
-| Platform gotchas | [CLAUDE.md](../../../CLAUDE.md) |
-| Architecture | [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md) |
-| Agent / Workflow | [docs/AGENT-ARCHITECTURE.md](../../../docs/AGENT-ARCHITECTURE.md), [docs/runbooks/agent-workflow-runtime.md](../../../docs/runbooks/agent-workflow-runtime.md) |
-| Workspace tenancy | [docs/WORKSPACE-MODEL.md](../../../docs/WORKSPACE-MODEL.md) |
+| Platform gotchas | [docs/engineering/critical-invariants.md](../../../docs/engineering/critical-invariants.md) |
+| Documentation map | [docs/README.md](../../../docs/README.md) |
+| Architecture and workspace boundaries | [docs/engineering/architecture/overview.md](../../../docs/engineering/architecture/overview.md) |
+| Agent / Workflow | [docs/engineering/agent-runtime/architecture.md](../../../docs/engineering/agent-runtime/architecture.md) |
 | Past incidents | [docs/solutions/](../../../docs/solutions/) |
-| Vocabulary | [CONCEPTS.md](../../../CONCEPTS.md) |
 
 For News Engine prod diagnosis ("news not updating"), use nextjs doc `docs/solutions/developer-experience/operating-a47-engine-trigger-pipeline.md` while working in **a47-trigger**.

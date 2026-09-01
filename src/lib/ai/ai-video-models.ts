@@ -611,7 +611,7 @@ export const AI_VIDEO_MODELS = {
   // first/last frame, Motion Control's cap-then-reconcile, the 5-slot queue, and cancel).
   //
   // THREE runbook items were NOT closed by that pass and are still open — see
-  // docs/runbooks/kling-live-validation.md: the webhook leg (a preview sends no
+  // docs/operations/runbooks/kling-live-validation.md: the webhook leg (a preview sends no
   // `callback_url`, because NEXT_PUBLIC_SITE_URL is production-only, so every preview
   // completion arrived through the poll cron), which callback shape Kling actually sends
   // (KTD4), and `billing[]` on a moderation-refused task. The poll cron is the proven

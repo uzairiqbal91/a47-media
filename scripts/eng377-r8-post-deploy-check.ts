@@ -7,8 +7,7 @@
  * workspace, and for each recorded writing-rule breach it RE-DERIVES the count from the stored body
  * with the live splitter and compares the two.
  *
- * Plan: docs/plans/2026-08-21-2333-fix-eng377-citation-marker-sentence-splitter-plan.md (R8)
- * Cutover + results: docs/analysis/2026-08-22-eng377-splitter-before-after.md
+ * Historical plan, cutover, and results: ENG-377 in Linear and git history.
  *
  * ── Usage ──
  *   npx tsx scripts/eng377-r8-post-deploy-check.ts
@@ -145,7 +144,7 @@ async function main() {
     ? '  ✅ R8 SATISFIED — every recorded breach since the cutover is real prose over the client\'s cap.'
     : '  ❌ R8 FAILED — a recorded breach does not survive re-measurement. Investigate before trusting the counter.')
   console.log('\n  Note: this reads RECORDED flags, so it cannot see a breach the counter missed.')
-  console.log('  That direction is bounded by docs/analysis/2026-08-22-eng377-splitter-before-after.md.')
+  console.log('  That direction was bounded by ENG-377\'s recorded before/after measurement.')
 }
 
 main().catch((error) => {

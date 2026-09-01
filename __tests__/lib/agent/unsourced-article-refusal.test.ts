@@ -7,14 +7,8 @@
  * signal that a fallback had happened. Cutting the by-ID lane is what makes that outage stop at a
  * refusal instead of degrading into a finished piece.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-
-const submitAvatarMock = vi.fn()
-vi.mock('@/lib/ai/avatar-submit', async () => {
-  const actual = await vi.importActual<typeof import('@/lib/ai/avatar-submit')>('@/lib/ai/avatar-submit')
-  return { ...actual, submitAvatarGeneration: (...args: unknown[]) => submitAvatarMock(...args) }
-})
 
 const linkToWorkspaceMock = vi.fn(async (_input: Record<string, unknown>) => ({ linked: true }))
 vi.mock('@/lib/agent/media-bridge', async () => {
@@ -37,7 +31,6 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 }))
 
 import { executeAgentTool, resolveArticleSources } from '@/lib/agent/agent-tools'
-import { PRESET_AVATARS } from '@/lib/ai/ai-avatar-models'
 
 const USER_ID = 'user-298'
 const WORKSPACE_ID = 'ws-298'
@@ -135,11 +128,6 @@ describe('resolveArticleSources — unsourced editorial refusal (ENG-298 R7)', (
 })
 
 describe('AE8 — the by-ID refusal reaches the media tools before anything is spent', () => {
-  beforeEach(() => {
-    submitAvatarMock.mockReset()
-    linkToWorkspaceMock.mockClear()
-  })
-
   it('generate_video refuses an unsourced editorial article with an actionable message', async () => {
     const result = await executeAgentTool(
       'generate_video',
@@ -158,55 +146,5 @@ describe('AE8 — the by-ID refusal reaches the media tools before anything is s
     expect(result.error).toMatch(/not an outage/i)
     // Nothing was created: no feed link, so no content_output row.
     expect(linkToWorkspaceMock).not.toHaveBeenCalled()
-  })
-
-  it('generate_avatar refuses BEFORE the credit-bearing submit', async () => {
-    const result = await executeAgentTool(
-      'generate_avatar',
-      {
-        avatar_source: 'preset',
-        preset_id: PRESET_AVATARS[0].id,
-        script: 'Hello',
-        voice_slug: 'narrator-en',
-        article_id: ARTICLE_ID,
-      },
-      WORKSPACE_ID,
-      USER_ID,
-      makeClient({ news_id: ARTICLE_ID, source_type: 'editorial', sources: [] }),
-    )
-
-    expect(result.success).toBe(false)
-    expect(result.error).toMatch(/carries no sources/i)
-    // The credit gate: the avatar is billed inside submitAvatarGeneration. If this ever fires, the
-    // refusal has drifted back below the spend.
-    expect(submitAvatarMock).not.toHaveBeenCalled()
-    expect(linkToWorkspaceMock).not.toHaveBeenCalled()
-  })
-
-  it('generate_avatar still submits for a SOURCED editorial article', async () => {
-    submitAvatarMock.mockResolvedValue({ id: 'gen-1', status: 'processing' })
-    const result = await executeAgentTool(
-      'generate_avatar',
-      {
-        avatar_source: 'preset',
-        preset_id: PRESET_AVATARS[0].id,
-        script: 'Hello',
-        voice_slug: 'narrator-en',
-        article_id: ARTICLE_ID,
-      },
-      WORKSPACE_ID,
-      USER_ID,
-      makeClient({ news_id: ARTICLE_ID, source_type: 'editorial', sources: SOURCED }),
-    )
-
-    expect(result.success).toBe(true)
-    expect(submitAvatarMock).toHaveBeenCalledTimes(1)
-    // AE3 at the bridge: the output inherits the article's sources, and is not creative.
-    const linked = linkToWorkspaceMock.mock.calls[0][0] as unknown as {
-      sources: { url: string }[]
-      contentClass: string
-    }
-    expect(linked.sources.map((s) => s.url)).toEqual(['https://reuters.com/story'])
-    expect(linked.contentClass).not.toBe('creative')
   })
 })

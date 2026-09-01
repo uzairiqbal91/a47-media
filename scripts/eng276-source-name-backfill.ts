@@ -37,7 +37,7 @@ for (const line of readFileSync('.env.local', 'utf8').split('\n')) {
 }
 
 /**
- * The measured count, from `docs/analysis/2026-08-09-eng274-machine-preread.md`.
+ * The measured count from ENG-274's historical machine preread (recoverable from git history).
  *
  * Recorded so the run can SAY when reality disagrees. A backfill that quietly fixes 400 rows where 11
  * were expected has found a different problem than the one it was written for, and the difference is

@@ -79,9 +79,9 @@ describe('resolveEnabledTools', () => {
     expect(ALWAYS_ON_TOOLS).toContain('complete_task')
   })
 
-  it('keeps catalog-hidden tools executable but does not offer them to the model', () => {
+  it('does not expose retired avatar tools', () => {
     const enabled = resolveEnabledTools({})
-    expect(enabled.has('generate_avatar')).toBe(true)
+    expect(Array.from(enabled)).not.toContain('generate_avatar')
     expect(toolDefinitionsFor(enabled).map((d) => d.function.name)).not.toContain('generate_avatar')
   })
 

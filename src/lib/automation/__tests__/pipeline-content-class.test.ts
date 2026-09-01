@@ -372,6 +372,7 @@ describe('ENG-176 — the early social-only warning uses the gate’s own predic
 describe('ENG-298 R3 — article provenance inherits onto the output', () => {
   const pipeline = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
   const mediaBridgeCallers = readFileSync(join(process.cwd(), 'src/lib/agent/agent-tools.ts'), 'utf8')
+  const singleSceneSubmitter = readFileSync(join(process.cwd(), 'src/lib/agent/video/submit-single-scene.ts'), 'utf8')
 
   it('AE2: a sourced editorial article classes factual, not creative', () => {
     expect(derivePipelineContentClass('editorial', true, true)).toBe('factual')
@@ -399,14 +400,19 @@ describe('ENG-298 R3 — article provenance inherits onto the output', () => {
   })
 
   it('AE3: the media path threads the resolved sources and class into the bridge insert', () => {
-    // Both media callers pass what resolveArticleSources returned, rather than re-deriving a class
-    // from the tool arguments — the AE11 fail-open this guards.
-    const bridgeCalls = mediaBridgeCallers.split('linkGenerationToWorkspace(').slice(1)
-    expect(bridgeCalls.length).toBeGreaterThan(0)
-    for (const call of bridgeCalls) {
-      const payload = call.split('})')[0]
-      expect(payload).toMatch(/sources: provSources/)
-      expect(payload).toMatch(/contentClass/)
-    }
+    // The active video path passes what resolveArticleSources returned into its submitter, and the
+    // submitter forwards those same values into the workspace bridge. Pin both hops so moving the
+    // bridge out of agent-tools cannot silently weaken the provenance check.
+    const submitCall = mediaBridgeCallers.split('submitSingleScene({')[1]
+    expect(submitCall).toBeDefined()
+    const submitPayload = submitCall.split('})')[0]
+    expect(submitPayload).toMatch(/sources: provSources/)
+    expect(submitPayload).toMatch(/contentClass/)
+
+    const bridgeCall = singleSceneSubmitter.split('linkGenerationToWorkspace({')[1]
+    expect(bridgeCall).toBeDefined()
+    const bridgePayload = bridgeCall.split('})')[0]
+    expect(bridgePayload).toMatch(/sources/)
+    expect(bridgePayload).toMatch(/contentClass/)
   })
 })

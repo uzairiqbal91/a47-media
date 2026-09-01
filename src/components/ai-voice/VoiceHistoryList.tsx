@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Download, Trash2 } from 'lucide-react'
+import { Download, Loader2, Trash2 } from 'lucide-react'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 
 interface VoiceHistoryListProps {
@@ -34,13 +34,19 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
           const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
           const downloadExtension = downloadFormat.toLowerCase()
           const characterCount = g.char_count ?? Array.from(g.input_text.trim()).length
+          const isGenerating = g.status === 'pending' || g.status === 'processing'
           return (
-          <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">
+          <li
+            key={g.id}
+            role={isGenerating ? 'status' : undefined}
+            aria-label={isGenerating ? 'Generating voiceover' : undefined}
+            className="border border-editorial-rule rounded-md p-3 lg:p-4"
+          >
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
                 {g.input_text}
               </p>
-              {onDelete && (
+              {onDelete && !isGenerating && (
                 <button
                   type="button"
                   aria-label="Delete generation"
@@ -117,8 +123,12 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                 )}
               </p>
             )}
-            {(g.status === 'pending' || g.status === 'processing') && (
-              <p className="mt-2 text-xs text-muted-foreground">Generating…</p>
+            {isGenerating && (
+              <div className="mt-3 flex h-10 items-center gap-3 rounded-full bg-muted px-4 animate-pulse">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+                <span className="text-xs text-muted-foreground">Generating…</span>
+                <span className="h-1.5 min-w-0 flex-1 rounded-full bg-muted-foreground/20" aria-hidden="true" />
+              </div>
             )}
           </li>
           )

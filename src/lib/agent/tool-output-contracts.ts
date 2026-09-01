@@ -265,26 +265,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     status: z.string(),
   })),
   generate_video: outputSchema(z.looseObject({
-    route: z.enum(['multi_scene', 'avatar', 'single_scene']),
-    articleIdRescue: articleIdRescueOutputSchema.optional(),
+    route: z.enum(['multi_scene', 'single_scene']),
   })),
-  generate_avatar: outputSchema(z.object({
-    id: z.string(),
-    status: z.string(),
-    articleIdRescue: articleIdRescueOutputSchema.optional(),
-  })),
-  get_avatar_status: outputSchema(z.looseObject({
-    id: z.string(),
-    status: z.string(),
-  })),
-  list_avatars: outputSchema(z.object({
-    avatars: z.array(z.looseObject({ id: z.string(), status: z.string() })),
-    count: z.number().int().nonnegative(),
-  })),
-  delete_avatar: outputSchema(z.union([
-    z.object({ id: z.string(), deleted: z.literal(true) }),
-    z.object({ id: z.string(), status: z.string() }),
-  ])),
   resolve_partial_video: outputSchema(z.looseObject({
     contentOutputId: z.string(),
     action: z.enum(['retry_failed', 'accept_partial']),
@@ -431,15 +413,6 @@ const safeCount = safeValue(z.number().int().nonnegative().max(1_000_000_000))
 const safeNumber = safeValue(z.number().finite())
 const safeBoolean = safeValue(z.boolean())
 const safeUuid = safeValue(z.string().uuid())
-const safeAvatarStatus = safeValue(z.enum([
-  'pending',
-  'processing',
-  'downloading',
-  'completed',
-  'failed',
-  'cancelled',
-]))
-
 const safeSource = safeObject({
   url: safeUrl,
   title: safeOptional(safeShortText),
@@ -561,14 +534,6 @@ const safeArticleIdRescueShape = safeObject({
 const safeGenerateVideo: SafeShape = {
   projection: z.discriminatedUnion('route', [
     z.object({
-      route: z.literal('avatar'),
-      id: safeId.projection,
-      status: safeAvatarStatus.projection,
-      // ENG-334 — declared on EVERY route: `generate_video` picks its route at runtime, and a
-      // disclosure that survives on two of three is a disclosure the operator sometimes never hears.
-      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
-    }),
-    z.object({
       route: z.literal('single_scene'),
       generationId: safeId.projection,
       articleIdRescue: safeArticleIdRescueShape.projection.optional(),
@@ -582,23 +547,8 @@ const safeGenerateVideo: SafeShape = {
       reason: safeShortText.projection,
       message: safeText.projection,
     }),
-  ]).transform((value) => value.route === 'avatar'
-    ? {
-        route: value.route,
-        generationId: value.id,
-        status: value.status,
-        // Carried explicitly: this transform REBUILDS the avatar payload, so a field merely declared
-        // above would be dropped here and never reach the strict layer.
-        ...(value.articleIdRescue ? { articleIdRescue: value.articleIdRescue } : {}),
-      }
-    : value),
+  ]),
   strict: z.discriminatedUnion('route', [
-    z.object({
-      route: z.literal('avatar'),
-      generationId: safeId.strict,
-      status: safeAvatarStatus.strict,
-      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
-    }).strict(),
     z.object({
       route: z.literal('single_scene'),
       generationId: safeId.strict,
@@ -795,42 +745,6 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     status: safeStatus,
   })),
   generate_video: safeOutputContract(safeGenerateVideo),
-  generate_avatar: safeOutputContract(safeObject({
-    id: safeId,
-    status: safeStatus,
-    articleIdRescue: safeOptional(safeArticleIdRescueShape),
-  })),
-  get_avatar_status: safeOutputContract(safeObject({
-    id: safeId,
-    status: safeStatus,
-    avatarSource: safeOptional(safeNullable(safeStatus)),
-    presetId: safeOptional(safeNullable(safeId)),
-    voiceSlug: safeOptional(safeNullable(safeId)),
-    videoUrl: safeOptional(safeNullable(safeUrl)),
-    thumbnailUrl: safeOptional(safeNullable(safeUrl)),
-    durationSec: safeOptional(safeNullable(safeValue(z.number().nonnegative().finite()))),
-    errorCode: safeOptional(safeNullable(safeStatus)),
-    errorMessage: safeOptional(safeNullable(safeText)),
-    createdAt: safeOptional(safeNullable(safeStatus)),
-    completedAt: safeOptional(safeNullable(safeStatus)),
-  })),
-  list_avatars: safeOutputContract(safeObject({
-    avatars: safeArray(safeObject({
-      id: safeId,
-      status: safeStatus,
-      avatarSource: safeOptional(safeNullable(safeStatus)),
-      presetId: safeOptional(safeNullable(safeId)),
-      voiceSlug: safeOptional(safeNullable(safeId)),
-      videoUrl: safeOptional(safeNullable(safeUrl)),
-      thumbnailUrl: safeOptional(safeNullable(safeUrl)),
-      createdAt: safeOptional(safeNullable(safeStatus)),
-    }), 20),
-    count: safeCount,
-  })),
-  delete_avatar: safeOutputContract(safeUnion([
-    safeObject({ id: safeId, deleted: safeValue(z.literal(true)) }),
-    safeObject({ id: safeId, status: safeStatus }),
-  ])),
   resolve_partial_video: safeOutputContract(safeObject({
     contentOutputId: safeId,
     action: safeValue(z.enum(['retry_failed', 'accept_partial'])),

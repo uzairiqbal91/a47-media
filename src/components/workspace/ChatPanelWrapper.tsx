@@ -41,7 +41,7 @@ function persistWidth(widthPct: number): void {
  * tabs, because unmounting it would lose conversation state and abort an in-flight SSE stream. Its
  * width is drag-resizable and remembered in localStorage.
  *
- * PHONE (ENG-439 U5, R12) branches on the viewport HOOK rather than a `lg:` class, per DESIGN.md
+ * PHONE (ENG-439 U5, R12) branches on the viewport HOOK rather than a `lg:` class
  * §14 and `useIsPhoneViewport`'s own header: a class only hides the panel, and a hidden chat still
  * mounts, still fetches its conversation list, and still polls for active tasks on every phone
  * visit. The gate waits for `isResolved`, not just `isPhone` — `isPhone` reads `false` for the

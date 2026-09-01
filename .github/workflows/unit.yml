@@ -15,6 +15,8 @@ on:
       # Several unit suites readFileSync migration SQL (is-staff, clients/schema) — SQL moves
       # must re-run them.
       - "supabase/**"
+      - "scripts/lint/check-docs-hygiene.mjs"
+      - "scripts/lint/check-docs-hygiene.test.ts"
       - "package.json"
       - "package-lock.json"
       - "vitest.config.ts"
@@ -25,6 +27,8 @@ on:
       - "src/**"
       - "__tests__/**"
       - "supabase/**"
+      - "scripts/lint/check-docs-hygiene.mjs"
+      - "scripts/lint/check-docs-hygiene.test.ts"
       - "package.json"
       - "package-lock.json"
       - "vitest.config.ts"

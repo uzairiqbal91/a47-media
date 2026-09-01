@@ -145,7 +145,7 @@ describe('the "Not checked yet" chip (R6)', () => {
 //
 // `jsdom` has no CSS engine, so it cannot measure 44px or resolve a `lg:` prefix. What it CAN prove
 // is that the classes carrying those rules are on the elements that need them, which is where the
-// regression would land: every action control on this card was `h-7` (28px) against DESIGN.md §14's
+// regression would land: every action control on this card was `h-7` (28px) against the phone UI's
 // 44px floor, inside a three-column row built for a wide screen.
 
 function actionControls(container: HTMLElement): HTMLElement[] {

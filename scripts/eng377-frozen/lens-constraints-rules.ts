@@ -12,7 +12,7 @@
  * It exists so `scripts/eng377-splitter-before-after.ts` can run the counter's and the enforcement
  * loop's read paths through the OLD boundary rule and the NEW one over the same stored bodies. It
  * is measurement scaffolding with a finished job: once the recorded before/after in
- * `docs/analysis/2026-08-22-eng377-splitter-before-after.md` is accepted, nothing should read this
+ * ENG-377's recorded before/after measurement is accepted; nothing should read this
  * again. Do not "keep it in sync" — a frozen copy that drifts is not frozen.
  */
 /**

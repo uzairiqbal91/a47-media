@@ -650,7 +650,7 @@ export function ChatPanel() {
   /**
    * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
    * (Thinking… → TOOL_LABELS → Writing…). Mid-stream client retry stays deferred;
-   * see docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md § ENG-24.
+   * see ENG-188 / ENG-24 in Linear and git history.
    */
   const activityLabel = useMemo(() => {
     let runningToolLabel: string | null = null

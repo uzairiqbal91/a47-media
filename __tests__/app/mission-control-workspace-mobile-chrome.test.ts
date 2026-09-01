@@ -127,7 +127,7 @@ describe('ChatPanelWrapper — release 2 took the mount decision (R12 supersedes
   })
 
   it('branches on the viewport HOOK, not on a `lg:` class alone', () => {
-    // DESIGN.md §14 and useIsPhoneViewport's own header: a class only hides the panel, and a hidden
+    // The phone-layout contract and useIsPhoneViewport's own header: a class only hides the panel, and a hidden
     // chat still mounts, still fetches its conversation list, and still polls. Release 1 shipped the
     // class deliberately and deferred this; release 2 is where it changes.
     expect(source).toMatch(/useViewport\(\)/)
@@ -186,7 +186,7 @@ describe('MobileTabBar — the property that keeps it out of flex flow', () => {
   })
 
   it('is hidden from the desktop breakpoint up, where the sidebar takes over', () => {
-    // The two must never render together (DESIGN.md §7.4 gives them the same z-index rung).
+    // The two must never render together because they share the same z-index rung.
     expect(source).toMatch(/lg:hidden/)
   })
 })
@@ -237,7 +237,7 @@ describe('globals.css — rung 4, the pinned decision bar (ENG-439 U1 / R13, KTD
   })
 
   it('is actually CONSUMED by the bar, not just declared and documented', () => {
-    // It was declared here, written into DESIGN.md's rung table, and asserted in this file — while
+    // It was declared and asserted in this file — while
     // no component ever applied it. Four reviewers found it.
     //
     // The first version of this assertion read the file for the bare string, which the component's

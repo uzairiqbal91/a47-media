@@ -139,8 +139,6 @@ export function toolStepDetail(toolName: string, args: unknown, result?: unknown
       return trim(a.format_description) ?? trim(a.modality)
     case 'generate_video':
       return trim(a.prompt)
-    case 'generate_avatar':
-      return trim(a.script)
     case 'publish_content':
       return Array.isArray(a.platforms) ? trim(a.platforms.join(', ')) : undefined
     case 'review_content':

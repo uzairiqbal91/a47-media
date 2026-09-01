@@ -11,7 +11,7 @@
  * hallucination. PR #648 makes the judge cite its evidence and greps that citation against the
  * judged body; this script repairs the rows written before it.
  *
- * Full reading: `docs/analysis/2026-08-22-eng384-ghost-verdict-diagnosis.md` and
+ * Full reading: ENG-384's git history and
  * `docs/solutions/conventions/a-judged-violation-must-cite-evidence-the-body-actually-contains.md`.
  *
  * ── Already applied ──

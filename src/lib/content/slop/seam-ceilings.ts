@@ -30,9 +30,7 @@ export type SeamId =
   | 'pipeline-audio'
   | 'carousel'
   | 'graphic-storyboard'
-  | 'story-studio-script'
   | 'agent-video-script'
-  | 'reels-voiceover'
   | 'podcast-script'
 
 /**
@@ -50,9 +48,7 @@ export const ALL_SEAMS: readonly SeamId[] = Object.keys({
   'pipeline-audio': 1,
   carousel: 1,
   'graphic-storyboard': 1,
-  'story-studio-script': 1,
   'agent-video-script': 1,
-  'reels-voiceover': 1,
   'podcast-script': 1,
 } satisfies Record<SeamId, 1>) as SeamId[]
 
@@ -113,15 +109,6 @@ export const SEAM_CEILINGS: readonly SeamCeiling[] = [
     note: 'Also reached through orchestrator.ts. No owning route declares a ceiling for it, so the filter carries its own deadline rather than assuming Vercel’s default.',
   },
   {
-    seam: 'story-studio-script',
-    owningRoute: 'src/app/api/story-studio/episodes/[id]/narration/route.ts',
-    declaredCeilingMs: 300_000,
-    preFilterSpendMs: 240_000,
-    residualBudgetMs: 60_000,
-    inFilterDeadline: false,
-    note: 'Filtered before synthesis and before the shorten-to-fit loop, so the fit loop still owns the tail.',
-  },
-  {
     seam: 'agent-video-script',
     owningRoute: null,
     declaredCeilingMs: null,
@@ -129,15 +116,6 @@ export const SEAM_CEILINGS: readonly SeamCeiling[] = [
     residualBudgetMs: 45_000,
     inFilterDeadline: true,
     note: 'Reached through the durable runtime. registration.timeoutMs is enforced only on the isolated-executor HTTP path and the embedded executor does not read it, so this seam’s enclosing ceiling is UNDECLARED, not 300s.',
-  },
-  {
-    seam: 'reels-voiceover',
-    owningRoute: 'src/app/api/reels/from-url/route.ts',
-    declaredCeilingMs: 180_000,
-    preFilterSpendMs: 135_000,
-    residualBudgetMs: 45_000,
-    inFilterDeadline: false,
-    note: 'The route declares 180s, not 300s — scoreSuitability plus the script call precede the filter, and b-roll and synthesis follow it. Sized against the real export; the earlier 300s/240s row left this seam with a NEGATIVE residual it never noticed.',
   },
   {
     seam: 'podcast-script',

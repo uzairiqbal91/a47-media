@@ -23,8 +23,8 @@
  * folding would inherit the agent tool's `isRegulatedWorkspace` conditional and silently disable the
  * gate for every non-regulated workspace.
  *
- * See docs/plans/2026-07-23-001-feat-source-verification-plan.md (### U7.) and
- * docs/plans/2026-07-21-001-feat-research-source-provenance-plan.md.
+ * See historical implementation record in Git (### U7.) and
+ * historical implementation record in Git
  */
 
 import {

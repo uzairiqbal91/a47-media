@@ -74,7 +74,7 @@ export function CreationSheet({
   return (
     <>
       {/* The right corner below `lg`; the help bubble moved left to make room (U3).
-          `z-[25]` is DESIGN.md §7.4's floating-indicator rung — above content, below
+          `z-[25]` is the design tokens and component contract's floating-indicator rung — above content, below
           the sheet it opens. */}
       <button
         type="button"

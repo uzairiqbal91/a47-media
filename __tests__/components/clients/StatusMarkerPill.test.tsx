@@ -5,7 +5,7 @@
  *   - All 7 marker states render the correct label text.
  *   - Each pill has an icon (Lucide icons render as SVGs).
  *   - aria-label format is `"<fieldLabel> status: <tooltip prose>"`.
- *   - The container classes (DESIGN.md §1 surface tokens) match the spec.
+ *   - The container classes (the design tokens and component contract surface tokens) match the spec.
  */
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'

@@ -26,7 +26,7 @@
  *
  * Requires CRON_SECRET in .env.local (already there; the same value is scoped to Preview on Vercel).
  *
- * Plan: docs/plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md (U6)
+ * Historical plan: preview smoke-test enablement in Linear and git history (U6).
  */
 
 import { readFileSync } from 'node:fs'

@@ -7,7 +7,7 @@
  * that claim against. The agent drafts a plain-English summary per card; the OPERATOR confirms or
  * disputes each. It changes nothing and writes nothing.
  *
- * Plan: docs/plans/2026-08-21-1913-chore-eng313-guideline-block-decision-plan.md (U2; R4, R5, R13, R14)
+ * Historical plan: ENG-313 in Linear and git history (U2; R4, R5, R13, R14).
  *
  * ── Why the cards are shaped the way production's panel is (KTD3) ──
  * The extraction below is `final.violations[].{redLine, reason}`, exactly as `buildAttentionLines`

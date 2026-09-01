@@ -44,7 +44,7 @@ afterEach(() => {
 })
 
 describe('useIsPhoneViewport', () => {
-  it('queries the desktop breakpoint from DESIGN.md §14', () => {
+  it('queries the desktop breakpoint from the design tokens and component contract', () => {
     const spy = vi.fn(
       () =>
         ({

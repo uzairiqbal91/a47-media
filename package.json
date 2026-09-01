@@ -19,7 +19,6 @@
     "staging:drift": "tsx scripts/check-staging-drift.ts",
     "preview:seed": "tsx scripts/seed-preview-operator.ts",
     "preview:crons": "tsx scripts/drive-preview-crons.ts",
-    "eval:agent-video-routing": "node --import tsx scripts/evaluate-agent-video-routing.ts",
     "eval:agent-media-routing": "node --import tsx scripts/evaluate-agent-media-routing.ts",
     "eval:carousel-references": "node --env-file=.env.local --import tsx scripts/audit-carousel-reference-matrix.ts",
     "test:routing-eval": "vitest run src/lib/agent/routing",
@@ -28,7 +27,8 @@
     "fonts:catalog:apply:staging": "tsx scripts/seed-system-font-catalog.ts --apply --target=staging",
     "fonts:catalog:apply:main": "tsx scripts/seed-system-font-catalog.ts --apply --target=main",
     "fonts:bundle:inventory": "node --import tsx scripts/inventory-bundled-carousel-fonts.ts",
-    "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs"
+    "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs",
+    "docs:check": "node scripts/lint/check-docs-hygiene.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.18",

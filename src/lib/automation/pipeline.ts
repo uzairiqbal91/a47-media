@@ -1323,7 +1323,7 @@ ${selectedStyleRule}
     // per-stock figures, invented quotations, and one index conflation. Three of five invented
     // figures in the audited piece happened to match the real excerpt exactly — recall, not
     // grounding, and recall that is right 60% of the time is the worst kind because nothing in
-    // the output marks which is which. `docs/analysis/2026-08-09-eng275-where-fabrication-enters.md`.
+    // the output marks which is which. `scripts/evidence/2026-08-09-eng275-where-fabrication-enters.md`.
     //
     // This is ENG-170's defect class — writer and gate reading different corpora — at the
     // `news → writer` seam, which ENG-170's scope did not reach.

@@ -442,9 +442,7 @@ describe('module graph — the filter is imported only by enumerated seam module
     const allowed = [
       'app/api/podcasts/generate/route.ts',
       'lib/agent/video/build-storyboard.ts',
-      'lib/ai/reel/write-explainer-script.ts',
       'lib/automation/pipeline.ts',
-      'lib/story-studio/generate-narration.ts',
     ]
     const importers = importersOf('slop/seam').filter((f) => !f.startsWith('lib/content/slop/'))
     expect(importers).toEqual(allowed.sort())

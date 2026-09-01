@@ -8,7 +8,7 @@
  * so a clean block rate on partial coverage or a dead judge cannot read as safety. It changes no
  * checker, judge, repair or report code, and writes nothing.
  *
- * Plan: docs/plans/2026-08-21-1913-chore-eng313-guideline-block-decision-plan.md (U1; R1, R2, R3, R12)
+ * Historical plan: ENG-313 in Linear and git history (U1; R1, R2, R3, R12).
  *
  * ── The three traps this print-out is shaped around ──
  *
@@ -82,8 +82,8 @@ const WINDOW_B_START = '2026-08-20T00:00:00.000Z'
  *
  * PINNED, not inferred from the name — a name is not a fact about a workspace, and a heuristic on
  * "(test)" would silently reclassify a client the day somebody renames one. Sourced from
- * `docs/analysis/2026-08-20-eng368-verdict-coverage.md` §6, which named the four workspaces the
- * judged sample came from, and confirmed with the operator before the first pull.
+ * ENG-368's historical analysis named the workspaces the judged sample came from; the list was
+ * confirmed with the operator before the first pull and remains recoverable from git history.
  *
  * AN UNLISTED WORKSPACE DEFAULTS TO PRODUCTION. That is the conservative direction for a bar that
  * decides whether a paid client's article can be refused: the error this can make is holding a test

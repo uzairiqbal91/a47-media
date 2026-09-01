@@ -16,7 +16,7 @@ export const A47_LINKEDIN_URL = 'https://www.linkedin.com/company/a47-news-netwo
 
 // Web path base for the optimized agent media (marks + animations). Per-agent
 // assets follow `${AGENT_MEDIA_BASE}/${slug}.png` and `${slug}-anim.mp4`.
-// See docs/marketing-revamp-asset-punchlist.md.
+// See the adjacent marketing asset implementation.
 export const AGENT_MEDIA_BASE = '/marketing/agentic-newstoom'
 
 // Monochrome (#959597) customer logos served from /public/marketing/logos.

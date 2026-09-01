@@ -23,7 +23,7 @@
  * everywhere, and at the text seam the claim check's input CAN now move — bounded by the loop's
  * own furniture gate (sign-correct figure/quotation/attribution comparator, links, citation
  * markers, headings) and re-measured over the loop's output in
- * `docs/analysis/2026-08-07-enforcement-parity-recheck.md`. The tripwire below now watches BOTH
+ * `scripts/evidence/2026-08-07-enforcement-parity-recheck.md`. The tripwire below now watches BOTH
  * switches: `SHIPPED_SLOP_CONFIG.detectOnly` and `SEAM_EDITABLE_PATTERN_IDS`.
  */
 import { describe, expect, it } from 'vitest'
@@ -129,7 +129,7 @@ describe('R22 — every seam’s own entry point is byte-identical under the shi
     //
     // This used to also assert `seams.length === SEAM_CEILINGS.length`, which is a tautology — the
     // two lengths cannot differ, so it could not fail under any mutation and credited the derivation
-    // with a check it never performed. Exactly the shape CONCEPTS.md's `Vacuous guard` names.
+    // with a check it never performed. Exactly the shape the domain contract in code's `Vacuous guard` names.
     //
     // What CAN fail is the table being empty, which would make every `it.each` below silently
     // vacuous by generating zero cases. That is the assertion worth keeping. Completeness against
@@ -290,7 +290,7 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
    * loop — NOT through `filterText`, whose `detectOnly` still holds all 32 everywhere. So this
    * file's filter-half claim survives intact (the FILTER cannot move a body), and the loop's
    * exposure is bounded separately: its furniture gate rejects any pass that moves judged content,
-   * and `docs/analysis/2026-08-07-enforcement-parity-recheck.md` re-measures the shipped loop's
+   * and `scripts/evidence/2026-08-07-enforcement-parity-recheck.md` re-measures the shipped loop's
    * output with the corrected comparator.
    */
   it('keeps EVERY pattern detect-only in the FILTER, including the four measuring rules', () => {
@@ -378,7 +378,7 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // then bumping it.
     // ENG-270 moved this to 3, the tripwire fired exactly as designed, and the debt it named was
     // then PAID rather than argued away:
-    // `docs/analysis/2026-08-09-eng270-claim-check-remeasurement.md` (pre-registered before the
+    // `scripts/evidence/2026-08-09-eng270-claim-check-remeasurement.md` (pre-registered before the
     // first judge call).
     //
     // WHAT CHANGED: the comparator stopped rejecting a rewrite for a sentence split (the quotation
@@ -420,7 +420,7 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // Incidentally the debt would already be paid: ENG-273 re-measured the CURRENT shipping
     // behaviour at full power on 2026-08-09 — 8 pairs × 3 trials, 48 judgements, ZERO judge
     // outages, 0 pairs moved, both arms refusing 11 of 24
-    // (`docs/analysis/2026-08-09-eng273-claim-check-remeasurement-full-power.md`). That run also
+    // (`scripts/evidence/2026-08-09-eng273-claim-check-remeasurement-full-power.md`). That run also
     // retired the caveat the paragraph above records: it is no longer measured through the 35%
     // judge outage of ENG-271.
     //
@@ -437,7 +437,7 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // SO THE DEBT WAS ANSWERED WITH A COUNT, NOT AN ARGUMENT. The obligation exists because a
     // change can ENLARGE the population reaching the claim check having been rewritten (ENG-268:
     // 4 more pieces in 30). Measured across all 424 measurable current production outputs before
-    // this merged — `docs/analysis/2026-08-22-eng377-splitter-before-after.md`, §5, on the
+    // this merged — ENG-377's recorded before/after measurement, §5, on the
     // persisted body as the proxy for a fresh writer output:
     //
     //     rows going CLEAN → non-clean (the loop would newly call the model):   1
