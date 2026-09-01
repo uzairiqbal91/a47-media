@@ -28,7 +28,7 @@ export function IdeaCard({ card, onDraft, busy = false }: IdeaCardProps) {
   return (
     <article className="rounded-md border border-neutral-200 p-4 transition-colors hover:border-neutral-400">
       <div className="flex items-start justify-between gap-3">
-        <h3 className="min-w-0 font-[Fraunces,serif] text-base leading-snug text-neutral-900">{headline}</h3>
+        <h3 className="min-w-0 font-display text-base leading-snug text-neutral-900">{headline}</h3>
         <ComplianceBadge flag={card.complianceFlag} />
       </div>
 

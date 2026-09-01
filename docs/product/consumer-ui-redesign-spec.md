@@ -16,7 +16,7 @@ Where the two conflict:
 - The desktop creator shell has no top app bar. Its fixed left rail contains the A47 mark, a collapse control, Home/Create/Library, and the credits/account controls. Staff see Mission Control as a fourth primary row. The rail collapses to an accessible icon-only state and remembers that preference in the current browser.
 - The approved gallery-led mobile direction is authoritative at a 390 × 844 reference viewport. It uses Home, Create, Library, and More as the four persistent destinations.
 - Generated mobile mockups govern composition and interaction hierarchy, but image-generation artifacts do not override product truth. Exact copy, prices, credit balances, status/refund data, and accessibility come from this spec and production constants.
-- Creator product UI uses Inter by default. Fraunces is reserved for isolated display moments that are visibly present in the approved mockups.
+- Creator product UI uses Inter by default. Newsreader is reserved for isolated editorial display moments that are visibly present in the approved mockups.
 - Implement the mockups' light neutral surfaces, orange accent, compact spacing, soft radii, hairline borders, and restrained elevation through product-scoped semantic tokens.
 - Marketing retains its existing editorial implementation. Mission Control and workspace surfaces remain outside this initial visual cutover.
 
@@ -30,7 +30,7 @@ Where the two conflict:
 | `exec-5534cfb4-cd32-4d23-ab7d-50e9c5dde1f4.png` | Onboarding 2 of 2 | For Image, capture prompt and prompt suggestions; persist completion before entering the studio. Reference media is collected only through the existing studio upload flow, not onboarding. Video and Voice use equivalent mode-specific fields rather than an image-only form. |
 | `exec-5b3c5b88-7f3d-4cb6-8840-8e79ec4343d8.png` | Home | Searchable inspiration masonry, For you/Trending/New tabs, media-type quick composer, hero idea action. |
 | `exec-409391f0-cf7e-4302-866a-bebae05b9ff6.png` | Home + Activity (retired) | Historical reference only; the creator shell no longer exposes Activity. |
-| `exec-50af9df8-ff32-49c7-b2ce-b06f5f223ff3.png` | Home + variation | “Make something like this” opens a right sheet with source preview, change prompt, output type, shape, count, and an action into the selected studio. |
+| `exec-9008a89c-6d30-4dcb-a672-9b5b154eabdf.png` | Home + variation | “Make something like this” opens a centered split modal with a dimmed gallery, source preview on the left, rounded controls on the right, and an action into the selected studio. |
 | `exec-8488d880-caf7-4496-b87a-51ce59d674c6.png` | Image studio | Shared Image/Video/Voice mode switch, left creation controls, right results area, sort/view controls, batch generation, hover actions. |
 | `exec-3b9828b1-bb59-4565-98a2-5e8e0bae161f.png` | Library | Mixed-media masonry, All/Images/Videos/Voice/Favourites filters, search, sorting, select mode, grouped dates. |
 | `exec-fedbbd8b-b653-49f3-ae82-e4a763419a70.png` | Image detail | Large image viewer plus right metadata/action panel, previous/next, rename, favourite, download, reuse, prompt, details, delete. |

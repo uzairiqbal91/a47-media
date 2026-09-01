@@ -265,11 +265,11 @@
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: var(--font-fraunces), Georgia, "Times New Roman", serif;
+    font-family: var(--font-newsreader), Georgia, "Times New Roman", serif;
   }
 
   /* Editorial scope — wrap any marketing route in <div class="theme-editorial">
-     to flip the surface to the editorial palette + Fraunces/Inter. Dashboard
+     to flip the surface to the editorial palette + Newsreader/Inter. Dashboard
      and other product surfaces are unaffected. */
   .theme-editorial {
     background-color: var(--editorial-bg);
@@ -285,7 +285,7 @@
   .theme-editorial h4,
   .theme-editorial h5,
   .theme-editorial h6 {
-    font-family: var(--font-fraunces), Georgia, "Times New Roman", serif;
+    font-family: var(--font-newsreader), Georgia, "Times New Roman", serif;
     color: var(--editorial-ink);
     letter-spacing: -0.01em;
   }

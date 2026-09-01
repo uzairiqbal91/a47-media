@@ -68,8 +68,8 @@ async function loadGoogleFont(cssUrl: string): Promise<ArrayBuffer | null> {
     .catch(() => null)
 }
 
-const [fraunces, inter400, inter600] = await Promise.all([
-  loadGoogleFont('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500&display=swap'),
+const [newsreader, inter400, inter600] = await Promise.all([
+  loadGoogleFont('https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&display=swap'),
   loadGoogleFont('https://fonts.googleapis.com/css2?family=Inter:wght@400&display=swap'),
   loadGoogleFont('https://fonts.googleapis.com/css2?family=Inter:wght@600&display=swap'),
 ])
@@ -80,14 +80,14 @@ return new ImageResponse(<…/>, {
   // and the type-guard filter are required to satisfy next/og's strict `fonts`
   // type while dropping any fetch that failed.
   fonts: [
-    fraunces && { name: 'Fraunces', data: fraunces, style: 'normal' as const, weight: 500 as const },
+    newsreader && { name: 'Newsreader', data: newsreader, style: 'normal' as const, weight: 500 as const },
     inter400 && { name: 'Inter', data: inter400, style: 'normal' as const, weight: 400 as const },
     inter600 && { name: 'Inter', data: inter600, style: 'normal' as const, weight: 600 as const },
   ].filter((f): f is NonNullable<typeof f> => Boolean(f)),
 })
 ```
 
-Reference the registered families by name (`'Fraunces, Georgia, serif'`, `'Inter, system-ui, sans-serif'`) — the leading name must match a registered font; the trailing `system-ui` is only a nominal fallback, never the thing satori actually uses.
+Reference the registered families by name (`'Newsreader, Georgia, serif'`, `'Inter, system-ui, sans-serif'`) — the leading name must match a registered font; the trailing `system-ui` is only a nominal fallback, never the thing satori actually uses.
 
 **2. For co-located assets: keep them beside the route (not in `public/`) and reference each with a static `new URL(...)` literal — never interpolate a variable.** Co-locating is what lets webpack emit the file; `public/` reads aren't traced for the edge runtime.
 

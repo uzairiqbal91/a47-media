@@ -11,7 +11,7 @@
  *   - no_source    → fresh / unregulated workspace, no source wired
  *   - ok           → cards, with any filteredCount shown as a quiet note
  *
- * On-brand: hairline borders, single rust accent, Fraunces headings, no shadows.
+ * On-brand: hairline borders, single rust accent, editorial headings, no shadows.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -106,7 +106,7 @@ export function FeedBoard({ workspaceId, onDraft }: FeedBoardProps) {
     <div className="space-y-5">
       <div className="flex items-baseline justify-between gap-4">
         <div>
-          <h2 className="font-[Fraunces,serif] text-xl text-neutral-900">Daily ideas</h2>
+          <h2 className="font-display text-xl text-neutral-900">Daily ideas</h2>
           {data?.forDate && <p className="mt-0.5 text-xs text-neutral-500">{data.forDate}</p>}
         </div>
         <button onClick={() => void load()} className="text-sm text-neutral-500 hover:text-neutral-900">
@@ -172,7 +172,7 @@ export function FeedBoard({ workspaceId, onDraft }: FeedBoardProps) {
 function DegradedNotice({ title, body }: { title: string; body: string }) {
   return (
     <div className="rounded-md border border-neutral-200 bg-neutral-50 px-4 py-6 text-center">
-      <p className="font-[Fraunces,serif] text-base text-neutral-900">{title}</p>
+      <p className="font-display text-base text-neutral-900">{title}</p>
       <p className="mx-auto mt-1 max-w-md text-sm text-neutral-500">{body}</p>
     </div>
   )

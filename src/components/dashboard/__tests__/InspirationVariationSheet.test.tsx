@@ -1,20 +1,25 @@
 import userEvent from '@testing-library/user-event'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { inspirationCatalog } from '@/lib/dashboard/inspiration-catalog'
 import { InspirationVariationSheet } from '../InspirationVariationSheet'
 
 describe('InspirationVariationSheet', () => {
-  it('returns an edited image prompt with selected shape and bounded count', async () => {
+  it('presents the selected asset beside editable variation controls', async () => {
     const user = userEvent.setup()
     const onCreate = vi.fn()
     render(<InspirationVariationSheet item={inspirationCatalog[0]} open onOpenChange={vi.fn()} onCreate={onCreate} />)
 
-    await user.clear(screen.getByLabelText('Change the prompt'))
-    await user.type(screen.getByLabelText('Change the prompt'), 'A brighter editorial scene')
-    await user.click(screen.getByRole('button', { name: 'Portrait (9:16)' }))
-    await user.click(screen.getByRole('button', { name: '2 images' }))
-    await user.click(screen.getByRole('button', { name: 'Create image' }))
+    const dialog = screen.getByRole('dialog', { name: 'Monumental passage' })
+    expect(within(dialog).getByRole('region', { name: 'Inspiration preview' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: 'Variation settings' })).toBeInTheDocument()
+
+    await user.clear(within(dialog).getByLabelText('Your variation'))
+    await user.type(within(dialog).getByLabelText('Your variation'), 'A brighter editorial scene')
+    await user.click(within(dialog).getByRole('button', { name: 'Portrait (9:16)' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Increase quantity' }))
+    expect(within(dialog).getByLabelText('Image quantity')).toHaveTextContent('2')
+    await user.click(within(dialog).getByRole('button', { name: 'Create image' }))
 
     expect(onCreate).toHaveBeenCalledWith({
       mode: 'image',

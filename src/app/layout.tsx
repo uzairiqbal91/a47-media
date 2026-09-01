@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import { Analytics } from '@vercel/analytics/next'
-import { fraunces, inter } from './fonts'
+import { inter, newsreader } from './fonts'
 import { THEME_COLOR } from '@/lib/constants/theme-color'
 import './globals.css'
 
@@ -55,7 +55,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${fraunces.variable} ${inter.variable}`}>
+    <html lang="en" className={`${newsreader.variable} ${inter.variable}`}>
       <body className={`${inter.className} antialiased`}>
         {children}
         <Analytics />

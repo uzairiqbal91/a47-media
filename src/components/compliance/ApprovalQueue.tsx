@@ -87,7 +87,7 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="font-[Fraunces,serif] text-xl text-neutral-900">Approval queue</h2>
+        <h2 className="font-display text-xl text-neutral-900">Approval queue</h2>
         <button onClick={() => void load()} className="text-sm text-neutral-500 hover:text-neutral-900">
           Refresh
         </button>
