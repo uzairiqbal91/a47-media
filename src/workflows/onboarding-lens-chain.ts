@@ -351,14 +351,22 @@ async function masterLensStep(input: OnboardingLensChainInput): Promise<void> {
 
       // R29 / KTD3: NO promotion here. The receipt owns go-live.
       //
-      // The advisory review still fires for the draft — a contradiction is cheapest to fix before
-      // anyone reviews the receipt. `enqueueLensReview` never throws.
-      await enqueueLensReview({
-        workspaceId: input.workspaceId,
-        lensId: result.lensId,
-        lensVersionId: result.versionId,
-        trigger: 'auto',
-      })
+      // ─── ENG-477: and NO review here either ───
+      //
+      // This used to fire an advisory review on every first generation, on the reasoning that a
+      // contradiction is cheapest to fix early. In practice it put a review screen in front of the
+      // operator before they had touched anything, asking them to adjudicate a document they had
+      // just been handed — and it came back on every page refresh, because the run row persists.
+      // Reported from a live run-through: "why does the lens review screen come up again? I did not
+      // make any changes to the lens."
+      //
+      // The review's purpose is to catch contradictions. When the lens is freshly generated, that
+      // belongs INSIDE generation — the first version an operator sees should already be coherent,
+      // not coherent-pending-a-review-they-must-dismiss. A review is now what happens when a HUMAN
+      // has edited the lens and asks for one, which is the only case where the document contains
+      // something the generator has not already checked.
+      //
+      // See `LensReviewCard`'s explicit Review control and `master-lens/[lensId]/save`.
 
       // ─── R14: the rulebook is built from the FIRST Master Lens, not only from later saves ───
       //
