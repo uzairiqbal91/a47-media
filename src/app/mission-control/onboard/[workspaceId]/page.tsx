@@ -716,8 +716,24 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   /**
    * Which source is being read, for the progress list on screen 2.
    *
-   * Straight off the board's own rows — the same eight states, collapsed to the four an operator
+   * Straight off the board's own rows — the eight board states collapsed to the five an operator
    * needs on that screen. Derived, never a second status of our own.
+   *
+   * ─── `failed` is one of the five, and used to not be ───
+   *
+   * The collapse ran done / not_applicable / working and swept EVERYTHING ELSE into `pending`, so a
+   * read that ran and failed was announced to the operator as "Not started". Found on the production
+   * run-through (2026-09-02): an Instagram read failed with `private_or_unavailable`, the board had
+   * `ingestFailureText`'s sentence ready — "That account is private or no longer available." — and
+   * screen 2 said the read had never begun.
+   *
+   * That is not a wording nit. "Not started" points at "Start this read", which for a private or
+   * deleted account fails again identically; the reason points at "Build without it", which is the
+   * move that actually gets the client live. The board already decided both buttons belong on a
+   * failed row (`retryable` AND `skippable`) — the screen just could not see the state they hung on.
+   *
+   * `detail` rides along for the same reason `retryable` does: the board owns the sentence, and a
+   * second opinion here is how the two come to disagree.
    */
   const learnSteps = ['website', 'instagram', 'sample_lens'].map((id) => {
     const row = board.rows.find((r) => r.id === id)
@@ -730,7 +746,9 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           ? ('skipped' as const)
           : row?.state === 'working'
             ? ('working' as const)
-            : ('pending' as const)
+            : row?.state === 'failed'
+              ? ('failed' as const)
+              : ('pending' as const)
     /**
      * The board's OWN verdict on whether this row can be started or skipped, carried through
      * unchanged.
@@ -740,7 +758,14 @@ export default async function OnboardClientPage({ params, searchParams }: Params
      * `retryable: true, skippable: true` for it, and the screen that replaced the board rendered no
      * button. Re-deriving them here would be a second opinion about whether an operator is stuck.
      */
-    return { id, label, state, retryable: row?.retryable ?? false, skippable: row?.skippable ?? false }
+    return {
+      id,
+      label,
+      state,
+      detail: row?.detail ?? null,
+      retryable: row?.retryable ?? false,
+      skippable: row?.skippable ?? false,
+    }
   })
 
   /**

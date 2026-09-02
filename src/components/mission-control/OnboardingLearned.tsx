@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { CheckCircle2, Circle, Loader2, MinusCircle } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Circle, Loader2, MinusCircle } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
@@ -102,7 +102,15 @@ export interface OnboardingLearnedProps {
   steps: Array<{
     id: string
     label: string
-    state: 'done' | 'working' | 'pending' | 'skipped'
+    state: 'done' | 'working' | 'pending' | 'failed' | 'skipped'
+    /**
+     * Why a `failed` read failed, in the board's own words.
+     *
+     * Carried, not re-derived. `ingestFailureText` already turns `private_or_unavailable` into
+     * "That account is private or no longer available." — the sentence that tells an operator
+     * whether "Start this read" is worth pressing.
+     */
+    detail?: string | null
     /**
      * Whether this source can be started again from here.
      *
@@ -131,13 +139,28 @@ const STEP_ICON = {
   done: CheckCircle2,
   working: Loader2,
   pending: Circle,
+  failed: AlertCircle,
   skipped: MinusCircle,
 } as const
 
+/**
+ * `failed` is its own word, and that is the whole point of it being here.
+ *
+ * These four states used to be five collapsed into four: the page mapped anything that was not
+ * done/working/not_applicable to `pending`, so a read that RAN AND FAILED was announced as
+ * "Not started". Caught on the production run-through (2026-09-02) — an Instagram read failed with
+ * `private_or_unavailable`, the board had the sentence ready, and the screen told the operator it
+ * had never begun.
+ *
+ * The difference is not cosmetic. "Not started" invites "Start this read", which for a private or
+ * deleted account fails again the same way; "Could not read" plus the reason tells the operator to
+ * take the other button. This screen is run in front of the client.
+ */
 const STEP_WORD = {
   done: 'Done',
   working: 'Reading',
   pending: 'Not started',
+  failed: 'Could not read',
   skipped: 'Not applicable',
 } as const
 
@@ -214,7 +237,9 @@ export function OnboardingLearned({
                       ? 'animate-spin text-editorial-teal'
                       : step.state === 'done'
                         ? 'text-emerald-700'
-                        : 'text-editorial-muted'
+                        : step.state === 'failed'
+                          ? 'text-editorial-rust'
+                          : 'text-editorial-muted'
                   }`}
                   aria-hidden="true"
                 />
@@ -223,12 +248,18 @@ export function OnboardingLearned({
                 <span className="font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
                   {STEP_WORD[step.state]}
                 </span>
+                {/* The board's own sentence for WHY, so the operator can tell a retry from a dead end. */}
+                {step.state === 'failed' && step.detail && (
+                  <span className="font-sans text-[13px] text-editorial-muted">{step.detail}</span>
+                )}
 
                 {/*
-                  The way out of a source that is never going to start on its own. Only on a row the
-                  BOARD says is startable — this screen does not decide that.
+                  The way out of a source that is never going to start on its own, or that started
+                  and failed. Only on a row the BOARD says is startable — this screen does not decide
+                  that.
                 */}
-                {step.state === 'pending' && (step.retryable || step.skippable) && (
+                {(step.state === 'pending' || step.state === 'failed')
+                  && (step.retryable || step.skippable) && (
                   <span className="ml-auto flex items-center gap-2">
                     {step.retryable && (
                       <Button
