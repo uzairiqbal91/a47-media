@@ -206,6 +206,52 @@ describe('the voice guide — an open review holds the door', () => {
   })
 })
 
+/**
+ * ENG-477 — the voice gate, in the state it is ACTUALLY in.
+ *
+ * Every case above passes `hasGuideline: false`, and that is what hid the defect for the whole
+ * ticket. The onboarding chain generates the guideline automatically from the first master lens
+ * (R14), so by the time an operator is reading screen 4 the guideline usually already exists —
+ * which made `voice` a `done` chapter, and `done` used to mean `canAdvance: true` without ever
+ * asking the gate.
+ *
+ * So the rule the PR calls "THE rule that makes editing safe" was dead in production, and dead
+ * intermittently: reach screen 4 fast enough and it worked.
+ */
+describe('the voice gate holds even once the guideline exists', () => {
+  it('BLOCKS an edited guide with open findings, guideline or no guideline', () => {
+    for (const hasGuideline of [false, true]) {
+      const input = fullyBuilt({ reviewState: 'undecided', hasGuideline })
+
+      expect(view(input, 'voice').canAdvance, `hasGuideline=${hasGuideline}`).toBe(false)
+      expect(view(input, 'voice').blockedReason, `hasGuideline=${hasGuideline}`).toMatch(
+        /decide on each review finding/i,
+      )
+    }
+  })
+
+  it('BLOCKS while the review of an edit has not been run', () => {
+    const input = fullyBuilt({ reviewState: 'needs_review', hasGuideline: true })
+
+    expect(view(input, 'voice').canAdvance).toBe(false)
+    expect(view(input, 'voice').blockedReason).toMatch(/review now/i)
+  })
+
+  it('releases once the review is clear', () => {
+    expect(view(fullyBuilt({ hasGuideline: true }), 'voice').canAdvance).toBe(true)
+  })
+
+  it('says nothing about a screen whose inputs do not exist yet', () => {
+    // A `pending` chapter has no work to finish, so it reports no reason. That half of the old
+    // shortcut was correct and must stay.
+    const input = fullyBuilt({ hasVoiceGuide: false, reviewState: 'undecided' })
+
+    expect(view(input, 'voice').state).toBe('pending')
+    expect(view(input, 'voice').blockedReason).toBeNull()
+    expect(view(input, 'voice').canAdvance).toBe(false)
+  })
+})
+
 describe('the guideline — and the constraints that live on the same screen', () => {
   it('HOLDS you until the writing limits are confirmed', () => {
     // Reversed from the third run-through's reading. Andre's words there — *"the writing constraint

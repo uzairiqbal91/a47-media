@@ -141,9 +141,26 @@ export function deriveChapters(input: DeriveChaptersInput): ChapterView[] {
       id,
       label: CHAPTER_LABELS[id],
       state,
-      // Only an ACTIVE screen has anything to gate. A finished one is behind you.
-      canAdvance: state === 'done' ? true : state === 'active' && gate === null,
-      blockedReason: state === 'active' ? gate : null,
+      /**
+       * The gate is consulted for every screen that is not PENDING — including `done` ones.
+       *
+       * ⚠ This used to read `state === 'done' ? true : …`, and that shortcut silently disabled the
+       * most important rule in the flow. `voice` becomes `done` the moment a guideline version
+       * exists, and the onboarding chain generates the guideline automatically from the first
+       * master lens (R14) — so by the time an operator is reading screen 4, `hasGuideline` is
+       * usually already true. Their edit raised a lens review, `advanceGate` correctly answered
+       * "clear the findings first", and nothing ever asked it: the screen showed an enabled button
+       * and no reason, and the click failed at the route with a raw 409.
+       *
+       * Worse, it depended on timing. Reach screen 4 before the guideline lands and the gate works;
+       * a few seconds later it does not. Every test covering this gate passed `hasGuideline: false`,
+       * so the suite only ever exercised the half that worked.
+       *
+       * A `pending` screen still reports nothing: its inputs do not exist, so it has no work to
+       * finish and nothing to explain.
+       */
+      canAdvance: state !== 'pending' && gate === null,
+      blockedReason: state === 'pending' ? null : gate,
     }
   })
 }

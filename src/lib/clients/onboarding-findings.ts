@@ -63,22 +63,38 @@ export interface FindingsInput {
 export function deriveFindings(input: FindingsInput): OnboardingFinding[] {
   const findings: OnboardingFinding[] = []
 
-  // ─── The brand reads ───
-  //
-  // `item_count` on `brand_kit_ingest_runs`. `partial` counts alongside `completed`: it is
-  // terminal-and-successful (the board reads it that way too), and a partial read of 30 posts still
-  // read 30 posts.
+  /**
+   * ─── The brand reads ───
+   *
+   * `item_count` on `brand_kit_ingest_runs`. `partial` counts alongside `completed`: it is
+   * terminal-and-successful (the board reads it that way too), and a partial read of 30 posts still
+   * read 30 posts.
+   *
+   * ONE finding per source. The page hands over EVERY run for the workspace — the query has no
+   * limit and no dedupe, because retries are real: a website read that failed and was started again
+   * from the board leaves two rows, and both can be terminal-ok. Iterated straight, that printed
+   * the same sentence twice on a screen the client is watching, under two identical `id`s (same
+   * source, same ref, same count), so React saw duplicate keys as well.
+   *
+   * The runs arrive `created_at` ascending, so the LAST terminal-ok run for a source is its current
+   * state — which is the only one that is true now. Keyed by source rather than by row so the id
+   * cannot collide no matter how many attempts a source took.
+   */
+  const latestBySource = new Map<BoardRowId, { count: number; where: string | null }>()
   for (const run of input.ingestRuns ?? []) {
     const count = run.item_count ?? 0
     const terminalOk = run.status === 'completed' || run.status === 'partial'
     if (!terminalOk || count <= 0) continue
 
     const source: BoardRowId = run.source_type === 'instagram' ? 'instagram' : 'website'
-    const where = describeSource(run.source_ref)
+    latestBySource.set(source, { count, where: describeSource(run.source_ref) })
+  }
+
+  for (const [source, { count, where }] of latestBySource) {
     const noun = source === 'instagram' ? plural(count, 'post') : plural(count, 'page')
 
     findings.push({
-      id: `${source}:${run.source_ref ?? 'unknown'}:${count}`,
+      id: `${source}:${count}`,
       source,
       // `noun` already carries the count — `plural()` returns "30 posts", not "posts".
       text: where ? `Read ${noun} from ${where}.` : `Read ${noun}.`,

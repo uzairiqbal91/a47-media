@@ -177,3 +177,57 @@ describe('deriveFindings — it reads like a person wrote it', () => {
     }
   })
 })
+
+/**
+ * ENG-477 — a retried read is one source, not two findings.
+ *
+ * The page hands `deriveFindings` EVERY ingest run for the workspace: the query has no limit and no
+ * dedupe. Retries are ordinary — a website read that failed and was started again from the board's
+ * "Try again" leaves a second row, and both can end terminal-ok. Iterated straight, the panel said
+ * the same sentence twice, in front of the client, and the two findings carried the same `id` when
+ * the retry read the same page count from the same URL, so React had duplicate keys too.
+ */
+describe('one finding per source, however many attempts it took', () => {
+  const run = (over: Record<string, unknown> = {}) => ({
+    source_type: 'website',
+    status: 'completed',
+    source_ref: 'https://torchlight.example',
+    item_count: 12,
+    ...over,
+  })
+
+  it('does not repeat a source when an identical read ran twice', () => {
+    const findings = deriveFindings({ ingestRuns: [run(), run()] })
+
+    expect(findings).toHaveLength(1)
+    expect(findings[0].text).toBe('Read 12 pages from torchlight.example.')
+  })
+
+  it('never issues two findings with the same id', () => {
+    const findings = deriveFindings({
+      ingestRuns: [run(), run(), run({ source_type: 'instagram', item_count: 30 })],
+      sampleCount: 3,
+    })
+
+    expect(new Set(findings.map((f) => f.id)).size).toBe(findings.length)
+  })
+
+  it('reports the LATEST attempt, not the first — that is the count that is true now', () => {
+    // Runs arrive `created_at` ascending. A first read that got 2 pages and a retry that got 12
+    // must read as 12.
+    const findings = deriveFindings({
+      ingestRuns: [run({ item_count: 2 }), run({ item_count: 12 })],
+    })
+
+    expect(findings).toHaveLength(1)
+    expect(findings[0].text).toContain('12 pages')
+  })
+
+  it('still reports a website and an Instagram separately', () => {
+    const findings = deriveFindings({
+      ingestRuns: [run(), run({ source_type: 'instagram', source_ref: '@torchlight', item_count: 30 })],
+    })
+
+    expect(findings.map((f) => f.source)).toEqual(['website', 'instagram'])
+  })
+})

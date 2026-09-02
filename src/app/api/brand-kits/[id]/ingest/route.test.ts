@@ -19,14 +19,15 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
     resolveWorkspaceActor: (...args: unknown[]) => resolveWorkspaceActorMock(...args),
   }
 })
+const leaseKeys: number[] = []
 vi.mock('@/lib/api/advisory-lock', async (orig) => {
   const actual = await orig<typeof import('@/lib/api/advisory-lock')>()
   return {
     ...actual,
-    withAdvisoryLock: async (_client: unknown, _key: number, work: () => Promise<unknown>) => ({
-      acquired: true,
-      result: await work(),
-    }),
+    withAdvisoryLock: async (_client: unknown, key: number, work: () => Promise<unknown>) => {
+      leaseKeys.push(key)
+      return { acquired: true, result: await work() }
+    },
   }
 })
 vi.mock('@/lib/ingest/apify', () => ({
@@ -107,6 +108,7 @@ function makeService(opts: {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  leaseKeys.length = 0
   delete process.env.APIFY_WEBHOOK_SECRET
   getUserMock.mockResolvedValue({ data: { user: { id: USER } } })
   isApifyConfiguredMock.mockReturnValue(false)
@@ -331,5 +333,57 @@ describe('POST brand-kit ingest', () => {
     })
     expect(svc.inserts).toHaveLength(0)
     expect(extractWebsiteBrandMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-477 — the lease must not make two unrelated reads fight.
+ *
+ * It was keyed `brand-kit-ingest:{kitId}`, one step wider than the invariant it guards: the
+ * in-flight check and the insert inside it BOTH filter by `source_type`, so a website read and an
+ * Instagram read have nothing to say to each other. Keyed together they contended anyway — the
+ * loser took a 409 and, because the run row is inserted inside the lease, left no row for the board
+ * to show or retry. Every client with both a website and an Instagram, which is most of them, hit a
+ * permanently stuck screen 2.
+ *
+ * This asserts the SCOPE the route actually asks for, not a helper's output, because the defect was
+ * in the call site rather than in `hashLockKey`.
+ */
+describe('the ingest lease is per source, not per kit', () => {
+  it('gives a website read and an Instagram read different lease keys', async () => {
+    process.env.APIFY_WEBHOOK_SECRET = 'secret'
+    isApifyConfiguredMock.mockReturnValue(true)
+    startIngestMock.mockResolvedValue({ externalRunId: 'ext-1', actorId: 'actor-1' })
+    extractWebsiteBrandMock.mockResolvedValue({
+      url: 'https://brand.example',
+      colors: [],
+      fonts: [],
+      tokens: {},
+      extracted_at: '2026-09-02T00:00:00.000Z',
+    })
+
+    serviceMock.mockReturnValue(makeService().client)
+    await POST(request({ sourceType: 'website', sourceRef: 'https://brand.example' }), { params })
+
+    serviceMock.mockReturnValue(makeService().client)
+    await POST(request({ sourceType: 'instagram', sourceRef: '@brand' }), { params })
+
+    expect(leaseKeys).toHaveLength(2)
+    // Same kit, different source — they must never be able to block one another.
+    expect(leaseKeys[0]).not.toBe(leaseKeys[1])
+  })
+
+  it('still gives two reads of the SAME source the same key, so a duplicate is refused', async () => {
+    process.env.APIFY_WEBHOOK_SECRET = 'secret'
+    isApifyConfiguredMock.mockReturnValue(true)
+    startIngestMock.mockResolvedValue({ externalRunId: 'ext-1', actorId: 'actor-1' })
+
+    serviceMock.mockReturnValue(makeService().client)
+    await POST(request({ sourceType: 'instagram', sourceRef: '@brand' }), { params })
+
+    serviceMock.mockReturnValue(makeService().client)
+    await POST(request({ sourceType: 'instagram', sourceRef: '@brand' }), { params })
+
+    expect(leaseKeys[0]).toBe(leaseKeys[1])
   })
 })

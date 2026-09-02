@@ -124,10 +124,16 @@ export function OnboardingInterview({
     setLatched(transcriptSubmittedRecently(workspaceId))
   }, [workspaceId])
 
-  // Once the guide exists the latch has done its job. Left behind it would be a stale claim about
-  // a sitting that has moved on.
+  /**
+   * Once the guide exists AND this screen has carried the operator forward, the latch is spent.
+   *
+   * Cleared in the cleanup rather than on sight, because the latch is also what tells the effect
+   * above that this mount is the hand-off rather than a return visit. Clearing it while still
+   * mounted would race that navigation and strand the operator here.
+   */
   useEffect(() => {
-    if (hasVoiceGuide) clearTranscriptLatch(workspaceId)
+    if (!hasVoiceGuide) return
+    return () => clearTranscriptLatch(workspaceId)
   }, [hasVoiceGuide, workspaceId])
 
   /** Server truth OR this browser's memory of the click. Either one hides the box. */
@@ -150,8 +156,22 @@ export function OnboardingInterview({
    * here with no way forward but the rail.
    */
   useEffect(() => {
+    /**
+     * Leave ONLY on the transition, never on arrival.
+     *
+     * `sentThisSession` is this browser's own memory of having submitted the transcript here. It is
+     * what separates "the guide just finished, carry the operator forward" from "the operator came
+     * back to re-read the questions".
+     *
+     * Without that distinction this pushed to `?step=voice` on every mount where a voice guide
+     * existed — which made Back from screen 4 and the rail's Interview entry both dead. Both are
+     * rendered (the chapter is `done`, not `pending`), both mount this screen, and this screen
+     * immediately threw the operator forward again. That is precisely the "the screen advanced
+     * because the work finished" defect the URL pinning was added to remove, reintroduced one
+     * component lower.
+     */
     if (hasVoiceGuide) {
-      router.push(chapterHref('voice'))
+      if (latched) router.push(chapterHref('voice'))
       return
     }
     // Poll while ANYTHING this screen renders is still being made — the questions above as well as
@@ -160,7 +180,7 @@ export function OnboardingInterview({
     if (!inFlight && !questionsPending) return
     const id = setInterval(() => router.refresh(), POLL_MS)
     return () => clearInterval(id)
-  }, [hasVoiceGuide, inFlight, questionsPending, router])
+  }, [hasVoiceGuide, latched, inFlight, questionsPending, router])
 
   return (
     <div className={CHAPTER_BODY_CLASS}>

@@ -172,6 +172,29 @@ describe('suggestFirstTopics — "we could not check" is not "there is nothing"'
     expect(result.topics.map((t) => t.topic)).toEqual(['Good'])
   })
 
+  it('will not call the beat quiet when a search that failed might have answered', async () => {
+    // The gap this closes: the admission of uncertainty used to require EVERY check to fail. Here
+    // one search ANSWERED and found too little, and the other never ran — `survivors` is empty and
+    // "every check failed" is false, so the screen used to tell the operator, in front of the
+    // client, that nothing was running on their beat. It does not know that.
+    modelReturns([
+      { topic: 'Thin', reason: 'r' },
+      { topic: 'Down', reason: 'r' },
+    ])
+    tavilySearchWithStatus.mockImplementation(async (query: string) =>
+      query === 'Thin'
+        ? { sources: sources(1), status: 'ok' }
+        : { sources: null, status: 'unavailable' },
+    )
+
+    const result = await suggestFirstTopics(db, WS)
+
+    expect(result.status).toBe('ok')
+    if (result.status !== 'ok') return
+    expect(result.verified).toBe(false)
+    expect(result.topics.length).toBeGreaterThan(0)
+  })
+
   it('treats a thrown search as unavailable rather than as an empty result', async () => {
     modelReturns([{ topic: 'One', reason: 'r' }])
     tavilySearchWithStatus.mockRejectedValue(new Error('network down'))

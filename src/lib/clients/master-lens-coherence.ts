@@ -42,6 +42,12 @@ import { validateMasterLensStructure } from './master-lens-validator'
 
 /** Small budget of its own. Generation is the expensive call; this is a check, not a second draft. */
 const COHERENCE_TIMEOUT_MS = 60_000
+/**
+ * ONE attempt, no retry — this budget shares a 300s route with a 200s generation and must stay
+ * bounded. Named for what the number MEANS to `callOpenRouter`, because reading `maxRetries: 1` as
+ * "one retry" is exactly the mistake that made `0` look correct.
+ */
+const COHERENCE_ATTEMPTS = 1
 const COHERENCE_MAX_TOKENS = 12288
 /** Low, because the job is adjudication, not writing. */
 const COHERENCE_TEMPERATURE = 0.1
@@ -84,7 +90,14 @@ export async function resolveMasterLensContradictions(
       maxTokens: COHERENCE_MAX_TOKENS,
       temperature: COHERENCE_TEMPERATURE,
       timeout: COHERENCE_TIMEOUT_MS,
-      maxRetries: 0,
+      // ONE attempt. `maxRetries` counts ATTEMPTS, not retries — `callOpenRouterBaseDetailed`
+      // loops `for (attempt = 0; attempt < maxRetries)`. This said `0`, which is not "no retries":
+      // the loop never ran, no request was ever sent, and the function threw
+      // "Failed API after 0 attempts" every single time. The catch below turned that into
+      // `skipped_failed` without a word, so the coherence pass shipped inert — it has never
+      // repaired a contradiction. Same convention as every other caller here; see the note at
+      // `src/lib/content/slop/enforce-constraints.ts`.
+      maxRetries: COHERENCE_ATTEMPTS,
     })
   } catch {
     // The provider failed or the budget lapsed. The lens is fine; it just was not checked.

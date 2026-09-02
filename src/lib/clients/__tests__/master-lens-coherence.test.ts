@@ -56,7 +56,11 @@ describe('it repairs contradictions', () => {
 
     expect(callOpenRouter).toHaveBeenCalledTimes(1)
     const options = callOpenRouter.mock.calls[0][2] as { maxRetries?: number; timeout?: number }
-    expect(options.maxRetries).toBe(0)
+    // ONE, not zero. This line asserted `0` and so pinned the defect in place: `maxRetries` counts
+    // ATTEMPTS, and 0 attempts means the request is never sent. Written from the option's NAME
+    // rather than from what the loop does with it, and a mocked `callOpenRouter` agrees with either
+    // number, so the test read as a careful budget while describing a pass that could not run.
+    expect(options.maxRetries).toBe(1)
     // Small and separate, so this can never be the reason a generation dies. Generation itself is
     // capped at 200s and the route allows 300s.
     expect(options.timeout).toBeLessThanOrEqual(60_000)
@@ -130,5 +134,29 @@ describe('it repairs rather than rewrites', () => {
     expect(prompt).toMatch(/repair pass, not an edit pass/i)
     expect(prompt).toMatch(/do not.*improve the writing/i)
     expect(prompt).toMatch(/not remove, rename or reorder any heading/i)
+  })
+})
+
+/**
+ * The pass has to actually RUN.
+ *
+ * It shipped asking for `maxRetries: 0`, which `callOpenRouterBaseDetailed` reads as zero attempts:
+ * the loop never entered, no request was sent, and it threw before the network. The catch above
+ * turns any provider failure into `skipped_failed` on purpose, so a pass that could never succeed
+ * looked exactly like a pass whose provider was down — and every generation silently skipped its
+ * coherence check.
+ *
+ * Nothing else here could catch it: `callOpenRouter` is mocked in this file, and a mock is happy
+ * with any budget. So assert the budget at the call site, and see
+ * `src/lib/ai/__tests__/openrouter-attempt-budget.test.ts` for what the number means downstream.
+ */
+describe('the coherence call asks for at least one attempt', () => {
+  it('passes a budget that actually sends a request', async () => {
+    callOpenRouter.mockResolvedValue(REPAIRED)
+
+    await resolveMasterLensContradictions(ORIGINAL)
+
+    const options = callOpenRouter.mock.calls[0][2] as { maxRetries?: number }
+    expect(options.maxRetries).toBeGreaterThanOrEqual(1)
   })
 })

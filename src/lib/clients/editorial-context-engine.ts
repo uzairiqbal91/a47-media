@@ -136,10 +136,11 @@ function citedList(
     // two identical rows an operator has to tick twice.
     const dedupeKey = text.toLowerCase()
     if (seen.has(dedupeKey)) continue
-    if (kept.length >= max) {
-      dropped += 1
-      continue
-    }
+    // Hitting the per-field ceiling is NOT a citation failure, and must not be counted as one.
+    // `dropped` is reported as `droppedForNoSource` and logged beside the finding count, so sharing
+    // the counter told an operator that a sweep returning twenty well-cited outlets had fabricated
+    // ten of them. Truncation is silent by design; an uncited claim is the thing worth seeing.
+    if (kept.length >= max) continue
     seen.add(dedupeKey)
     kept.push({ text, sourceUrl })
   }

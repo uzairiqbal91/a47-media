@@ -177,40 +177,46 @@ export function OnboardingIntake({
 
       /**
        * The two source reads, fired here rather than on the server: `/api/brand-kits/[id]/ingest`
-       * owns the advisory lock, the run rows the board reads, the Apify gate and the SSRF-checked
+       * owns the advisory lease, the run rows the board reads, the Apify gate and the SSRF-checked
        * fetch. A blank field is never kicked — that row is `not applicable` on the board (R2), not
        * a doomed fetch.
        *
-       * ─── ONE AT A TIME (ENG-477, end-to-end run 2026-09-02) ───
+       * ─── Why these may go out together (ENG-477) ───
        *
-       * These used to go out together in a `Promise.all`, and that was a race the ingest route is
-       * built to refuse. Its advisory lock is keyed `brand-kit-ingest:{kitId}` — the BRAND KIT, not
-       * the source type — so two concurrent kicks contend, the loser gets a 409 and, because the
-       * run row is INSERTED INSIDE the lock, leaves no row at all.
+       * They could not, for one release. The ingest lease was keyed on the BRAND KIT rather than
+       * the source, so two concurrent kicks contended, the loser got a 409, and — because the run
+       * row is inserted inside the lease — left no row at all. The board then showed "Not started
+       * yet" forever and screen 2's gate, which needs every source settled, never opened. Any
+       * client with both a website and an Instagram was stuck. Caught by running the flow:
+       * Torchlight 9's Instagram read 30 posts and its website never started.
        *
-       * The board then reads no run for that source and shows "Not started yet"; screen 2's gate
-       * requires every source to be settled, so Next never appears. Onboarding was permanently
-       * stuck, silently, for any client with BOTH a website and an Instagram — which is the normal
-       * case. Caught by running the flow: Torchlight 9's Instagram read 30 posts and its website
-       * never started.
-       *
-       * Sequential is the whole fix. It costs a second or two on a screen that then waits a minute
-       * for the read anyway.
+       * The fix was to narrow the lease key to the source, in the route, where it holds for every
+       * caller including the board's retry button. Serialising here was the stopgap and cost real
+       * time on the critical path: a website read completes SYNCHRONOUSLY inside its lease, so the
+       * Instagram actor — the slow one, minutes of its own — did not start until the website
+       * finished. Both refusals are still said out loud, per source.
        */
       const wantsWebsite = Boolean(websiteUrl.trim())
       const wantsInstagram = Boolean(instagram.trim())
       if (wantsWebsite || wantsInstagram) {
         const kitId = await ensureBrandKitId(workspaceId)
         if (kitId) {
-          const failed: string[] = []
-          if (wantsWebsite && !(await kickIngest(kitId, 'website', websiteUrl.trim()))) {
-            failed.push('website')
+          const kicks: Array<Promise<string | null>> = []
+          if (wantsWebsite) {
+            kicks.push(
+              kickIngest(kitId, 'website', websiteUrl.trim()).then((ok) => (ok ? null : 'website')),
+            )
           }
-          if (wantsInstagram && !(await kickIngest(kitId, 'instagram', instagram.trim()))) {
-            failed.push('Instagram')
+          if (wantsInstagram) {
+            kicks.push(
+              kickIngest(kitId, 'instagram', instagram.trim()).then((ok) =>
+                ok ? null : 'Instagram',
+              ),
+            )
           }
-          // Said out loud. A swallowed refusal is what turned a lock collision into a dead end with
-          // nothing on screen to act on — see `kickIngest`.
+          // Said out loud. A swallowed refusal is what turned a lease collision into a dead end
+          // with nothing on screen to act on — see `kickIngest`.
+          const failed = (await Promise.all(kicks)).filter((f): f is string => f !== null)
           if (failed.length > 0) {
             toast.warning(
               `Could not start the ${failed.join(' and ')} read. Start it again from the next screen.`,

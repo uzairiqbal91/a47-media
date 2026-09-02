@@ -127,8 +127,51 @@ export const visualIdentitySchemaForTest = visualIdentitySchema
  */
 export function parseStoredVisualIdentity(stored: unknown): VisualIdentity | null {
   if (!stored || typeof stored !== 'object') return null
+
   const parsed = visualIdentitySchema.safeParse(stored)
-  return parsed.success ? parsed.data : null
+  if (parsed.success) return parsed.data
+
+  /**
+   * One bad field must not throw away the whole identity.
+   *
+   * `safeParse` is all-or-nothing: a `logoUrl` that is not a valid URL, a `style_reference_asset_id`
+   * that is not a UUID, or a `website_signal` written before `extracted_at` existed fails the ENTIRE
+   * object — and the caller then behaves as though the client had never been scraped, drafting their
+   * guideline with no research while a perfectly good palette, typography and subject list sat in
+   * the row. Silently: no log, no board row.
+   *
+   * That is strictly worse than the unchecked cast this function replaced, which at least passed the
+   * good fields through. So a failed parse retries field by field and keeps what validates. The
+   * point of the parse was never strictness for its own sake — it was to stop `undefined.length`
+   * reaching a caller, and a per-field parse does that just as well.
+   *
+   * Null only for a blob where nothing at all survives, which is the supported never-scraped path.
+   */
+  const salvaged: Record<string, unknown> = {}
+  const shape = visualIdentitySchema.shape as Record<string, { safeParse: (v: unknown) => { success: boolean; data?: unknown } }>
+  const row = stored as Record<string, unknown>
+  let kept = 0
+
+  for (const key of Object.keys(shape)) {
+    const field = shape[key].safeParse(row[key])
+    if (field.success) {
+      salvaged[key] = field.data
+      if (row[key] !== undefined) kept += 1
+    }
+  }
+
+  if (kept === 0) return null
+
+  // Re-parse the salvaged object so the caller still receives a value the schema vouches for,
+  // defaults and all. A field that only validates in company with another cannot survive this, and
+  // should not.
+  const rescued = visualIdentitySchema.safeParse(salvaged)
+  if (!rescued.success) return null
+
+  console.warn('[visual-identity] stored identity had unparseable fields; kept the rest', {
+    dropped: Object.keys(row).filter((k) => !(k in salvaged) || salvaged[k] === undefined).length,
+  })
+  return rescued.data
 }
 
 export interface ExtractVisualIdentityInput {

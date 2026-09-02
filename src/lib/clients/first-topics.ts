@@ -180,10 +180,29 @@ async function keepTheSourceable(
     }),
   )
 
-  // If we could not check AT ALL, we do not know that these are bad — only that we cannot tell.
-  // Reporting "the beat is quiet" here would be a confident claim built on a provider outage.
-  const everyCheckFailed = checked.every((c) => c.outcome.status === 'unavailable')
-  if (everyCheckFailed) {
+  const survivors = checked
+    .filter((c) => c.outcome.status === 'ok' && (c.outcome.sources?.length ?? 0) >= MIN_SOURCES)
+    .map(({ candidate, outcome }) => ({
+      ...candidate,
+      sourceCount: outcome.sources?.length ?? 0,
+    }))
+
+  /**
+   * "Their beat is quiet" may only be said when the search actually ANSWERED.
+   *
+   * This used to require EVERY check to have failed before it would admit uncertainty. The checks
+   * are five `search_depth: 'advanced'` calls fired in parallel, so a rate-limit or timeout on some
+   * of them is ordinary rather than exceptional — and four failures plus one thin result left
+   * `survivors` empty with `everyCheckFailed` false. The screen then told the operator, in front of
+   * the client at the end of onboarding, that nothing was running on their beat: a confident claim
+   * about the world built on a provider outage.
+   *
+   * With nothing surviving, ANY failed check is enough to make the quiet claim unsafe. The
+   * unverified path already exists for exactly this and offers the topics without asserting they
+   * are sourced.
+   */
+  const anyCheckFailed = checked.some((c) => c.outcome.status === 'unavailable')
+  if (!survivors.length && anyCheckFailed) {
     return {
       status: 'ok',
       verified: false,
@@ -193,16 +212,9 @@ async function keepTheSourceable(
     }
   }
 
-  const survivors = checked
-    .filter((c) => c.outcome.status === 'ok' && (c.outcome.sources?.length ?? 0) >= MIN_SOURCES)
-    .map(({ candidate, outcome }) => ({
-      ...candidate,
-      sourceCount: outcome.sources?.length ?? 0,
-    }))
-
-  // Angles were proposed and the search answered for them; none had a story behind it. That is a
-  // real, sayable answer — "their beat is quiet today" — and it is NOT a reason to widen the
-  // search to something nobody asked for (R15 / ENG-176).
+  // Angles were proposed and the search ANSWERED for every one of them; none had a story behind it.
+  // That is a real, sayable answer — "their beat is quiet today" — and it is NOT a reason to widen
+  // the search to something nobody asked for (R15 / ENG-176).
   if (!survivors.length) return { status: 'beat_is_quiet' }
 
   // Never padded up to three. Two good stories beat three with a filler.
