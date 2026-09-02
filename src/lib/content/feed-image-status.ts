@@ -43,6 +43,146 @@ export interface FeedImageStatus {
 }
 
 /**
+ * What the RECORD says is happening to a carousel's pictures — ENG-475.
+ *
+ * The feed used to infer this from `hasCarousel && !hasImages` plus a wall clock, which cannot tell
+ * a slow render from a dead one: both are "a carousel with no images", so both were polled for ten
+ * minutes and then left as an identical grey card. `content_render_variants.status` has recorded the
+ * answer for this exact row all along.
+ *
+ * `unknown` is the honest fourth value and is NOT a synonym for `failed`. A row can legitimately have
+ * no variants — every carousel predating the table, and the window between the content row landing
+ * and the first variant being written. Those keep the old bounded heuristic, because "no record" is
+ * the one case where guessing is still all we have.
+ */
+export type FeedRenderState = 'rendering' | 'ready' | 'failed' | 'unknown'
+
+export interface FeedRenderStatus {
+  state: FeedRenderState
+  /** Slides with a picture so far. Drives "3 of 5" rather than an unquantified spinner. */
+  renderedSlides: number
+  /** Declared slide count when the structure carries one; null when it does not. */
+  expectedSlides: number | null
+}
+
+/**
+ * The variant fields this derivation reads. Deliberately structural, so both sides can build one.
+ *
+ * `isSelected` is load-bearing and was missing from the first version, which is how this function
+ * came to call a blank carousel `ready`. Observed live 2026-09-01 on `content_output 3c1f1d4b`:
+ * seven slides requested, slide 1 refused by the image provider's safety filter, the other six
+ * rendered — and because ONE slide failed the whole variant was marked `failed` and never selected,
+ * so `generated_image_urls` stayed empty and the operator saw nothing at all.
+ *
+ * Six real images existed in that row. None of them were reachable. An image nobody can see is not
+ * a rendered carousel, and counting it as one reproduced the exact silence this work removes.
+ */
+export interface FeedRenderVariantFacts {
+  status: string
+  imageCount: number
+  /** Whether this variant's images are the ones the piece actually shows. */
+  isSelected: boolean
+}
+
+/**
+ * What is known about the RUN behind the row, for the window before any variant exists.
+ *
+ * A carousel's row is written before its render starts, so there is a real period with no variant
+ * rows at all — and it is exactly when an operator is watching hardest. Variants alone cannot speak
+ * for it, so the run does.
+ */
+export interface FeedRenderRunFacts {
+  /** The run is still working — `generating`, `awaiting_image` or `rendering`. */
+  inFlight: boolean
+  /** Age of the content row. Used ONLY to hold back a failure verdict, never to declare one. */
+  rowAgeMs: number | null
+}
+
+/**
+ * How long a variant-less row with a FINISHED run is given before it is called failed.
+ *
+ * A carousel run flips to `completed` and its render starts AFTERWARDS, so there is a window where
+ * the run is terminal and no variant row exists yet. Declaring failure inside that window flashes a
+ * false "Render failed" on a perfectly healthy carousel — a worse lie than the silence this work
+ * removes, because it invites the operator to re-render something that is already working.
+ *
+ * FIFTEEN MINUTES, and the number is measured rather than assumed. The first version used two,
+ * reasoning that the gap was "seconds"; watching a live run on 2026-09-01 showed the card go
+ * rendering -> failed -> rendering as the first variant took longer than that to appear. The
+ * assumption was simply wrong, and the cost of being wrong is asymmetric: too long only delays a
+ * failure verdict on a piece already showing nothing, while too short actively lies about a healthy
+ * one.
+ *
+ * Fifteen still catches what matters. The blank carousels measured on prod are hours old, not
+ * minutes, and every one of them is far past this line.
+ *
+ * This clock does not decide whether work is happening — the run and the variants do that. It only
+ * delays a NEGATIVE verdict, which is the one direction where being slow is safe.
+ */
+export const RENDER_FAILURE_GRACE_MS = 15 * 60 * 1000
+
+/**
+ * Collapse a row's variants — and, before any exist, its run — into one state.
+ *
+ * Order matters and is not arbitrary:
+ *   1. Any variant carrying images is READY. A selected variant is the piece; a later failed retry
+ *      beside it does not un-render pictures the operator can already see.
+ *   2. Otherwise an in-flight variant is RENDERING, so an attempt genuinely working outranks a
+ *      sibling that already gave up.
+ *   3. Otherwise, variants that all produced nothing is FAILED — the state that must never read as
+ *      "slow".
+ *   4. With NO variants, the run answers: still working, or finished producing nothing.
+ */
+export function deriveFeedRenderState(
+  variants: readonly FeedRenderVariantFacts[],
+  expectedSlides: number | null = null,
+  run: FeedRenderRunFacts | null = null,
+  /** Images published on the content row itself — the legacy path, and what the feed draws from. */
+  publishedImageCount = 0,
+): FeedRenderStatus {
+  // Progress counts the BEST attempt, including an unselected one: "6 of 7" is true and useful
+  // while a render is working, and it is the honest number to show beside a failure too.
+  const renderedSlides = Math.max(
+    publishedImageCount,
+    variants.reduce((most, v) => Math.max(most, v.imageCount), 0),
+  )
+  const base = { renderedSlides, expectedSlides }
+
+  if (variants.length > 0) {
+    // READY means the operator can SEE pictures — published on the row, or carried by the variant
+    // the piece actually shows. Not merely "images exist somewhere".
+    const visible =
+      publishedImageCount > 0 || variants.some((v) => v.isSelected && v.imageCount > 0)
+    if (visible) return { ...base, state: 'ready' }
+    if (variants.some((v) => v.status === 'queued' || v.status === 'rendering')) {
+      return { ...base, state: 'rendering' }
+    }
+    // Every attempt is over and none of them put a picture on screen. That covers the variant that
+    // reported `pass`/`needs_review` with nothing in it, AND the partial render whose six good
+    // slides were discarded because a seventh was refused — from the operator's seat those are the
+    // same event, and both were previously silent.
+    return { ...base, state: 'failed' }
+  }
+
+  // ─── No variants yet. This is the window the first version of this function left silent ───
+  //
+  // It reasoned that "no record" means we know nothing, so say nothing. That was wrong for the case
+  // that matters most: a carousel seconds old, its copy on screen, its pictures not started. The
+  // operator is watching a card that looks finished and is not — the exact confusion this ticket is
+  // about — and the run knows the answer even though no variant does.
+  if (!run) return { ...base, state: 'unknown' }
+  if (run.inFlight) return { ...base, state: 'rendering' }
+  // The run is DONE and produced no variant at all. That is the 14.4% measured on prod 2026-09-01:
+  // the render threw, the catch wrote nothing, and the run reported success anyway. Held back by the
+  // grace period so the moment between run completion and the first variant insert cannot flash a
+  // false failure.
+  if (run.rowAgeMs !== null && run.rowAgeMs > RENDER_FAILURE_GRACE_MS) {
+    return { ...base, state: 'failed' }
+  }
+  return { ...base, state: 'rendering' }
+}
+
+/**
  * The ONE thumbnail priority chain, shared by the feed route and the image-status poll.
  *
  * These were two copies, and they had already diverged — the poll reproduced three arms and dropped

@@ -22,6 +22,11 @@ import type {
   CarouselQaStatus,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
+  deriveFeedRenderState,
+  type FeedRenderRunFacts,
+  type FeedRenderStatus,
+} from '@/lib/content/feed-image-status'
+import {
   carouselStyleContractTitle,
   readCarouselStyleContract,
   type CarouselStyleContract,
@@ -63,6 +68,34 @@ const TextArticleEditor = dynamic(
   },
 )
 
+/**
+ * How often the open piece re-reads itself while its render is live (ENG-475).
+ *
+ * Slower than the feed's 5s: this is one open piece, the render takes minutes (prod p50 3.2m), and
+ * `/detail` is a heavier read than the narrow image-status question the feed asks.
+ */
+const DETAIL_RENDER_POLL_MS = 10_000
+
+/**
+ * The open piece's render state, from the SAME derivation the feed uses.
+ *
+ * `renderVariants` is already on the detail payload, and the route synthesises a legacy variant for
+ * a pre-table row that has images — so a legacy piece reads `ready` here rather than `unknown`, and
+ * nothing polls for a render that finished long ago.
+ */
+function readDetailRenderState(detail: ContentDetail): FeedRenderStatus {
+  return deriveFeedRenderState(
+    (detail.renderVariants ?? []).map((variant) => ({
+      status: variant.status,
+      imageCount: variant.imageUrls?.length ?? 0,
+      isSelected: variant.isSelected === true,
+    })),
+    detail.carouselCopy?.slides?.length ?? null,
+    detail.renderRun ?? null,
+    detail.generatedImageUrls?.length ?? 0,
+  )
+}
+
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
   source_content?: { headline?: string; body?: string } & Record<string, unknown>
@@ -101,6 +134,13 @@ interface ContentDetail {
   // can legitimately be talking to a deployment that does not send it yet — and a check whose field
   // is missing must render as nothing at all, never as a pass and never as a violation (R7).
   createdAt?: string | null
+  /**
+   * ENG-475 — the run behind this piece, as the SERVER sees it.
+   *
+   * Optional because a browser can be talking to a deployment that predates the field; absent, the
+   * derivation falls back to `unknown` and the piece reads exactly as it did before.
+   */
+  renderRun?: FeedRenderRunFacts | null
   /** #399 — a regulated workspace decides through the compliance route; the review call 403s. */
   regulated?: boolean
   guidelineVerdict?: string | null
@@ -234,6 +274,43 @@ export function ContentDetailPanel({
     }
   }, [contentOutputId])
 
+  /**
+   * Keep the OPEN piece current while its pictures are still being drawn — ENG-475.
+   *
+   * The effect above runs once per `contentOutputId`, so a piece opened mid-render showed its empty
+   * slide frames until the operator closed and re-opened it. That is the surface an operator goes to
+   * PRECISELY BECAUSE the card looked blank, which made it the worst possible place for a one-shot
+   * read.
+   *
+   * Bounded by the STATE, not a clock, for the same reason the feed's poll is: the variant rows say
+   * whether work is happening, and only `rendering` keeps this alive. A finished or failed render
+   * stops it on the next state read, and a piece with no variants never starts it.
+   *
+   * Silent: no `setLoading`, no error surface. This refreshes something already on screen, and a
+   * spinner or an error banner replacing a readable piece because one background poll failed is
+   * worse than showing the slightly older copy until the next tick.
+   */
+  const detailRenderState = detail ? readDetailRenderState(detail) : null
+  const detailIsRendering = detailRenderState?.state === 'rendering'
+  useEffect(() => {
+    if (!detailIsRendering) return
+    let cancelled = false
+    const timer = setInterval(() => {
+      fetch(`/api/content-feed/${contentOutputId}/detail`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: ContentDetail | null) => {
+          if (!cancelled && data) setDetail(data)
+        })
+        .catch(() => {
+          // Transient. The next tick asks again; the piece on screen stays readable meanwhile.
+        })
+    }, DETAIL_RENDER_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [detailIsRendering, contentOutputId])
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="flex items-center gap-2 px-5 py-3 border-b border-black/10 flex-shrink-0">
@@ -331,6 +408,7 @@ function DetailBody({
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
         renderVariants={detail.renderVariants ?? []}
+        renderRun={detail.renderRun ?? null}
       />
     )
   }
@@ -748,6 +826,7 @@ function CarouselDetail({
   qaSnapshot,
   styleContract,
   renderVariants,
+  renderRun,
 }: {
   contentId: string
   slides: DetailSlide[]
@@ -756,6 +835,7 @@ function CarouselDetail({
   qaSnapshot: CarouselQaSnapshot | null
   styleContract: CarouselStyleContract | null
   renderVariants: CarouselRenderVariant[]
+  renderRun: FeedRenderRunFacts | null
 }) {
   // Slides are the source of truth (they carry copy + the aligned image_url). Fall back to the flat
   // generated_image_urls for older content that predates per-slide alignment.
@@ -998,9 +1078,8 @@ function CarouselDetail({
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
           setQa(data.qaSnapshot as CarouselQaSnapshot)
         }
-        toast.success(method === 'compare'
-          ? 'Both carousel versions rendered for comparison'
-          : `${data.imageUrls.length} ${method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} slides rendered`)
+        toast.success(
+          `${data.imageUrls.length} ${method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} slides rendered`)
       } else {
         toast.error(data.error || 'Carousel render failed')
       }
@@ -1072,8 +1151,68 @@ function CarouselDetail({
     }
   }
 
+  /**
+   * ENG-475 — the render state, computed ONCE for this piece.
+   *
+   * Read by the banner AND by every empty slide frame below. They were separate reads at first, and
+   * the frames kept saying "no image" underneath a banner announcing an active render — two parts of
+   * one screen disagreeing about the same fact.
+   */
+  const renderState = deriveFeedRenderState(
+    renderVariants.map((variant) => ({
+      status: variant.status,
+      imageCount: variant.imageUrls?.length ?? 0,
+      isSelected: variant.isSelected === true,
+    })),
+    slides.length || null,
+    renderRun,
+    fallbackUrls.length,
+  )
+
   return (
     <div className="mx-auto max-w-[1080px] space-y-6">
+      {/*
+        ENG-475 — the banner that says whether anything is still happening.
+        FIRST in the panel, above the render controls, because it is the question an operator opened
+        this piece to answer. Below it they see empty slide frames, and empty frames alone cannot
+        distinguish a render three minutes in from one that died an hour ago.
+        Absent entirely once the render is done: a finished piece needs no status, and a banner that
+        is always there is one nobody reads.
+      */}
+      {(() => {
+        const render = renderState
+        if (render.state === 'rendering') {
+          return (
+            <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+              <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin text-amber-700 dark:text-amber-400" />
+              <div>
+                <p className="text-[13px] font-medium text-amber-800 dark:text-amber-300">
+                  Drawing the images
+                  {render.expectedSlides ? ` — ${render.renderedSlides} of ${render.expectedSlides} slides` : ''}
+                </p>
+                {/* The measured range, so a four-minute wait reads as normal rather than broken.
+                    prod 2026-09-01: p50 3.2m, p90 7.8m. */}
+                <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
+                  This usually takes 3–8 minutes. Slides appear here as they finish — no need to reload.
+                </p>
+              </div>
+            </div>
+          )
+        }
+        if (render.state === 'failed') {
+          return (
+            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3">
+              <p className="text-[13px] font-medium text-destructive">
+                The images were not rendered
+              </p>
+              <p className="text-[11px] text-destructive/80">
+                The copy below is saved and safe to edit. Use Render to draw the slides again.
+              </p>
+            </div>
+          )
+        }
+        return null
+      })()}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
@@ -1089,7 +1228,6 @@ function CarouselDetail({
           >
             <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
             <option value="html_css">Layered — GPT Image 2 + editable text</option>
-            <option value="compare">Compare both</option>
           </select>
           {method !== 'html_css' && (
             <>
@@ -1131,7 +1269,7 @@ function CarouselDetail({
           )}
           <Button size="sm" variant="outline" disabled={renderingAll} onClick={renderAll}>
             {renderingAll ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
-            {method === 'compare' ? 'Render both' : 'Render'}
+            Render
           </Button>
         </div>
       </div>
@@ -1182,8 +1320,20 @@ function CarouselDetail({
               // eslint-disable-next-line @next/next/no-img-element
               <img src={it.image} alt={`Slide ${i + 1}`} className="w-full rounded-xl border border-black/10" />
             ) : (
-              <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex items-center justify-center text-xs text-muted-foreground">
-                Slide {i + 1} — no image
+              <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                {/* ENG-475: an empty frame is not self-explanatory. "no image" reads as broken while
+                    the render is working perfectly well — the operator cannot tell a slide that is
+                    coming from one that never will. */}
+                {renderState.state === 'rendering' ? (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground/70" />
+                    <span>Drawing slide {i + 1}…</span>
+                  </>
+                ) : renderState.state === 'failed' ? (
+                  <span className="text-destructive">Slide {i + 1} — not rendered</span>
+                ) : (
+                  <span>Slide {i + 1} — no image</span>
+                )}
               </div>
             )}
             {retryingSlide === i + 1 && (
@@ -1310,6 +1460,25 @@ function CarouselVariantComparison({
           ? variant.renderMetadata.slides[0] as Record<string, unknown> | undefined
           : undefined
         const typographyResolution = firstSlide?.typography_resolution as CarouselTypographyResolution | undefined
+        /**
+         * ENG-454 — why a slide is missing, which the renderer has always stored and this panel has
+         * never read. A variant used to show only the bare word "failed", so an operator could see
+         * that something went wrong and never what. The commonest cause by far is the image provider
+         * declining the subject, which is worth saying rather than leaving them to guess.
+         */
+        const slideErrorByPosition = new Map<number, string>(
+          (Array.isArray(variant.renderMetadata.slides) ? variant.renderMetadata.slides : [])
+            .map((slide) => slide as Record<string, unknown>)
+            .filter((slide) => typeof slide.error === 'string' && typeof slide.position === 'number')
+            .map((slide) => [
+              slide.position as number,
+              /safety system|moderation/i.test(slide.error as string)
+                ? 'the image provider declined this subject'
+                : /timeout|aborted/i.test(slide.error as string)
+                  ? 'the image provider timed out'
+                  : 'image generation failed',
+            ]),
+        )
         return (
           <section key={variant.id} className="space-y-3 rounded-xl border border-black/10 bg-background p-3">
             <div className="flex items-start justify-between gap-3">
@@ -1352,8 +1521,22 @@ function CarouselVariantComparison({
             {!variant.isSelected && (
               <div className="space-y-2">
                 {variant.imageUrls.map((url, index) => (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
+                  /* ENG-454 — an empty entry is a slide that FAILED, and it holds its place so the
+                     surviving images stay under their own copy. Rendering it as an <img> would ask
+                     the browser to fetch the current page and draw a broken-image icon, which is
+                     how a failure came to look like a styling defect. Say what happened instead. */
+                  url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
+                  ) : (
+                    <div
+                      key={`${variant.id}-${index}`}
+                      className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-dashed border-red-300 bg-red-50 px-3 text-center text-[11px] leading-relaxed text-red-700"
+                    >
+                      Slide {index + 1} didn’t render
+                      {slideErrorByPosition.get(index + 1) ? ` — ${slideErrorByPosition.get(index + 1)}` : ''}
+                    </div>
+                  )
                 ))}
               </div>
             )}
@@ -1936,8 +2119,8 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'The copy could not be fitted into this reference layout without losing or overcrowding text.',
   },
   ai_fallback_used: {
-    label: 'AI image used',
-    detail: 'No approved real photo was available for this slide, so a text-free AI fallback was used.',
+    label: 'Illustrated fallback used',
+    detail: 'No approved real photo matched this slide, so a non-photorealistic illustration was generated instead of a synthetic photograph.',
   },
   no_semantic_image_match: {
     label: 'No closely related photo found',
@@ -2160,6 +2343,10 @@ function CarouselQaDetails({
                   <dt className="text-muted-foreground">Image</dt>
                   <dd>
                     {slide.asset.type || 'Unknown'}
+                    {slide.asset.imageRegister ? ` · ${slide.asset.imageRegister}` : ''}
+                    {slide.asset.candidateCount != null
+                      ? ` · ${slide.asset.candidateCount} candidate${slide.asset.candidateCount === 1 ? '' : 's'}`
+                      : ''}
                     {slide.asset.matchScore != null ? ` · score ${slide.asset.matchScore.toFixed(2)}` : ''}
                     {slide.asset.sourceUrl ? (
                       <> · <a className="underline" href={slide.asset.sourceUrl} target="_blank" rel="noreferrer">{sourceLabel(slide.asset.sourceUrl)}</a></>

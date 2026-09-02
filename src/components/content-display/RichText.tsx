@@ -3,6 +3,7 @@
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cn } from '@/lib/utils'
+import { linkifyCitations } from '@/lib/content/citation-links'
 
 /**
  * Renders a generated content body as rich text.
@@ -51,6 +52,12 @@ export const RICH_TEXT_CLASSES = [
   '[&_td]:border [&_td]:border-editorial-rule [&_td]:px-2 [&_td]:py-1',
 ].join(' ')
 
+/**
+ * In-text citation markers (⁽¹⁾) and the appended `Sources:` list arrive here as plain text — the
+ * writer never links a marker, and the canonical footnote has to keep its exact bytes for the
+ * publish-time dedupe and claim-check hash. `linkifyCitations` links both at the render seam, so a
+ * marker takes the operator straight to the source that backs the sentence.
+ */
 export function RichText({
   children,
   className,
@@ -69,7 +76,7 @@ export function RichText({
           ),
         }}
       >
-        {children}
+        {linkifyCitations(children)}
       </ReactMarkdown>
     </div>
   )

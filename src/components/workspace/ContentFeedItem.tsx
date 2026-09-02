@@ -4,6 +4,62 @@ import React from 'react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
+
+/**
+ * What the empty picture slot SAYS — ENG-475.
+ *
+ * The slot itself is unchanged; only its label is. Before this, a carousel with no pictures showed
+ * its format name whether it was two minutes into a healthy render, twenty minutes into a slow one,
+ * or permanently dead — three states, one word, and the operator's only recourse was a reload.
+ *
+ * The format name stays the fallback for everything else on the feed, and for a carousel whose
+ * state has not been answered yet. Silence about a state we do not know is honest; the bug was
+ * silence about states we did.
+ */
+export function renderPlaceholderLabel(
+  item: Pick<FeedItem, 'hasCarousel' | 'renderState'>,
+  fallback: string,
+): { label: string; failed: boolean } {
+  const chip = renderStateChip(item)
+  return chip ? { label: chip.label, failed: chip.failed } : { label: fallback, failed: false }
+}
+
+/**
+ * The render state as a CHIP, shown beside the format badge whether or not there is a thumbnail.
+ *
+ * The picture slot alone was not enough, and the reason is easy to miss: a carousel mid-render
+ * usually DOES have a thumbnail. The feed's chain falls back to the scraped article image, so the
+ * card draws that photo, takes the image branch, and the placeholder label — the only thing saying
+ * a render was happening — never rendered at all. The operator saw a finished-looking card with
+ * someone else's photo on it and no indication anything was still running.
+ *
+ * So the state lives in the badge row, which always renders. The placeholder keeps the same words
+ * for the case where there is genuinely nothing to show.
+ *
+ * Returns null when there is nothing to say: a non-carousel, a state not yet answered, or a
+ * finished render. A chip on a finished piece is noise, and noise is what gets ignored.
+ */
+export function renderStateChip(
+  item: Pick<FeedItem, 'hasCarousel' | 'renderState'>,
+): { label: string; failed: boolean } | null {
+  const state = item.renderState
+  if (!item.hasCarousel || !state) return null
+  if (state.state === 'rendering') {
+    // "3/5" only when the structure declared a count. A bare "Drawing" beats an invented
+    // denominator — a wrong number reads as progress that is not happening.
+    //
+    // "0 of 5" wrapped to two lines and pushed the whole card header down, so the count is written
+    // as a fraction and the chip is `whitespace-nowrap` at both render sites.
+    const progress =
+      state.expectedSlides && state.expectedSlides > 0
+        ? ` ${state.renderedSlides}/${state.expectedSlides}`
+        : ''
+    return { label: `Drawing${progress}`, failed: false }
+  }
+  if (state.state === 'failed') return { label: 'Render failed', failed: true }
+  return null
+}
 
 export interface FeedItem {
   id: string
@@ -42,6 +98,18 @@ export interface FeedItem {
   graphicStatus?: string | null
   /** Why the render failed, shown on the failed card so the operator knows what to do next. */
   graphicError?: string | null
+  /**
+   * ENG-475 — what `content_render_variants` says about this CAROUSEL's pictures.
+   *
+   * The sibling of `graphicStatus`, for the format that never had one. A graphic's queue state was
+   * always readable from `runs.status`; a carousel's never was, because a carousel run flips
+   * straight to `completed` and renders afterwards. So the card inferred "still rendering" from
+   * "carousel with no images" plus a clock, and could not tell a slow render from a dead one.
+   *
+   * Undefined until the poll answers, which is NOT the same as "no render": an undefined state
+   * draws exactly the placeholder it drew before.
+   */
+  renderState?: FeedRenderStatus
   /** ENG-179 R9: the social caption. Present from the moment the copy lands, before any picture. */
   caption?: string | null
   /**
@@ -427,9 +495,19 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <img src={item.thumbnailUrl} alt="" loading="lazy" className="w-full aspect-[4/3] object-cover" />
           ) : (
             <div className="w-full aspect-[4/3] bg-muted flex items-center justify-center">
-              <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">
-                {badge.label}
-              </span>
+              {(() => {
+                const slot = renderPlaceholderLabel(item, badge.label)
+                return (
+                  <span
+                    className={cn(
+                      'text-[11px] font-medium uppercase tracking-wide',
+                      slot.failed ? 'text-destructive' : 'text-muted-foreground',
+                    )}
+                  >
+                    {slot.label}
+                  </span>
+                )
+              })()}
             </div>
           )}
           <div className="p-3">
@@ -437,6 +515,22 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
               <span className={cn('inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold', badge.className)}>
                 {badge.label}
               </span>
+              {(() => {
+                const chip = renderStateChip(item)
+                if (!chip) return null
+                return (
+                  <span
+                    className={cn(
+                      'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
+                      chip.failed
+                        ? 'bg-destructive/10 text-destructive'
+                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                    )}
+                  >
+                    {chip.label}
+                  </span>
+                )
+              })()}
               {item.fromAutomation && (
                 <span
                   className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
@@ -494,10 +588,20 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
           />
         ) : (
-          <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
-            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">
-              {badge.label}
-            </span>
+          <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center p-1">
+            {(() => {
+              const slot = renderPlaceholderLabel(item, badge.label)
+              return (
+                <span
+                  className={cn(
+                    'text-[10px] font-medium uppercase tracking-wide text-center leading-tight',
+                    slot.failed ? 'text-destructive' : 'text-muted-foreground',
+                  )}
+                >
+                  {slot.label}
+                </span>
+              )
+            })()}
           </div>
         )}
 
@@ -511,6 +615,22 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           >
             {badge.label}
           </span>
+          {(() => {
+            const chip = renderStateChip(item)
+            if (!chip) return null
+            return (
+              <span
+                className={cn(
+                  'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
+                  chip.failed
+                    ? 'bg-destructive/10 text-destructive'
+                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                )}
+              >
+                {chip.label}
+              </span>
+            )
+          })()}
           {item.fromAutomation && (
             <span
               className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"

@@ -92,6 +92,11 @@ let omitFromReady: string[] = []
 let feedDateHeader: string | null = null
 /** A 200 whose body does NOT carry `ready` — a proxy, a redeploy, a route refactor. */
 let statusBodyMissingReady = false
+/**
+ * What `content_render_variants` says (ENG-475). `null` omits the `render` map entirely, which is
+ * what a pre-ENG-475 route answers — the backwards-compatible path most tests here exercise.
+ */
+let renderStateForAll: { state: string; renderedSlides: number; expectedSlides: number | null } | null = null
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -106,6 +111,7 @@ beforeEach(() => {
   omitFromReady = []
   feedDateHeader = null
   statusBodyMissingReady = false
+  renderStateForAll = null
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
     if (url.includes('/api/content-feed/image-status')) {
@@ -137,7 +143,12 @@ beforeEach(() => {
               : null,
           ]),
       )
-      return new Response(JSON.stringify({ ready }), { status: 200 })
+      const render = renderStateForAll
+        ? Object.fromEntries(
+            ids.filter((id) => !omitFromReady.includes(id)).map((id) => [id, renderStateForAll]),
+          )
+        : undefined
+      return new Response(JSON.stringify(render ? { ready, render } : { ready }), { status: 200 })
     }
     // BEFORE the feed-list branch. `/api/content-feed/co-1/review` contains `/api/content-feed`,
     // so the list branch matched first: reviews were answered with a feed-list body and silently
@@ -289,46 +300,119 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
   })
 
   /**
-   * `hasCarousel && !hasImages` is TERMINAL for real rows — every carousel from the ENG-427 outage
-   * is one. Without an age gate each would restart the whole budget on every feed mount, forever,
-   * for a render that resolved hours ago.
+   * ENG-475 REPLACES THE AGE GATE. This test asserted the opposite until 2026-09-01: an hours-old
+   * imageless carousel was never polled at all, not even on a fresh mount.
+   *
+   * The gate existed because `hasCarousel && !hasImages` cannot tell a slow render from a dead one,
+   * so age was the only available proxy. It was a bad proxy in both directions — it silenced the
+   * 3.4% of prod renders that legitimately take longer than ten minutes (p90 7.8m, max 71.6m), and
+   * it left every genuinely dead card grey with nothing said.
+   *
+   * Now the row is ASKED ABOUT, once, and the recorded state ends it. That is strictly better than
+   * both: the operator gets an answer instead of a guess, and the poll still stops.
    */
-  it('does not poll a carousel that has been imageless for hours', async () => {
+  it('asks about an hours-old imageless carousel, then retires it on a failed state', async () => {
     const hoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()
     items = [carouselItem({ createdAt: hoursAgo })]
+    renderStateForAll = { state: 'failed', renderedSlides: 0, expectedSlides: 5 }
     vi.useFakeTimers({ shouldAdvanceTime: true })
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(40_000)
-    expect(statusCalls).toEqual([])
+    // Asked at all — the behaviour the age gate made impossible.
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
+
+    // And the operator is TOLD, rather than left with the format name on a grey card.
+    // getAllByText: the state shows in TWO places on a card with no thumbnail — the chip beside the
+    // format badge, and the empty picture slot. The chip is the load-bearing one, because a carousel
+    // mid-render usually DOES have a thumbnail (the scraped article image), which takes the image
+    // branch and never renders the slot's label at all.
+    await waitFor(() => expect(screen.getAllByText(/render failed/i).length).toBeGreaterThan(0))
+
+    // Then it stops: a terminal answer needs no further asking.
+    const afterAnswer = statusCalls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(statusCalls.length).toBe(afterAnswer)
   })
 
   /**
-   * The age bound must hold for a chain ALREADY RUNNING, not only at admission.
+   * The other half of the same swap: a row the server says is LIVE outlives any clock.
    *
-   * Nothing re-renders a card whose images never land, so the render-time filter never runs again.
-   * A row admitted at 19m59s would otherwise keep its full 7m30s budget and poll to ~27 minutes of
-   * age — past the bound its own constant advertises, which is a comment describing something the
-   * code does not do.
+   * This is the case ENG-429's ten-minute window silenced — a healthy render slower than the
+   * window, reported as nothing at all.
    */
-  it('stops once a watched card ages out mid-chain', async () => {
-    // 30s of the 10-minute window left at admission.
-    const almostStale = new Date(Date.now() - (10 * 60 * 1000 - 30_000)).toISOString()
-    items = [carouselItem({ createdAt: almostStale })]
+  it('keeps polling a rendering carousel long past the old ten-minute window', async () => {
+    items = [carouselItem()]
+    renderStateForAll = { state: 'rendering', renderedSlides: 2, expectedSlides: 5 }
     vi.useFakeTimers({ shouldAdvanceTime: true })
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    // Admitted with 30s of age budget left: a few polls happen…
-    await vi.advanceTimersByTimeAsync(20_000)
-    await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
+    // Progress is named, not merely spun.
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waitFor(() => expect(screen.getAllByText(/drawing 2\/5/i).length).toBeGreaterThan(0))
 
-    // …then it crosses 20 minutes old and must stop, long before the 90-poll budget is spent.
+    // Twenty minutes in — past both the old age window and its derived poll budget.
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000)
+    const atTwentyMinutes = statusCalls.length
     await vi.advanceTimersByTimeAsync(30_000)
-    const agedOut = statusCalls.length
+    expect(statusCalls.length).toBeGreaterThan(atTwentyMinutes)
+  })
+
+  /**
+   * ENG-475 review F1 — progress must advance while state stays `rendering`.
+   *
+   * The first patch compared only `.state`, so "Drawing 0/5" never became "Drawing 3/5" for the
+   * life of a healthy render. The chip still said work was happening, but the fraction the PR
+   * promised was frozen.
+   */
+  it('updates the Drawing n/m chip when slide progress advances', async () => {
+    items = [carouselItem()]
+    renderStateForAll = { state: 'rendering', renderedSlides: 0, expectedSlides: 5 }
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderFeed()
+    await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waitFor(() => expect(screen.getAllByText(/drawing 0\/5/i).length).toBeGreaterThan(0))
+
+    renderStateForAll = { state: 'rendering', renderedSlides: 3, expectedSlides: 5 }
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waitFor(() => expect(screen.getAllByText(/drawing 3\/5/i).length).toBeGreaterThan(0))
+  })
+
+  /**
+   * The bound that REPLACED the age bound, on a chain already running.
+   *
+   * ENG-429 needed the age check re-applied inside the tick, because nothing re-renders a card whose
+   * images never land, so a row admitted just under the window would otherwise poll well past it.
+   * With no clock left, the equivalent guarantee is that an UNKNOWN row still exhausts a budget —
+   * the one state where we are back to guessing, and so the one that still needs a bound.
+   */
+  it('still bounds a row whose state never becomes known', async () => {
+    // No `render` map at all: a pre-ENG-475 route, or one whose variant query is failing.
+    const { toast } = await import('sonner')
+    renderStateForAll = null
+    items = [carouselItem()]
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderFeed()
+    await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
+
+    // The unknown budget is deliberately the SAME ten minutes ENG-429 allowed — this must not
+    // become a tighter bound than the code it replaces.
+    await vi.advanceTimersByTimeAsync(9 * 60 * 1000)
+    const beforeExhaustion = statusCalls.length
+    expect(beforeExhaustion).toBeGreaterThan(0)
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+    const exhausted = statusCalls.length
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(statusCalls.length).toBe(agedOut)
+    expect(statusCalls.length).toBe(exhausted)
+    // Cause 5: giving up watching must say so — same idea as useInFlightRunWatcher's toast.
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringMatching(/still waiting on images after 10 minutes/i),
+    )
   })
 
   /**

@@ -387,7 +387,27 @@ export function buildAiImagePrompt(params: {
       ]
     : ['Do not depict any identifiable real individual.']
   return [
-    `Create a text-free editorial news photograph for slide ${params.position} of ${params.total} in a social carousel.`,
+    // ENG-476. A GENERATED image is an illustration, never a photograph.
+    //
+    // This function only runs when the matcher found no real photograph for the slide, so every
+    // image it produces fills a gap in the evidence. Asking for a "photograph" filled that gap with
+    // synthetic photorealism: generic AI stock at best, and on prod run b832690f a fabricated scene
+    // of a real event showing a green SALOON CAR beneath copy naming a green Ford Ranger.
+    //
+    // Measured on that slide with one variable changed: the photograph register drew a saloon car
+    // twice, the illustration register drew the pickup with the cable coils the story describes. The
+    // honest register was also the accurate one — asking for a photograph pushes the model toward a
+    // plausible-looking photo and it falls back on generic subjects, while asking for a drawing lets
+    // it be literal about a stated fact.
+    //
+    // The lead REPLACES the old photograph line rather than sitting alongside it. Previously the
+    // only non-photographic language lived inside `identityPolicy` below and spoke about PEOPLE, not
+    // medium, so the two contradicted and the model arbitrated — which is why one slide came back
+    // photorealistic and another as flat silhouettes from this same call.
+    `Create a text-free editorial ILLUSTRATION for slide ${params.position} of ${params.total} in a social carousel.`,
+    'This is a stylised graphic, not a photograph. Flat vector-style shapes, limited palette, clean',
+    'geometry, no photorealistic texture, no lens effects, no photographic lighting. A reader must',
+    'recognise it as an illustration at a glance and never mistake it for documentary imagery.',
     'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
     'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
@@ -535,6 +555,8 @@ async function resolveAiAsset(params: {
   contentReferenceUrls?: string[]
   protectedPersonNames?: string[]
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+  /** Size of the researched photo pool when this slide fell through to generation. */
+  candidateCount: number
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
@@ -568,6 +590,11 @@ async function resolveAiAsset(params: {
         resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
         asset: {
           assetType: 'ai_fallback',
+          // Every image this function produces is now a drawing, not a photograph. Recorded rather
+          // than inferred, so "how often did we fill an evidence gap, and with what?" is answerable
+          // from the row instead of from reading the prompt.
+          imageRegister: 'illustration',
+          candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
           ...(contentReferenceDropped ? { reasonCodes: ['content_reference_unsupported'] } : {}),
           generationModel: generated.model,
@@ -581,6 +608,7 @@ async function resolveAiAsset(params: {
       return {
         asset: {
           assetType: 'typographic_fallback',
+          candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
           generationPrompt: prompt,
         },
@@ -591,6 +619,7 @@ async function resolveAiAsset(params: {
   return {
     asset: {
       assetType: 'typographic_fallback',
+      candidateCount: params.candidateCount,
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
     },
@@ -1088,6 +1117,7 @@ export async function loadHtmlCarouselContext(
         ? undefined
         : contentReferencesByPosition.get(slide.position),
       fallbackReason,
+      candidateCount: realImageCandidates.length,
       model: options.contentAssetModel,
       fallbackModels: options.contentAssetFallbackModels,
     })
@@ -1291,6 +1321,9 @@ async function saveSlideUrls(
       return {
       position: slide.position,
       asset_type: slide.asset.assetType,
+      // ENG-476 — structured medium + pool size must land on the durable row, not only in memory.
+      image_register: slide.asset.imageRegister,
+      candidate_count: slide.asset.candidateCount,
       reason_code: slide.asset.reasonCode,
       source_url: slide.asset.sourceUrl,
       credit: slide.asset.credit,

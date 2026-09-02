@@ -6,6 +6,22 @@ export type CarouselAssetType = 'real_photo' | 'ai_fallback' | 'typographic_fall
 
 export interface CarouselSlideAssetDecision {
   assetType: CarouselAssetType
+  /**
+   * ENG-476 — the MEDIUM a generated image was asked for. Present only on `ai_fallback`.
+   *
+   * `assetType` says the image was generated; this says what it was generated AS. The two are not
+   * interchangeable: a synthetic photograph filling a gap in the evidence is the thing this ticket
+   * exists to stop, while an illustration of the same subject is ordinary editorial practice.
+   * Recorded so the difference is measurable rather than assumed, and so a reviewer can label the
+   * slide honestly.
+   */
+  imageRegister?: 'illustration'
+  /**
+   * ENG-476 — how many researched photo candidates the matcher had when this slide fell back.
+   * Distinguishes "pool empty" from "pool had N options and none fitted". Present on fallbacks;
+   * absent when a real photo won the slide.
+   */
+  candidateCount?: number
   reasonCode:
     | 'operator_source_primary_image'
     | 'verified_source_relevant_image'
