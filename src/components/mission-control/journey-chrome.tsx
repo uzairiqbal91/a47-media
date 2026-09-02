@@ -5,11 +5,16 @@ import type { ReactNode } from 'react'
  *
  * ─── Why a vocabulary rather than a restyle ───
  *
- * Onboarding is the one product surface an outside customer looks at (KD1), so it is drawn in
- * `DESIGN.md`'s editorial register rather than the dense operator one every other screen uses.
- * Nothing here is new: Fraunces at 500–600, Inter for body, the eyebrow kicker from §4.4, hairline
- * rules, and the editorial tokens. This file just stops five chapters from each inventing their own
- * version of the same three things.
+ * Onboarding is the one product surface an outside customer looks at (KD1), so it is drawn in the
+ * EDITORIAL register rather than the dense operator one every other screen uses. Nothing here is
+ * new: Fraunces at 500–600 and Inter for body (`src/app/fonts.ts`), the eyebrow kicker, hairline
+ * rules, and the `--editorial-*` tokens (`src/app/globals.css`). This file just stops five chapters
+ * from each inventing their own version of the same three things.
+ *
+ * That register used to be specified in a root `DESIGN.md`, which PR #718 purged. The tokens and
+ * the font exports named above are the live definition now — a comment pointing at a deleted
+ * document is worse than one pointing at the code, because it reads as authority that no longer
+ * exists.
  *
  * The alternative — restyling each surface in place — was rejected because U4 and U5 rebuild two of
  * those surfaces anyway. Establishing the vocabulary first means those units consume it instead of

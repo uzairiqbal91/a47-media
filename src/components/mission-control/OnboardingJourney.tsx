@@ -13,8 +13,9 @@ import { chapterHref, nextChapter, previousChapter } from '@/lib/clients/onboard
  * Onboarding is the only surface in this product an outside customer looks at: it is run on a
  * screen-share with the client watching (KD1). Every other product screen is drawn in the dense
  * operator register — `text-sm` bodies, `text-xs` captions — which is right for someone at their own
- * desk and wrong for something a customer is being shown. `DESIGN.md` §4.3 already defines the
- * editorial register for exactly this, so nothing new is invented here; it is applied.
+ * desk and wrong for something a customer is being shown. The editorial register already exists for
+ * exactly this — `--editorial-*` in `src/app/globals.css`, Fraunces and Inter in `src/app/fonts.ts`
+ * — so nothing new is invented here; it is applied through `journey-chrome.tsx`.
  *
  * ─── ONE bar, filling in sequence ───
  *
