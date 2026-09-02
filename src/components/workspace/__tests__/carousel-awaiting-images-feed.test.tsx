@@ -361,6 +361,28 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
   })
 
   /**
+   * ENG-475 review F1 — progress must advance while state stays `rendering`.
+   *
+   * The first patch compared only `.state`, so "Drawing 0/5" never became "Drawing 3/5" for the
+   * life of a healthy render. The chip still said work was happening, but the fraction the PR
+   * promised was frozen.
+   */
+  it('updates the Drawing n/m chip when slide progress advances', async () => {
+    items = [carouselItem()]
+    renderStateForAll = { state: 'rendering', renderedSlides: 0, expectedSlides: 5 }
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderFeed()
+    await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waitFor(() => expect(screen.getAllByText(/drawing 0\/5/i).length).toBeGreaterThan(0))
+
+    renderStateForAll = { state: 'rendering', renderedSlides: 3, expectedSlides: 5 }
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waitFor(() => expect(screen.getAllByText(/drawing 3\/5/i).length).toBeGreaterThan(0))
+  })
+
+  /**
    * The bound that REPLACED the age bound, on a chain already running.
    *
    * ENG-429 needed the age check re-applied inside the tick, because nothing re-renders a card whose
@@ -370,6 +392,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
    */
   it('still bounds a row whose state never becomes known', async () => {
     // No `render` map at all: a pre-ENG-475 route, or one whose variant query is failing.
+    const { toast } = await import('sonner')
     renderStateForAll = null
     items = [carouselItem()]
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -386,6 +409,10 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     const exhausted = statusCalls.length
     await vi.advanceTimersByTimeAsync(60_000)
     expect(statusCalls.length).toBe(exhausted)
+    // Cause 5: giving up watching must say so — same idea as useInFlightRunWatcher's toast.
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringMatching(/still waiting on images after 10 minutes/i),
+    )
   })
 
   /**
