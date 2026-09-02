@@ -1,0 +1,151 @@
+/**
+ * ENG-481 — the Brand Setup overview.
+ *
+ * What it must do: say within a few seconds what is set and what needs attention, link each card
+ * to its own screen, carry no editor a phone could reach, and keep the identity header's three
+ * standing promises (logo, regulated line, missing-approver warning).
+ */
+import { describe, it, expect, vi } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+
+vi.mock('@/components/mission-control/OnboardingBasicsStep', () => ({
+  OnboardingBasicsStep: () => <div data-testid="basics-step" />,
+}))
+
+import { BrandSetupOverview } from '@/components/workspace/brand/BrandSetupOverview'
+import { deriveBrandSetupStatus } from '@/lib/clients/brand-setup-status'
+import type { BrandBookData } from '@/lib/clients/brand-book'
+
+function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
+  return {
+    workspaceId: 'ws-1',
+    workspaceName: 'Takaful Emarat',
+    live: true,
+    logoUrl: null,
+    contentLanguages: ['en', 'ar'],
+    contentLanguage: 'en',
+    websiteUrl: 'https://takafulemarat.com',
+    regulated: false,
+    jurisdiction: null,
+    regulatorName: null,
+    approverCount: 1,
+    masterLens: {
+      lensId: 'lens-1',
+      versionId: 'v-4',
+      versionNumber: 4,
+      markdown: '# Voice\n\nWarm and direct.',
+      isDefinitive: true,
+    },
+    guidelineVersion: null,
+    rulesReview: {
+      guideline: { kind: 'regenerated_since_review' },
+      writingRules: { kind: 'confirmed_current' },
+    },
+    writerConstraints: { ok: false },
+    appliedConstraints: null,
+    visualIdentity: null,
+    ...overrides,
+  }
+}
+
+function renderOverview(data = makeData(), canEdit = true) {
+  const status = deriveBrandSetupStatus({
+    masterLens: data.masterLens
+      ? { versionNumber: data.masterLens.versionNumber, isDefinitive: data.masterLens.isDefinitive }
+      : null,
+    rulesReview: data.rulesReview,
+    visualIdentity: data.visualIdentity,
+    logoUrl: data.logoUrl,
+    websiteUrl: data.websiteUrl,
+    sound: { narrationVoice: null, clonedVoice: null, aspectRatio: '9:16', visualStyle: null },
+  })
+  return render(<BrandSetupOverview data={data} status={status} canEdit={canEdit} />)
+}
+
+describe('the one-line answer', () => {
+  it('counts what is set and names what needs a check and what is missing', () => {
+    renderOverview()
+    const meter = screen.getByTestId('brand-setup-meter')
+    // voice set; rules attention; look unset; sound unset
+    expect(meter).toHaveTextContent('1 of 4 set.')
+    expect(meter).toHaveTextContent('Rules needs a check.')
+    expect(meter).toHaveTextContent('Look and Sound not set.')
+  })
+})
+
+describe('four cards, each a link to its own screen', () => {
+  it('renders voice, rules, look, sound in that order, each linking to ?screen=', () => {
+    renderOverview()
+    const ids = ['voice', 'rules', 'look', 'sound']
+    for (const id of ids) {
+      const card = screen.getByTestId(`brand-setup-card-${id}`)
+      expect(card).toHaveAttribute('href', `/w/ws-1/brand?screen=${id}`)
+    }
+    const order = ids.map((id) => screen.getByTestId(`brand-setup-card-${id}`))
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
+  it('shows the status pill and the summary the status module produced', () => {
+    renderOverview()
+    expect(screen.getByTestId('brand-setup-pill-voice')).toHaveTextContent('Set')
+    expect(screen.getByTestId('brand-setup-pill-rules')).toHaveTextContent('Needs a check')
+    expect(screen.getByTestId('brand-setup-pill-look')).toHaveTextContent('Not set')
+    expect(within(screen.getByTestId('brand-setup-card-voice')).getByText('Version 4 · the writer uses this.')).toBeInTheDocument()
+  })
+
+  it('says which outputs read each section', () => {
+    renderOverview()
+    expect(within(screen.getByTestId('brand-setup-card-sound')).getByText('Video voiceovers')).toBeInTheDocument()
+    expect(within(screen.getByTestId('brand-setup-card-voice')).getByText('Articles')).toBeInTheDocument()
+  })
+
+  it('offers "Set up" on an unset card and "Open" on the rest', () => {
+    renderOverview()
+    expect(within(screen.getByTestId('brand-setup-card-sound')).getByText('Set up')).toBeInTheDocument()
+    expect(within(screen.getByTestId('brand-setup-card-voice')).getByText('Open')).toBeInTheDocument()
+  })
+})
+
+describe('no editor a phone can reach', () => {
+  it('the basics editor is offered to staff on a live workspace, desktop-only', () => {
+    renderOverview()
+    const basics = screen.getByTestId('basics-editor')
+    expect(basics).toBeInTheDocument()
+    // `hidden lg:block`: the one editor on the page is not mounted into a phone's view.
+    expect(basics.className).toMatch(/\bhidden\b/)
+    expect(basics.className).toMatch(/\blg:block\b/)
+  })
+
+  it('is not offered to a non-staff owner', () => {
+    renderOverview(makeData(), false)
+    expect(screen.queryByTestId('basics-editor')).not.toBeInTheDocument()
+  })
+
+  it('renders none of the section editors', () => {
+    const { container } = renderOverview()
+    expect(container.querySelector('textarea')).toBeNull()
+    expect(container.querySelector('input')).toBeNull()
+  })
+})
+
+describe('the identity header keeps its promises', () => {
+  it('renders the persisted website logo, and nothing where there is none', () => {
+    const { unmount } = renderOverview(makeData({ logoUrl: 'https://cdn/logo.png' }))
+    expect(screen.getByTestId('brand-book-logo')).toHaveAttribute('src', 'https://cdn/logo.png')
+    unmount()
+    renderOverview(makeData({ logoUrl: null }))
+    expect(screen.queryByTestId('brand-book-logo')).not.toBeInTheDocument()
+  })
+
+  it('names the regulator', () => {
+    renderOverview(makeData({ regulated: true, jurisdiction: 'AE-DFSA', regulatorName: 'DFSA' }))
+    expect(screen.getByText(/Regulated · DFSA/)).toBeInTheDocument()
+  })
+
+  it('R28 restated: a regulated client with no approver is told, here too', () => {
+    renderOverview(makeData({ regulated: true, jurisdiction: 'AE-DFSA', regulatorName: 'DFSA', approverCount: 0 }))
+    expect(screen.getByText(/Nobody is appointed to approve/)).toBeInTheDocument()
+  })
+})

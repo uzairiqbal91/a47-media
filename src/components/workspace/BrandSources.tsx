@@ -829,70 +829,80 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         </div>
       </div>
 
-      {/* Source type + input */}
-      <div className="space-y-2">
-        <Label className="font-sans text-sm text-foreground">Add a source</Label>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-md border border-border overflow-hidden">
-            {SOURCES.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setSourceType(id)}
-                className={`flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium transition-colors ${
-                  sourceType === id
-                    ? 'bg-primary/5 text-primary'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-              </button>
-            ))}
+      {/* ENG-481 — the scraper controls sit behind one action. What they PRODUCE (fonts, colours,
+          logo, website signal, the gallery) stays in view; the inputs that start a read are opened
+          when someone has a source to add. */}
+      <details className="rounded-lg border border-border bg-card p-4">
+        <summary className="cursor-pointer font-sans text-sm font-medium text-foreground">
+          Add a source
+        </summary>
+        <div className="space-y-4 pt-4">
+          {/* Source type + input */}
+          <div className="space-y-2">
+            <Label className="font-sans text-sm text-foreground">Add a source</Label>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex rounded-md border border-border overflow-hidden">
+                {SOURCES.map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSourceType(id)}
+                    className={`flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium transition-colors ${
+                      sourceType === id
+                        ? 'bg-primary/5 text-primary'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <Input
+                value={sourceRef}
+                onChange={(e) => setSourceRef(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !triggering) addSource()
+                }}
+                placeholder={active.placeholder}
+                className="font-sans text-sm h-10 flex-1 min-w-[200px]"
+              />
+              <Button onClick={addSource} disabled={triggering || !sourceRef.trim()} className="text-[13px]">
+                {triggering && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
+                Add source
+              </Button>
+            </div>
           </div>
-          <Input
-            value={sourceRef}
-            onChange={(e) => setSourceRef(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !triggering) addSource()
-            }}
-            placeholder={active.placeholder}
-            className="font-sans text-sm h-10 flex-1 min-w-[200px]"
-          />
-          <Button onClick={addSource} disabled={triggering || !sourceRef.trim()} className="text-[13px]">
-            {triggering && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
-            Add source
-          </Button>
-        </div>
-      </div>
 
-      {/* Or upload your own references — for images the scrape can't reach */}
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          hidden
-          onChange={(e) => uploadFiles(e.target.files)}
-        />
-        <Button
-          variant="outline"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={uploading}
-          className="text-[13px]"
-        >
-          {uploading ? (
-            <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
-          ) : (
-            <Upload className="h-3.5 w-3.5 mr-1.5" />
-          )}
-          Upload references
-        </Button>
-        <span className="font-sans text-xs text-muted-foreground">
-          Add your own brand images the scrape can&apos;t reach.
-        </span>
-      </div>
+          {/* Or upload your own references — for images the scrape can't reach */}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              hidden
+              onChange={(e) => uploadFiles(e.target.files)}
+            />
+            <Button
+              variant="outline"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className="text-[13px]"
+            >
+              {uploading ? (
+                <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
+              ) : (
+                <Upload className="h-3.5 w-3.5 mr-1.5" />
+              )}
+              Upload references
+            </Button>
+            <span className="font-sans text-xs text-muted-foreground">
+              Add your own brand images the scrape can&apos;t reach.
+            </span>
+          </div>
+        </div>
+      </details>
 
       {/* Recent scrape status */}
       {runs.length > 0 && (

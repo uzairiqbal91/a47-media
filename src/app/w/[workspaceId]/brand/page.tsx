@@ -3,21 +3,31 @@ import { notFound, redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
+import { loadBrandSoundSummary } from '@/lib/clients/brand-setup-summary'
+import { deriveBrandSetupStatus } from '@/lib/clients/brand-setup-status'
+import { BRAND_SCREEN_PARAM, parseBrandScreen } from '@/lib/clients/brand-screen-param'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
-import { BrandBook } from '@/components/workspace/brand/BrandBook'
+import { BrandSetupOverview } from '@/components/workspace/brand/BrandSetupOverview'
+import { BrandScreen } from '@/components/workspace/brand/BrandScreen'
 import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 
 /**
- * ENG-421 U8 — the Brand Book. `/w/[workspaceId]/brand`.
+ * ENG-481 — Brand Setup. `/w/[workspaceId]/brand`, and `?screen=voice|rules|look|sound`.
  *
- * ─── Why this became a SERVER component ───
+ * ─── One route, two shapes ───
  *
- * It was a client component fetching one `brand-doc` endpoint. The Book needs the master lens
- * version, the guideline version, the compliance posture, the confirmed writing limits and what
- * the writer is actually using — and widening one JSON endpoint to carry all of it would have made
- * the browser wait on the slowest read before showing any chapter. Reading on the server means
- * every chapter arrives together, from one consistent snapshot, and no chapter can show a version
- * a neighbouring chapter disagrees with.
+ * With no `screen` this is the OVERVIEW: four status cards, readable on a phone, no editors.
+ * With one it is that section's focused screen, which carries the editors and is desktop-only —
+ * the same wall the whole page used to stand behind, now only where the width is needed.
+ *
+ * The screen is in the URL rather than component state because the editors call
+ * `router.refresh()` after a save, and state would snap back to the overview on every refresh.
+ *
+ * ─── Why this is a SERVER component ───
+ *
+ * Every screen needs the master lens version, the guideline version, the compliance posture and
+ * the confirmed writing limits from ONE consistent snapshot, so no screen can show a version a
+ * neighbouring one disagrees with. `loadBrandBook` reads them together.
  *
  * ─── The gate ───
  *
@@ -29,16 +39,20 @@ import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 
 export const dynamic = 'force-dynamic'
 
-type Params = { params: Promise<{ workspaceId: string }> }
+type Props = {
+  params: Promise<{ workspaceId: string }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}
 
-export default async function WorkspaceBrandPage({ params }: Params) {
-  const { workspaceId } = await params
+export default async function WorkspaceBrandPage({ params, searchParams }: Props) {
+  const [{ workspaceId }, query] = await Promise.all([params, searchParams])
+  const screen = parseBrandScreen(query[BRAND_SCREEN_PARAM])
 
   const supabase = await createClient()
   const {
     data: { user },
   } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+  if (!user) redirect('/auth/login')
 
   const service = await createServiceClient()
   const { data: workspaceRow } = await service
@@ -67,18 +81,35 @@ export default async function WorkspaceBrandPage({ params }: Params) {
   if (!isStaff && workspace.created_by !== user.id) notFound()
 
   const live = isWorkspaceUnlocked(workspace.onboarding_status)
-  const [data, currentUserDisplayName] = await Promise.all([
+  const [data, currentUserDisplayName, sound] = await Promise.all([
     loadBrandBook(service, { workspaceId, workspaceName: workspace.name, live }),
     resolvePublisherDisplayName(service, user.id),
+    // Only the overview's Sound card needs the voice settings; the screens do not.
+    screen ? Promise.resolve(null) : loadBrandSoundSummary(service, workspaceId),
   ])
+
+  if (!screen) {
+    const status = deriveBrandSetupStatus({
+      masterLens: data.masterLens
+        ? { versionNumber: data.masterLens.versionNumber, isDefinitive: data.masterLens.isDefinitive }
+        : null,
+      rulesReview: data.rulesReview,
+      visualIdentity: data.visualIdentity,
+      logoUrl: data.logoUrl,
+      websiteUrl: data.websiteUrl,
+      sound,
+    })
+    return <BrandSetupOverview data={data} status={status} canEdit={isStaff} />
+  }
 
   return (
     <DesktopOnly
-      title="Brand Setup needs a bigger screen"
-      body="Colours, fonts, logos and the source documents behind them are edited side by side and compared as you go. That works at a desk and badly on a phone, so we do not pretend otherwise."
-      resumeHref={`/w/${workspaceId}/brand`}
+      title="Editing Brand Setup needs a bigger screen"
+      body="The voice guide, the rules, the colours, typefaces and logo are edited side by side and compared as you go. That works at a desk and badly on a phone, so we do not pretend otherwise. The overview still reads on a phone."
+      resumeHref={`/w/${workspaceId}/brand?${BRAND_SCREEN_PARAM}=${screen}`}
     >
-      <BrandBook
+      <BrandScreen
+        screen={screen}
         data={data}
         canEdit={isStaff}
         currentUserDisplayName={currentUserDisplayName ?? 'Staff'}

@@ -10,6 +10,9 @@ import { toast } from 'sonner'
 import type { AgentConfig } from '@/lib/workspace/workspace-types'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { ChatPreferencesPanel } from '@/components/workspace/ChatPreferencesPanel'
+import { LearningRulesSection } from '@/components/workspace/LearningRulesPanel'
+import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
+import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
 import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
 
 const FORMAT_OPTIONS = [
@@ -238,6 +241,36 @@ export default function WorkspaceConfigPage() {
           {saving ? 'Saving...' : 'Save Changes'}
         </Button>
       </div>
+
+      {/* ENG-481 — the engine room. These three left Brand Setup because they are staff tools,
+          not facts about the brand: what the writer read on the last piece, the rules it learned
+          from rejections, and every past version of the voice guide. Each panel fetches and saves
+          for itself; the Save button above does not touch them.
+          Staff-only for the same reason as the chat preferences: their routes answer a non-staff
+          session with a refusal, and a panel that 403s on every read is worse than no panel. */}
+      {isStaffViewer && (
+        <div className="mt-10 space-y-6 border-t border-border pt-8" data-testid="engine-room">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-foreground">Engine room</h2>
+            <p className="font-sans text-xs text-muted-foreground mt-0.5">
+              What the writer is reading, what it has learned, and what the voice guide used to say.
+              None of this is on the client&apos;s Brand Setup page.
+            </p>
+          </div>
+          <section className="bg-card border rounded-lg p-5">
+            <WriterInputsPanel workspaceId={workspace.id} />
+          </section>
+          <section className="bg-card border rounded-lg p-5">
+            <LearningRulesSection workspaceId={workspace.id} />
+          </section>
+          <section className="bg-card border rounded-lg p-5">
+            <h3 className="font-display text-base font-semibold text-foreground mb-3">
+              Voice guide history
+            </h3>
+            <LensVersionHistoryList workspaceId={workspace.id} lensType="master" />
+          </section>
+        </div>
+      )}
     </div>
   )
 }

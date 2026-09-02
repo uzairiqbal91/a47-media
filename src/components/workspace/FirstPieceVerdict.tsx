@@ -65,7 +65,7 @@ export function FirstPieceVerdict({
         does not exist. Dismissing the question is the whole action.
       */}
       <Button asChild variant="outline" size="sm">
-        <Link href={`/w/${workspaceId}/brand`}>No — fix their voice</Link>
+        <Link href={`/w/${workspaceId}/brand?screen=voice`}>No — fix their voice</Link>
       </Button>
     </aside>
   )
