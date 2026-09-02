@@ -1303,6 +1303,25 @@ function CarouselVariantComparison({
           ? variant.renderMetadata.slides[0] as Record<string, unknown> | undefined
           : undefined
         const typographyResolution = firstSlide?.typography_resolution as CarouselTypographyResolution | undefined
+        /**
+         * ENG-454 — why a slide is missing, which the renderer has always stored and this panel has
+         * never read. A variant used to show only the bare word "failed", so an operator could see
+         * that something went wrong and never what. The commonest cause by far is the image provider
+         * declining the subject, which is worth saying rather than leaving them to guess.
+         */
+        const slideErrorByPosition = new Map<number, string>(
+          (Array.isArray(variant.renderMetadata.slides) ? variant.renderMetadata.slides : [])
+            .map((slide) => slide as Record<string, unknown>)
+            .filter((slide) => typeof slide.error === 'string' && typeof slide.position === 'number')
+            .map((slide) => [
+              slide.position as number,
+              /safety system|moderation/i.test(slide.error as string)
+                ? 'the image provider declined this subject'
+                : /timeout|aborted/i.test(slide.error as string)
+                  ? 'the image provider timed out'
+                  : 'image generation failed',
+            ]),
+        )
         return (
           <section key={variant.id} className="space-y-3 rounded-xl border border-black/10 bg-background p-3">
             <div className="flex items-start justify-between gap-3">
@@ -1345,8 +1364,22 @@ function CarouselVariantComparison({
             {!variant.isSelected && (
               <div className="space-y-2">
                 {variant.imageUrls.map((url, index) => (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
+                  /* ENG-454 — an empty entry is a slide that FAILED, and it holds its place so the
+                     surviving images stay under their own copy. Rendering it as an <img> would ask
+                     the browser to fetch the current page and draw a broken-image icon, which is
+                     how a failure came to look like a styling defect. Say what happened instead. */
+                  url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
+                  ) : (
+                    <div
+                      key={`${variant.id}-${index}`}
+                      className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-dashed border-red-300 bg-red-50 px-3 text-center text-[11px] leading-relaxed text-red-700"
+                    >
+                      Slide {index + 1} didn’t render
+                      {slideErrorByPosition.get(index + 1) ? ` — ${slideErrorByPosition.get(index + 1)}` : ''}
+                    </div>
+                  )
                 ))}
               </div>
             )}
