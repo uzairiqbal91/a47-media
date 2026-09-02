@@ -28,6 +28,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter } from '@/lib/ai'
 import { LENS_REVIEW_PROMPT } from '@/lib/ai/lens-prompts'
+import {
+  changedLines,
+  describeChangeScope,
+  scopeFindingsToChange,
+} from '@/lib/clients/lens-review-scope'
 import { classifyEditorialGuidelineApproval } from '@/lib/brand/brand-identity'
 import { getCurrentLensVersion } from './lens-persistence'
 
@@ -439,6 +444,14 @@ export interface RunLensReviewParams {
   lensVersionId: string
   masterLensMarkdown: string
   trigger: 'auto' | 'on_demand'
+  /**
+   * The version this one replaced, when there is one.
+   *
+   * ENG-477 — supplying it scopes the review to what the operator actually changed
+   * (`lens-review-scope.ts`). Absent or null means an unscoped review of the whole document, which
+   * is right for a first version and is what every caller did before this existed.
+   */
+  previousMasterLensMarkdown?: string | null
 }
 
 /**
@@ -484,18 +497,40 @@ export async function runLensReview(
       masterLensMarkdown: params.masterLensMarkdown,
     })
 
-    const raw = await callOpenRouter(LENS_REVIEW_PROMPT, buildReviewUserPrompt(sources), {
+    /**
+     * What changed since the version this one replaced.
+     *
+     * Empty when there is no previous version, or when the edit added no new text — and empty means
+     * NO scoping, so the review behaves exactly as it always did. See `lens-review-scope.ts` for
+     * why this fails open.
+     */
+    const changed = params.previousMasterLensMarkdown
+      ? changedLines(params.previousMasterLensMarkdown, params.masterLensMarkdown)
+      : []
+
+    const raw = await callOpenRouter(
+      LENS_REVIEW_PROMPT,
+      buildReviewUserPrompt(sources, describeChangeScope(changed)),
+      {
       model: LENS_REVIEW_MODEL,
       maxTokens: LENS_REVIEW_MAX_TOKENS,
       temperature: LENS_REVIEW_TEMPERATURE,
       timeout: LENS_REVIEW_TIMEOUT_MS,
       maxRetries: LENS_REVIEW_MAX_RETRIES,
       responseFormat: { type: 'json_object' },
-    })
+      },
+    )
 
-    const findings = parseLensReviewFindings(raw)
+    const parsedFindings = parseLensReviewFindings(raw)
     // Before ANY row is written. A finding that reaches the table has had its quotes checked.
-    validateLensReviewEvidence(findings, sources)
+    //
+    // Validation runs on EVERYTHING the model returned, before scoping. A finding that quotes text
+    // nobody was shown is a fabrication, and it must fail the run whether or not the scope would
+    // have dropped it — a filter is not a substitute for the evidence check, and letting the two
+    // swap places would make the run's integrity depend on what the operator happened to edit.
+    validateLensReviewEvidence(parsedFindings, sources)
+
+    const findings = scopeFindingsToChange(parsedFindings, changed)
 
     if (findings.length > 0) {
       const { error } = await client.from('lens_review_findings').insert(
@@ -541,13 +576,23 @@ export async function runLensReview(
   }
 }
 
-function buildReviewUserPrompt(sources: LensReviewSourceTexts): string {
+function buildReviewUserPrompt(
+  sources: LensReviewSourceTexts,
+  changeScope: string | null,
+): string {
   // The tags are the same labels `evidence.source` uses, so what the model was shown and what the
   // checker searches are named identically. Renaming one without the other silently fails every
   // quote from the renamed block.
-  return LENS_REVIEW_SOURCES.map(
+  const blocks = LENS_REVIEW_SOURCES.map(
     (key) => `<${key}>\n${sources[key] || '(none supplied)'}\n</${key}>`,
-  ).join('\n\n')
+  )
+
+  // The scope goes LAST and outside the source tags. Inside one it would become quotable text that
+  // `validateLensReviewEvidence` searches, and a model could then cite the instructions back as
+  // evidence from the document.
+  if (changeScope) blocks.push(changeScope)
+
+  return blocks.join('\n\n')
 }
 
 /**

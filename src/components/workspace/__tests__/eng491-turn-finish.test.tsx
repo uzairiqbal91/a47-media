@@ -61,6 +61,23 @@ vi.mock('@ai-sdk/react', () => ({
 
 import { ChatPanel } from '../ChatPanel'
 
+/**
+ * ENG-477 — ChatPanel now reads the router.
+ *
+ * `useFirstPiece` (the consumer of `/w/{id}?prompt=first-piece`) calls `useRouter` and
+ * `useSearchParams` to disarm the URL before it auto-sends the first-article brief. Without this
+ * mock every render of ChatPanel throws "invariant expected app router to be mounted".
+ *
+ * `useSearchParams` returns EMPTY on purpose: these files are about the live-view and turn-finish
+ * behaviour, and a `prompt=first-piece` param would fire an unrelated agent turn inside them.
+ */
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/w/ws-1',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
+
 const CONV = '11111111-2222-4333-8444-555555555555'
 const TASK = 'task-1'
 

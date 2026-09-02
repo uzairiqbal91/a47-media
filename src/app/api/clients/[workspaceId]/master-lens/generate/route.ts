@@ -6,7 +6,6 @@ import {
 } from '@/lib/workspace/staff-workspace-client'
 import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
-import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 
 /**
  * POST /api/clients/[workspaceId]/master-lens/generate
@@ -159,21 +158,21 @@ export async function POST(_req: NextRequest, { params }: Params) {
     // recovery states and `WORKSPACE_UNLOCK_FAILURE_KIND` alerts around `markMasterDefinitive`
     // still exist — they moved to the receipt orchestration with the promotion itself.
 
-    // ─── ENG-404 U12 (R20, R24; KD12): review the Lens we just generated ───
+    // ─── ENG-477: a GENERATED lens is not reviewed; an EDITED one is ───
     //
-    // Fires for EVERY generated Master Lens, promoted or not — the review reads the version by id,
-    // and a draft that is about to be promoted is exactly when a contradiction is cheapest to fix.
+    // ENG-404 U12 fired a review here for every generated Master Lens, promoted or not, reasoning
+    // that a contradiction is cheapest to fix early. That reasoning still holds — what changed is
+    // where the check belongs.
     //
-    // Enqueue only. The review runs on Opus 5 across four documents and this handler has already
-    // spent most of its 300s budget synthesising; running it inline would turn a slow advisory check
-    // into a lost Lens. `enqueueLensReview` never throws, so nothing below this line can fail
-    // because of it.
-    await enqueueLensReview({
-      workspaceId,
-      lensId: result.lensId,
-      lensVersionId: result.versionId,
-      trigger: 'auto',
-    })
+    // A freshly generated lens contains nothing a human wrote, so a review of it is the generator
+    // grading its own homework in front of an operator who has not yet read the document. On screen
+    // it read as an unexplained task appearing before they had done anything, and it returned on
+    // every refresh because the run row persists. The coherence check for generated output belongs
+    // inside generation; a REVIEW is what a human asks for after they have edited.
+    //
+    // The ONE remaining trigger is the operator asking, through
+    // `POST /api/clients/[workspaceId]/lens-review`, behind the Review control on the lens itself.
+    // Not the save route, which enqueues promotion and guideline regeneration and no review.
 
     // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
     return NextResponse.json(

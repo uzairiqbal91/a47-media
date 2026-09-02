@@ -1,12 +1,12 @@
 'use client'
 
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { BookOpen, Eye, Mic, Music4, Printer, ShieldCheck } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 import { MasterLensCards } from '@/components/clients/MasterLensCards'
-import { ClientConfirmationCard } from '@/components/clients/ClientConfirmationCard'
 import { LensReviewCard } from '@/components/clients/LensReviewCard'
 import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
 import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCard'
@@ -60,6 +60,14 @@ export interface BrandBookProps {
 
 export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookProps) {
   const router = useRouter()
+  /**
+   * ENG-477 — the review is offered after an edit, here as in onboarding.
+   *
+   * Both surfaces mount the same card and must behave the same way; a live client whose Brand Book
+   * showed a permanent review invitation while onboarding did not would just be the old bug with a
+   * smaller audience.
+   */
+  const [editedThisSession, setEditedThisSession] = useState(false)
 
   return (
     <div className="flex-1 space-y-10 p-6">
@@ -80,7 +88,10 @@ export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookPr
                 initialMd={data.masterLens.markdown}
                 initialVersion={data.masterLens.versionNumber}
                 isDefinitive={data.masterLens.isDefinitive}
-                onSaved={() => router.refresh()}
+                onSaved={() => {
+                  setEditedThisSession(true)
+                  router.refresh()
+                }}
               />
             ) : (
               <div className="rounded-lg border border-border bg-card p-4">
@@ -99,21 +110,22 @@ export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookPr
                 : 'Saving a section here rebuilds the rules underneath it. Nothing reaches the writer until this client goes live.'}
             </p>
 
-            {/* R23 — the client's sign-off lives HERE, not in onboarding. It is a different fact
-                from "staff checked the AI's work", and it happens when the client actually
-                blesses the voice, which is rarely the day onboarding finishes. */}
-            <ClientConfirmationCard
-              workspaceId={data.workspaceId}
-              lensId={data.masterLens.lensId}
-              currentVersionId={data.masterLens.versionId}
-              currentVersionNumber={data.masterLens.versionNumber}
-              // The three-way state, passed through. A failed read renders the card's own
-              // read-failed arm rather than an "unconfirmed" one that offers an overwrite.
-              state={data.clientConfirmation}
-              isLive={data.live}
-            />
+            {/*
+              ENG-477 — the client sign-off card is removed here too, on Andre's instruction:
+              "not needed at all. It's not recorded. It doesn't change anything."
 
-            <LensReviewCard workspaceId={data.workspaceId} onApplied={() => router.refresh()} />
+              R23 argued it belonged HERE rather than in onboarding, because a client blessing the
+              voice is a different fact from staff checking the AI's work, and rarely happens on
+              the day onboarding finishes. That distinction is real — but nothing downstream ever
+              read the answer, so recording it changed nothing and asking cost an operator a
+              decision on a call. Removed from both surfaces rather than moved again.
+            */}
+
+            <LensReviewCard
+              workspaceId={data.workspaceId}
+              revealed={editedThisSession}
+              onApplied={() => router.refresh()}
+            />
 
             {/*
               Version history, kept rather than retired with the wizard that used to host it.

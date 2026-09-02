@@ -9,7 +9,6 @@ import {
   WORKSPACE_UNLOCK_FAILURE_KIND,
 } from '@/lib/clients/master-lens-definitive'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 
 /**
  * ENG-421 U3 (R12, R13, R14, R24; KTD2, KTD4, KTD5) — everything a Master Lens save owes.
@@ -299,29 +298,25 @@ function sample(entries: string[], limit = 3): string {
   return rest > 0 ? `${shown}, and ${rest} more` : shown
 }
 
-/**
- * The advisory review (R13).
+/*
+ * ─── ENG-477: the advisory review (R13) is no longer queued from here ───
  *
- * It targets the CURRENT Master Lens version rather than this workflow's input. Coalescing means
- * one review covers a burst of saves; a review of a version the operator has already edited past
- * would be advice about words that no longer exist. `enqueueLensReview` never throws, and
- * `lens_review_runs`' one-running-per-lens index is what makes the burst collapse to one review.
+ * This step used to enqueue a review of the current Master Lens after every rules rebuild. Because
+ * the onboarding chain rebuilds the rules from the FIRST generated lens (R14), that made a review
+ * appear during onboarding for a client nobody had edited — the reported bug, and the trigger that
+ * survived removing the two obvious ones in `onboarding-lens-chain.ts` and `master-lens/generate`.
+ *
+ * Andre, 2026-09-01: *"There should be a 'review' button on the master house lens here. If the user
+ * doesn't click review, then the lens review will not basically start."*
+ *
+ * So a review is now started by exactly one thing: the operator asking for one, through
+ * `POST /api/clients/[workspaceId]/lens-review`. That leaves `enqueueLensReview` with a single
+ * caller, which is the point — three implicit triggers is how a review ended up in front of someone
+ * who had not touched the document.
+ *
+ * The coalescing reasoning that lived here is preserved in the route: `lens_review_runs`'
+ * one-running-per-lens index still collapses a burst of clicks into one review.
  */
-async function reviewCurrentVersion(input: GuidelineRegenInput): Promise<void> {
-  'use step'
-  const client = await createServiceClient()
-  const current = await getCurrentLensVersion(client, {
-    workspaceId: input.workspaceId,
-    lensType: 'master',
-  })
-
-  await enqueueLensReview({
-    workspaceId: input.workspaceId,
-    lensId: current?.lensId ?? input.lensId,
-    lensVersionId: current?.versionId ?? input.versionId,
-    trigger: 'auto',
-  })
-}
 
 async function promotionStep(input: GuidelineRegenInput): Promise<PromotionOutcome> {
   'use step'
@@ -356,6 +351,4 @@ export async function guidelineRegenWorkflow(input: GuidelineRegenInput): Promis
       passes: trailingPasses,
     })
   }
-
-  await reviewCurrentVersion(parsed)
 }

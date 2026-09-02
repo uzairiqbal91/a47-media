@@ -6,7 +6,7 @@
  * divergence there does not fail loudly — it re-opens R16/R30 while the migration reports success.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 
@@ -288,10 +288,11 @@ describe('R35 — the confirmation never gates', () => {
   const ALLOWED_MODULE_CONSUMERS = [
     // Writes one, via the POST route.
     'src/app/api/clients/[workspaceId]/master-lens/[lensId]/client-confirmation/route.ts',
-    // Reads one, for display, and passes it to the card.
-    'src/app/mission-control/onboard/[workspaceId]/page.tsx',
-    // Type-only: the card's props.
-    'src/components/clients/ClientConfirmationCard.tsx',
+    //
+    // ENG-477 retired the card, and with it the onboarding page's read — that read existed only to
+    // feed the card, so keeping it would have been a Supabase call and an ops-alert path serving
+    // nothing on screen. The route remains the single consumer: it still WRITES confirmations, and
+    // the ones already stored are preserved. The UI is retired; the data is not.
   ]
 
   const COMPOSITION_ROOT = 'src/app/mission-control/onboard/[workspaceId]/page.tsx'
@@ -371,44 +372,50 @@ describe('R35 — the confirmation never gates', () => {
   })
 })
 
-describe('R35 is actually reachable', () => {
-  // I shipped the helper, the route, the migration and the dialog into a PR with NO entry point —
-  // nothing rendered the dialog and nothing read the confirmation. Built-and-unreachable is the
-  // defect shape this repo keeps recording, and a component test would not have caught it because
-  // the component was fine. This asserts the WIRING.
-  it('the dialog is rendered by a card, and the card by BOTH surfaces', () => {
-    const card = readFileSync(
-      join(process.cwd(), 'src/components/clients/ClientConfirmationCard.tsx'),
-      'utf8',
-    )
-    expect(card).toMatch(/<ClientConfirmationDialog/)
-
-    // ENG-421 U10 replaced `OnboardingFlow` with the build board, and U8 added the Brand Book. The
-    // card now has TWO hosts, and both are asserted: R23 puts the client's sign-off in the Brand
-    // Book, and an onboarding client has no Brand Book to reach — so losing either host would make
-    // the confirmation unreachable for half the clients, which is exactly the shape this test
-    // exists to catch.
+describe('R35 is RETIRED — the client-confirmation card is gone from both surfaces', () => {
+  // This block used to assert the opposite, and for a good reason: the helper, route, migration and
+  // dialog once shipped into a PR with NO entry point, and "built and unreachable" is the defect
+  // shape this repo keeps recording. So the wiring was pinned.
+  //
+  // ENG-477 retires the feature. Andre, 2026-09-01: "not needed at all. It's not recorded. It
+  // doesn't change anything. It's completely optional." A control that gates nothing and is read by
+  // nothing still costs an operator a decision, on a client call.
+  //
+  // The assertion INVERTS rather than disappearing. A deleted test would let the card drift back in
+  // unnoticed; this one fails if a mount reappears, which is the same protection pointed the other
+  // way. The API route and the stored confirmations are deliberately untouched — the UI is retired,
+  // the data is preserved.
+  it('is mounted by neither onboarding nor the Brand Book', () => {
+    // `OnboardingBoardEditors.tsx` was the third host and is now DELETED along with the rest of the
+    // build board, so naming it here would fail on a missing file rather than on a returning mount.
+    // The onboarding surface it belonged to is `OnboardingGuidelineScreen`, which is where an
+    // editor for this would land if anyone re-added one.
     for (const host of [
-      'src/components/mission-control/OnboardingBoardEditors.tsx',
+      'src/components/mission-control/OnboardingGuidelineScreen.tsx',
       'src/components/workspace/brand/BrandBook.tsx',
     ]) {
-      expect(readFileSync(join(process.cwd(), host), 'utf8'), host).toMatch(
+      expect(readFileSync(join(process.cwd(), host), 'utf8'), host).not.toMatch(
         /<ClientConfirmationCard/,
       )
     }
   })
 
-  it('both surfaces actually READ the confirmation', () => {
+  it('leaves no component behind for nothing to render', () => {
+    // The two component files are deleted, not merely unmounted. An unmounted component with its
+    // own tests is the dead-code shape this repo treats as a defect in its own right.
+    for (const gone of [
+      'src/components/clients/ClientConfirmationCard.tsx',
+      'src/components/clients/ClientConfirmationDialog.tsx',
+    ]) {
+      expect(existsSync(join(process.cwd(), gone)), gone).toBe(false)
+    }
+  })
+
+  it('no longer asks the onboarding page to read a confirmation nothing displays', () => {
     const page = readFileSync(
       join(process.cwd(), 'src/app/mission-control/onboard/[workspaceId]/page.tsx'),
       'utf8',
     )
-    expect(page).toMatch(/loadClientConfirmation\(/)
-    expect(page).toMatch(/clientConfirmation=\{/)
-
-    // The Brand Book reads it through its own loader rather than the page, so the grep has to
-    // follow the data, not the file.
-    const bookLoader = readFileSync(join(process.cwd(), 'src/lib/clients/brand-book.ts'), 'utf8')
-    expect(bookLoader).toMatch(/loadClientConfirmation\(/)
+    expect(page).not.toMatch(/clientConfirmation=\{/)
   })
 })

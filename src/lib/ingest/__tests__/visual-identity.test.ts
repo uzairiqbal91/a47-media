@@ -21,7 +21,7 @@ vi.mock('@/lib/ai/openrouter', async () => {
 })
 
 import { GEMINI_FLASH_LATEST_MODEL } from '@/lib/ai/openrouter'
-import { extractVisualIdentity, visualIdentitySchemaForTest } from '../visual-identity'
+import { extractVisualIdentity, visualIdentitySchemaForTest, parseStoredVisualIdentity } from '../visual-identity'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 
 const IMAGES = ['https://x.supabase.co/storage/v1/object/sign/ws/kit/a.jpg']
@@ -239,5 +239,71 @@ describe('website_signal carries the logo', () => {
         },
       }),
     ).toThrow()
+  })
+})
+
+
+/**
+ * ENG-477 — a stored identity survives one bad field.
+ *
+ * This read used to be an unchecked cast, and 4 of 14 production brand kits had no `palette`, which
+ * crashed the guideline workflow with "Cannot read properties of undefined". Parsing through the
+ * schema fixed that — and introduced the opposite failure, because `safeParse` is all-or-nothing: a
+ * single invalid optional field discarded a perfectly good palette and typography, and the client's
+ * guideline was then drafted with no research at all. Silently.
+ *
+ * So the contract is: keep everything that validates, drop only what does not, and answer null only
+ * when nothing survives.
+ *
+ * The fixtures below are typed against the SCHEMA, not against what a reader assumes it holds —
+ * `typography` is a string, not a list, and there is no `logoUrl`. The first draft of this test got
+ * both wrong and would have asserted a shape the row never has.
+ */
+describe('parseStoredVisualIdentity — one bad field does not cost the rest', () => {
+  it('keeps the good fields when an optional one is invalid', () => {
+    const parsed = parseStoredVisualIdentity({
+      palette: ['#B8451E', '#F9FAFB'],
+      typography: 'Fraunces / Inter',
+      // In the schema, and invalid: these must be UUIDs.
+      style_reference_asset_ids: ['not-a-uuid'],
+    })
+
+    expect(parsed).not.toBeNull()
+    expect(parsed?.palette).toEqual(['#B8451E', '#F9FAFB'])
+    expect(parsed?.typography).toBe('Fraunces / Inter')
+    expect(parsed?.style_reference_asset_ids).toBeUndefined()
+  })
+
+  it('survives a malformed website_signal, keeping the image-derived evidence', () => {
+    // `website_signal.url` must be a URL. A row written before that was enforced fails the whole
+    // object under a plain safeParse.
+    const parsed = parseStoredVisualIdentity({
+      palette: ['#000000'],
+      subjects: ['warehouses'],
+      website_signal: { url: 'notaurl' },
+    })
+
+    expect(parsed?.palette).toEqual(['#000000'])
+    expect(parsed?.subjects).toEqual(['warehouses'])
+  })
+
+  it('still fills the defaults the original crash was about', () => {
+    // The defect this whole function exists for: `palette` absent, then read as `.length`.
+    const parsed = parseStoredVisualIdentity({ typography: 'Inter' })
+
+    expect(parsed?.palette).toEqual([])
+    expect(parsed?.subjects).toEqual([])
+  })
+
+  it('still parses a wholly valid identity unchanged', () => {
+    const parsed = parseStoredVisualIdentity({ palette: ['#000000'], mood: 'spare' })
+
+    expect(parsed?.palette).toEqual(['#000000'])
+    expect(parsed?.mood).toBe('spare')
+  })
+
+  it('answers null only when there is nothing to keep', () => {
+    expect(parseStoredVisualIdentity(null)).toBeNull()
+    expect(parseStoredVisualIdentity('a string')).toBeNull()
   })
 })

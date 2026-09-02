@@ -12,6 +12,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ReactElement } from 'react'
 
+import { deriveChapters } from '@/lib/clients/onboarding-chapter'
+
 const classifyMock = vi.fn(async () => ({ state: 'never_approved' as string, guideline: null as unknown }))
 const resolveRulesReviewMock = vi.fn(async () => ({
   guideline: { kind: 'never_reviewed' as string },
@@ -27,12 +29,52 @@ const getCurrentLensVersionMock = vi.fn(async (_c: unknown, args: { lensType: st
   args.lensType === 'master' ? masterLensFixture : args.lensType === 'sample' ? sampleLensFixture : null,
 )
 
+/**
+ * A guideline with something actually written in it.
+ *
+ * `{ sections: {} }` renders as no prose at all, which `guidelineHasContent` correctly reads as an
+ * empty rulebook — so a fixture using it asserts the page's behaviour for a BLANK guideline while
+ * reading as though it were testing a filled one.
+ */
+const GUIDELINE_SECTIONS = {
+  section_15: { fields: { 'section_15.things_we_always_do': { value: 'Lead with the number.' } } },
+}
+
 let masterLensFixture: unknown = null
 /** ENG-421 U5 — whether the page should render the flow (true) or the intake (false). */
 let intakeSubmitted = true
 let sampleLensFixture: unknown = null
 
-vi.mock('next/navigation', () => ({ redirect: vi.fn(), notFound: vi.fn() }))
+/**
+ * `redirect` THROWS in Next, and the mock has to as well.
+ *
+ * As a bare `vi.fn()` it returned undefined and execution carried on past the call — so a test
+ * could assert on a page render that production never reaches. Two tests in this file did exactly
+ * that: they called the page with no `?step=`, which always redirects, and then asserted on the
+ * element that came back. The tree they inspected could not exist.
+ */
+class RedirectError extends Error {
+  constructor(readonly location: string) {
+    super(`NEXT_REDIRECT:${location}`)
+  }
+}
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn((path: string) => {
+    throw new RedirectError(path)
+  }),
+  notFound: vi.fn(),
+}))
+
+/** The location a page redirected to, or null if it returned normally. */
+async function redirectLocation(run: () => Promise<unknown>): Promise<string | null> {
+  try {
+    await run()
+    return null
+  } catch (err) {
+    if (err instanceof RedirectError) return err.location
+    throw err
+  }
+}
 vi.mock('@/lib/brand/brand-identity', () => ({
   classifyEditorialGuidelineApproval: (...a: unknown[]) => classifyMock(...(a as [])),
   // Present only so a page that reached for the ALERTING loader would resolve it and be caught by
@@ -43,13 +85,31 @@ vi.mock('@/lib/clients/lens-persistence', () => ({
   getCurrentLensVersion: (...a: unknown[]) => getCurrentLensVersionMock(...(a as [never, never])),
   getMasterLensMarkdown: () => '# Master Lens',
 }))
-vi.mock('@/lib/clients/lens-writer-constraints', () => ({
+// Spread the REAL module and replace only what touches the database. `constraintsAreConfirmed` is
+// a pure predicate that decides whether a client may go live, and a hand-written stand-in for it
+// would be a mock more forgiving than the runtime — the exact shape that hid the `Boolean(applied)`
+// defect this page test is meant to guard.
+vi.mock('@/lib/clients/lens-writer-constraints', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/clients/lens-writer-constraints')>()),
   loadConfirmedConstraints: (...a: unknown[]) => loadConfirmedConstraintsMock(...(a as [])),
   prefillFromExtraction: () => ({}),
   resolveWriterConstraints: () => ({ confirmationCoverage: 'none' }),
 }))
 vi.mock('@/lib/clients/interview-persistence', () => ({ getCurrentInterview: async () => null }))
-vi.mock('@/lib/clients/client-crud', () => ({ loadCurrentEditorialGuideline: async () => null }))
+// ENG-477 — a guideline VERSION has to exist for the guideline screen to be reachable at all, and
+// that screen is where the writing-limits props this file asserts on now live. Previously null,
+// which was fine when every editor rendered on one page regardless.
+vi.mock('@/lib/clients/client-crud', () => ({
+  loadCurrentEditorialGuideline: async () => ({
+    // `json_payload` is the COLUMN (`EditorialGuidelineVersion`). This fixture said `payload`,
+    // which matched the page's own mistaken read — so the two agreed on a field the database does
+    // not have, and the suite stayed green while every real client's guideline read as empty. The
+    // verdict then refused to release and the article screen never opened.
+    //
+    // A fixture is only a check on the reader if it is spelled the way the row is.
+    currentVersion: { id: 'gv-1', json_payload: { sections: GUIDELINE_SECTIONS } },
+  }),
+}))
 vi.mock('@/lib/clients/compliance-config', () => ({
   loadComplianceConfig: async () => ({ jurisdiction: null, regulator: null, approvers: [] }),
 }))
@@ -90,6 +150,27 @@ vi.mock('@/lib/clients/onboarding-receipt-summary', () => ({
 vi.mock('@/components/mission-control/OnboardingBoard', () => ({
   OnboardingBoard: () => null,
 }))
+// ENG-477 — the seven screens. Each is its own unit with its own suite; this file is about the
+// page's READS, so they are stubbed to keep it that way. `OnboardingGuidelineScreen` returns its
+// props because the writing-limits assertions below read them.
+vi.mock('@/components/mission-control/OnboardingLearned', () => ({ OnboardingLearned: () => null }))
+vi.mock('@/components/mission-control/OnboardingInterview', () => ({
+  OnboardingInterview: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingVoiceGuide', () => ({
+  OnboardingVoiceGuide: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingVerdict', () => ({ OnboardingVerdict: () => null }))
+vi.mock('@/components/mission-control/OnboardingFirstArticle', () => ({
+  OnboardingFirstArticle: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingGuidelineScreen', () => ({
+  OnboardingGuidelineScreen: (props: Record<string, unknown>) => props as never,
+}))
+vi.mock('@/lib/clients/lens-review-open-findings', () => ({
+  hasOpenLensReviewFindings: async () => false,
+  lensReviewGateState: async () => 'clear' as const,
+}))
 vi.mock('@/components/mission-control/OnboardingReceipt', () => ({
   OnboardingReceipt: () => null,
 }))
@@ -98,12 +179,6 @@ vi.mock('@/components/mission-control/OnboardingTranscriptStep', () => ({
 }))
 vi.mock('@/components/mission-control/InterviewQuestionsCard', () => ({
   InterviewQuestionsCard: () => null,
-}))
-// ENG-421 U10 — the board now carries the editors that `OnboardingFlow` used to. They are their
-// own units with their own suites; this file is about the page's READS.
-vi.mock('@/components/mission-control/OnboardingBoardEditors', () => ({
-  OnboardingLensEditors: () => null,
-  OnboardingRulesEditors: (props: Record<string, unknown>) => props as never,
 }))
 vi.mock('@/components/clients/SampleLensCards', () => ({ SampleLensCards: () => null }))
 vi.mock('@/lib/clients/rules-review-state', () => ({
@@ -171,19 +246,24 @@ import OnboardClientPage from '../[workspaceId]/page'
  * assertion below would read `undefined` and pass or fail for the wrong reason.
  */
 async function renderPageProps(): Promise<Record<string, unknown>> {
+  // ENG-477 — the seven screens render ONE at a time, so the props this file asserts on only exist
+  // when the guideline screen is the one on show. `?step=guideline` asks for it by name; the page
+  // refuses a screen whose inputs are missing, and this fixture has them.
   const element = (await OnboardClientPage({
     params: Promise.resolve({ workspaceId: WS }),
-    searchParams: Promise.resolve({}),
+    searchParams: Promise.resolve({ step: 'guideline' }),
   })) as ReactElement
 
-  const board = findByName(element, 'OnboardingBoard')
-  if (!board) throw new Error('OnboardingBoard was not rendered')
-  const boardProps = board.props as Record<string, unknown>
+  // The writing limits moved onto the guideline screen, which is the whole point of that change:
+  // they were the last thing on a long page, and the writer obeys them on every article.
+  const screen = findByName(element, 'OnboardingGuidelineScreen')
+  if (!screen) throw new Error('OnboardingGuidelineScreen was not rendered')
+  const boardProps = screen.props as Record<string, unknown>
 
   // The page hands its reads to the board's SLOTS. The rules editors carry the ones this file
   // asserts on — the review state, the constraints, the guideline version.
-  const rulesSlot = boardProps.rulebookSlot as ReactElement | undefined
-  return { ...(rulesSlot?.props ?? {}), ...boardProps } as Record<string, unknown>
+  // The props are on the screen itself now rather than inside a slot it was handed.
+  return boardProps as Record<string, unknown>
 }
 
 function findByName(node: unknown, name: string): ReactElement | null {
@@ -235,6 +315,59 @@ async function articleTargetProp() {
 }
 
 describe('ENG-421 U5 — the intake comes first, and only once', () => {
+  it('pins the screen into the URL rather than re-answering "where are we" on every load', async () => {
+    // ENG-477 — once there are samples on file, a bare URL does not render. It redirects to the
+    // screen it decided on, ONCE, and the URL carries the answer from then on. Without this the
+    // page re-derived "the furthest screen that can be opened" on every poll, so a read finishing
+    // moved the operator forward and took the decision they were there to make.
+    //
+    // (An un-submitted workspace returns the brief before reaching this — one reachable chapter and
+    // nothing polling, so there is nothing it could be advanced past.)
+    intakeSubmitted = true
+
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({}),
+      }),
+    )
+
+    expect(location).toMatch(
+      new RegExp(`^/mission-control/onboard/${WS}\\?step=[a-z]+$`),
+    )
+  })
+
+  it('keeps the locked notice across that redirect', async () => {
+    // `locked` is why the operator was bounced here in the first place. Dropping it on the way
+    // through would leave them on a screen with no explanation for the trip.
+    intakeSubmitted = true
+
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({ locked: 'not-live' }),
+      }),
+    )
+
+    expect(location).toContain('step=')
+    expect(location).toContain('locked=not-live')
+  })
+
+  it('does NOT redirect once the URL already names the screen being shown', async () => {
+    // The other half of the pin: a URL that already agrees with what is rendered must render, not
+    // bounce. A redirect that fired on every load would be an infinite loop in production.
+    intakeSubmitted = true
+
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({ step: 'guideline' }),
+      }),
+    )
+
+    expect(location).toBeNull()
+  })
+
   it('renders the intake for a workspace whose samples have never been submitted', async () => {
     intakeSubmitted = false
 
@@ -243,7 +376,32 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
       searchParams: Promise.resolve({}),
     })) as ReactElement
 
-    expect((element.type as { name?: string }).name).toBe('OnboardingIntake')
+    // ENG-477 U1 — the intake is now mounted INSIDE the journey frame rather than returned bare,
+    // so this walks to it instead of reading the top-level type. The original assertion (an
+    // un-submitted workspace gets the intake and nothing else) is unchanged and still the point;
+    // the two extra expectations below keep the rehousing from being able to weaken it.
+    expect(findByName(element, 'OnboardingIntake')).not.toBeNull()
+    expect(findByName(element, 'OnboardingLearned')).toBeNull()
+    expect((element.type as { name?: string }).name).toBe('OnboardingJourney')
+  })
+
+  it('shows the rail with only the brief open before the intake is submitted', () => {
+    // The rail is the one thing the frame adds, and a client watches it. Before anything is
+    // submitted exactly one chapter is reachable; the other four must not claim to be.
+    const chapters = deriveChapters({
+      intakeSubmitted: false,
+      board: null,
+      live: false,
+      hasVoiceGuide: false,
+      reviewState: 'clear',
+      hasGuideline: false,
+      guidelineHasContent: false,
+      constraintsConfirmed: false,
+    })
+
+    expect(chapters.filter((c) => c.state === 'active').map((c) => c.id)).toEqual(['brief'])
+    // Six pending, not four: ENG-477 rebuilt the flow as seven screens on Andre's walk-through.
+    expect(chapters.filter((c) => c.state === 'pending')).toHaveLength(6)
   })
 
   it('does NOT send an operator back to the intake once samples are on file', async () => {
@@ -251,14 +409,28 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
     // failed must not be asked to retype three articles the system already has.
     intakeSubmitted = true
 
+    // The bare URL redirects; follow it, then assert on what it landed on. Asserting on the
+    // element a bare URL returns would be asserting on a page state production never renders.
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({}),
+      }),
+    )
+    expect(location).not.toBeNull()
+    const step = new URL(location as string, 'https://app.example').searchParams.get('step')
+    expect(step).not.toBe('brief')
+
     const element = (await OnboardClientPage({
       params: Promise.resolve({ workspaceId: WS }),
-      searchParams: Promise.resolve({}),
+      searchParams: Promise.resolve({ step: step as string }),
     })) as ReactElement
 
     expect((element.type as { name?: string }).name).not.toBe('OnboardingIntake')
-    // …and it reaches the board instead.
-    expect(findByName(element, 'OnboardingBoard')).not.toBeNull()
+    expect(findByName(element, 'OnboardingIntake')).toBeNull()
+    // …and it reaches a LATER screen instead. Which one depends on how far this fixture's
+    // workspace has got; the claim is only that the intake is behind it.
+    expect(findByName(element, 'OnboardingJourney')).not.toBeNull()
   })
 })
 
