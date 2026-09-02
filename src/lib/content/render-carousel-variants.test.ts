@@ -141,11 +141,13 @@ describe('carousel render variants', () => {
     expect(selectVariantMock).not.toHaveBeenCalled()
   })
 
-  it('renders both methods but keeps deterministic HTML selected until the operator changes it', async () => {
+  it('forwards the operator\'s model and guidance choices to the whole-slide renderer', async () => {
+    // These three are the only way an operator's picks reach the renderer. Dropping one silently
+    // renders a carousel with the default model and no explanation of why it looks wrong.
     const result = await renderCarouselVariantsForRun({
       runId: 'run-1',
       client: serviceClient(),
-      method: 'compare',
+      method: 'ai_reference',
       expectedWorkspaceId: 'workspace-1',
       actorUserId: 'user-1',
       imageModel: 'nano-banana-pro',
@@ -154,16 +156,13 @@ describe('carousel render variants', () => {
     })
 
     expect(result.ok).toBe(true)
-    expect(renderHtmlMock).toHaveBeenCalledTimes(1)
-    expect(renderAiMock).toHaveBeenCalledTimes(1)
     expect(renderAiMock).toHaveBeenCalledWith(expect.objectContaining({
       imageModel: 'nano-banana-pro',
       typographyMode: 'match_reference',
       referenceMode: 'raw',
     }))
-    expect(selectVariantMock).toHaveBeenCalledTimes(1)
-    expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'html-1' }))
-    expect(result.variants).toEqual([htmlVariant, aiVariant])
+    expect(renderHtmlMock).not.toHaveBeenCalled()
+    expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'ai-1' }))
   })
 
   it('a renderer CRASH settles the html variant as failed instead of leaving it rendering forever', async () => {
