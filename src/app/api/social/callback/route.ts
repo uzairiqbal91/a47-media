@@ -14,6 +14,7 @@ import {
 import {
   clearWorkspaceConnectContext,
   readWorkspaceConnectContext,
+  resolveConnectReturnUrl,
 } from '@/lib/social/workspace-connect-context'
 
 function redirectAndClear(url: URL) {
@@ -45,19 +46,23 @@ function readCallbackAccountIds(searchParams: URLSearchParams, key: string): str
  *
  * Post for Me redirects here after a user completes OAuth.
  * We sync the newly connected account from Post for Me into our
- * social_connections table, then redirect to Settings with a success indicator.
+ * social_connections table, then send the operator back to the page they
+ * started from (recorded in the connect-context cookie, since Post for Me's
+ * Quickstart mode allows only one fixed project-level callback URL).
  *
  * Post for Me's redirect includes query params with account info.
  * We also check Post for Me's account list to find the newly connected account
  * and store the postforme_account_id.
  */
 export async function GET(req: NextRequest) {
-  const workspaceContext = readWorkspaceConnectContext(req)
-  const settingsUrl = new URL(
-    workspaceContext ? `/w/${workspaceContext.workspaceId}/connectors` : '/dashboard/settings',
-    req.url,
-  )
-  settingsUrl.searchParams.set('tab', 'integrations')
+  const connectContext = readWorkspaceConnectContext(req)
+  // Only a context that actually carries a workspace id binds to a workspace.
+  // A personal connect now stores a context too (for `returnTo`), so presence
+  // of the cookie is no longer the same question as workspace scope.
+  const workspaceContext = connectContext?.workspaceId
+    ? { workspaceId: connectContext.workspaceId, platform: connectContext.platform }
+    : null
+  const settingsUrl = resolveConnectReturnUrl(connectContext, req.url)
 
   try {
     const supabase = await createClient()
@@ -95,7 +100,7 @@ export async function GET(req: NextRequest) {
     }
 
     const providerPlatform = mapPfmPlatform(req.nextUrl.searchParams.get('provider') ?? '')
-    const expectedPlatform = workspaceContext?.platform ?? providerPlatform
+    const expectedPlatform = connectContext?.platform ?? providerPlatform
     const accountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'accountIds')
     const failedAccountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'failedAccountIds')
 
@@ -120,6 +125,19 @@ export async function GET(req: NextRequest) {
     })
 
     if (accounts.length !== fetchedAccounts.length) {
+      // The upstream connection succeeded (Post for Me redirected here with
+      // account ids) but nothing matched the identity we looked under. The
+      // usual cause is a lost connect context: without it a workspace connect
+      // is searched for under the operator's user id rather than
+      // `workspace:<id>`, so a genuinely connected client account reads as
+      // "Not connected" on the Connectors page. Log what we searched for —
+      // otherwise the only symptom is a card that never flips.
+      console.error('[social-callback] connected upstream but nothing matched', {
+        searchedExternalId: externalId,
+        hadConnectContext: !!connectContext,
+        workspaceScoped: !!workspaceContext,
+        accountIdsFromProvider: req.nextUrl.searchParams.get('accountIds'),
+      })
       settingsUrl.searchParams.set('error', 'no_account_found')
       return redirectAndClear(settingsUrl)
     }

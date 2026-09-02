@@ -83,7 +83,13 @@ export function SocialConnectModal({
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ platform: platformId }),
+        // Record where we are standing. Post for Me's Quickstart mode has ONE
+        // project-level callback URL, so the server cannot know which page
+        // started the flow unless we tell it now.
+        body: JSON.stringify({
+          platform: platformId,
+          returnTo: window.location.pathname + window.location.search,
+        }),
       })
       const data = await res.json()
       if (!res.ok || !data.auth_url) {
