@@ -15,7 +15,12 @@ import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
-import type { CarouselQaSnapshot, CarouselQaStatus } from '@/lib/content/carousel-qa-snapshot'
+import { isLaidOutCarouselQaSlide } from '@/lib/content/carousel-qa-snapshot'
+import type {
+  CarouselQaLaidOutSlide,
+  CarouselQaSnapshot,
+  CarouselQaStatus,
+} from '@/lib/content/carousel-qa-snapshot'
 import {
   carouselStyleContractTitle,
   readCarouselStyleContract,
@@ -1890,7 +1895,7 @@ function qaLabel(status: CarouselQaStatus): string {
   return status.charAt(0).toUpperCase() + status.slice(1)
 }
 
-type CarouselQaFont = CarouselQaSnapshot['slides'][number]['fonts']['heading']
+type CarouselQaFont = CarouselQaLaidOutSlide['fonts']['heading']
 
 function fontRequestLabel(value: string | undefined): string {
   return value?.replaceAll('_', ' ') ?? 'Not detected'
@@ -2142,36 +2147,57 @@ function CarouselQaDetails({
                 </span>
               </div>
 
-              <dl className="mt-2 grid grid-cols-[96px_1fr] gap-x-2 gap-y-1 text-[11px]">
-                <dt className="text-muted-foreground">Style</dt>
-                <dd>{slide.style.archetypeRole || slide.style.archetypeId || 'Unknown'}</dd>
-                <dt className="text-muted-foreground">Image</dt>
-                <dd>
-                  {slide.asset.type || 'Unknown'}
-                  {slide.asset.matchScore != null ? ` · score ${slide.asset.matchScore.toFixed(2)}` : ''}
-                  {slide.asset.sourceUrl ? (
-                    <> · <a className="underline" href={slide.asset.sourceUrl} target="_blank" rel="noreferrer">{sourceLabel(slide.asset.sourceUrl)}</a></>
+              {/*
+                ENG-451 — an ai_reference slide was drawn WHOLE by an image model. There are no
+                fonts to have loaded and no text boxes to have overflowed, so the layout rows below
+                would each read "Unknown" and invite the operator to conclude something was measured
+                and came back empty. It shows what that render actually knows instead.
+              */}
+              {isLaidOutCarouselQaSlide(slide) ? (
+                <dl className="mt-2 grid grid-cols-[96px_1fr] gap-x-2 gap-y-1 text-[11px]">
+                  <dt className="text-muted-foreground">Style</dt>
+                  <dd>{slide.style.archetypeRole || slide.style.archetypeId || 'Unknown'}</dd>
+                  <dt className="text-muted-foreground">Image</dt>
+                  <dd>
+                    {slide.asset.type || 'Unknown'}
+                    {slide.asset.matchScore != null ? ` · score ${slide.asset.matchScore.toFixed(2)}` : ''}
+                    {slide.asset.sourceUrl ? (
+                      <> · <a className="underline" href={slide.asset.sourceUrl} target="_blank" rel="noreferrer">{sourceLabel(slide.asset.sourceUrl)}</a></>
+                    ) : null}
+                  </dd>
+                  <dt className="text-muted-foreground">Heading font</dt>
+                  <dd>
+                    {fontRequestLabel(slide.fonts.heading.requestedFamily)} → {slide.fonts.heading.resolvedFamily || 'browser fallback'}
+                    {slide.fonts.heading.loaded ? ' · loaded' : ' · not loaded'}
+                    <span className="block text-muted-foreground">{fontSourceLabel(slide.fonts.heading)}</span>
+                  </dd>
+                  <dt className="text-muted-foreground">Body font</dt>
+                  <dd>
+                    {slide.fonts.body.resolvedFamily || 'browser fallback'}
+                    {slide.fonts.body.loaded ? ' · loaded' : ' · not loaded'}
+                    <span className="block text-muted-foreground">{fontSourceLabel(slide.fonts.body)}</span>
+                  </dd>
+                  <dt className="text-muted-foreground">Copy fit</dt>
+                  <dd>
+                    {slide.copyFit.headlineLines} headline lines · {slide.copyFit.bodyLines} body lines
+                    {slide.copyFit.fitScale != null ? ` · ${(slide.copyFit.fitScale * 100).toFixed(0)}% scale` : ''}
+                    {slide.copyFit.rewriteAttempts ? ` · ${slide.copyFit.rewriteAttempts} rewrites` : ''}
+                  </dd>
+                </dl>
+              ) : (
+                <dl className="mt-2 grid grid-cols-[96px_1fr] gap-x-2 gap-y-1 text-[11px]">
+                  <dt className="text-muted-foreground">Made by</dt>
+                  <dd>Image model, whole slide{slide.model ? ` · ${slide.model}` : ''}</dd>
+                  <dt className="text-muted-foreground">Picture</dt>
+                  <dd>{slide.rendered ? 'Rendered' : 'Not rendered'}</dd>
+                  {slide.error ? (
+                    <>
+                      <dt className="text-muted-foreground">Error</dt>
+                      <dd>{slide.error}</dd>
+                    </>
                   ) : null}
-                </dd>
-                <dt className="text-muted-foreground">Heading font</dt>
-                <dd>
-                  {fontRequestLabel(slide.fonts.heading.requestedFamily)} → {slide.fonts.heading.resolvedFamily || 'browser fallback'}
-                  {slide.fonts.heading.loaded ? ' · loaded' : ' · not loaded'}
-                  <span className="block text-muted-foreground">{fontSourceLabel(slide.fonts.heading)}</span>
-                </dd>
-                <dt className="text-muted-foreground">Body font</dt>
-                <dd>
-                  {slide.fonts.body.resolvedFamily || 'browser fallback'}
-                  {slide.fonts.body.loaded ? ' · loaded' : ' · not loaded'}
-                  <span className="block text-muted-foreground">{fontSourceLabel(slide.fonts.body)}</span>
-                </dd>
-                <dt className="text-muted-foreground">Copy fit</dt>
-                <dd>
-                  {slide.copyFit.headlineLines} headline lines · {slide.copyFit.bodyLines} body lines
-                  {slide.copyFit.fitScale != null ? ` · ${(slide.copyFit.fitScale * 100).toFixed(0)}% scale` : ''}
-                  {slide.copyFit.rewriteAttempts ? ` · ${slide.copyFit.rewriteAttempts} rewrites` : ''}
-                </dd>
-              </dl>
+                </dl>
+              )}
 
               <CarouselCopyTrace slide={slides[slide.position - 1]} />
 

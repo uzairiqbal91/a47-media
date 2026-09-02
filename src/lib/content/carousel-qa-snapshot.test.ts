@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  buildAiReferenceCarouselQaSnapshot,
   buildCarouselQaSnapshot,
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
+  readCarouselQaSnapshot,
   summarizeCarouselQa,
 } from './carousel-qa-snapshot'
 
@@ -339,5 +341,132 @@ describe('carousel safe-area evidence (ENG-416)', () => {
 
     expect(covered.status).toBe('needs_review')
     expect(carouselQaHasHardBlocker(covered)).toBe(false)
+  })
+})
+
+/**
+ * ENG-451 — the ai_reference renderer's QA record must be READABLE by the gate that clears a
+ * carousel for publishing. It was not: the renderer hand-wrote an object literal, nothing checked
+ * it on the way in, and `readCarouselQaFromCarouselCopy` could not parse it on the way out. The
+ * gate reads unreadable evidence as NO evidence and refuses. Measured on production 2026-09-02:
+ * 231 carousels — every ai_reference render since 2026-08-13 — with 100% of their images present
+ * and the renderer's own verdict `needs_review`, all un-approvable and un-publishable.
+ */
+describe('ai_reference carousel QA evidence', () => {
+  // The exact per-slide shape the renderer writes, snake_case and all.
+  const rendererSlide = (position: number, over: Record<string, unknown> = {}) => ({
+    position,
+    status: 'needs_review',
+    reason_codes: ['ai_generated_whole_slide', 'exact_copy_ocr_pending'],
+    model: 'gpt-image-2',
+    requested_model: 'gpt-image-2',
+    reference_mode: 'raw',
+    reference_manifest: { entries: [{ role: 'style', index: 0 }] },
+    reference_trace: [{ host: 'example.test', index: 0, label: 'style', status: 'loaded' }],
+    ...over,
+  })
+
+  const complete = () =>
+    buildAiReferenceCarouselQaSnapshot({
+      runId: 'run-ai-1',
+      contentOutputId: 'co-ai-1',
+      phase: 'complete',
+      expectedSlideCount: 3,
+      imageUrls: ['https://cdn.test/1.png', 'https://cdn.test/2.png', 'https://cdn.test/3.png'],
+      slides: [rendererSlide(1), rendererSlide(2), rendererSlide(3)],
+    })
+
+  it('produces a record the publish gate can actually read', () => {
+    const snapshot = complete()
+
+    // The whole bug in one assertion: round-trip through storage and back out through the reader
+    // the publish and review routes use.
+    const readBack = readCarouselQaFromCarouselCopy({
+      slides: [{}, {}, {}],
+      render_metadata: { renderer: 'ai_reference', qa_snapshot: snapshot },
+    })
+
+    expect(readBack).not.toBeNull()
+    expect(readBack?.status).toBe('needs_review')
+    expect(readBack?.renderedCount).toBe(3)
+  })
+
+  it('does not block a fully rendered carousel — AI provenance is a review note, not a defect', () => {
+    const snapshot = complete()
+
+    expect(snapshot.status).toBe('needs_review')
+    expect(carouselQaHasHardBlocker(snapshot)).toBe(false)
+    expect(snapshot.reasonCodes).toContain('ai_generated_whole_slide')
+    expect(snapshot.reasonCodes).toContain('exact_copy_ocr_pending')
+  })
+
+  it('reads the renderer’s snake_case reason codes rather than dropping them', () => {
+    // `reason_codes` is the renderer's spelling; `reasonCodes` is the schema's. Silently dropping
+    // the former would produce a snapshot that says a slide has nothing to review.
+    expect(complete().slides[0].reasonCodes).toEqual([
+      'ai_generated_whole_slide',
+      'exact_copy_ocr_pending',
+    ])
+  })
+
+  it('answers "did this slide render" from the position-aligned urls, not the slide’s own claim', () => {
+    const snapshot = buildAiReferenceCarouselQaSnapshot({
+      runId: 'run-ai-2',
+      contentOutputId: 'co-ai-2',
+      phase: 'complete',
+      expectedSlideCount: 3,
+      // Slide 2 was withheld — the url array carries '' at its position.
+      imageUrls: ['https://cdn.test/1.png', '', 'https://cdn.test/3.png'],
+      // …and the slide still claims `needs_review` for itself.
+      slides: [rendererSlide(1), rendererSlide(2), rendererSlide(3)],
+    })
+
+    expect(snapshot.slides.map((slide) => slide.rendered)).toEqual([true, false, true])
+    expect(snapshot.renderedCount).toBe(2)
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.reasonCodes).toContain('missing_rendered_slide')
+    expect(carouselQaHasHardBlocker(snapshot)).toBe(true)
+  })
+
+  it('hard-blocks a setup failure', () => {
+    const snapshot = buildAiReferenceCarouselQaSnapshot({
+      runId: 'run-ai-3',
+      contentOutputId: 'co-ai-3',
+      phase: 'failed',
+      expectedSlideCount: 4,
+      imageUrls: [],
+      slides: [],
+      extraReasonCodes: ['ai_reference_setup_failed'],
+    })
+
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.reasonCodes).toContain('ai_reference_setup_failed')
+    expect(carouselQaHasHardBlocker(snapshot)).toBe(true)
+  })
+
+  it('says the palette was never measured instead of claiming it passed', () => {
+    // An AI render measures no palette. 'unknown' is the honest value; 'pass' would be a claim
+    // about a check that never ran.
+    expect(complete().paletteStatus).toBe('unknown')
+  })
+
+  it('refuses an html_css slide that has lost its layout evidence', () => {
+    // The union's failure mode if `kind` were not required: a laid-out slide stripped of its
+    // `fonts`/`copyFit` measurements would validate as an AI slide and be read as clean.
+    const stripped = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      runId: 'run-x',
+      contentOutputId: 'co-x',
+      paletteStatus: 'pass',
+      status: 'pass',
+      renderedCount: 1,
+      expectedCount: 1,
+      reasonCodes: [],
+      safeSummary: 'Rendered 1/1 slides; all runtime checks passed.',
+      slides: [{ position: 1, status: 'pass', reasonCodes: [], rendered: true }],
+    }
+
+    expect(readCarouselQaSnapshot(stripped)).toBeNull()
   })
 })

@@ -135,6 +135,35 @@ export const carouselQaSlideSnapshotSchema = z.object({
   }),
 })
 
+/**
+ * ENG-451 — the evidence an AI WHOLE-SLIDE render can honestly give.
+ *
+ * `carouselQaSlideSnapshotSchema` above describes a slide this codebase LAID OUT: it names the
+ * fonts it loaded, the boxes it measured, whether a headline overflowed. The ai_reference renderer
+ * does none of that — the model draws the entire slide as one image, so there are no font objects
+ * and no text boxes in existence to measure. Forcing it into that shape would mean writing
+ * placeholder metrics for measurements nobody took, and this repo has already learned once what
+ * that costs: a gate cleared by evidence about a different thing (see
+ * `20260813_render_variant_carries_its_own_qa.sql`). So the AI render gets its own shape, holding
+ * what it actually knows, and the SUMMARY — the part the gate judges — stays identical.
+ *
+ * `kind` is required and is what keeps the two apart. Without it a union would accept an html_css
+ * slide that had LOST its `fonts`/`copyFit` evidence as a valid AI slide, quietly turning a defect
+ * into a pass. An html slide never carries `kind`, so it must still satisfy the full shape.
+ */
+export const carouselQaAiSlideSnapshotSchema = z.object({
+  kind: z.literal('ai_reference'),
+  position: z.number().int().positive(),
+  status: qaStatusSchema,
+  reasonCodes: z.array(reasonCodeSchema).max(50),
+  rendered: z.boolean(),
+  model: optionalText,
+  requestedModel: optionalText,
+  referenceMode: optionalText,
+  fellBackFrom: z.array(z.string().trim().min(1).max(120)).max(10).optional(),
+  error: optionalText,
+})
+
 export const carouselQaSummarySchema = z.object({
   status: qaStatusSchema,
   renderedCount: z.number().int().min(0),
@@ -143,18 +172,49 @@ export const carouselQaSummarySchema = z.object({
   safeSummary: z.string().trim().min(1).max(1_000),
 })
 
-export const carouselQaSnapshotSchema = carouselQaSummarySchema.extend({
+const carouselQaSnapshotHeadSchema = carouselQaSummarySchema.extend({
   version: z.literal(CAROUSEL_QA_SNAPSHOT_VERSION),
   generatedAt: z.string().datetime({ offset: true }),
   runId: z.string().trim().min(1).max(500),
   contentOutputId: z.string().trim().min(1).max(500),
   paletteStatus: z.enum(['pass', 'degraded', 'unknown']),
+})
+
+/** What each BUILDER writes — one renderer, one slide shape, checked strictly at write time. */
+export const carouselQaLaidOutSnapshotSchema = carouselQaSnapshotHeadSchema.extend({
   slides: z.array(carouselQaSlideSnapshotSchema).max(30),
+})
+export const carouselQaAiSnapshotSchema = carouselQaSnapshotHeadSchema.extend({
+  slides: z.array(carouselQaAiSlideSnapshotSchema).max(30),
+})
+
+/**
+ * What the READER accepts: either renderer's evidence. The summary fields — the only part
+ * `carouselQaHasHardBlocker` judges — are identical in both, so the gate's rules do not vary by
+ * renderer; only the per-slide detail an operator can be shown does.
+ */
+export const carouselQaSnapshotSchema = carouselQaSnapshotHeadSchema.extend({
+  slides: z.array(z.union([carouselQaSlideSnapshotSchema, carouselQaAiSlideSnapshotSchema])).max(30),
 })
 
 export type CarouselQaStatus = z.infer<typeof qaStatusSchema>
 export type CarouselQaSummary = z.infer<typeof carouselQaSummarySchema>
 export type CarouselQaSnapshot = z.infer<typeof carouselQaSnapshotSchema>
+export type CarouselQaLaidOutSnapshot = z.infer<typeof carouselQaLaidOutSnapshotSchema>
+export type CarouselQaAiSnapshot = z.infer<typeof carouselQaAiSnapshotSchema>
+/** A slide this codebase laid out itself, so it can report fonts, boxes and copy fit. */
+export type CarouselQaLaidOutSlide = z.infer<typeof carouselQaSlideSnapshotSchema>
+/** A slide an image model drew whole; there are no fonts or text boxes to report. */
+export type CarouselQaAiSlide = z.infer<typeof carouselQaAiSlideSnapshotSchema>
+export type CarouselQaSlide = CarouselQaSnapshot['slides'][number]
+
+/**
+ * Narrow a slide to the laid-out shape before reading `fonts`, `copyFit`, `style` or `asset`.
+ * An ai_reference slide has none of those, and the guard is what stops a reader inventing them.
+ */
+export function isLaidOutCarouselQaSlide(slide: CarouselQaSlide): slide is CarouselQaLaidOutSlide {
+  return !('kind' in slide)
+}
 
 type BuildCarouselQaSnapshotInput = Readonly<{
   runId: string
@@ -294,7 +354,7 @@ function safeSummary(
   return 'Carousel QA evidence is unavailable.'
 }
 
-export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): CarouselQaSnapshot {
+export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): CarouselQaLaidOutSnapshot {
   const metadata = input.renderMetadata
   const metrics = records(metadata.layout_metrics)
   const decisions = records(metadata.asset_decisions)
@@ -434,7 +494,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
         ? 'needs_review'
         : 'pass'
 
-  return carouselQaSnapshotSchema.parse({
+  return carouselQaLaidOutSnapshotSchema.parse({
     version: CAROUSEL_QA_SNAPSHOT_VERSION,
     generatedAt: new Date().toISOString(),
     runId: input.runId,
@@ -445,6 +505,105 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     reasonCodes,
     safeSummary: safeSummary(status, renderedCount, input.expectedSlideCount, reasonCodes),
     paletteStatus,
+    slides,
+  })
+}
+
+type BuildAiReferenceCarouselQaSnapshotInput = Readonly<{
+  runId: string
+  contentOutputId: string
+  phase: 'complete' | 'failed'
+  expectedSlideCount: number
+  /** Position-aligned; an empty string is a slide that was withheld, exactly as elsewhere. */
+  imageUrls: readonly string[]
+  /** The renderer's own per-slide notes, in the snake_case shape it already writes. */
+  slides: readonly unknown[]
+  /** Whole-render reasons that belong to no single slide (e.g. a setup failure). */
+  extraReasonCodes?: readonly string[]
+  /** Overrides `new Date()` — the repair path passes the render's original timestamp. */
+  generatedAt?: string
+}>
+
+/**
+ * ENG-451 — build a READABLE QA record for an ai_reference render.
+ *
+ * WHY THIS EXISTS. `render-ai-reference-carousel.ts` used to hand-write its snapshot as an object
+ * literal and hand it to `completeCarouselRenderVariant`, whose parameter is typed `unknown`. So
+ * nothing validated it on the way in, and `readCarouselQaFromCarouselCopy` — which parses with
+ * `carouselQaSnapshotSchema` — could not read it on the way out. The gate reads an unreadable
+ * record as NO record and refuses. Measured on production 2026-09-02: 231 carousels, every
+ * ai_reference render since 2026-08-13, all with 100% of their images present and the renderer's
+ * own verdict `needs_review` (which does not block), all of them un-approvable and un-publishable.
+ *
+ * It went unnoticed for three weeks because the format was only ever checked at READ time, at the
+ * last step of the operator's workflow. Routing every write through this function moves the check
+ * to write time: a shape this cannot produce now throws in the renderer, where it is one run's
+ * failure, instead of silently accumulating into a backlog nobody can publish.
+ *
+ * The SUMMARY fields are computed exactly as `buildCarouselQaSnapshot` computes them, because the
+ * summary is the part the gate judges and the two renderers must not be able to disagree about it.
+ */
+export function buildAiReferenceCarouselQaSnapshot(
+  input: BuildAiReferenceCarouselQaSnapshotInput,
+): CarouselQaAiSnapshot {
+  const renderedCount = input.imageUrls.filter((url) => typeof url === 'string' && url.trim() !== '').length
+
+  const slides = input.slides.slice(0, 30).map((value, index) => {
+    const slide = record(value)
+    // `reason_codes` is the renderer's spelling and `reasonCodes` the schema's; stored records use
+    // the former. Accept both rather than making the repair path a second, divergent normalizer.
+    const reasons = boundedReasonCodes([
+      ...(Array.isArray(slide.reasonCodes) ? slide.reasonCodes : []),
+      ...(Array.isArray(slide.reason_codes) ? slide.reason_codes : []),
+    ])
+    const status = text(slide.status)
+    return {
+      kind: 'ai_reference' as const,
+      position: Math.max(1, Math.trunc(number(slide.position) ?? index + 1)),
+      status: (status === 'pass' || status === 'needs_review' || status === 'failed' || status === 'rendering'
+        ? status
+        : 'unknown') as CarouselQaStatus,
+      reasonCodes: reasons,
+      // The url array is position-aligned, so this is the one honest answer to "did this slide
+      // produce a picture" — not the renderer's own claim about itself.
+      rendered: typeof input.imageUrls[index] === 'string' && input.imageUrls[index].trim() !== '',
+      ...(text(slide.model) ? { model: text(slide.model) } : {}),
+      ...(text(slide.requestedModel ?? slide.requested_model)
+        ? { requestedModel: text(slide.requestedModel ?? slide.requested_model) }
+        : {}),
+      ...(text(slide.referenceMode ?? slide.reference_mode)
+        ? { referenceMode: text(slide.referenceMode ?? slide.reference_mode) }
+        : {}),
+      ...(text(slide.error) ? { error: text(slide.error) } : {}),
+    }
+  })
+
+  const summaryReasons: unknown[] = [
+    ...slides.flatMap((slide) => slide.reasonCodes),
+    ...(input.extraReasonCodes ?? []),
+  ]
+  if (input.phase === 'failed') summaryReasons.push('render_failed')
+  if (renderedCount < input.expectedSlideCount) summaryReasons.push('missing_rendered_slide')
+  const reasonCodes = boundedReasonCodes(summaryReasons)
+
+  const status: CarouselQaStatus = input.phase === 'failed' || renderedCount < input.expectedSlideCount
+    ? 'failed'
+    : reasonCodes.length > 0
+      ? 'needs_review'
+      : 'pass'
+
+  return carouselQaAiSnapshotSchema.parse({
+    version: CAROUSEL_QA_SNAPSHOT_VERSION,
+    generatedAt: input.generatedAt ?? new Date().toISOString(),
+    runId: input.runId,
+    contentOutputId: input.contentOutputId,
+    status,
+    renderedCount,
+    expectedCount: input.expectedSlideCount,
+    reasonCodes,
+    safeSummary: safeSummary(status, renderedCount, input.expectedSlideCount, reasonCodes),
+    // An AI render never measures a palette — 'unknown' says so, rather than claiming a pass.
+    paletteStatus: 'unknown',
     slides,
   })
 }
