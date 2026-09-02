@@ -50,7 +50,7 @@ export const GUIDELINE_VERDICT_VALUES: readonly GuidelineVerdict[] = [
  *
  * ─── WHERE THE VALUE COMES FROM ───
  *
- * `docs/analysis/2026-08-20-eng368-verdict-coverage.md` §1 pinned it from three independent
+ * ENG-368's historical analysis pinned it from three independent
  * sources — the ship commit (`6f0583d6`, PR #585), the deployed `GUIDELINE_VERDICT_MIGRATION_TS`,
  * and the first verdict-bearing row — and took the LATEST of the three. Taking the latest can only
  * ever OVER-count "pre-ship"; it can never invent a post-ship explanation, so the error it can make

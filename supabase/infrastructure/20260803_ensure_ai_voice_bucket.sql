@@ -1,5 +1,5 @@
 -- AI Voice Studio — reproducible private bucket for generated voiceovers.
--- Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md
+-- Plan: historical implementation record in Git
 --
 -- Apply through the Supabase SQL editor or infrastructure deployment lane.
 -- Do not move this into supabase/migrations/: the real-Postgres replay harness

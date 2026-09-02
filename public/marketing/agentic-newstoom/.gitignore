@@ -1,6 +1,6 @@
 # A47 marketing source media (~94MB of originals) lives here locally and is NOT
 # committed. Only the web-optimized derivatives produced in U12 (ffmpeg/sips) are
-# tracked — see docs/marketing-revamp-asset-punchlist.md. To regenerate the
+# tracked — see the adjacent marketing asset implementation. To regenerate the
 # derivatives from the originals, re-run the U12 optimization step.
 
 # Ignore everything by default…

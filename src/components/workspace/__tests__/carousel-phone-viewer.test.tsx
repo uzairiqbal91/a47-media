@@ -203,7 +203,7 @@ describe('the decision is never gated on slides seen (R17)', () => {
 
 describe('one treatment per breakpoint', () => {
   it('hides the viewer above lg and the editing stack below it', async () => {
-    // A CLASS decision, not a hook one: both subtrees are cheap and purely visual, so DESIGN.md
+    // A CLASS decision, not a hook one: both subtrees are cheap and purely visual, so the layout
     // §14 keeps this as `lg:hidden` / `hidden lg:block`. jsdom therefore renders both, and the
     // honest assertion is that each carries the class that hides it at the other breakpoint —
     // never that one is absent.

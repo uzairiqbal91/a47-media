@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 
 /**
- * Below Tailwind's `lg` (1024px, DESIGN.md §14) is the phone treatment. Tablet
+ * Below Tailwind's `lg` (1024px, the design tokens and component contract) is the phone treatment. Tablet
  * portrait at 768px is deliberately inside it — the desktop split-panes do not
  * fit there either.
  */

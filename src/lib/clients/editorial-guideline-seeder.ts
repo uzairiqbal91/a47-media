@@ -20,7 +20,7 @@ import type { SectionDescriptor } from './editorial-guideline-schema'
 /**
  * Business logic for `POST /api/clients/[workspaceId]/editorial-guideline/generate` (U5).
  *
- * Runs the Config Seeder (docs/config_seeder_prompt.md + runtime
+ * Runs the Config Seeder (src/lib/ai/prompt-assets/config-seeder.md + runtime
  * OUTPUT_OVERRIDE) over the Definitive Master Lens, sample inputs, lens
  * onboarding interview, and client metadata. Emits a structured payload
  * conforming to U2's EditorialGuidelinePayload shape.

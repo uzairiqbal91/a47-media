@@ -27,7 +27,7 @@ import type { LaunchpadClient } from '@/lib/mission-control/launchpad'
  *
  * No review badge, deliberately: the tiles stay clean and the Needs you fold header carries that
  * signal. A badge on every tile turns the grid back into a scoreboard, and rust on ten tiles is
- * rust nowhere (DESIGN.md §1.2 — if two things on a screen are rust, one of them is wrong).
+ * rust nowhere: if two things on a screen are rust, one of them is wrong.
  *
  * The regulated-with-too-few-approvers badge is the one exception, added back after review (Andre,
  * 2026-08-28). It is not a status, it is a client that CANNOT PUBLISH and does not know it —
@@ -94,7 +94,7 @@ export function ProductionBar({
   produced: number
   label: string
 }) {
-  // The status palette (DESIGN.md §3.3), NOT rust. Rust is reserved for the one "needs you" signal
+  // The status palette, NOT rust. Rust is reserved for the one "needs you" signal
   // on this page (§1.2 — if two things on a screen are rust, one of them is wrong), and a rust
   // segment on every tile would put it on all of them. Amber for awaiting-review and teal for
   // approved are the colours this roster already used before the rebuild; only published moves, off

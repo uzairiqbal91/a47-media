@@ -17,7 +17,7 @@ import type { LaunchpadClient } from '@/lib/mission-control/launchpad'
  *
  * "Add client" is a cell in the grid rather than a button in the header because it belongs to the
  * same list it extends, and because the header's only rust element should be nothing at all
- * (DESIGN.md §1.2 — the health line's "need you" owns rust on this page).
+ * (the health line's "need you" owns rust on this page).
  */
 export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
   const [adding, setAdding] = useState(false)
@@ -60,7 +60,7 @@ export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
         <Link
           href="/mission-control/archived"
           // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
-          // destination, and a 16px-tall text link is not a tap target (R20 / DESIGN.md §14).
+          // destination, and a 16px-tall text link is not a tap target (R20).
           className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
         >
           View archived

@@ -31,8 +31,6 @@ export default defineConfig({
       'node_modules',
       '.next',
       'dist',
-      'design-ref',
-      'worker',
       '__tests__/integration/**',
     ],
   },

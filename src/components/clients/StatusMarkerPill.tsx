@@ -22,10 +22,10 @@ import type { StatusMarker } from '@/lib/clients/editorial-guideline-types'
  * Status marker pill (U6).
  *
  * One of seven semantic states rendered as a tiny rounded-full pill with
- * icon + label + tooltip. DESIGN.md §16 compliance: never color-alone —
+ * icon + label + tooltip. the design tokens and component contract compliance: never color-alone —
  * the icon plus the label carry the meaning, and the `aria-label` mirrors
  * the tooltip prose so screen readers get the same hint a hovering user
- * gets. The container classes route through DESIGN.md §1 tokens (amber /
+ * gets. The container classes route through the design tokens and component contract tokens (amber /
  * emerald / purple / slate surfaces) — no raw hex.
  *
  * The seven states map verbatim to the U6 plan's marker → pill spec table.
@@ -52,7 +52,7 @@ interface PillSpec {
  *
  * M12 (B6 review): this is the CANONICAL source for the marker → pill UI
  * spec (label, icon, colors, tooltip). The plan doc at
- * `docs/plans/2026-05-11-004-feat-editorial-guideline-pipeline-plan.md`
+ * `historical implementation record in Git`
  * carries a derived table (the "Marker → pill spec" section under U6) as
  * documentation, which may drift from this file. Treat the plan as
  * documentation and THIS file as truth — if the two disagree, the test

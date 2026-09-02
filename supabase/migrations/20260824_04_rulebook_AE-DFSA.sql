@@ -23,7 +23,7 @@
 -- `is_current = false` in the same transaction (the partial unique index permits exactly one current
 -- baseline per jurisdiction, so the flip and the insert cannot be separated).
 --
--- ═══ SOURCES (every rule below cites one; see docs/reference/compliance-rulebooks.md) ═══
+-- ═══ SOURCES (every rule below cites one; see supabase/prepared/compliance-rulebooks.md) ═══
 --
 --   [COB 3.2]  DFSA Rulebook, Conduct of Business Module, section 3.2 "Communication of information
 --              and marketing material". Read from COB/VER22/07-13 (full text) and re-verified

@@ -980,8 +980,8 @@ describe('workflow tool adapters', () => {
       executeLocalTool: vi.fn(),
       sendEffectCommand,
     })
-    expect(adapters.generate_avatar).toBeUndefined()
-    expect(adapters.get_avatar_status).toBeUndefined()
+    expect(adapters).not.toHaveProperty('generate_avatar')
+    expect(adapters).not.toHaveProperty('get_avatar_status')
     expect(adapters.generate_video).toBeDefined()
     const base = {
       article_id: 'article-1',
@@ -1414,6 +1414,97 @@ function assistantCall(deps: ProductionAgentRuntime, eventKey: string) {
   const calls = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
   return calls.map((call) => call[0]).find((arg) => arg.eventKey === eventKey)
 }
+
+describe('ENG-491 tool_call persistence at persistWorkflowStep', () => {
+  it('persists each tool the step ran as a tool_call chat row so history can render the chips', async () => {
+    const deps = runtime({
+      runAgentStream: turnWith({ success: true, reply: 'Here is the piece' }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:tool-call:gen-call-1`,
+      messageType: 'tool_call',
+      toolCallId: 'gen-call-1',
+      content: 'generate_full_pipeline: Done',
+      metadata: expect.objectContaining({
+        toolName: 'generate_full_pipeline',
+        toolCallId: 'gen-call-1',
+        done: true,
+        success: true,
+      }),
+    }))
+    expect(() => agentMessageMetadataSchema.parse(
+      assistantCall(deps, `${taskId}:tool-call:gen-call-1`)?.metadata,
+    )).not.toThrow()
+  })
+
+  it('writes Failed when the tool reported success: false, and Done when the runtime omitted outcome', async () => {
+    const failed = runtime({
+      runAgentStream: turnWith({ success: false, reply: FAILURE_REPORT }),
+    })
+    await runProductionAgent({ taskId, runtime: failed })
+    expect(failed.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      messageType: 'tool_call',
+      content: 'generate_full_pipeline: Failed',
+      metadata: expect.objectContaining({ success: false, done: true }),
+    }))
+
+    const nameOnly = runtime({
+      runAgentStream: vi.fn(async (input) => {
+        await input.onStepEnd?.(step({
+          stepNumber: 0,
+          text: '',
+          finishReason: 'tool-calls',
+          toolCalls: [{
+            type: 'tool-call',
+            toolCallId: 'research-1',
+            toolName: 'research_topic',
+          }] as never,
+          toolResults: [],
+        }))
+        await input.onStepEnd?.(
+          step({ stepNumber: 1, text: 'Here is what I found.', finishReason: 'stop' }),
+        )
+        return {
+          messages: [
+            { role: 'user' as const, content: 'Write the story' },
+            { role: 'assistant' as const, content: 'Here is what I found.' },
+          ],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+    await runProductionAgent({ taskId, runtime: nameOnly })
+    const chip = assistantCall(nameOnly, `${taskId}:tool-call:research-1`)
+    expect(chip).toMatchObject({
+      content: 'research_topic: Done',
+      metadata: { taskId, toolName: 'research_topic', toolCallId: 'research-1', done: true },
+    })
+    expect(chip?.metadata).not.toHaveProperty('success')
+  })
+
+  it('does not hang the turn when a tool_call row is refused', async () => {
+    const deps = runtime({
+      runAgentStream: turnWith({ success: true, reply: 'Here is the piece' }),
+      upsertMessage: vi.fn(async (input: { messageType?: string }) => {
+        if (input.messageType === 'tool_call') throw new Error('metadata is too large')
+        return {}
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:assistant:1`,
+      content: 'Here is the piece',
+    }))
+  })
+})
 
 describe('article-shape detection at the reply save seam (ENG-314)', () => {
   const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})

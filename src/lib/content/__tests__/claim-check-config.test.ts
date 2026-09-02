@@ -7,7 +7,7 @@
  * mocked `judgeGrounded` call and compared against the pure builder — never "the flag was passed,
  * therefore it was read".
  *
- * Plan: docs/plans/2026-07-25-005-fix-eng171-claim-check-calibration-plan.md (U1, U5).
+ * Plan: historical implementation record in Git (U1, U5).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Source } from '@/lib/content/sources'

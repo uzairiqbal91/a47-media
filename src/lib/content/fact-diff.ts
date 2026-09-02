@@ -18,7 +18,7 @@ import { marked } from 'marked'
  * It sees two texts and nothing else. It can observe that a figure appeared from nowhere; it can
  * never observe that a figure is TRUE. The publish-time claim check remains the gate that judges a
  * body against its sources. This is early warning, and that distinction is load-bearing precisely
- * because the check is cheap enough to invite over-trust (`CONCEPTS.md` "Fact diff").
+ * because the check is cheap enough to invite over-trust (`the domain contract in code` "Fact diff").
  *
  * WHY NORMALIZED COMPARISON, NOT A LITERAL DIFF (R2, R3)
  * -----------------------------------------------------

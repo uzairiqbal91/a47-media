@@ -8,7 +8,7 @@ import { AI_VIDEO_MODELS, isValidModelId } from '@/lib/ai/ai-video-models'
 
 /**
  * Kling system prompt (ENG-205) — built from the distilled official guide
- * (docs/kling-prompt-guide.md). Model-aware via registry flags, not model-ID strings in
+ * (src/lib/ai/prompt-assets/kling-prompt-guide.md). Model-aware via registry flags, not model-ID strings in
  * spirit: Motion Control gets the wardrobe/scene-only contract (the motion video owns all
  * movement), everything else gets the single-continuous-take contract (we submit
  * multi_shot:false, so shot-list grammar is banned).

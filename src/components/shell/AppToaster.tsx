@@ -7,7 +7,7 @@ import { Toaster } from 'sonner'
  * invisible from the call site — which is exactly why they were drifting as three hand-copies:
  *
  *  - `style={{ zIndex: 60 }}` and not a class: `sonner` hardcodes `999999999` in its own stylesheet
- *    (DESIGN.md §7.4 gives the toaster the `z-[60]` rung), and no class can beat that specificity.
+ *    (the toaster owns the `z-[60]` rung), and no class can beat that specificity.
  *  - `offset` AND `mobileOffset` both point at ONE variable: `sonner` switches between the two props
  *    at 600px, but the phone treatment runs to 1023px, so a value in only one of them leaves a
  *    768px tablet's toasts under the tab bar. The stylesheet re-declares

@@ -2,11 +2,6 @@ import { z } from 'zod'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
 
 import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
-import {
-  calculateAvatarCreditCost,
-  MAX_AVATAR_DURATION_SECONDS,
-  MAX_SCRIPT_CHARS,
-} from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
@@ -584,14 +579,13 @@ export function createAgentToolRegistry(
       name: 'generate_video',
       label: 'Making the video',
       description:
-        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes to a single scene or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. Returns immediately; a multi-scene request posts a storyboard and does not render until the operator approves.',
+        'Make a scene-based video for this client from chat. Routes short requests to a single scene and longer requests to a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. Returns immediately; poll generation status separately.',
       inputSchema: z.object({
         prompt: z.string().trim().min(1).max(8_000).describe('What the video is about — the subject/content. Required.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
         script: z.string().max(20_000).optional().describe('Optional spoken script/narration.'),
         length_seconds: z.number().positive().max(600).optional().describe('Optional desired length in seconds.'),
-        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional internal route override. Omit unless the operator named a specific route.'),
-        use_avatar: z.boolean().optional().describe('Optional internal route hint. Omit by default.'),
+        format: z.enum(['auto', 'scene']).optional().describe('Optional scene-format override.'),
         aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
         // ENG-404 U3 — the same optional language argument generate_full_pipeline takes, and the
         // same rule: a chat-origin video is ENGLISH by default like every other chat piece (KD2 /
@@ -599,96 +593,9 @@ export function createAgentToolRegistry(
         language: contentLanguageArg.optional(),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
-      maxCredits: Math.max(
-        calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
-        calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
-      ), timeoutMs: 300_000, retry: 'observe_existing',
-      operationKeys: ['route', 'submit_generation', 'observe_generation'],
-    }),
-    register({
-      name: 'generate_avatar',
-      label: 'Creating the avatar video',
-      catalogStatus: 'hidden',
-      description:
-        'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. avatar_source is "preset" or "generated": with "preset" you MUST also pass preset_id, with "generated" you MUST also pass portrait_url. Uploading a real person\'s photo is not available to the agent.',
-      // ENG-343 — the source→field mapping was prose on two `.describe()` calls and enforced
-      // nowhere, so either source could arrive with neither id. Wire-side only (no `superRefine`),
-      // and the single recorded call is a preset carrying its preset_id. The conditional's shape is
-      // load-bearing and is explained where it is written, on the `.meta()` below.
-      inputSchema: z.object({
-        avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source: "preset" (a curated avatar, needs preset_id) or "generated" (an AI portrait, needs portrait_url).'),
-        preset_id: id('The curated preset avatar id. REQUIRED when avatar_source is "preset".').optional(),
-        portrait_url: workflowHttpUrl('The AI-generated portrait URL. REQUIRED when avatar_source is "generated".').max(2_000).optional(),
-        script: z.string().min(1).max(MAX_SCRIPT_CHARS)
-          .describe(`The spoken script (≤${MAX_SCRIPT_CHARS} characters).`),
-        voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),
-        article_id: id('Optional backing research article ID for source citations').optional(),
-      }).meta({
-        // NO TOP-LEVEL `allOf` HERE — IT TOOK PRODUCTION CHAT DOWN.
-        //
-        // This shipped as a top-level `allOf` of two if/thens on 2026-08-19 and every model call
-        // in every workspace died on its first step: Anthropic rejects the whole request with
-        // `input_schema does not support oneOf, allOf, or anyOf at the top level` when one of those
-        // sits alongside `type: 'object'` and `properties`. The tool set is sent as ONE payload, so
-        // a single bad schema fails every call, not just this tool's.
-        //
-        // Probed against the live provider (2026-08-19): top-level `if`/`then` PASSES, `if/then/else`
-        // PASSES, the same keywords NESTED inside a property PASS, and a bare `{oneOf: […]}` with no
-        // sibling `type`/`properties` PASSES — which is why the old discriminated union survived for
-        // weeks. Only the top-level-alongside-properties form is rejected.
-        //
-        // The nested if/then inside `else` is what a flat `else: { required: ['portrait_url'] }`
-        // cannot do: a call that omits `avatar_source` entirely falls into `else`, and a flat one
-        // would answer it with advice about `portrait_url` — a field for a source it never chose.
-        // Nested, that call is told about `avatar_source`, which is the thing that is missing.
-        //
-        // `scripts/check-tool-schemas-against-provider.ts` is the only check that can see this
-        // class; ajv accepts all of these happily.
-        if: { properties: { avatar_source: { const: 'preset' } }, required: ['avatar_source'] },
-        then: { required: ['preset_id'] },
-        else: {
-          if: { properties: { avatar_source: { const: 'generated' } }, required: ['avatar_source'] },
-          then: { required: ['portrait_url'] },
-        },
-      }),
-      executionClass: 'async_effect', approval: 'never', availability: 'default',
-      maxCredits: calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
+      maxCredits: calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
       timeoutMs: 300_000, retry: 'observe_existing',
-      operationKeys: ['synthesize_voice', 'submit_avatar', 'observe_avatar'],
-    }),
-    register({
-      name: 'get_avatar_status',
-      label: 'Checking the avatar',
-      catalogStatus: 'hidden',
-      description: 'Poll the status of an avatar generation by id.',
-      inputSchema: z.object({
-        avatar_id: id(
-          'The avatar generation id returned by generate_avatar, or generationId from the generate_video avatar route',
-        ),
-      }),
-      executionClass: 'read', approval: 'never', availability: 'default',
-      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
-    }),
-    register({
-      name: 'list_avatars',
-      label: 'Listing avatars',
-      catalogStatus: 'hidden',
-      description: 'List recent avatar generations for this client, newest first.',
-      inputSchema: z.object({
-        limit: z.number().int().min(1).max(20).optional().describe('Max items to return (1-20). Default 10.'),
-      }),
-      executionClass: 'read', approval: 'never', availability: 'default',
-      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
-    }),
-    register({
-      name: 'delete_avatar',
-      label: 'Deleting the avatar',
-      catalogStatus: 'hidden',
-      description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
-      inputSchema: z.object({ avatar_id: id('The avatar generation id to delete or cancel') }),
-      executionClass: 'external_effect', approval: 'destructive_external', availability: 'default',
-      maxCredits: 0, timeoutMs: 120_000, retry: 'observe_existing',
-      operationKeys: ['cancel_provider', 'refund', 'delete_asset'],
+      operationKeys: ['route', 'submit_generation', 'observe_generation'],
     }),
     register({
       name: 'resolve_partial_video',

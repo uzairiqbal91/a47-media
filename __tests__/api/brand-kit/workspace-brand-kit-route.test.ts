@@ -191,7 +191,6 @@ describe('POST workspace brand-kit', () => {
 
     expect(captured.update).toBeDefined()
     expect(captured.update!.video_config).toEqual({
-      presenterAvatarId: 'preset-anchor',
       voiceSlug: 'ali',
       visualStyle: 'anime',
       preferredModel: 'vaporware-9000',

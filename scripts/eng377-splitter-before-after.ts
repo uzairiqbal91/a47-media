@@ -8,8 +8,7 @@
  * — and reports the difference in both directions, per rule, per workspace, through BOTH production
  * read paths. Zero model calls; nothing is written anywhere.
  *
- * Plan: docs/plans/2026-08-21-2333-fix-eng377-citation-marker-sentence-splitter-plan.md (U2,
- * KTD3–KTD5, KTD7). Recorded results: docs/analysis/2026-08-22-eng377-splitter-before-after.md.
+ * Historical plan and recorded results: ENG-377 in Linear and git history (U2, KTD3–KTD5, KTD7).
  *
  * ── Usage ──
  *   npx tsx scripts/eng377-splitter-before-after.ts
@@ -595,8 +594,8 @@ async function main() {
       + `  ${r.constraintsFrom}${r.hasMarker ? '  [marker]' : ''}`,
     )
   }
-  console.log('\n  ⚠ R9/KD4: a SPIKE here stops the merge and escalates to a human. Record the decision in')
-  console.log('    docs/analysis/2026-08-22-eng377-splitter-before-after.md before merging.')
+  console.log('\n  ⚠ R9/KD4: a SPIKE here stops the merge and escalates to a human.')
+  console.log('    Record the decision in the active Linear issue before merging.')
 
   // ── 6 · The material KD4's "spot-checked genuine" needs ────────────────────────────────────
   rule('6 · SPOT-CHECK — every violation the fix NEWLY surfaces on the enforcement path')

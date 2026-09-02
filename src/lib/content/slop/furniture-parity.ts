@@ -3,7 +3,7 @@
  *
  * WHY FURNITURE, NOT DICTION
  * --------------------------
- * The voice-fidelity baseline (`docs/analysis/2026-08-07-voice-fidelity-baseline.md`) fired its
+ * The voice-fidelity baseline (`scripts/evidence/2026-08-07-voice-fidelity-baseline.md`) fired its
  * middle branch — p = 75%/70%, kappa 0.625 — so every rewrite must pass a fidelity check before it
  * replaces the original. The same run SHARPENED what the detectable gap is made of: the judge's
  * stated cues were dominated by PRODUCTION FURNITURE — superscript citations, bilingual blocks,

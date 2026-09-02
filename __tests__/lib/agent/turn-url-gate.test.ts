@@ -196,8 +196,8 @@ describe('U6 — no drafting tool runs while a source URL is outstanding', () =>
     expect(state.urls[0].state).toBe('unresolved') // arguments changed nothing
   })
 
-  it('all three drafting tools are gated, not just the one that was remembered', async () => {
-    for (const tool of ['generate_full_pipeline', 'generate_video', 'generate_avatar']) {
+  it('all drafting tools are gated, not just the one that was remembered', async () => {
+    for (const tool of ['generate_full_pipeline', 'generate_video']) {
       const state = createTurnUrlState('write from https://news.example/a-story')
       const result = await draft(state, tool)
       expect(result.success, tool).toBe(false)

@@ -9,7 +9,7 @@
  *      ai-video-providers.ts), and
  *   3. the validated camera-movement vocabulary.
  *
- * docs/plans/2026-07-07-001-feat-seedance-prompt-consistency-camera-vocab-plan.md.
+ * historical implementation record in Git
  * Consumed by AI-Videos (submit + enhance), the shared drain worker, and Story Studio.
  */
 
@@ -125,7 +125,7 @@ export interface CameraMove {
   intent: string
   /** arousal band this move naturally sits at — speed can shift it (slow reads calmer). */
   intensity: CameraIntensity
-  /** the emotion it AMPLIFIES (cinematography grammar — see docs/reference/camera-grammar.md). */
+  /** the emotion it AMPLIFIES (cinematography grammar — see the camera vocabulary in this module). */
   effect: string
 }
 

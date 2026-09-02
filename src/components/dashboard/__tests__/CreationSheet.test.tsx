@@ -125,7 +125,7 @@ describe('CreationSheet', () => {
     await screen.findByRole('dialog')
 
     const close = screen.getByRole('button', { name: 'Close' })
-    // KTD2 / DESIGN.md §12 — the primitive's default was a 16px icon's own box.
+    // KTD2 / the design tokens and component contract — the primitive's default was a 16px icon's own box.
     expect(close.className).toContain('h-11')
     expect(close.className).toContain('w-11')
 

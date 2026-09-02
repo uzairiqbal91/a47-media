@@ -29,7 +29,7 @@
  *      re-validated by typeof/range; anything off-enum or out-of-range is a failed
  *      judgment.
  *
- * Plan: docs/plans/2026-07-23-001-feat-source-verification-plan.md (U11).
+ * Plan: historical implementation record in Git (U11).
  * Pattern followed: src/lib/ai/reel/score-suitability.ts (bounded-verdict call,
  * separate call-failure vs parse-failure branches, per-field re-validation). The
  * ONE deliberate divergence from that file is fail-CLOSED — see below.

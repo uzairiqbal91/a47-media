@@ -55,7 +55,7 @@
 
 @layer base {
   :root {
-    /* Editorial palette — the ONLY palette (DESIGN.md v3.0, single-system unification).
+    /* Editorial palette — the ONLY palette (the design tokens and component contract v3.0, single-system unification).
        Warm cream + near-black ink + a single rust accent. Governs every surface. */
     --editorial-bg: #F9FAFB;
     --editorial-ink: #1A1A1A;
@@ -68,7 +68,7 @@
 
     /* Legacy brand tokens — ALIASED to editorial values (do NOT use in new code).
        Retired coral/navy. Kept only so any remaining consumer renders editorial
-       until the sweep removes the references. See DESIGN.md §15. */
+       until the sweep removes the references. See the design tokens and component contract */
     --a47-red: var(--editorial-rust);
     --a47-red-hover: var(--editorial-rust-hover);
     --a47-navy: var(--editorial-ink);
@@ -91,7 +91,7 @@
     --marketing-text-tertiary: var(--editorial-muted);
     --marketing-border: var(--editorial-rule);
 
-    /* shadcn semantic tokens — all resolve to editorial values (DESIGN.md §3.2). */
+    /* shadcn semantic tokens — all resolve to editorial values (the design tokens and component contract). */
     --background: 210 20% 98%;          /* #F9FAFB editorial bg */
     --foreground: 0 0% 10%;             /* #1A1A1A ink */
     --card: 0 0% 100%;                  /* #FFFFFF */
@@ -120,7 +120,7 @@
        below `lg`, so every scroll region and every fixed sibling has to reserve
        its height plus whatever the device reserves for its own home indicator.
        These are the single definition; the utilities at the bottom of this file
-       are the only intended consumers. See DESIGN.md §7.3/§14. */
+       are the only intended consumers. See the design tokens and component contract/§14. */
     --mobile-tab-bar-h: 4rem;                     /* the bar itself, safe area excluded */
     --mobile-header-h: 3.75rem;                   /* the mobile dashboard header */
     --safe-bottom: env(safe-area-inset-bottom, 0px);

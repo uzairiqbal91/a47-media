@@ -9,7 +9,7 @@
  *
  * Both headings are arm text verbatim. Arm C/D carries the only arm-generic result the spike found
  * significant — "a structured block exists at all", −1.83 violations, p=0.0002
- * (`docs/analysis/2026-08-05-projection-delivery-spike.md`) — and the D → E heading step is the only
+ * (`scripts/evidence/2026-08-05-projection-delivery-spike.md`) — and the D → E heading step is the only
  * wording contrast it found significant, −1.40, t=2.44, p=0.019. Read that doc's Limits section
  * before quoting any number from it: one client, one article, one model, arm confounded with batch,
  * and absolute rates it tells you not to trust.

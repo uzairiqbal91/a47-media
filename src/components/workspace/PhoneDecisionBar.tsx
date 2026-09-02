@@ -29,7 +29,7 @@ import { reviewAffordances } from './review-affordances'
  * `mobile-nav-clearance`, whose `+ 1rem` shrank the panel and left the bar hovering a visible strip
  * above the tab bar. `position: fixed` at rung 4 decouples it from that chain entirely, which is
  * what `above-mobile-nav-flush` was written for in the first place; it was declared, documented in
- * DESIGN.md, asserted in a test, and then never applied to anything.
+ * the old design notes, asserted in a test, and then never applied to anything.
  */
 
 /**
@@ -140,7 +140,7 @@ export function PhoneDecisionBar({
         body: JSON.stringify({ action: 'approve' }),
       })
       if (!res.ok) {
-        // R19 / DESIGN.md §14 — the reason renders HERE, where the piece it is about is still on
+        // R19 — the reason renders HERE, where the piece it is about is still on
         // screen and the on-screen keyboard cannot cover it. A toast is the desktop path: on a
         // phone it auto-dismisses over the very control the viewer is about to press again.
         const data = await res.json().catch(() => ({}))

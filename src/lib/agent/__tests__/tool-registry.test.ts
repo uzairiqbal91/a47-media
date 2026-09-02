@@ -12,10 +12,6 @@ import {
   offeredAgentTools,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
-import {
-  calculateAvatarCreditCost,
-  MAX_AVATAR_DURATION_SECONDS,
-} from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 import {
@@ -201,10 +197,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     durationSec: 5,
     model: 'seedance-2-0',
   },
-  generate_avatar: { id: 'a', status: 'pending' },
-  get_avatar_status: { id: 'a', status: 'pending' },
-  list_avatars: { avatars: [{ id: 'a', status: 'pending' }], count: 1 },
-  delete_avatar: { id: 'a', deleted: true },
   resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
   reframe_as_opinion: {
     reframed: true,
@@ -258,16 +250,16 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 24-tool inventory', () => {
+  it('is the exact duplicate-free tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
     expect(new Set(names).size).toBe(EXPECTED_AGENT_TOOLS.length)
   })
 
-  it('hides retired avatar tools from the model while keeping them registered', () => {
+  it('does not register retired avatar tools', () => {
     for (const name of ['generate_avatar', 'get_avatar_status', 'list_avatars', 'delete_avatar'] as const) {
-      expect(getAgentToolRegistration(name)?.catalogStatus).toBe('hidden')
+      expect(getAgentToolRegistration(name)).toBeUndefined()
     }
     expect(offeredAgentTools()).not.toContain('generate_avatar')
     expect(offeredAgentTools()).toContain('research_topic')
@@ -619,16 +611,6 @@ describe('production agent tool registry', () => {
         route: { route: 'single_scene', decisionId: '11111111-1111-4111-8111-111111111111' },
         submit_generation: { resourceId: 'video-1' },
         observe_generation: { resourceId: 'video-1' },
-      },
-      generate_avatar: {
-        synthesize_voice: { resourceId: 'audio-1' },
-        submit_avatar: { resourceId: 'avatar-1' },
-        observe_avatar: { resourceId: 'avatar-1' },
-      },
-      delete_avatar: {
-        cancel_provider: { resourceId: 'avatar-1', cancelled: true },
-        refund: { resourceId: 'avatar-1', refundedCredits: 1 },
-        delete_asset: { resourceId: 'avatar-1', deleted: true },
       },
       resolve_partial_video: {
         retry_failed_scenes: {
@@ -1014,10 +996,7 @@ describe('production agent tool registry', () => {
     expect(renderedFeed.data.items[0].summary).toBe('s')
   })
 
-  it('lets the rescue disclosure through on EVERY generate_video route, and on generate_avatar', () => {
-    // `generate_video` picks its route at runtime and the safe contract REBUILDS the avatar payload
-    // in a transform, so a field that survives on two routes of three is one the operator sometimes
-    // never hears about.
+  it('lets the rescue disclosure through on every supported generate_video route', () => {
     const articleIdRescue = {
       corrected: true,
       reason: 'omitted_id',
@@ -1027,7 +1006,6 @@ describe('production agent tool registry', () => {
     }
     const video = getAgentToolRegistration('generate_video')!
     const routes: Array<Record<string, unknown>> = [
-      { route: 'avatar', id: 'gen-1', status: 'processing', articleIdRescue },
       { route: 'single_scene', generationId: 'gen-1', articleIdRescue },
       {
         route: 'multi_scene',
@@ -1046,12 +1024,6 @@ describe('production agent tool registry', () => {
       const rendered = video.renderSafeResult(result) as { data: Record<string, unknown> }
       expect(rendered.data.articleIdRescue, String(data.route)).toEqual(articleIdRescue)
     }
-
-    const avatar = getAgentToolRegistration('generate_avatar')!
-    const avatarResult = { success: true, data: { id: 'gen-1', status: 'processing', articleIdRescue } }
-    expect(avatar.outputSchema.safeParse(avatarResult).success).toBe(true)
-    expect((avatar.renderSafeResult(avatarResult) as { data: Record<string, unknown> }).data.articleIdRescue)
-      .toEqual(articleIdRescue)
   })
 
   it('keeps version-1 research checkpoints compatible with pre-posture ledger rows', () => {
@@ -1291,30 +1263,6 @@ describe('production agent tool registry', () => {
     const registration = getAgentToolRegistration('generate_video')!
     const safeOutputSchema = registration.safeOutputSchema
 
-    const avatar = registration.renderSafeResult({
-      success: true,
-      data: {
-        route: 'avatar',
-        id: 'avatar-generation-1',
-        status: 'processing',
-        output: { provider: 'private' },
-        usage: { credits: 5 },
-      },
-    })
-    expect(avatar).toEqual({
-      success: true,
-      data: {
-        route: 'avatar',
-        generationId: 'avatar-generation-1',
-        status: 'processing',
-      },
-    })
-    expect(safeOutputSchema.safeParse(avatar).success).toBe(true)
-    expect(safeOutputSchema.safeParse({
-      success: true,
-      data: { route: 'avatar', id: 'avatar-generation-1', status: 'processing' },
-    }).success).toBe(false)
-
     const singleScene = registration.renderSafeResult({
       success: true,
       data: {
@@ -1371,48 +1319,24 @@ describe('production agent tool registry', () => {
     expect(safeOutputSchema.safeParse(multiScene).success).toBe(true)
     expect(JSON.stringify([singleScene, multiScene])).not.toContain('injected-provider-id')
     expect(JSON.stringify([singleScene, multiScene])).not.toContain('"status"')
-    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"output"')
-    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"usage"')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"output"')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"usage"')
   })
 
-  it('allows only bounded avatar statuses in the generate_video handoff', () => {
-    const registration = getAgentToolRegistration('generate_video')!
-    const statuses = ['pending', 'processing', 'downloading', 'completed', 'failed', 'cancelled']
-
-    for (const status of statuses) {
-      expect(registration.renderSafeResult({
-        success: true,
-        data: { route: 'avatar', id: 'avatar-generation-1', status },
-      })).toEqual({
-        success: true,
-        data: { route: 'avatar', generationId: 'avatar-generation-1', status },
-      })
-    }
-    expect(registration.renderSafeResult({
-      success: true,
-      data: {
-        route: 'avatar',
-        id: 'avatar-generation-1',
-        status: 'provider-private-state',
-      },
-    })).toEqual({
-      success: false,
-      error: 'Tool result did not match its registered output contract.',
-    })
-  })
-
-  it('keeps generate_video executable without advertising hidden avatar tools', () => {
+  it('publishes only supported scene-based video generation capabilities', () => {
     const generateVideo = getAgentToolRegistration('generate_video')!
-    const getAvatarStatus = getAgentToolRegistration('get_avatar_status')!
-    const statusInput = z.toJSONSchema(getAvatarStatus.inputSchema) as {
-      properties?: { avatar_id?: { description?: string } }
+    const input = z.toJSONSchema(generateVideo.inputSchema) as {
+      properties?: {
+        format?: { enum?: string[] }
+        use_avatar?: unknown
+      }
     }
 
-    expect(generateVideo.description).not.toMatch(/get_avatar_status/i)
-    expect(generateVideo.description).not.toMatch(/talking-head/i)
-    expect(generateVideo.inputSchema.safeParse({ prompt: 'a clip', format: 'avatar' }).success).toBe(true)
-    expect(statusInput.properties?.avatar_id?.description)
-      .toMatch(/generationId.*generate_video/i)
+    expect(input.properties?.format?.enum).toEqual(['auto', 'scene'])
+    expect(input.properties).not.toHaveProperty('use_avatar')
+    for (const retiredTool of ['generate_avatar', 'get_avatar_status', 'list_avatars', 'delete_avatar']) {
+      expect(getAgentToolRegistration(retiredTool)).toBeUndefined()
+    }
   })
 
   it('keeps only intended citation fields in nested research sources', () => {
@@ -1446,16 +1370,12 @@ describe('production agent tool registry', () => {
   })
 
   it('derives media credit ceilings from enforced domain constants', () => {
-    const avatarCap = calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS)
     const storyboardCap = calculateVideoCreditCost(
       'seedance-2-0',
       MAX_SCENES * MAX_SCENE_SECONDS,
       '720p',
     )
-    expect(getAgentToolRegistration('generate_avatar')?.maxCredits).toBe(avatarCap)
-    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(
-      Math.max(avatarCap, storyboardCap),
-    )
+    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(storyboardCap)
     expect(getAgentToolRegistration('resolve_partial_video')?.maxCredits).toBe(
       storyboardCap,
     )

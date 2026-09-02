@@ -5,7 +5,7 @@
  *
  *  - OPERATIONAL_QUESTION_GENERATOR_PROMPT
  *    Hybrid generator: hard-codes the 6-block scaffold from
- *    `docs/ops_interview_framework.md`. Within each block, the model authors
+ *    `src/lib/clients/editorial-guideline-types.ts`. Within each block, the model authors
  *    Grade-10-readable probes ONLY for fields whose marker is NEEDS_INTERVIEW
  *    or INFERRED_NEEDS_VALIDATION. Fields with markers INFERRED,
  *    DEFAULT_APPLIED, NEEDS_TECH, "confirmed by interview", or
@@ -23,7 +23,7 @@
  *
  * The Grade-10 paragraph below is copied verbatim from
  * `src/lib/ai/lens-prompts.ts:186` and must stay in sync. The 6-block scaffold
- * mirrors the headings in `docs/ops_interview_framework.md`.
+ * mirrors the headings in `src/lib/clients/editorial-guideline-types.ts`.
  *
  * BOTH PROMPTS CARRY THE LIVE FIELD CATALOGUE, BECAUSE CURRENT_PAYLOAD IS NOT ONE
  * -------------------------------------------------------------------------------
@@ -57,7 +57,7 @@ Inputs you will receive (as user content):
 1. CURRENT_PAYLOAD — JSON of the current draft editorial guideline. Each field carries a status marker. Use the markers to decide which fields need probes.
 2. MASTER_LENS — markdown of the Definitive master house lens. Reference for entity names, beats, audience descriptors, and signature phrases when wording questions.
 
-The 6 fixed blocks (block_id → block_title) — verbatim from \`docs/ops_interview_framework.md\`:
+The 6 fixed blocks (block_id → block_title) — verbatim from \`src/lib/clients/editorial-guideline-types.ts\`:
 - "1" → "Validate Config Seeder draft"
 - "2" → "Cadence & sourcing basics"
 - "3" → "Banned beats & red lines"

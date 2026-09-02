@@ -16,7 +16,7 @@
  *     imagery, video and narration, never the words in a story. A notice that does not say so
  *     invites the reader to conclude their colour change is also queued behind an approval.
  *  2. OBEDIENCE. The guideline is HANDED TO the writer; it is not a guarantee about the output.
- *     A red line is honoured 4 times in 7 (CONCEPTS.md), so any string promising that stories
+ *     A red line is honoured 4 times in 7, so any string promising that stories
  *     "will follow" the guideline refiles ENG-367 after the first miss.
  *  3. ATTRIBUTION. The pending-edits state renders for every viewer, including the client, and the
  *     editor is staff-only. "Edited since approval" told a client that THEY had left something

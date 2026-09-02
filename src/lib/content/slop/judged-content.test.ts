@@ -314,7 +314,7 @@ describe('the splits the enforcement loop actually performs', () => {
  * ENG-270 U0 — the two arms that refused the loop's own signature repair.
  *
  * Every fixture below is a VERBATIM shape from the replay of the four ENG-262 runs that shipped
- * unrepaired (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`): 11 attribution rejections
+ * unrepaired (`scripts/evidence/2026-08-08-eng270-rejection-diagnosis.md`): 11 attribution rejections
  * and 10 quotation rejections, none of which moved a fact. They are paired with the damage each
  * narrowing must still catch, because an arm that stops over-reporting by going blind has not been
  * fixed — it has been removed.

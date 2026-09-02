@@ -77,12 +77,9 @@ import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
-import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
-import { getPresetById } from '@/lib/ai/ai-avatar-models'
-import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
-import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
-import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-identity'
+import { createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import {
   resolveWorkspaceReference,
@@ -511,7 +508,6 @@ export function trackedUrlState(
 const DRAFTING_TOOLS: ReadonlySet<AgentToolName> = new Set([
   'generate_full_pipeline',
   'generate_video',
-  'generate_avatar',
 ])
 
 /** URLs whose state still blocks drafting. `read` and `reference_routed` are the only clear states. */
@@ -667,8 +663,6 @@ const EFFECT_TOOL_NAMES = new Set<AgentToolName>([
   'publish_content',
   'render_video',
   'generate_video',
-  'generate_avatar',
-  'delete_avatar',
   'resolve_partial_video',
 ])
 
@@ -784,12 +778,6 @@ export async function executeAgentTool(
       case 'reorder_video_scenes':
         return await executeReorderVideoScenes(validatedArgs, scoped)
 
-      case 'get_avatar_status':
-        return await executeGetAvatarStatus(validatedArgs, userId, serviceClient, workspaceId)
-
-      case 'list_avatars':
-        return await executeListAvatars(validatedArgs, userId, serviceClient, workspaceId)
-
       case 'reframe_as_opinion':
         return executeReframeAsOpinion(validatedArgs)
 
@@ -863,8 +851,6 @@ export type AgentEffectToolName =
   | 'publish_content'
   | 'render_video'
   | 'generate_video'
-  | 'generate_avatar'
-  | 'delete_avatar'
   | 'resolve_partial_video'
 
 /**
@@ -944,19 +930,6 @@ export async function executeAgentEffectTool(
           context,
         )
         break
-      case 'generate_avatar':
-        result = await executeGenerateAvatar(
-          validatedArgs,
-          userId,
-          serviceClient,
-          workspaceId,
-          conversationId,
-          context,
-        )
-        break
-      case 'delete_avatar':
-        result = await executeDeleteAvatar(validatedArgs, userId, serviceClient, workspaceId)
-        break
       case 'resolve_partial_video':
         result = await executeResolvePartialVideo(
           validatedArgs,
@@ -1014,9 +987,6 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
       return 'text_kind is required for text: use "article" for reader-facing editorial work or "non_article" for every other written form.'
     }
     return `Invalid modality "${modality}". Must be one of: text, carousel, audio, image.`
-  }
-  if (toolName === 'generate_avatar' && args.avatar_source !== 'preset' && args.avatar_source !== 'generated') {
-    return 'avatar_source must be "preset" or "generated". Uploading a real person\'s photo is not available to the agent (it requires human consent).'
   }
   // ENG-478 D8 — these two confirm-gates are how the product asked questions BEFORE `ask_operator`
   // existed: refuse, and tell the model to ask in prose. That prose paragraph is exactly the blank
@@ -1196,7 +1166,7 @@ async function executeResearchTopic(
   //
   // ENG-176 U8 — a SOCIAL-ONLY cited set is `factual_unverified`, on this path too. `derivePipelineContentClass`
   // enforces that for the text/automation path by recomputing from the persisted sources, but the agent
-  // media path (`generate_video` / `generate_avatar`) reads this per-turn outcome instead, so an
+  // media path (`generate_video`) reads this per-turn outcome instead, so an
   // unconditional 'factual' here published "paste a post, then make a video about it" as VERIFIED FACT —
   // the exact gate U8 exists to close, bypassed on the surface where the operator is least likely to
   // re-read the sources. `deriveMediaContentClass` already maps 'unverified' → factual_unverified.
@@ -2782,7 +2752,7 @@ async function executeRememberDeskHabit(
  * `sources` — is the load-bearing guarantee (R12): a reframed opinion piece carries no source list.
  *
  * NOTE (wiring limitation, surfaced deliberately): the only EXISTING source-less generation path is the
- * media path (`generate_video` / `generate_avatar`, whose `article_id` is optional). `generate_full_pipeline`
+ * media path (`generate_video`, whose `article_id` is optional). `generate_full_pipeline`
  * REQUIRES an article (prepareRun throws without one; ENG-334 lets the ARGUMENT be omitted, but only
  * by substituting the turn's researched article — it never makes a run article-less), so a source-less *text* opinion piece has no
  * existing tool to produce it, and minting a synthetic article to feed it would be inventing a new
@@ -2815,7 +2785,7 @@ function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionRe
       sources: [],
       instruction:
         'Reframe confirmed — this piece is OPINION and must carry NO sources. Produce it through a ' +
-        'source-less MEDIA format (generate_video or generate_avatar) with NO article_id, so it lands ' +
+        'source-less MEDIA format (generate_video) with NO article_id, so it lands ' +
         'research_derived=false with an empty source list; label it clearly as opinion/analysis rather ' +
         'than reported fact. Do NOT call generate_full_pipeline for this — that tool REQUIRES an article ' +
         'and will throw without one; a source-less TEXT opinion reframe is not yet supported, so offer ' +
@@ -3001,12 +2971,6 @@ async function executeGenerateVideo(
   const script = args.script != null ? String(args.script) : null
   const requestedSeconds =
     args.length_seconds != null && Number.isFinite(Number(args.length_seconds)) ? Number(args.length_seconds) : null
-  const explicitFormat =
-    args.format === 'avatar' || args.format === 'scene' || args.format === 'auto'
-      ? (args.format as 'auto' | 'avatar' | 'scene')
-      : 'auto'
-  const wantsAvatar = args.use_avatar === true
-
   // Brand Kit video defaults (never throws; unset fields resolve to native defaults).
   const identity = await loadBrandIdentity(workspaceId, serviceClient)
   const video = identity.video
@@ -3015,13 +2979,7 @@ async function executeGenerateVideo(
       ? (args.aspect_ratio as StoryAspectRatio)
       : video.aspectRatio
 
-  const routeInput = {
-    videoConfig: { presenterAvatarId: video.presenterAvatarId, voiceSlug: video.voiceSlug },
-    script,
-    requestedSeconds,
-    explicitFormat,
-    wantsAvatar,
-  }
+  const routeInput = { requestedSeconds }
   const startedAt = Date.now()
   // Production executor remains decideVideoRoute. Phase A evaluateVideoRoute is persisted in
   // parallel for audit; the adapter maps Ken route names onto production routes and we fail
@@ -3034,11 +2992,7 @@ async function executeGenerateVideo(
     toolCallId: context?.toolCallId ?? null,
     routingInput: decideVideoRoutingInputFromToolArgs({
       prompt,
-      script,
       requestedSeconds,
-      explicitFormat,
-      wantsAvatar,
-      presenterConfigured: Boolean(video.presenterAvatarId && video.voiceSlug),
     }),
   })
 
@@ -3051,11 +3005,7 @@ async function executeGenerateVideo(
       toolCallId: context.toolCallId,
       decision: audit.decision,
       decisionInput: {
-        presenterConfigured: Boolean(video.presenterAvatarId && video.voiceSlug),
-        scriptLength: script?.trim().length ?? 0,
         requestedSeconds,
-        explicitFormat,
-        wantsAvatar,
       },
       latencyMs: Date.now() - startedAt,
     })
@@ -3177,28 +3127,6 @@ async function executeGenerateVideo(
     }
   }
 
-  if (decision.route === 'avatar') {
-    // The avatar route reaches executeGenerateAvatar DIRECTLY (not via the dispatcher), so re-assert
-    // the policy for the delegated capability: a workspace whose enabledTools allowlists
-    // generate_video but omits generate_avatar must not reach HeyGen through this path. Throws
-    // ToolNotEnabledError → outer catch → access-denied (same boundary the dispatcher enforces).
-    await assertToolEnabled('generate_avatar', workspaceId, serviceClient)
-    // Delegate to the avatar executor (reuses its validation + feed bridge). presenterAvatarId is a
-    // preset id, or a generated-portrait URL.
-    const presenterId = video.presenterAvatarId ?? ''
-    const isUrl = /^https?:\/\//i.test(presenterId)
-    const avatarArgs = isUrl
-      ? { avatar_source: 'generated', portrait_url: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
-      : { avatar_source: 'preset', preset_id: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
-    const res = await executeGenerateAvatar(avatarArgs, userId, serviceClient, workspaceId, conversationId, context)
-    if (!res.success) {
-      await finalizeRouteOutcome('avatar', 'failed')
-      return res
-    }
-    await finalizeRouteOutcome('avatar', 'succeeded')
-    return { success: true, data: { ...rescueFields, route: 'avatar', decisionId, ...(res.data as Record<string, unknown>) } }
-  }
-
   // single_scene: a self-contained Seedance clip (ambient audio), workspace-scoped in the feed.
   const scene = await submitSingleScene({
     serviceClient,
@@ -3224,293 +3152,6 @@ async function executeGenerateVideo(
   }
   await finalizeRouteOutcome('single_scene', 'succeeded')
   return { success: true, data: { ...rescueFields, route: 'single_scene', decisionId, ...scene.body } }
-}
-
-// ─── AI Avatar Tool Executors (talking-avatar video) ───
-//
-// Avatars are user-scoped (publisher_id) at the storage layer: they live in
-// ai_avatar_generations keyed on publisher_id with SELECT-only RLS for clients (all writes go
-// through the service-role client). So these executors pass the service client + the resolved
-// userId and filter by publisher_id = userId — the same isolation the avatar REST routes enforce.
-//
-// U3 adds the WORKSPACE boundary on top: a generation the agent triggers is stamped with
-// `client_workspace_id` (via the media bridge) and every agent-reachable READ additionally filters
-// `client_workspace_id = workspaceId`, so a multi-workspace staff actor inside workspace A never
-// sees workspace B's generations (the cross-workspace read-isolation fix).
-
-async function executeGenerateAvatar(
-  args: Record<string, unknown>,
-  userId: string,
-  serviceClient: SupabaseClient,
-  workspaceId: string,
-  conversationId?: string | null,
-  context?: AgentToolContext
-): Promise<ToolExecutionResult> {
-  // Restrict to preset/generated. `upload` is consent-gated (real faces) and human-only
-  // per CLAUDE.md — the agent must never be able to reach the upload path, so reject any
-  // value that isn't an allowlisted source before it touches the submit pipeline.
-  const rawSource = String(args.avatar_source || '')
-  if (rawSource !== 'preset' && rawSource !== 'generated') {
-    return {
-      success: false,
-      error: 'avatar_source must be "preset" or "generated". Uploading a real person\'s photo is not available to the agent (it requires human consent).',
-    }
-  }
-  const avatarSource = rawSource as 'preset' | 'generated'
-
-  const script = args.script != null ? String(args.script) : ''
-  const voiceSlug = args.voice_slug != null ? String(args.voice_slug).trim() : ''
-  const presetId = args.preset_id != null ? String(args.preset_id).trim() : undefined
-  const portraitUrl = args.portrait_url != null ? String(args.portrait_url).trim() : undefined
-
-  // Validate preset id against the closed allowlist BEFORE any paid work (clearer error
-  // for the agent than the generic "Unknown avatar" the submit pipeline would throw).
-  if (avatarSource === 'preset') {
-    if (!presetId || !getPresetById(presetId)) {
-      return { success: false, error: `Unknown preset id "${presetId ?? ''}". Use one of the available preset ids.` }
-    }
-  } else {
-    if (!portraitUrl) {
-      return { success: false, error: 'portrait_url is required when avatar_source="generated".' }
-    }
-  }
-
-  // Validate voice slug against the WORKSPACE (#343): a system voice OR the workspace's configured
-  // slug — never the triggerer's personal collection. Deterministic for every staff triggerer.
-  if (!voiceSlug) {
-    return { success: false, error: 'voice_slug is required.' }
-  }
-  const configuredVoiceSlug = await resolveWorkspaceVoiceSlug(workspaceId, serviceClient)
-  const voiceOwnershipFilter =
-    configuredVoiceSlug && /^[a-zA-Z0-9_-]+$/.test(configuredVoiceSlug)
-      ? `created_by.is.null,slug.eq.${configuredVoiceSlug}`
-      : 'created_by.is.null'
-  const { data: voiceRow } = await serviceClient
-    .from('video_voices')
-    .select('slug')
-    .eq('slug', voiceSlug)
-    .eq('status', 'active')
-    .or(voiceOwnershipFilter)
-    .maybeSingle()
-  if (!voiceRow) {
-    return { success: false, error: `Voice "${voiceSlug}" is not an active voice for this workspace. Use a system voice or the workspace's configured voice.` }
-  }
-
-  // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
-  // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
-  // article_id in a research turn can't force a source-less "creative" avatar (AE11).
-  //
-  // ENG-298 R7/KTD2 — resolved BEFORE `submitAvatarGeneration`, not after it as this call used to be.
-  // The refusal it can now return has to land before the paid work: an avatar is billed at submit,
-  // so resolving afterwards would mean refusing a video the client has already been charged for. The
-  // resolve itself is a read plus a best-effort rescue record, so moving it earlier changes nothing
-  // on the happy path.
-  const { sources: provSources, researchDerived, contentClass, articleIdRescue, unsourcedRefusal } = await resolveArticleSources(
-    serviceClient,
-    args.article_id != null ? String(args.article_id).trim() : '',
-    userId,
-    context?.research,
-    {
-      toolName: 'generate_avatar',
-      conversationId,
-      audit: {
-        taskId: context?.agentTaskId,
-        workspaceId,
-        toolCallId: context?.toolCallId,
-      },
-    },
-  )
-  if (unsourcedRefusal) {
-    return { success: false, error: unsourcedRefusal }
-  }
-
-  try {
-    const result = await submitAvatarGeneration(serviceClient, userId, {
-      avatarSource,
-      presetId,
-      portraitUrl,
-      script,
-      voiceSlug,
-      // #343 — workspace-scoped voice validation (system OR the workspace's configured slug).
-      workspaceVoiceSlug: configuredVoiceSlug,
-      // consent intentionally omitted — upload is unreachable from this surface.
-    })
-
-    // Bridge the publisher-scoped generation into the workspace feed (stamp workspace id + create a
-    // content_outputs row). BEST-EFFORT: the paid avatar already succeeded, so a linking miss is
-    // logged, never surfaced as a tool failure. The reupload cron later syncs the completed URL.
-    try {
-      const link = await linkGenerationToWorkspace({
-        serviceClient,
-        workspaceId,
-        actorUserId: userId,
-        generationRef: { table: 'ai_avatar_generations', id: result.id },
-        modality: 'video',
-        conversationId,
-        title: 'Avatar video',
-        sources: provSources,
-        researchDerived,
-        contentClass,
-      })
-      if (!link.linked) {
-        console.warn('[executeGenerateAvatar] feed link skipped:', link.reason)
-      }
-    } catch (bridgeErr) {
-      console.error('[executeGenerateAvatar] feed link failed:', bridgeErr instanceof Error ? bridgeErr.message : bridgeErr)
-    }
-
-    return {
-      success: true,
-      data: {
-        id: result.id,
-        status: result.status,
-        // R5 — name the article the avatar's sources came from when it was not the one asked for.
-        ...(articleIdRescue ? articleIdRescueFields(articleIdRescue) : {}),
-      },
-    }
-  } catch (err) {
-    if (err instanceof AvatarSubmitError) {
-      // Provider messages are untrusted and can contain credentials, request bodies, or upstream
-      // implementation details. Expected validation refusals happen before this try block.
-      throw new SafeEffectExecutionError('Avatar generation failed')
-    }
-    throw new SafeEffectExecutionError('Avatar generation failed')
-  }
-}
-
-async function executeGetAvatarStatus(
-  args: Record<string, unknown>,
-  userId: string,
-  serviceClient: SupabaseClient,
-  workspaceId: string
-): Promise<ToolExecutionResult> {
-  const avatarId = String(args.avatar_id || '')
-  if (!avatarId) return { success: false, error: 'avatar_id is required' }
-
-  // publisher_id AND client_workspace_id: the agent may only see generations linked to THIS
-  // workspace, so a staff actor authorized for many workspaces can't read a sibling's row.
-  const { data: row, error } = await serviceClient
-    .from('ai_avatar_generations')
-    .select('id, status, avatar_source, preset_id, voice_slug, video_url, thumbnail_url, final_duration_sec, error_code, error_message, created_at, completed_at')
-    .eq('id', avatarId)
-    .eq('publisher_id', userId)
-    .eq('client_workspace_id', workspaceId)
-    .maybeSingle()
-
-  if (error || !row) {
-    return { success: false, error: 'Avatar generation not found' }
-  }
-
-  return {
-    success: true,
-    data: {
-      id: row.id,
-      status: row.status,
-      avatarSource: row.avatar_source,
-      presetId: row.preset_id,
-      voiceSlug: row.voice_slug,
-      videoUrl: row.video_url,
-      thumbnailUrl: row.thumbnail_url,
-      durationSec: row.final_duration_sec,
-      errorCode: row.error_code,
-      errorMessage: row.error_message,
-      createdAt: row.created_at,
-      completedAt: row.completed_at,
-    },
-  }
-}
-
-async function executeListAvatars(
-  args: Record<string, unknown>,
-  userId: string,
-  serviceClient: SupabaseClient,
-  workspaceId: string
-): Promise<ToolExecutionResult> {
-  const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 20)
-
-  // Workspace-scoped: only avatars the agent generated in THIS workspace (never a sibling's).
-  const { data, error } = await serviceClient
-    .from('ai_avatar_generations')
-    .select('id, status, avatar_source, preset_id, voice_slug, video_url, thumbnail_url, created_at')
-    .eq('publisher_id', userId)
-    .eq('client_workspace_id', workspaceId)
-    .order('created_at', { ascending: false })
-    .limit(limit)
-
-  if (error) {
-    return { success: false, error: 'Failed to list avatars' }
-  }
-
-  return {
-    success: true,
-    data: {
-      avatars: (data ?? []).map((r) => ({
-        id: r.id,
-        status: r.status,
-        avatarSource: r.avatar_source,
-        presetId: r.preset_id,
-        voiceSlug: r.voice_slug,
-        videoUrl: r.video_url,
-        thumbnailUrl: r.thumbnail_url,
-        createdAt: r.created_at,
-      })),
-      count: data?.length ?? 0,
-    },
-  }
-}
-
-async function executeDeleteAvatar(
-  args: Record<string, unknown>,
-  userId: string,
-  serviceClient: SupabaseClient,
-  workspaceId: string
-): Promise<ToolExecutionResult> {
-  const avatarId = String(args.avatar_id || '')
-  if (!avatarId) return { success: false, error: 'avatar_id is required' }
-
-  // Workspace-scoped: the agent can only delete/cancel an avatar it generated in THIS workspace —
-  // a cross-workspace mutation is worse than a cross-workspace read, so it gets the same filter.
-  const { data: row } = await serviceClient
-    .from('ai_avatar_generations')
-    .select('id, status, credits_charged')
-    .eq('id', avatarId)
-    .eq('publisher_id', userId)
-    .eq('client_workspace_id', workspaceId)
-    .maybeSingle()
-
-  if (!row) return { success: false, error: 'Avatar generation not found' }
-
-  // In-progress → CAS-cancel + refund (mirrors DELETE /api/ai-avatars/[id]); terminal → delete row.
-  if (['pending', 'processing', 'downloading'].includes(row.status)) {
-    const { data: cancelled } = await serviceClient
-      .from('ai_avatar_generations')
-      .update({ status: 'cancelled' })
-      .eq('id', row.id)
-      .eq('status', row.status)
-      .select('id')
-      .maybeSingle()
-    if (cancelled) {
-      await refundAvatarCredits(serviceClient, row.id, userId, row.credits_charged, 'cancelled by agent')
-      return { success: true, data: { id: row.id, status: 'cancelled' } }
-    }
-    // Lost the race — report the freshest status.
-    const { data: fresh } = await serviceClient
-      .from('ai_avatar_generations')
-      .select('status')
-      .eq('id', row.id)
-      .maybeSingle()
-    return { success: true, data: { id: row.id, status: fresh?.status ?? row.status } }
-  }
-
-  const { error: delErr } = await serviceClient
-    .from('ai_avatar_generations')
-    .delete()
-    .eq('id', row.id)
-    .eq('publisher_id', userId)
-    .eq('client_workspace_id', workspaceId)
-
-  if (delErr) return { success: false, error: 'Failed to delete avatar' }
-  return { success: true, data: { id: row.id, deleted: true } }
 }
 
 /**

@@ -31,7 +31,7 @@
  * verification while the full body still exists — NOT the excerpt, whose topic-matched window can
  * legitimately start below a top-of-page notice, which would make the audited case undetectable.
  *
- * Plan: docs/plans/2026-08-18-2354-feat-eng276-source-quality-gate-plan.md (U1).
+ * Historical plan: ENG-276 in Linear and git history (U1).
  * Prototype: scripts/eng276-angle-dilution.ts (the 2026-08-09 measurement's judge).
  */
 

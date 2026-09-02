@@ -279,42 +279,6 @@ describe('tool schema wire contract', () => {
       expect(result.errorText).toContain('reason')
     })
 
-    it('names the source-dependent field generate_avatar is missing', () => {
-      const validate = compile(wireSchema('generate_avatar'))
-      const base = { script: 'Hello there.', voice_slug: 'narrator' }
-
-      expect(validate({ ...base, avatar_source: 'preset', preset_id: 'p1' }).ok).toBe(true)
-      expect(validate({ ...base, avatar_source: 'generated', portrait_url: 'https://example.com/p.png' }).ok).toBe(true)
-
-      const preset = validate({ ...base, avatar_source: 'preset' })
-      expect(preset.ok).toBe(false)
-      expect(preset.errorText).toContain('preset_id')
-
-      const generated = validate({ ...base, avatar_source: 'generated' })
-      expect(generated.ok).toBe(false)
-      expect(generated.errorText).toContain('portrait_url')
-      expect(preset.errorText).not.toContain('portrait_url')
-    })
-
-    it('names avatar_source — not a coordinate of one branch — when the source is missing', () => {
-      // This is what the NESTED `if`/`then` inside `else` buys. A call that omits `avatar_source`
-      // falls into the `else`, and a FLAT `else: { required: ['portrait_url'] }` would answer it
-      // with advice about a source it never chose. Nested, the inner `if` does not match either,
-      // so the only thing reported is the `avatar_source` the call is actually missing.
-      //
-      // An earlier revision expressed this as a top-level `allOf` of two if/thens, which reads as
-      // equivalent and is not: Anthropic refuses top-level composition keywords and the tool set
-      // ships as one payload, so that shape took chat down in every workspace (PR #609, reverted
-      // in `81a9f85a`). The guard above is what now catches it.
-      const validate = compile(wireSchema('generate_avatar'))
-      const result = validate({ script: 'Hello there.', voice_slug: 'narrator' })
-
-      expect(result.ok).toBe(false)
-      expect(result.errorText).toContain('avatar_source')
-      expect(result.errorText).not.toContain('portrait_url')
-      expect(result.errorText).not.toContain('preset_id')
-    })
-
     it('names the missing coordinate on an edit_carousel_image selection', () => {
       const validate = compile(wireSchema('edit_carousel_image'))
       const base = {

@@ -13,7 +13,6 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
 import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
@@ -203,11 +202,9 @@ You are a content production assistant for the client "${workspace.name}". You h
 - Edit a specific point or rectangular region of an existing Seedream carousel render (edit_carousel_image)
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
-- Produce an actual VIDEO for this client from chat (generate_video) — it reads the workspace Brand Kit and auto-routes to a single scene or a multi-scene storyboard; a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
+- Produce an actual scene-based VIDEO for this client from chat (generate_video); a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
 - View video scene breakdowns, reorder scenes, and trigger re-renders
-${isToolOfferedToModel('generate_avatar', enabledTools)
-    ? '- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)\n'
-    : ''}- Check production status across the workspace
+- Check production status across the workspace
 - Persist desk working habits the operator asks you to remember (remember_desk_habit)
 - Provide recommendations based on the client's brand voice
 ${complianceRules}
@@ -284,42 +281,7 @@ Never say you cannot remember between conversations. Never offer to add this to 
     inputs.absent('language', 'Language settings')
   }
 
-  if (isToolOfferedToModel('generate_avatar', enabledTools) && isAvatarStudioEnabled()) {
-    // Workspace-scoped voice menu (system voices + brand kit slug); charset-guard before `.or()`.
-    const configuredSlug = brand.video.voiceSlug
-    const voiceFilter =
-      configuredSlug && /^[a-zA-Z0-9_-]+$/.test(configuredSlug)
-        ? `created_by.is.null,slug.eq.${configuredSlug}`
-        : 'created_by.is.null'
-    const { data: voices } = await client
-      .from('video_voices')
-      .select('slug, display_name')
-      .eq('status', 'active')
-      .or(voiceFilter)
-      .order('slug', { ascending: true })
-      .limit(40)
-
-    const presetLines = PRESET_AVATARS.map((p) => `- ${p.id} (${p.name}, ${p.angle})`).join('\n')
-    const voiceList = (voices ?? []) as Array<{ slug: string; display_name?: string }>
-    const voiceLines = voiceList.length
-      ? voiceList.map((v) => `- ${v.slug}${v.display_name ? ` (${v.display_name})` : ''}`).join('\n')
-      : '(no voices available — ask the operator to configure a video voice)'
-
-    sections.push(`## Avatar Studio (talking-avatar videos)
-You can produce a 9:16 talking-avatar video from a short script (≤900 chars). Pick a face source and a voice, then call generate_avatar; poll get_avatar_status until it is "completed".
-
-Face source — choose ONE of:
-- avatar_source="preset" + preset_id (a curated stock avatar)
-- avatar_source="generated" + portrait_url (an AI portrait this user already generated)
-(Uploading a real person's photo is NOT available to you — it requires human consent.)
-
-Available preset_id values:
-${presetLines}
-
-Available voice_slug values:
-${voiceLines}`)
-  }
-
+  // 2. House Lens (brand voice) — from the unified Brand Identity.
   if (brand.lensMarkdown) {
     sections.push(`## House Lens: ${brand.lensName}${stamp({
       version: brand.provenance.lensVersionNumber,

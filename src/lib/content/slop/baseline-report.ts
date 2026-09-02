@@ -345,7 +345,7 @@ function unevaluableDetail(status: ReportInput['humanCorpusStatus']): string {
   if (status === 'below-floor') {
     return 'the corpus was built and is below R28’s floor, so no rate exists to compare — the condition neither fires nor clears'
   }
-  return 'no human corpus built yet — run scripts/corpus/build-human-reference.ts'
+  return 'no maintained human reference corpus is available'
 }
 
 export function renderBaselineReport(input: ReportInput): string {
@@ -375,7 +375,7 @@ after-number, and re-scanning unfiltered rows would print the before-figure twic
     ? `${ruleTable(humanRates)}
 
 ${input.humanCorpusNote ?? ''}`
-    : `Not produced. ${input.humanCorpusNote ?? 'Run `scripts/corpus/build-human-reference.ts`, then `--false-positive`.'}`
+    : `Not produced. ${input.humanCorpusNote ?? 'No maintained human reference corpus is available.'}`
 
   return `# ENG-126 — anti-slop baseline
 

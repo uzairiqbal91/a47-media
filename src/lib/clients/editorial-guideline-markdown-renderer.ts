@@ -3,7 +3,7 @@
  *
  * Consumed at Approve time — `rendered_markdown` is persisted on the version
  * row, then surfaced by the export endpoint. The output format mirrors
- * `docs/editorial_guidelines_samples.md`:
+ * `the renderer tests`:
  *
  *   ## §<n> <Section title>
  *

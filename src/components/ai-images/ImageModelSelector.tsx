@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
+import { ChevronDown } from 'lucide-react'
+import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
 import { AI_IMAGE_MODELS, type ImageModelId } from '@/lib/ai/ai-image-models'
 
@@ -19,7 +21,6 @@ function providerColor(provider: string) {
     default: return 'bg-muted text-muted-foreground'
   }
 }
-
 export function ImageModelSelector({ selectedModel, onSelect }: Props) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -54,6 +55,9 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
       <button
         type="button"
         onClick={() => setOpen(!open)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Choose image model"
         className={cn(
           'w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors',
           'bg-background hover:border-primary/50',
@@ -61,22 +65,21 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
+          <ProviderMark provider={selected.provider} />
           <span className="text-sm font-medium text-foreground truncate">{selected.label}</span>
-          <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', providerColor(selected.provider))}>
+          <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
             {selected.provider}
           </span>
         </div>
-        <svg
+        <ChevronDown
+          aria-hidden="true"
           className={cn('h-4 w-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')}
-          fill="none" viewBox="0 0 24 24" stroke="currentColor"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
+        />
       </button>
 
       {/* Dropdown */}
       {open && (
-        <div className="absolute z-50 mt-1 w-full rounded-lg border border-border bg-background shadow-lg overflow-hidden">
+        <div role="listbox" aria-label="Image models" className="absolute z-50 mt-1 w-full overflow-hidden rounded-sm border border-border bg-card">
           {MODEL_ORDER.map(id => {
             const model = AI_IMAGE_MODELS[id]
             const isActive = selectedModel === id
@@ -84,6 +87,8 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
               <button
                 key={id}
                 type="button"
+                role="option"
+                aria-selected={isActive}
                 onClick={() => { onSelect(id); setOpen(false) }}
                 className={cn(
                   'w-full flex items-start gap-3 px-3 py-2.5 text-left transition-colors',
@@ -96,12 +101,13 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
                     isActive ? 'bg-primary' : 'bg-transparent',
                   )} />
                 </div>
+                <ProviderMark provider={model.provider} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
                       {model.label}
                     </span>
-                    <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', providerColor(model.provider))}>
+                    <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
                       {model.provider}
                     </span>
                   </div>

@@ -147,6 +147,18 @@ describe('VoiceStudio', () => {
     })
   })
 
+  it('shows provider marks in the selected voice and stock-voice menu', async () => {
+    const view = setup([], [], [...VOICES, DASH_VOICE])
+
+    expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i }).querySelector('img'))
+      .toHaveAttribute('src', '/provider-marks/ilmu.svg')
+
+    await openVoicePicker('Stock voices')
+    const neilRow = screen.getByRole('button', { name: 'Select Neil' }).closest('div')
+    expect(neilRow?.querySelector('img')).toHaveAttribute('src', '/provider-marks/qwen.svg')
+    expect(view.container.querySelectorAll('img[src="/provider-marks/ilmu.svg"]')).not.toHaveLength(0)
+  })
+
   it('truncates selected voice metadata within the desktop composer', async () => {
     setup([], [], [...VOICES, DASH_VOICE])
 
@@ -285,6 +297,34 @@ describe('VoiceStudio', () => {
     expect(screen.getByText(/your generated voiceovers appear here/i)).toBeInTheDocument()
   })
 
+  it('keeps the queued card when a server error leaves the generation outcome unconfirmed', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: 'Internal server error' }),
+    })
+    setup()
+    fireEvent.change(scriptBox(), { target: { value: 'Keep this queued until its outcome is known.' } })
+    fireEvent.click(generateButton())
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Internal server error'))
+    expect(screen.getByRole('status', { name: 'Generating voiceover' })).toBeVisible()
+  })
+
+  it('shows a queued voiceover card while the generation request is still pending', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise(() => undefined))
+    setup()
+
+    fireEvent.change(scriptBox(), { target: { value: 'This should appear before synthesis finishes.' } })
+    fireEvent.click(generateButton())
+
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Generating voiceover' })).toBeVisible())
+    expect(screen.getByRole('status', { name: 'Generating voiceover' })).toHaveTextContent(
+      'This should appear before synthesis finishes.',
+    )
+    expect(screen.getByRole('status', { name: 'Generating voiceover' })).toHaveTextContent(/generating/i)
+  })
+
   it('a successful generation lands at the top of the library', async () => {
     const generationId = '44444444-4444-4444-8444-444444444444'
     vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(generationId)
@@ -384,6 +424,7 @@ describe('VoiceStudio', () => {
     expect(bodies.map((body) => body.generationId)).toEqual([generationId, generationId])
     expect(globalThis.crypto.randomUUID).toHaveBeenCalledOnce()
     expect(scriptBox()).toHaveValue('Ujian suara.')
+    expect(screen.getAllByRole('status', { name: 'Generating voiceover' })).toHaveLength(1)
   })
 
   it('uses explicit outcome-unconfirmed copy after a network loss', async () => {

@@ -53,7 +53,7 @@ export async function GET(
   // Reverse to chronological + filter to displayable types
   const displayable = (messagesDesc || [])
     .reverse()
-    .filter((m) => ['text', 'tool_call', 'error', 'status'].includes(m.message_type))
+    .filter((m) => ['text', 'tool_call', 'error', 'status', 'structured_choice'].includes(m.message_type))
 
   // Label each human message with its sender's name (R11). Only 'user' turns carry a sender_id;
   // agent/tool/system messages leave it null → senderName null. One batched publishers lookup.

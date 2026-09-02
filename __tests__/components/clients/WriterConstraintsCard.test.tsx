@@ -830,7 +830,7 @@ describe('the card re-syncs when the version underneath it changes (R4)', () => 
  *
  * The incident this closes: on 2026-08-17 one click on this button wrote five numbers AND switched on
  * a checker that had never run for that client, whose repair then destroyed three finished articles.
- * Nothing on the card said the button did the second thing. `CONCEPTS.md`'s "Capability switch" entry
+ * Nothing on the card said the button did the second thing. The capability-switch contract
  * names the rule — a field whose PRESENCE selects a code path gets its own consent.
  */
 describe('the enforcement notice and the arming consent (ENG-326)', () => {

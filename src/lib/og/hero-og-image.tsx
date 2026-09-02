@@ -4,7 +4,7 @@ import { ImageResponse } from 'next/og'
 // homepage hero: rust-accented Fraunces headline + the live "A47 WIRE" card
 // (one signal → verified, multi-format story) inside a newspaper masthead
 // (nameplate + Scotch rule + folio). Fonts, copy, and the editorial palette
-// mirror the live site. Per DESIGN.md §9.2.
+// mirror the live site. Per the design tokens and component contract
 //
 // Rendered by BOTH the marketing route (src/app/(marketing)/opengraph-image.tsx)
 // and the app-wide root route (src/app/opengraph-image.tsx) so the social card

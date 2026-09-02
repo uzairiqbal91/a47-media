@@ -32,7 +32,7 @@
  *      keyboard mid-run; an adverse verdict returns to it as a refusal it must surface, never as
  *      something it may acknowledge on its own behalf.
  *
- * Plan: docs/plans/2026-07-25-005-fix-eng171-claim-check-calibration-plan.md (U7, R5–R8, KTD2/3/7/8).
+ * Plan: historical implementation record in Git (U7, R5–R8, KTD2/3/7/8).
  */
 
 import { createHash } from 'node:crypto'

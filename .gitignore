@@ -104,6 +104,9 @@ cat-dog-seedream.png
 /.swc
 .cursor/
 
+# Superpowers local artifacts
+.superpowers/
+
 # ENG-447 U7 — claim-check re-measurement output (a measurement artifact, not source)
 .slop-live-remeasure/
 

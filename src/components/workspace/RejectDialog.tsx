@@ -25,7 +25,7 @@ interface RejectDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   /**
-   * Answers with a RESULT carrying its refusal reason, never a bare boolean (DESIGN.md §14).
+   * Answers with a RESULT carrying its refusal reason, never a bare boolean.
    *
    * A boolean is enough to decide whether to close the sheet and not enough to say why it stayed
    * open, and on a phone the toast corner is exactly where the keyboard and the tab bar are. So the

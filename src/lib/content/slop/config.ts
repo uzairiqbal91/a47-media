@@ -74,9 +74,7 @@ export interface SlopFilterConfig {
  *
  * So the filter detects and records at every seam and edits nothing, until a real corpus exists.
  * Rebuilding it needs BOTH gates to hold: `isBeforeFirstGenerated` (now fail-closed on an unknown
- * generation history) and `looksPlatformGenerated`. Re-run
- * `scripts/corpus/build-human-reference.ts` when more clients connect a site — it now refuses to
- * overwrite an existing fixture without `--rebuild`.
+ * generation history) and `looksPlatformGenerated`, plus a representative multi-site source set.
  */
 export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',
@@ -101,8 +99,8 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
    * violation — and the live rewriter edited real client prose on that measurement.
    *
    * THAT PARTICULAR DEFECT IS FIXED (ENG-377, 2026-08-22): the splitter now consumes a superscript
-   * marker run as part of its closing-delimiter run, measured across production first
-   * (`docs/analysis/2026-08-22-eng377-splitter-before-after.md`). THE GENERAL POINT STANDS AND IS
+   * marker run as part of its closing-delimiter run, measured across production first in ENG-377.
+   * THE GENERAL POINT STANDS AND IS
    * WHY THIS NOTE REMAINS — what was falsified is the CLASS of argument, not one splitter bug. A
    * counting rule is exactly as trustworthy as the unit it counts, and the next wrong boundary buys
    * the same wrong edits. The withdrawal below still stands on its own reasoning; this records that

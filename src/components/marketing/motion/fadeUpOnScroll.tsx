@@ -7,7 +7,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion'
 export interface FadeUpOnScrollProps {
   children: ReactNode
   className?: string
-  /** Travel distance in px (DESIGN.md §8.4 section enter = 20px). */
+  /** Travel distance in px (the design tokens and component contract section enter = 20px). */
   y?: number
   delayMs?: number
   durationMs?: number

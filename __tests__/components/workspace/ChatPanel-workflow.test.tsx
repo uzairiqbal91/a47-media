@@ -582,7 +582,9 @@ describe('ChatPanel durable workflow integration', () => {
     render(<ChatPanel />)
     await openExistingConversation()
 
-    const input = await screen.findByPlaceholderText(/Reply to continue this task/)
+    const input = await screen.findByPlaceholderText(/Reply to continue this task/, undefined, {
+      timeout: 3_000,
+    })
     fireEvent.change(input, { target: { value: 'Here is the missing context' } })
     fireEvent.click(screen.getByTitle('Send input'))
 

@@ -140,6 +140,34 @@ export function formatAnswersForModel(
   return `The operator answered your questions:\n${lines.join('\n')}`
 }
 
+/**
+ * What the transcript keeps after an interview, live and on reload.
+ *
+ * Distinct from `formatAnswersForModel`: that string is instructions for the next model step, and
+ * must not become the bubble the operator re-reads. The row is `structured_choice` so history
+ * does not feed it back to the model; this prefix is display copy, not a join key.
+ */
+export const INTERVIEW_TRANSCRIPT_PREFIX = 'Asked and answered:'
+
+export function formatInterviewForTranscript(
+  questions: readonly ClarifyingQuestion[],
+  answers: readonly ClarifyingAnswer[],
+): string {
+  const byIndex = new Map(answers.map((answer) => [answer.questionIndex, answer]))
+  const lines = questions.map((question, index) => {
+    const answer = byIndex.get(index)
+    if (!answer || answer.source === 'skipped') {
+      return `- ${question.question} → skipped`
+    }
+    return `- ${question.question} → ${answer.answer}`
+  })
+  return `${INTERVIEW_TRANSCRIPT_PREFIX}\n${lines.join('\n')}`
+}
+
+export function formatProseInterviewForTranscript(message: string): string {
+  return `${INTERVIEW_TRANSCRIPT_PREFIX}\n- ${message.trim()}`
+}
+
 /** True when the operator left at least one question unanswered. Drives the "say what you assumed" copy. */
 export function hasSkippedAnswer(answers: readonly ClarifyingAnswer[]): boolean {
   return answers.some((answer) => answer.source === 'skipped')

@@ -12,7 +12,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { PRESET_AVATARS } from '@/lib/ai/ai-avatar-models'
 import {
   STORY_VISUAL_STYLES,
   VISUAL_STYLE_LABELS,
@@ -29,13 +28,13 @@ import {
 import type { StoryRenderModel } from '@/lib/story-studio/model-routing'
 
 /**
- * Brand tab · Video config — the operator sets the agent's native-video defaults (presenter, voice,
+ * Brand tab · Video config — the operator sets the agent's native-video defaults (voice,
  * visual style, aspect ratio, preferred model + quality tier). Persisted to `brand_kits.video_config`
  * via the workspace brand-kit route; read by the agent through `loadBrandIdentity().video`. Any field
  * left "native default" resolves to the tooling default at read time (U1).
  *
  * Voice picker holds slug + display name only — the raw voice id stays server-side (voice-id security
- * rule). Presenter picker uses the closed PRESET_AVATARS allowlist (agent can only front presets).
+ * rule).
  */
 
 interface VoiceOption {
@@ -132,33 +131,12 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
         &ldquo;Native default&rdquo; falls back to the tooling default.
       </p>
       <p className="font-sans text-xs text-muted-foreground">
-        Presenter, voice and aspect ratio apply now. Preferred model, quality tier and visual style
-        steer the presenter and multi-scene pipeline as it rolls out — quick single-scene clips use
+        Voice and aspect ratio apply now. Preferred model, quality tier and visual style
+        steer the multi-scene pipeline as it rolls out — quick single-scene clips use
         the default engine for now.
       </p>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {/* Presenter / avatar */}
-        <div className="space-y-1.5">
-          <Label htmlFor="vc-presenter">Presenter avatar</Label>
-          <Select
-            value={config.presenterAvatarId ?? NONE}
-            onValueChange={(v) => update('presenterAvatarId', v === NONE ? null : v)}
-          >
-            <SelectTrigger id="vc-presenter">
-              <SelectValue placeholder="No presenter" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>No presenter (scene-based)</SelectItem>
-              {PRESET_AVATARS.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
         {/* Voice */}
         <div className="space-y-1.5">
           <Label htmlFor="vc-voice">Narration voice</Label>

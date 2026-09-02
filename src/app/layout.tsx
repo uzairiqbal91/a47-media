@@ -42,7 +42,7 @@ export const metadata: Metadata = {
  * paints its system chrome with (matching the mobile header's ink bar).
  *
  * Deliberately no `maximumScale` / `userScalable: false` — blocking pinch-zoom
- * would defeat the accessibility intent behind DESIGN.md §12's touch-target rule.
+ * would defeat the accessibility intent behind the design tokens and component contract's touch-target rule.
  */
 export const viewport: Viewport = {
   viewportFit: 'cover',
