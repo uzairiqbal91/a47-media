@@ -135,6 +135,14 @@ export function OnboardingFirstArticle({
   }, [workspaceId, selected, router])
 
   const candidates: FirstTopicCandidate[] = topics?.status === 'ok' ? topics.topics : []
+  /**
+   * Whether the search ANSWERED for these topics, or could not be reached.
+   *
+   * `suggestFirstTopics` offers the angles unverified when a check was unavailable rather than
+   * claiming the beat is quiet — so `verified` is the difference between "we looked" and "we could
+   * not look", and the card has to say which.
+   */
+  const verified = topics?.status === 'ok' ? topics.verified : false
   const opening = phase === 'opening'
 
   return (
@@ -179,11 +187,32 @@ export function OnboardingFirstArticle({
                   <span className="font-sans text-[13px] leading-relaxed text-editorial-muted">
                     {candidate.reason}
                   </span>
-                  {candidate.sourceCount > 0 && (
-                    <span className="mt-auto font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
-                      {candidate.sourceCount} sources found
+                  {/*
+                    ENG-477 — what this number IS, said on the card.
+
+                    It read "{n} sources found", and an operator reasonably heard that as "this
+                    story has {n} sources the writer can use". It does not mean that. This count
+                    comes from a ranking search with no date filter and no quality floor
+                    (`first-topics.ts`), while the writer searches the same topic with BOTH
+                    (`research-topic.ts`) and then holds the piece to the client's own minimum.
+
+                    On the production run (2026-09-02) a topic advertising 8 was refused by the
+                    writer at 1, seconds after go-live, with the client watching. Andre chose to
+                    keep the broader search — it offers more angles — and to stop the label
+                    promising something the writer never agreed to.
+                  */}
+                  <span className="mt-auto flex flex-col gap-0.5">
+                    {candidate.sourceCount > 0 && (
+                      <span className="font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
+                        {candidate.sourceCount} {candidate.sourceCount === 1 ? 'result' : 'results'}
+                      </span>
+                    )}
+                    <span className="font-sans text-[12px] leading-snug text-editorial-muted">
+                      {verified
+                        ? 'Sourcing checked when we write it.'
+                        : 'Not checked yet — sourcing is checked when we write it.'}
                     </span>
-                  )}
+                  </span>
                 </button>
               </li>
             )
