@@ -32,10 +32,77 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  * embedded webviews. A draft helper that can crash the page it is protecting is worse than no
  * draft helper, so every read and write is guarded and failure degrades to an ordinary
  * uncontrolled field.
+ *
+ * ─── And it EXPIRES ───
+ *
+ * The one draft this holds is an interview transcript: a recording of a real conversation, naming
+ * the client's editorial owner and whoever else was on the call, in their own words. `clear()` runs
+ * only after a successful submit, so an onboarding abandoned at screen 3 — a call that went badly,
+ * a client who did not sign — left that transcript sitting in a staff laptop's `localStorage`
+ * indefinitely, on a machine several people use.
+ *
+ * Andre asked for this to survive "if the user turns off the computer or it automatically breaks".
+ * That is an accident at the same desk, measured in hours. Seven days keeps a legitimately resumed
+ * draft (a call written up the next morning, a week off in between) and stops the transcript from
+ * being permanent. Expiry is checked on READ and deletes the entry, so an abandoned draft is gone
+ * the next time anyone opens that screen rather than only when someone remembers to clear it.
+ *
+ * The sibling latch (`transcript-submitted-latch.ts`) already bounds its own value the same way.
  */
 
 const PREFIX = 'a47:onboarding-draft:'
 const DEBOUNCE_MS = 400
+/** Seven days. Long enough to resume a real draft; short enough that an abandoned one goes away. */
+const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+interface StoredDraft {
+  text: string
+  /** `Date.now()` at the last write. Absent in the pre-TTL format; see `readDraft`. */
+  savedAt?: number
+}
+
+/**
+ * The stored draft, or null if there is none, it has expired, or storage is unavailable.
+ *
+ * An expired entry is REMOVED here rather than merely ignored — leaving it would mean the text
+ * stays on disk for as long as the browser profile does, which is the thing being fixed.
+ */
+function readDraft(storageKey: string): string | null {
+  let raw: string | null
+  try {
+    raw = window.localStorage.getItem(storageKey)
+  } catch {
+    return null
+  }
+  if (!raw) return null
+
+  let parsed: StoredDraft
+  try {
+    parsed = JSON.parse(raw) as StoredDraft
+  } catch {
+    // Pre-TTL format: the bare text. Restore it — losing a real draft to a format change would be
+    // exactly the accident this helper exists to prevent — and the write that follows stamps it, so
+    // it is bounded from here on.
+    return raw
+  }
+
+  if (typeof parsed?.text !== 'string') return null
+  if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > DRAFT_TTL_MS) {
+    try {
+      window.localStorage.removeItem(storageKey)
+    } catch {
+      // Unreadable-but-unremovable is not a state worth handling; the value is not returned either
+      // way, so the operator sees an empty box, which is correct.
+    }
+    return null
+  }
+  return parsed.text
+}
+
+function writeDraft(storageKey: string, text: string): void {
+  const payload: StoredDraft = { text, savedAt: Date.now() }
+  window.localStorage.setItem(storageKey, JSON.stringify(payload))
+}
 
 export function useDraft(
   key: string,
@@ -51,12 +118,10 @@ export function useDraft(
   const restoredRef = useRef(false)
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(storageKey)
-      if (stored) setValue(stored)
-    } catch {
-      // Private window, blocked site data, or a webview with no storage. Carry on without a draft.
-    }
+    // Private window, blocked site data, an expired draft or a webview with no storage all answer
+    // null here, and the field is simply empty.
+    const stored = readDraft(storageKey)
+    if (stored) setValue(stored)
     restoredRef.current = true
 
     return () => {
@@ -75,7 +140,7 @@ export function useDraft(
           // An empty field REMOVES the draft rather than storing '': a cleared box means the
           // operator does not want it back, and a stored empty string would restore over a draft
           // saved in another tab.
-          if (next) window.localStorage.setItem(storageKey, next)
+          if (next) writeDraft(storageKey, next)
           else window.localStorage.removeItem(storageKey)
         } catch {
           // Quota exceeded on a very large transcript, or storage unavailable. The field still

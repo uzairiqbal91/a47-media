@@ -73,7 +73,6 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
       markdown: '# Brand Voice\n\nWarm and direct.',
       isDefinitive: true,
     },
-    clientConfirmation: { ok: true, confirmation: null },
     guidelineVersion: null,
     rulesReview: {
       guideline: { kind: 'reviewed_current' },

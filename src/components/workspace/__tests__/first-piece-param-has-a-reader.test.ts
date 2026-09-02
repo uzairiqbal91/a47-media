@@ -49,17 +49,6 @@ describe('the first-piece param has a reader, and the reader is mounted', () => 
     expect(panel).toMatch(/useFirstPiece\(\{/)
   })
 
-  it('the emitter builds its href from the shared module, not by hand', () => {
-    const receipt = read('components/mission-control/OnboardingReceipt.tsx')
-
-    expect(receipt).toContain('firstPieceHref')
-    // The hand-built href is what broke — two halves free to drift silently. Matching the
-    // TEMPLATE rather than the bare string on purpose: the docblock above the button quotes the
-    // old literal to explain the bug, and a test that cannot tell prose from code would fail on
-    // the explanation instead of the defect.
-    expect(receipt).not.toMatch(/href=\{`\/w\/\$\{/)
-  })
-
   it('the composed instruction the reader sends exists and is reachable from it', () => {
     const hook = read('components/workspace/useFirstPiece.ts')
 

@@ -60,6 +60,23 @@ import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/len
  *   - Never clobbers a human-confirmed field: the merge diffs on the StatusMarker.
  */
 
+/**
+ * Three research legs run one after another inside the lease, and this is the ceiling they share.
+ *
+ * MEASURED before ENG-477's third leg shipped (prod `brand_research_runs`, 2026-09-02): 16
+ * completed runs, mean **15.3s**, max **46.4s**, and not one row that never completed. That is two
+ * legs. The editorial-context leg is the same shape as the other two — a bounded grounded search
+ * plus a merge — so a worst case near 90s is roughly a third of this budget.
+ *
+ * Serial is therefore the right shape, and cheaper to be sure of than the alternative: legs 2 and 3
+ * both merge into the SAME guideline through a CAS, so running them together would trade a timeout
+ * risk that has never materialised for a merge collision that would be silent and real.
+ *
+ * If a run ever IS killed here it costs an operator six minutes, not a stuck client: the `running`
+ * row stops blocking at `RUN_TTL_MS` and the panel renders it as stale from the same constant. What
+ * would show this assumption breaking is a `brand_research_runs` row with a null `completed_at`,
+ * which the query above found none of.
+ */
 export const maxDuration = 300
 
 // Matches the advisory-lock lease TTL: a 'running' row older than this is treated as abandoned

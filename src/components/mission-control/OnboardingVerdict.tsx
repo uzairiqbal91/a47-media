@@ -10,7 +10,7 @@ import {
 import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { chapterHref } from '@/lib/clients/onboarding-step-param'
 import { splitFirstSection } from '@/lib/clients/voice-guide-split'
-import type { ReceiptSummaryItem } from '@/components/mission-control/OnboardingReceipt'
+import type { ReceiptSummaryItem } from '@/lib/clients/onboarding-receipt-summary'
 
 /**
  * ENG-477 screen 6 — everything we know, read-only.

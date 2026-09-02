@@ -7,7 +7,6 @@ import { generateQaLensForClient } from '@/lib/clients/qa-lens-generator'
 import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import { getCurrentInterview } from '@/lib/clients/interview-persistence'
-import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 import { enqueueGuidelineRegen } from '@/lib/clients/enqueue-guideline-regen'
 import {
   completeChainStep,

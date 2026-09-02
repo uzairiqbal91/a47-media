@@ -2,43 +2,6 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
-/**
- * Definitive-lens gate, shared across every Clients-section surface so the
- * "which client workspaces are live" rule lives in ONE place.
- *
- * A lens counts as Definitive when it has a current, definitive `master`
- * version. NOTE: `lens_versions` is NOT soft-deleted (no `archived_at`
- * column) — filtering on it 400s the query. Mission Control shipped that bug
- * once (the gate silently passed nobody); keep the filter list exactly these
- * four predicates. Mirrors `listClientWorkspaces` in `client-crud.ts`.
- */
-export async function getDefinitiveLensIds(
-  client: SupabaseClient,
-  lensIds: string[],
-): Promise<Set<string>> {
-  const ids = new Set<string>()
-  if (lensIds.length === 0) return ids
-
-  const { error, data } = await client
-    .from('lens_versions')
-    .select('lens_id')
-    .in('lens_id', lensIds)
-    .eq('lens_type', 'master')
-    .eq('is_definitive', true)
-    .eq('is_current', true)
-
-  if (error) {
-    console.error('[staff-client-list] lens_versions query failed:', error)
-    return ids
-  }
-
-  for (const v of data ?? []) {
-    const row = v as { lens_id: string | null }
-    if (row.lens_id) ids.add(row.lens_id)
-  }
-  return ids
-}
-
 export interface StaffClientWorkspace {
   id: string
   name: string
@@ -83,9 +46,13 @@ export interface StaffClientList {
  * Definitive master lens were `onboarded`, and all 4 `onboarding` workspaces had none. The two
  * gates agreed on every existing row, so no live client disappears from anyone's sidebar.
  *
- * {@link getDefinitiveLensIds} is unchanged and still used by the Clients roster, where "does this
- * client have a Definitive lens" is a BADGE rather than a visibility rule — and where the answer
- * becoming true earlier is accurate, not a bug.
+ * `getDefinitiveLensIds` — the shared gate this file used to export — is DELETED. Its docblock
+ * claimed the Clients roster still used it as a badge; the roster does not, and neither did
+ * anything else. Mission Control moved to `isWorkspaceUnlocked` in the same change, so the last
+ * caller went with it, and the two surfaces were left pointing at each other. A gate nothing calls
+ * is not a shared rule, and leaving it exported invites the next reader to wire the wrong one.
+ * Its history is in
+ * `docs/solutions/integration-issues/mission-control-clients-definitive-lens-visibility.md`.
  *
  * Returns no workspaces for non-staff (the Clients section is staff-only) or on infra
  * failure. Uses the service client AFTER an `is_staff` check, which preserves

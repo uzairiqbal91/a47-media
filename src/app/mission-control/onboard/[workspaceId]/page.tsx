@@ -55,26 +55,33 @@ import type {
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
- * `/mission-control/onboard/[workspaceId]` — ENG-421 (KD2): intake, then the build board.
+ * `/mission-control/onboard/[workspaceId]` — ENG-477: intake, then seven screens in order.
  *
- * Staff-only. Two surfaces, one route, and the fork is `sample_inputs`:
+ * Staff-only. One route. Nothing submitted yet → `OnboardingIntake`, about two minutes of typing
+ * and one button; after that the chapter named in the URL, resolved by `deriveChapters`:
  *
- *   nothing submitted yet → `OnboardingIntake`  — about two minutes of typing, one button
- *   otherwise             → `OnboardingBoard`   — one row per step, honest about each, and the
- *                                                 receipt once every row is terminal
+ *   1 brief      `OnboardingIntake`            what the operator knows before anything runs
+ *   2 learned    `OnboardingLearned`           what the reads found, said back in plain English
+ *   3 interview  `OnboardingInterview`         the call, and the transcript it produces
+ *   4 voice      `OnboardingVoiceGuide`        the voice guide, read and edited
+ *   5 guideline  `OnboardingGuidelineScreen`   the rules and the writing limits
+ *   6 verdict    `OnboardingVerdict`           the sign-off, and what it is signing off on
+ *   7 article    `OnboardingFirstArticle`      go live, then hand off to the client's own chat
  *
  * ─── What this replaced ───
  *
- * `OnboardingFlow`: ten sections down one page, four of them numbered wizard steps, three standing
- * tools most useful on day 90, and three duplicated on the workspace Brand tab. It is deleted, with
- * `PipelineStepper` and the five step components under it (ENG-421 U10). The editors that were
- * genuinely useful — the Master Lens cards, the guideline editor, the writing limits, the client
- * sign-off — are mounted by `OnboardingBoardEditors` under the row each belongs to, and by the
- * Brand Book's chapters after go-live. Same components, not copies.
+ * ENG-421's build BOARD — one scrolling page of rows with the editors mounted under them and a
+ * receipt at the end. It is deleted (`OnboardingBoard`, `OnboardingBoardEditors`,
+ * `OnboardingReceipt`, `FirstTopicPicker`), because a client watching over a screen-share cannot
+ * read a page that is doing eight things at once. The editors it carried are the same components
+ * mounted here and in the Brand Book's chapters — not copies.
+ *
+ * `resolveOnboardingBoard` survives the board it was named for: the chapters and their gates are
+ * derived from those same rows, so the state model outlived its first rendering.
  *
  * ─── Onboarding is done once (KD9) ───
  *
- * After the receipt takes a workspace live, everything here has a home in the Brand Book. Nothing
+ * After screen 7 takes a workspace live, everything here has a home in the Brand Book. Nothing
  * routes a live client back to this page except the locked-workspace redirect, which by definition
  * only fires for one that is not live.
  */
@@ -332,7 +339,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     // `assembleLensText` THROWS `LensBudgetExceededError` for an over-budget lens document
     // (`lens-assembly.ts`), so the pre-fill cannot be computed inline the way the never-throwing
     // read below can. Unguarded it would take the whole onboarding page down over a cosmetic
-    // convenience — the same loss the `clientConfirmation` block above is wrapped to prevent.
+    // convenience — the whole page would go down over four pre-filled numbers.
     //
     // Degrading to house defaults is the right fallback: the pre-fill only saves the operator typing
     // four numbers, and `suggestedFields: []` already means "nothing was read out of the lens", which

@@ -45,7 +45,36 @@ let masterLensFixture: unknown = null
 let intakeSubmitted = true
 let sampleLensFixture: unknown = null
 
-vi.mock('next/navigation', () => ({ redirect: vi.fn(), notFound: vi.fn() }))
+/**
+ * `redirect` THROWS in Next, and the mock has to as well.
+ *
+ * As a bare `vi.fn()` it returned undefined and execution carried on past the call — so a test
+ * could assert on a page render that production never reaches. Two tests in this file did exactly
+ * that: they called the page with no `?step=`, which always redirects, and then asserted on the
+ * element that came back. The tree they inspected could not exist.
+ */
+class RedirectError extends Error {
+  constructor(readonly location: string) {
+    super(`NEXT_REDIRECT:${location}`)
+  }
+}
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn((path: string) => {
+    throw new RedirectError(path)
+  }),
+  notFound: vi.fn(),
+}))
+
+/** The location a page redirected to, or null if it returned normally. */
+async function redirectLocation(run: () => Promise<unknown>): Promise<string | null> {
+  try {
+    await run()
+    return null
+  } catch (err) {
+    if (err instanceof RedirectError) return err.location
+    throw err
+  }
+}
 vi.mock('@/lib/brand/brand-identity', () => ({
   classifyEditorialGuidelineApproval: (...a: unknown[]) => classifyMock(...(a as [])),
   // Present only so a page that reached for the ALERTING loader would resolve it and be caught by
@@ -150,12 +179,6 @@ vi.mock('@/components/mission-control/OnboardingTranscriptStep', () => ({
 }))
 vi.mock('@/components/mission-control/InterviewQuestionsCard', () => ({
   InterviewQuestionsCard: () => null,
-}))
-// ENG-421 U10 — the board now carries the editors that `OnboardingFlow` used to. They are their
-// own units with their own suites; this file is about the page's READS.
-vi.mock('@/components/mission-control/OnboardingBoardEditors', () => ({
-  OnboardingLensEditors: () => null,
-  OnboardingRulesEditors: (props: Record<string, unknown>) => props as never,
 }))
 vi.mock('@/components/clients/SampleLensCards', () => ({ SampleLensCards: () => null }))
 vi.mock('@/lib/clients/rules-review-state', () => ({
@@ -292,6 +315,59 @@ async function articleTargetProp() {
 }
 
 describe('ENG-421 U5 — the intake comes first, and only once', () => {
+  it('pins the screen into the URL rather than re-answering "where are we" on every load', async () => {
+    // ENG-477 — once there are samples on file, a bare URL does not render. It redirects to the
+    // screen it decided on, ONCE, and the URL carries the answer from then on. Without this the
+    // page re-derived "the furthest screen that can be opened" on every poll, so a read finishing
+    // moved the operator forward and took the decision they were there to make.
+    //
+    // (An un-submitted workspace returns the brief before reaching this — one reachable chapter and
+    // nothing polling, so there is nothing it could be advanced past.)
+    intakeSubmitted = true
+
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({}),
+      }),
+    )
+
+    expect(location).toMatch(
+      new RegExp(`^/mission-control/onboard/${WS}\\?step=[a-z]+$`),
+    )
+  })
+
+  it('keeps the locked notice across that redirect', async () => {
+    // `locked` is why the operator was bounced here in the first place. Dropping it on the way
+    // through would leave them on a screen with no explanation for the trip.
+    intakeSubmitted = true
+
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({ locked: 'not-live' }),
+      }),
+    )
+
+    expect(location).toContain('step=')
+    expect(location).toContain('locked=not-live')
+  })
+
+  it('does NOT redirect once the URL already names the screen being shown', async () => {
+    // The other half of the pin: a URL that already agrees with what is rendered must render, not
+    // bounce. A redirect that fired on every load would be an infinite loop in production.
+    intakeSubmitted = true
+
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({ step: 'guideline' }),
+      }),
+    )
+
+    expect(location).toBeNull()
+  })
+
   it('renders the intake for a workspace whose samples have never been submitted', async () => {
     intakeSubmitted = false
 
@@ -333,9 +409,21 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
     // failed must not be asked to retype three articles the system already has.
     intakeSubmitted = true
 
+    // The bare URL redirects; follow it, then assert on what it landed on. Asserting on the
+    // element a bare URL returns would be asserting on a page state production never renders.
+    const location = await redirectLocation(() =>
+      OnboardClientPage({
+        params: Promise.resolve({ workspaceId: WS }),
+        searchParams: Promise.resolve({}),
+      }),
+    )
+    expect(location).not.toBeNull()
+    const step = new URL(location as string, 'https://app.example').searchParams.get('step')
+    expect(step).not.toBe('brief')
+
     const element = (await OnboardClientPage({
       params: Promise.resolve({ workspaceId: WS }),
-      searchParams: Promise.resolve({}),
+      searchParams: Promise.resolve({ step: step as string }),
     })) as ReactElement
 
     expect((element.type as { name?: string }).name).not.toBe('OnboardingIntake')

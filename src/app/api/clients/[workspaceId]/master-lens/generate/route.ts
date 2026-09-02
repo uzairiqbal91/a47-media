@@ -6,7 +6,6 @@ import {
 } from '@/lib/workspace/staff-workspace-client'
 import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
-import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 
 /**
  * POST /api/clients/[workspaceId]/master-lens/generate
@@ -171,7 +170,9 @@ export async function POST(_req: NextRequest, { params }: Params) {
     // every refresh because the run row persists. The coherence check for generated output belongs
     // inside generation; a REVIEW is what a human asks for after they have edited.
     //
-    // The remaining trigger is `master-lens/[lensId]/save`, behind an explicit Review control.
+    // The ONE remaining trigger is the operator asking, through
+    // `POST /api/clients/[workspaceId]/lens-review`, behind the Review control on the lens itself.
+    // Not the save route, which enqueues promotion and guideline regeneration and no review.
 
     // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
     return NextResponse.json(
