@@ -40,8 +40,17 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {}
 }
 
+/**
+ * POSITION-ALIGNED. Empty strings are intentional gaps for withheld slides (ENG-454).
+ *
+ * `select_content_render_variant` and the review panel both pair by index. Filtering '' out here
+ * compacted the array on every read — so PR #777's write-path fix still shifted in the detail API,
+ * regenerate-slide, and Canva prep the moment a row was mapped. Non-strings become '' so length
+ * (and therefore position) is preserved even on a corrupt row.
+ */
 function asUrls(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.length > 0) : []
+  if (!Array.isArray(value)) return []
+  return value.map((item) => (typeof item === 'string' ? item : ''))
 }
 
 export function mapCarouselRenderVariant(row: Record<string, unknown>): CarouselRenderVariant {
