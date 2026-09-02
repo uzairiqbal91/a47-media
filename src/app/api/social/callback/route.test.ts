@@ -17,7 +17,8 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('@/lib/social/postforme-client', () => ({
   getAccount: mocks.getAccount,
 }))
-vi.mock('@/lib/social/workspace-connect-context', () => ({
+vi.mock('@/lib/social/workspace-connect-context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/social/workspace-connect-context')>()),
   clearWorkspaceConnectContext: mocks.clearWorkspaceConnectContext,
   readWorkspaceConnectContext: mocks.readWorkspaceConnectContext,
 }))
@@ -78,6 +79,29 @@ describe('Post for Me social callback account selection', () => {
       }),
       expect.any(Object),
     )
+  })
+
+  it('returns a personal connection to the page that started the OAuth flow', async () => {
+    mocks.readWorkspaceConnectContext.mockReturnValue({
+      workspaceId: null,
+      platform: 'facebook',
+      returnTo: '/dashboard/library?piece=output-1',
+      createdAt: Date.now(),
+    })
+    const upsert = vi.fn(async () => ({ error: null }))
+    mocks.createServiceClient.mockResolvedValue({
+      from: vi.fn(() => ({ upsert })),
+    })
+    mocks.getAccount.mockResolvedValue(facebookAccount('spc_page_1'))
+
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&accountIds=spc_page_1',
+    ))
+    const location = new URL(response.headers.get('location') ?? '')
+
+    expect(location.pathname).toBe('/dashboard/library')
+    expect(location.searchParams.get('piece')).toBe('output-1')
+    expect(location.searchParams.get('facebook')).toBe('connected')
   })
 
   it('rejects Select All without writing an arbitrary Facebook Page', async () => {
