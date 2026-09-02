@@ -77,13 +77,14 @@ describe('applyCaptionSources', () => {
     expect(r).toEqual({ caption: 'my caption', blocked: false })
   })
 
-  it('factual text output → appends a full footnote', () => {
+  it('factual text output → appends the compact publisher line, not the full URL list', () => {
     const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
     const r = applyCaptionSources(out, 'body', 'linkedin')
     expect(r.blocked).toBe(false)
-    expect(r.caption).toContain('body')
-    expect(r.caption).toContain('---\nSources:')
-    expect(r.caption).toContain('1. Reuters — https://reuters.com/a')
+    expect(r.caption).toBe('body\n\nSources: reuters.com | bloomberg.com')
+    // The caption names the publishers; it no longer carries the article URLs. The full numbered
+    // footnote still ships on the STORY BODY (formatSourceFootnote) — this is the social caption.
+    expect(r.caption).not.toContain('https://reuters.com/a')
   })
 
   it('factual non-text (carousel) → appends a compact caption block', () => {
@@ -101,18 +102,27 @@ describe('applyCaptionSources', () => {
     const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: survivorOnly }
     const r = applyCaptionSources(out, 'body', 'linkedin')
     expect(r.blocked).toBe(false)
-    expect(r.caption).toContain('https://reuters.com/a')
+    expect(r.caption).toContain('Sources: reuters.com')
     expect(r.caption).not.toContain('bloomberg.com') // a source NOT on the row never appears
+    expect(r.caption).not.toContain('tabloid.example')
     expect(r.caption).not.toContain(rejected)
   })
 
-  it('factual video on a tight platform (X) → domains-only fallback', () => {
+  it('factual video on X → appends the publisher line when it fits', () => {
     const out: SourcedOutput = { content_class: 'factual', sources: SOURCES, video_url: 'https://cdn/v.mp4' }
-    const base = 'a'.repeat(230)
+    const base = 'a'.repeat(200)
     const r = applyCaptionSources(out, base, 'x')
     expect(r.blocked).toBe(false)
     expect(r.caption).toContain('Sources: reuters.com')
     expect(r.caption).not.toContain('https://reuters.com/a')
+  })
+
+  it('uses X URL weighting when checking whether the publisher line fits', () => {
+    const out: SourcedOutput = { content_class: 'factual', sources: SOURCES, video_url: 'https://cdn/v.mp4' }
+    const r = applyCaptionSources(out, 'a'.repeat(230), 'x')
+
+    expect(r.blocked).toBe(true)
+    expect(r.caption).toBe('a'.repeat(230))
   })
 
   it('budgets X source space with X URL weighting rather than raw string length', () => {
@@ -148,12 +158,20 @@ describe('applyCaptionSources', () => {
     expect(r.caption).toBe('body')
   })
 
-  it('factual → does not double-append when the body already carries OUR structural footnote', () => {
+  it('factual → replaces OUR structural footnote with the publisher line rather than stacking both', () => {
     const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
     const withFootnote = 'body\n\n---\nSources:\n1. Reuters — https://reuters.com/a\n2. Bloomberg — https://bloomberg.com/b'
     const r = applyCaptionSources(out, withFootnote, 'linkedin')
     expect(r.blocked).toBe(false)
-    expect(r.caption).toBe(withFootnote)
+    expect(r.caption).toBe('body\n\nSources: reuters.com | bloomberg.com')
+  })
+
+  it('factual → does not double-append when the caption already carries OUR exact publisher line', () => {
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
+    const already = 'body\n\nSources: reuters.com | bloomberg.com'
+    const r = applyCaptionSources(out, already, 'linkedin')
+    expect(r.blocked).toBe(false)
+    expect(r.caption).toBe(already)
   })
 
   it('factual → a fabricated bare "Sources:" line does NOT suppress the real verified footnote', () => {
@@ -161,17 +179,14 @@ describe('applyCaptionSources', () => {
     const r = applyCaptionSources(out, 'body\n\nSources: reuters.com', 'linkedin')
     expect(r.blocked).toBe(false)
     expect(r.caption.startsWith('body\n\nSources: reuters.com')).toBe(true)
-    expect(r.caption).toContain('---\nSources:')
-    expect(r.caption).toContain('https://reuters.com/a')
-    expect(r.caption).toContain('https://bloomberg.com/b')
+    expect(r.caption).toBe('body\n\nSources: reuters.com\n\nSources: reuters.com | bloomberg.com')
   })
 
   it('factual → a fabricated structural marker does NOT suppress the exact verified footnote', () => {
     const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
     const r = applyCaptionSources(out, 'body\n\n---\nSources:', 'linkedin')
     expect(r.blocked).toBe(false)
-    expect(r.caption).toContain('---\nSources:\n1. Reuters — https://reuters.com/a')
-    expect(r.caption).toContain('2. Bloomberg — https://bloomberg.com/b')
+    expect(r.caption).toBe('body\n\n---\nSources:\n\nSources: reuters.com | bloomberg.com')
   })
 
   // ── NULL class → time-bounded grandfather (KTD6) ──
@@ -186,7 +201,7 @@ describe('applyCaptionSources', () => {
       const out: SourcedOutput = { content_class: null, research_derived: true, sources: SOURCES, created_at: BEFORE_MIGRATION }
       const r = applyCaptionSources(out, 'body', 'linkedin')
       expect(r.blocked).toBe(false)
-      expect(r.caption).toContain('---\nSources:')
+      expect(r.caption).toContain('Sources: reuters.com | bloomberg.com')
     })
 
     it('pre-migration NULL + research_derived=true + NO sources → blocked (legacy)', () => {

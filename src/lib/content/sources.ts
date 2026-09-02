@@ -493,3 +493,41 @@ export function formatSourceCaption(sources: Source[], opts: { maxChars: number 
   // 3. Nothing fits.
   return ''
 }
+
+/**
+ * The deduped publisher hosts behind a source set, in first-seen order.
+ *
+ * A host that is a subdomain of another host already in the set collapses into it, so
+ * `africa.businessinsider.com` alongside `businessinsider.com` names one publisher, not two.
+ * Deliberately NOT a registrable-domain fold: doing that correctly needs the public suffix list,
+ * and without it `bbc.co.uk` becomes `co.uk`. Collapsing only against a host that is itself in the
+ * verified set cannot invent a publisher that was never cited.
+ */
+export function sourceDomains(sources: Source[]): string[] {
+  const hosts: string[] = []
+  const seen = new Set<string>()
+  for (const s of normalizeSources(sources)) {
+    const host = hostnameOf(s.url)
+    if (!host || seen.has(host)) continue
+    seen.add(host)
+    hosts.push(host)
+  }
+  return hosts.filter((host) => !hosts.some((other) => other !== host && host.endsWith(`.${other}`)))
+}
+
+/** Compact social-caption provenance using publisher hosts instead of article URLs. */
+export function formatSourceDomainLine(sources: Source[]): string {
+  const domains = sourceDomains(sources)
+  if (domains.length === 0) return ''
+  return `\n\n${SOURCES_MARKER} ${domains.join(' | ')}`
+}
+
+/** Every http(s) URL in a blob of text, in order. */
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]}]+/gu
+
+/** Derive the preview line from rendered text when the persisted source array is unavailable. */
+export function sourceDomainLineFromText(text: string | null | undefined): string {
+  if (!text) return ''
+  const urls = text.match(URL_IN_TEXT) ?? []
+  return formatSourceDomainLine(urls.map((url) => ({ url })))
+}

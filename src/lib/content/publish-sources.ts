@@ -30,7 +30,7 @@
 import {
   normalizeSources,
   formatSourceFootnote,
-  formatSourceCaption,
+  formatSourceDomainLine,
   captionLength,
   platformCaptionLimit,
 } from './sources'
@@ -257,31 +257,32 @@ export function applyCaptionSources(
     return { caption: baseCaption, blocked: true, reason: EMPTY_SOURCES_REASON }
   }
 
+  // Replace only the canonical persisted footnote. Arbitrary client-authored "Sources:" text must
+  // not suppress the verified publisher line.
+  const footnote = formatSourceFootnote(sources)
+  const base = footnote ? baseCaption.split(footnote).join('').trimEnd() : baseCaption
+  const block = formatSourceDomainLine(sources)
+
   if (isNonTextOutput(output)) {
-    const maxChars = platformCaptionLimit(platform) - captionLength(baseCaption, platform)
-    const block = formatSourceCaption(sources, { maxChars })
-    // Idempotent re-publish: OUR exact rendered block is already present → ship as-is (never
-    // double-append). Deduping on the EXACT emitted block — NOT a bare "Sources:" substring — means
-    // a fabricated "Sources:" line in the client caption can no longer suppress the real verified
-    // block (the bypass that let a research-derived piece ship uncited).
-    if (block && baseCaption.includes(block)) {
-      return { caption: baseCaption, sourceBlock: block, blocked: false }
+    const maxChars = platformCaptionLimit(platform) - captionLength(base, platform)
+    // Dedupe only the exact rendered block, never a bare "Sources:" marker.
+    if (block && base.includes(block)) {
+      return { caption: base, sourceBlock: block, blocked: false }
     }
-    if (!block) {
+    if (!block || captionLength(block, platform) > maxChars) {
       return {
         caption: baseCaption,
         blocked: true,
         reason: 'no room in the caption for the required research sources — shorten the caption and retry',
       }
     }
-    return { caption: baseCaption + block, sourceBlock: block, blocked: false }
+    return { caption: base + block, sourceBlock: block, blocked: false }
   }
 
-  // Text: full footnote (generous platforms; X's thread splitter carries a long tail). Dedupe only
-  // the exact block derived from the persisted verified set. A fabricated structural marker cannot
-  // stand in for the canonical URLs and suppress their append.
-  const footnote = formatSourceFootnote(sources)
-  const caption = baseCaption.includes(footnote) ? baseCaption : baseCaption + footnote
+  // Text formats. The limit is checked for LinkedIn only, as before: X's thread splitter carries a
+  // long tail by design, and enforcing a 280-character ceiling here would refuse posts that path
+  // handles correctly.
+  const caption = base.includes(block) ? base : base + block
   if (
     platform?.toLowerCase() === 'linkedin' &&
     captionLength(caption.trim(), platform) > platformCaptionLimit(platform)
@@ -292,7 +293,7 @@ export function applyCaptionSources(
       reason: 'no room in the caption for the complete required research sources — shorten the caption and retry',
     }
   }
-  return { caption, sourceBlock: footnote, blocked: false }
+  return { caption, sourceBlock: block, blocked: false }
 }
 
 /**
