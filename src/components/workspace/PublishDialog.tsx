@@ -25,6 +25,16 @@ import type { PostType, SocialPlatform } from '@/lib/social/posting-registry'
 /** The two-part acknowledgement the server requires (ENG-171 KTD7). */
 type ClaimCheckAcknowledgement = { acknowledged: true; output_id: string; body_hash: string }
 
+const PLATFORM_LABELS: Record<SocialPlatform, string> = {
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  linkedin: 'LinkedIn',
+  x: 'X',
+  wordpress: 'WordPress',
+}
+
 interface PublishOption {
   platform: SocialPlatform
   postType: PostType
@@ -33,6 +43,7 @@ interface PublishOption {
 
 interface PublishDetail {
   title: string
+  reviewStatus: string
   content: unknown
   carouselCopy: { caption?: string } | null
   /** Server-computed default caption (see /api/content-feed/[id]/detail). */
@@ -56,7 +67,7 @@ interface PublishDialogProps {
   onOpenChange: (open: boolean) => void
   contentOutputId: string
   workspaceId: string
-  onPublished: () => void
+  onPublished: (reviewStatus?: 'published' | 'approved') => void
 }
 
 export function PublishDialog({
@@ -72,6 +83,7 @@ export function PublishDialog({
   const [submitting, setSubmitting] = useState(false)
   const [wpPublishing, setWpPublishing] = useState(false)
   const [wpResult, setWpResult] = useState<{ url: string | null; status: string } | null>(null)
+  const [internalAction, setInternalAction] = useState<'publish' | 'unpublish' | null>(null)
   /**
    * ENG-171 U7 — the pending claim-check refusal, if one is awaiting an operator decision.
    *
@@ -122,6 +134,20 @@ export function PublishDialog({
   // newsletter and thread shapes pre-fill here exactly as they do in the
   // Library composer instead of silently coming back empty.
   const defaultText = detail?.defaultText ?? ''
+  const completedDestinations = (detail?.socialPosts ?? [])
+    .filter((post) => post.status === 'completed' && post.platform !== 'wordpress')
+    .map((post) => PLATFORM_LABELS[post.platform as SocialPlatform] ?? post.platform)
+  const isMarkedPublished = detail?.reviewStatus === 'published'
+  const hasUploadingPost = (detail?.socialPosts ?? []).some((post) => post.status === 'uploading')
+
+  useEffect(() => {
+    if (!open || !hasUploadingPost) return
+    const interval = setInterval(() => void loadDetail(true), 5000)
+    return () => clearInterval(interval)
+    // `loadDetail` intentionally stays out: it is recreated on render, while the polling condition
+    // is the server-owned uploading state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, hasUploadingPost, contentOutputId])
 
   const handleWordPressPublish = async (override?: ClaimCheckAcknowledgement) => {
     setWpPublishing(true)
@@ -162,7 +188,7 @@ export function PublishDialog({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          platforms: Object.keys(posts),
+          confirm_internal_only: true,
           ...(override ? { claim_check_override: override } : {}),
         }),
       })
@@ -187,10 +213,34 @@ export function PublishDialog({
     }
   }
 
+  const handleUndoPublishedMark = async () => {
+    setSubmitting(true)
+    try {
+      const res = await fetch(`/api/content-feed/${contentOutputId}/publish`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm_internal_only: true }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Could not undo the published mark')
+        return
+      }
+      toast.success(data.message || 'Returned to Approved')
+      onOpenChange(false)
+      onPublished('approved')
+    } catch {
+      toast.error('Could not undo the published mark')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const handleOpenChange = (next: boolean) => {
     if (!next) {
       setWpResult(null)
       setActiveSocial(null)
+      setInternalAction(null)
       // A pending refusal must not survive the dialog closing: re-opening later and finding a
       // "publish anyway?" prompt for a body you have since edited is the stale-approval shape the
       // hash exists to refuse, and it should never get as far as the server.
@@ -232,6 +282,7 @@ export function PublishDialog({
                           posted={post?.status === 'completed'}
                           uploading={post?.status === 'uploading'}
                           postUrl={post?.url}
+                          connectionHint={`Connect ${PLATFORM_LABELS[option.platform]} in this client's Connectors tab`}
                           onClick={() => setActiveSocial(option)}
                         />
                       )
@@ -292,9 +343,67 @@ export function PublishDialog({
             <Button variant="outline" onClick={() => handleOpenChange(false)} className="text-[13px]">
               Cancel
             </Button>
-            <Button onClick={() => void handleMarkPublished()} disabled={submitting} className="text-[13px]">
+            <Button
+              variant={isMarkedPublished ? 'outline' : 'default'}
+              onClick={() => setInternalAction(isMarkedPublished ? 'unpublish' : 'publish')}
+              disabled={submitting || loading || !detail}
+              className="text-[13px]"
+            >
               {submitting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-              Mark as Published
+              {isMarkedPublished ? 'Undo Published Mark' : 'Mark as Published'}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={internalAction !== null}
+        onOpenChange={(next) => !next && !submitting && setInternalAction(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-display text-lg">
+              {internalAction === 'unpublish' ? 'Undo the Workbench mark?' : 'Mark as published in the Workbench?'}
+            </DialogTitle>
+            <DialogDescription className="space-y-2 pt-1">
+              {internalAction === 'unpublish' ? (
+                <>
+                  <span className="block">This returns the item to Approved in the Workbench.</span>
+                  <span className="block font-medium text-foreground">
+                    It does not remove anything from social media or WordPress.
+                  </span>
+                </>
+              ) : completedDestinations.length === 0 ? (
+                <>
+                  <span className="block">No social connector has published this item.</span>
+                  <span className="block font-medium text-foreground">
+                    This only changes its Workbench status. It will not post anywhere.
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="block">This only changes the Workbench status.</span>
+                  <span className="block font-medium text-foreground">
+                    Existing posts on {completedDestinations.join(', ')} will stay live.
+                  </span>
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setInternalAction(null)} disabled={submitting}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                const action = internalAction
+                setInternalAction(null)
+                if (action === 'unpublish') void handleUndoPublishedMark()
+                else void handleMarkPublished()
+              }}
+              disabled={submitting}
+            >
+              {internalAction === 'unpublish' ? 'Return to Approved' : 'Confirm Workbench Mark'}
             </Button>
           </div>
         </DialogContent>

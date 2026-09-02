@@ -1,0 +1,167 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const mocks = vi.hoisted(() => ({
+  createClient: vi.fn(),
+  createServiceClient: vi.fn(),
+  getAccount: vi.fn(),
+  clearWorkspaceConnectContext: vi.fn(),
+  readWorkspaceConnectContext: vi.fn(),
+  resolveWorkspaceActor: vi.fn(),
+}))
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: mocks.createClient,
+  createServiceClient: mocks.createServiceClient,
+}))
+vi.mock('@/lib/social/postforme-client', () => ({
+  getAccount: mocks.getAccount,
+}))
+vi.mock('@/lib/social/workspace-connect-context', () => ({
+  clearWorkspaceConnectContext: mocks.clearWorkspaceConnectContext,
+  readWorkspaceConnectContext: mocks.readWorkspaceConnectContext,
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: mocks.resolveWorkspaceActor,
+  workspaceActorErrorResponse: vi.fn(),
+}))
+
+import { GET } from './route'
+
+const USER_ID = 'user-1'
+
+function request(query: string) {
+  return new NextRequest(`https://example.com/api/social/callback?${query}`)
+}
+
+function facebookAccount(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    platform: 'facebook',
+    user_id: `page-${id}`,
+    username: `Page ${id}`,
+    status: 'connected',
+    external_id: USER_ID,
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.readWorkspaceConnectContext.mockReturnValue(null)
+  mocks.createClient.mockResolvedValue({
+    auth: { getUser: async () => ({ data: { user: { id: USER_ID } } }) },
+  })
+})
+
+describe('Post for Me social callback account selection', () => {
+  it('binds the exact single Facebook Page returned by this OAuth attempt', async () => {
+    const upsert = vi.fn(async () => ({ error: null }))
+    mocks.createServiceClient.mockResolvedValue({
+      from: vi.fn(() => ({ upsert })),
+    })
+    mocks.getAccount.mockResolvedValue(facebookAccount('spc_page_1'))
+
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&accountIds=spc_page_1',
+    ))
+
+    expect(response.status).toBe(307)
+    expect(response.headers.get('location')).toContain('facebook=connected')
+    expect(mocks.getAccount).toHaveBeenCalledWith('spc_page_1')
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: 'facebook',
+        platform_user_id: 'page-spc_page_1',
+        platform_username: 'Page spc_page_1',
+        postforme_account_id: 'spc_page_1',
+      }),
+      expect.any(Object),
+    )
+  })
+
+  it('rejects Select All without writing an arbitrary Facebook Page', async () => {
+    mocks.getAccount.mockImplementation(async (id: string) => facebookAccount(id))
+
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&accountIds=spc_page_1,spc_page_1&accountIds=spc_page_2',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=facebook_choose_one_page')
+    expect(mocks.getAccount).toHaveBeenCalledTimes(2)
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the callback does not identify the connected account', async () => {
+    const response = await GET(request('isSuccess=true&provider=facebook'))
+
+    expect(response.headers.get('location')).toContain('error=no_account_found')
+    expect(mocks.getAccount).not.toHaveBeenCalled()
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('does not bind an account owned by another external_id', async () => {
+    mocks.getAccount.mockResolvedValue(facebookAccount('spc_foreign', {
+      external_id: 'other-user',
+    }))
+
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&accountIds=spc_foreign',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=no_account_found')
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('does not report connected when the database write fails', async () => {
+    const upsert = vi.fn(async () => ({ error: new Error('write failed') }))
+    mocks.createServiceClient.mockResolvedValue({
+      from: vi.fn(() => ({ upsert })),
+    })
+    mocks.getAccount.mockResolvedValue(facebookAccount('spc_page_1'))
+
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&accountIds=spc_page_1',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=callback_failed')
+    expect(response.headers.get('location')).not.toContain('facebook=connected')
+  })
+
+  it('rejects Select All on LinkedIn, whose consent screen has the same multi-select default', async () => {
+    // Same one-row-per-platform constraint, same silent-arbitrary-binding failure. The refusal
+    // carries the platform so Settings can render LinkedIn's own wording, not Facebook's.
+    mocks.getAccount.mockImplementation(async (id: string) =>
+      facebookAccount(id, { platform: 'linkedin' }),
+    )
+
+    const response = await GET(request(
+      'isSuccess=true&provider=linkedin&accountIds=spc_org_1&accountIds=spc_org_2',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=choose_one_destination_linkedin')
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('does NOT tell an X user to pick one destination — X never offered a choice', async () => {
+    // A platform with no multi-select consent screen keeps the generic incomplete path. Telling an
+    // operator to "select one Page" on a provider that has no Pages sends them looking for a
+    // control that does not exist.
+    const response = await GET(request(
+      'isSuccess=true&provider=x&accountIds=spc_x_1&failedAccountIds=spc_x_2',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=connection_incomplete')
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('reports a partial Facebook connection as incomplete without writing', async () => {
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&accountIds=spc_page_1&failedAccountIds=spc_page_2',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=facebook_choose_one_page')
+    expect(mocks.getAccount).not.toHaveBeenCalled()
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+})

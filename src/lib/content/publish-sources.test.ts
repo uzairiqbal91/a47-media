@@ -15,6 +15,60 @@ const SOURCES = [
 const BEFORE_MIGRATION = new Date(Date.parse(CONTENT_CLASS_MIGRATION_TS) - 86_400_000).toISOString()
 const AFTER_MIGRATION = new Date(Date.parse(CONTENT_CLASS_MIGRATION_TS) + 86_400_000).toISOString()
 
+// ─── The operator's per-post opt-out ───
+//
+// Sources ship by DEFAULT — every existing caller passes no options and must be unchanged. The
+// composer's checkbox is the only thing that turns them off, and only for that one post. The line
+// this draws: opting out changes what the caption SAYS; it never changes what may be published.
+describe('applyCaptionSources — includeSources: false', () => {
+  it('omits the block and reports the omission, leaving the caption byte-identical', () => {
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
+    const r = applyCaptionSources(out, 'body', 'linkedin', { includeSources: false })
+    expect(r).toEqual({ caption: 'body', blocked: false, omittedSources: true })
+  })
+
+  it('still appends when the option is omitted — the four legacy post routes pass nothing', () => {
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
+    expect(applyCaptionSources(out, 'body', 'linkedin').caption).toContain('Sources:')
+    expect(applyCaptionSources(out, 'body', 'linkedin', {}).caption).toContain('Sources:')
+    // An explicit true is the same thing said out loud.
+    expect(applyCaptionSources(out, 'body', 'linkedin', { includeSources: true }).caption).toContain('Sources:')
+  })
+
+  it('does NOT unblock content that was researched but never verified', () => {
+    // The whole point of the line. `factual_unverified` says the CLAIMS could not be substantiated —
+    // a statement about the content, not about the citation — so a compose-box checkbox must not
+    // launder it into a publishable post.
+    const out: SourcedOutput = { content_class: 'factual_unverified', research_derived: true, sources: SOURCES }
+    const r = applyCaptionSources(out, 'body', 'linkedin', { includeSources: false })
+    expect(r.blocked).toBe(true)
+    expect(r.omittedSources).toBeUndefined()
+  })
+
+  it('does NOT unblock an unclassified row created after the classification rolled out', () => {
+    const out: SourcedOutput = { content_class: null, created_at: AFTER_MIGRATION, sources: SOURCES }
+    expect(applyCaptionSources(out, 'body', 'linkedin', { includeSources: false }).blocked).toBe(true)
+  })
+
+  it('publishes a research piece that has no sources at all, rather than refusing over an absent block', () => {
+    // The empty-sources refusal exists to stop research content shipping uncited BY ACCIDENT.
+    // With the box deliberately unticked there is nothing left for it to protect, and raising it
+    // would only block the operator over text they already said they did not want.
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: [] }
+    expect(applyCaptionSources(out, 'body', 'linkedin').blocked).toBe(true)
+    const r = applyCaptionSources(out, 'body', 'linkedin', { includeSources: false })
+    expect(r.blocked).toBe(false)
+    expect(r.omittedSources).toBe(true)
+  })
+
+  it('leaves creative content alone — there was never a block to omit', () => {
+    const out: SourcedOutput = { content_class: 'creative', sources: SOURCES }
+    const r = applyCaptionSources(out, 'my caption', 'x', { includeSources: false })
+    expect(r).toEqual({ caption: 'my caption', blocked: false })
+    expect(r.omittedSources).toBeUndefined()
+  })
+})
+
 // ─── applyCaptionSources — caption emission per class ───
 describe('applyCaptionSources', () => {
   it('creative → publishes with NOTHING appended (AE5)', () => {
@@ -59,6 +113,15 @@ describe('applyCaptionSources', () => {
     expect(r.blocked).toBe(false)
     expect(r.caption).toContain('Sources: reuters.com')
     expect(r.caption).not.toContain('https://reuters.com/a')
+  })
+
+  it('budgets X source space with X URL weighting rather than raw string length', () => {
+    const out: SourcedOutput = { content_class: 'factual', sources: SOURCES, video_url: 'https://cdn/v.mp4' }
+    const base = `Read https://example.com/${'a'.repeat(500)}`
+    const r = applyCaptionSources(out, base, 'x')
+
+    expect(r.blocked).toBe(false)
+    expect(r.caption).toContain('Sources:')
   })
 
   it('factual non-text → blocks when no sources fit the caption', () => {

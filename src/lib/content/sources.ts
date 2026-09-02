@@ -128,6 +128,55 @@ export function platformCaptionLimit(platform: string | null | undefined): numbe
   return PLATFORM_CAPTION_LIMIT[platform.toLowerCase()] ?? 3000
 }
 
+const X_LIKE = new Set(['x', 'twitter'])
+const X_URL_WEIGHT = 23
+const X_SINGLE_WEIGHT_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0, 4351],
+  [8192, 8205],
+  [8208, 8223],
+  [8242, 8247],
+]
+const CAPTION_URL_PATTERN = /\b(?:(?:https?:\/\/|www\.)\S+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?:\/\S*)?)/gi
+const X_EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F|\u200D/u
+
+function xTextWeight(text: string): number {
+  let total = 0
+  const graphemes = typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (part) => part.segment)
+    : Array.from(text)
+  for (const grapheme of graphemes) {
+    if (X_EMOJI_GRAPHEME.test(grapheme)) {
+      total += 2
+      continue
+    }
+    for (const char of grapheme) {
+      const codePoint = char.codePointAt(0) ?? 0
+      total += X_SINGLE_WEIGHT_RANGES.some(([lo, hi]) => codePoint >= lo && codePoint <= hi) ? 1 : 2
+    }
+  }
+  return total
+}
+
+/** Length in the units enforced by the destination platform. */
+export function captionLength(text: string, platform: string | null | undefined): number {
+  if (!X_LIKE.has((platform ?? '').toLowerCase())) return Array.from(text).length
+
+  const normalized = text.normalize('NFC')
+  let total = 0
+  let cursor = 0
+  CAPTION_URL_PATTERN.lastIndex = 0
+  for (const match of normalized.matchAll(CAPTION_URL_PATTERN)) {
+    const start = match.index ?? 0
+    const rawUrl = match[0]
+    const url = rawUrl.replace(/[.,!?;:'"\u201D\u2019\u2026]+$/u, '')
+    total += xTextWeight(normalized.slice(cursor, start))
+    total += url ? X_URL_WEIGHT : 0
+    total += xTextWeight(rawUrl.slice(url.length))
+    cursor = start + match[0].length
+  }
+  return total + xTextWeight(normalized.slice(cursor))
+}
+
 /** Extract a bare hostname (`www.` stripped) from a URL, or '' if it isn't a valid http(s) URL. */
 export function hostnameOf(url: string): string {
   try {

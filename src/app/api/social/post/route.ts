@@ -20,13 +20,14 @@ import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
+import { captionLength, platformCaptionLimit } from '@/lib/social/fit-caption'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { beginPublishing } from '@/lib/compliance/publish-state'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { getPostablePlatforms } from '@/lib/social/posting-registry'
+import { getPostablePlatforms, type PostType } from '@/lib/social/posting-registry'
 
 export const maxDuration = 120
 
@@ -61,12 +62,13 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { contentOutputId, platform, postType, payload, workspaceId } = body as {
+    const { contentOutputId, platform, postType, payload, workspaceId, includeSources } = body as {
       contentOutputId: string
       platform: SocialPlatform
       postType?: string
       payload?: Record<string, unknown>
       workspaceId?: string
+      includeSources?: boolean
     }
 
     if (!contentOutputId || !platform || !VALID_PLATFORMS.has(platform)) {
@@ -155,7 +157,39 @@ export async function POST(req: NextRequest) {
     // attachable sources. Source-less creative content is untouched. Runs BEFORE the compliance
     // chokepoint so the pre-screen sees the exact caption that will ship.
     const baseCaption = extractCaption(output, payload)
-    const sourced = applyCaptionSources(output, baseCaption, platform)
+    if (eligible.postType === 'text' && !baseCaption.trim()) {
+      return NextResponse.json(
+        { error: `${PLATFORM_NAMES[platform]} requires text for this post.`, code: 'caption_required' },
+        { status: 422 },
+      )
+    }
+    // The composer's "Include sources" box, which ships unchecked. Read as an EXPLICIT opt-out:
+    // only a literal `false` omits the block, so an API caller that never mentions sources keeps
+    // the historical behavior instead of silently losing citations.
+    //
+    // Regulated clients are carved out server-side. Their publishes answer to a jurisdiction that
+    // A47 does not get to waive from a compose box, and the operator ticking a checkbox is not the
+    // independent approval that authorized the piece — so the flag is ignored and the sources ship.
+    // Done here rather than in `applyCaptionSources` because only the route has a database client.
+    const regulatedClient = output.client_workspace_id
+      ? await isRegulatedWorkspace(serviceClient, output.client_workspace_id)
+      : false
+    const sourcesOptedOut = includeSources === false && !regulatedClient
+    const sourced = applyCaptionSources(output, baseCaption, platform, {
+      includeSources: !sourcesOptedOut,
+    })
+    if (sourced.omittedSources) {
+      // An uncited research post is a decision worth being able to find later. The
+      // `content_output_posts.payload` written a few lines down is overwritten with the provider's
+      // post id once submission succeeds, so it is not a place this survives — the log is.
+      console.warn('[social-post] publishing research-derived content WITHOUT its sources, at operator request', {
+        contentOutputId,
+        platform,
+        workspaceId: output.client_workspace_id,
+        actorId: user.id,
+        contentClass: output.content_class,
+      })
+    }
     if (sourced.blocked) {
       // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
       await recordPublishRefusal(serviceClient, {
@@ -172,6 +206,32 @@ export async function POST(req: NextRequest) {
       )
     }
     const captionToPublish = sourced.caption
+
+    // Refuse synchronously rather than letting an asynchronous provider rejection look successful.
+    // Never truncate here: the compliance gate below must inspect the exact caption that ships.
+    const captionCap = platformCaptionLimit(platform)
+    const captionUsed = captionLength(captionToPublish, platform)
+    if (captionUsed > captionCap) {
+      return NextResponse.json(
+        {
+          error: `This caption is ${captionUsed - captionCap} characters over ${PLATFORM_NAMES[platform] || platform}'s ${captionCap}-character limit. Shorten it before posting.`,
+          code: 'caption_too_long',
+          limit: captionCap,
+          length: captionUsed,
+        },
+        { status: 422 },
+      )
+    }
+    const youtubeTitle = platform === 'youtube' && typeof payload?.title === 'string'
+      ? payload.title
+      : null
+    if (youtubeTitle && Array.from(youtubeTitle).length > 100) {
+      return NextResponse.json(
+        { error: 'The YouTube title is over the 100-character limit.', code: 'title_too_long' },
+        { status: 422 },
+      )
+    }
+
     // Editorial approval gate — client-workspace content ONLY.
     // `/api/content-feed/[id]/publish` already refuses anything not 'approved'
     // or 'published', and this route is now a live posting surface for the very
@@ -323,13 +383,13 @@ export async function POST(req: NextRequest) {
     after(async () => {
       try {
         // Prepare media URLs (generate signed URLs for private content)
-        const mediaItems = await resolveMedia(output)
+        const mediaItems = await resolveMedia(output, eligible.postType)
 
         // Text/caption with research sources already appended + gated above (#provenance).
         const caption = captionToPublish
 
         // Build platform-specific configurations
-        const platformConfigs = buildPlatformConfigs(platform, payload)
+        const platformConfigs = buildPlatformConfigs(platform, eligible.postType, payload)
 
         // Submit to Post for Me
         const post = await createPost({
@@ -409,7 +469,7 @@ export async function POST(req: NextRequest) {
       }
     })
 
-    return NextResponse.json({ success: true, status: 'uploading' })
+    return NextResponse.json({ success: true, status: 'uploading', sourcesOmitted: !!sourced.omittedSources })
   } catch (error) {
     console.error('[social-post] Request error:', error)
     return NextResponse.json({ error: 'Failed to submit post' }, { status: 500 })
@@ -419,17 +479,30 @@ export async function POST(req: NextRequest) {
 // ─── Helpers ─────────────────────────────────────────────────
 
 async function resolveMedia(
-  output: ContentOutputDetails
+  output: ContentOutputDetails,
+  postType: PostType,
 ): Promise<Array<{ url: string }>> {
   const items: Array<{ url: string }> = []
 
-  // Video
-  if (output.video_url) {
-    const signedUrl = await prepareMediaForPostForMe(output.video_url)
-    items.push({ url: signedUrl })
-  }
+  const isVideoPost = postType === 'video' || postType === 'reel' || postType === 'video_tweet'
+  const isImagePost = [
+    'image_tweet',
+    'single_photo',
+    'multi_photo',
+    'single_image',
+    'carousel',
+    'single_image_li',
+    'multi_image_li',
+  ].includes(postType)
 
-  // Images (carousel/multi-image)
+  if (isVideoPost && output.video_url) {
+    const signedUrl = await prepareMediaForPostForMe(output.video_url)
+    return [{ url: signedUrl }]
+  }
+  if (!isImagePost) return items
+
+  // Images (carousel/multi-image). The registry only offers combinations whose complete asset set
+  // fits the destination; never silently drop slides from a narrative carousel.
   if (output.generated_image_urls && output.generated_image_urls.length > 0) {
     for (const imgUrl of output.generated_image_urls) {
       const signedUrl = await prepareMediaForPostForMe(imgUrl)
@@ -459,13 +532,13 @@ function extractCaption(
   payload?: Record<string, unknown> | null
 ): string {
   // Use payload text if provided (user-edited text from the modal)
-  if (payload?.text && typeof payload.text === 'string') {
+  if (typeof payload?.text === 'string') {
     return payload.text
   }
-  if (payload?.caption && typeof payload.caption === 'string') {
+  if (typeof payload?.caption === 'string') {
     return payload.caption
   }
-  if (payload?.commentary && typeof payload.commentary === 'string') {
+  if (typeof payload?.commentary === 'string') {
     return payload.commentary
   }
 
@@ -498,6 +571,7 @@ function extractCaption(
 
 function buildPlatformConfigs(
   platform: SocialPlatform,
+  postType: PostType,
   payload?: Record<string, unknown> | null
 ): PlatformConfigurations | null {
   if (!payload) return null
@@ -516,6 +590,7 @@ function buildPlatformConfigs(
         tiktok: {
           is_ai_generated: true, // Always true — our content is AI-generated
           privacy_status: typeof payload.privacy === 'string' ? payload.privacy : 'public',
+          auto_add_music: postType === 'single_photo' || postType === 'multi_photo' || undefined,
         },
       }
     case 'facebook':

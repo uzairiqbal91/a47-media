@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { SocialConnectModal } from '@/components/settings/SocialConnectModal'
 import { WordPressConnectModal } from '@/components/workspace/WordPressConnectModal'
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { WordPressConnectionPublic } from '@/lib/social/wordpress/wordpress-connection-store'
+import { socialConnectionErrorMessage } from '@/lib/social/connection-scope'
 
 /**
  * Per-client Connectors tab (`/w/[workspaceId]/connectors`).
@@ -67,6 +69,8 @@ interface WorkspaceSocialConnection {
 
 export function WorkspaceConnectors() {
   const { workspace } = useWorkspace()
+  const router = useRouter()
+  const searchParams = useSearchParams()
   const [connections, setConnections] = useState<Record<string, WorkspaceSocialConnection>>({})
   const [socialLoading, setSocialLoading] = useState(true)
 
@@ -81,6 +85,21 @@ export function WorkspaceConnectors() {
   const [wpLoading, setWpLoading] = useState(true)
   const [wpModalOpen, setWpModalOpen] = useState(false)
   const [wpDisconnecting, setWpDisconnecting] = useState(false)
+
+  useEffect(() => {
+    const callbackError = searchParams.get('error')
+    const connectedPlatform = SOCIAL_PLATFORMS.find(
+      (platform) => searchParams.get(platform.id) === 'connected',
+    )
+    if (!callbackError && !connectedPlatform) return
+
+    if (callbackError) {
+      toast.error(socialConnectionErrorMessage(callbackError))
+    } else if (connectedPlatform) {
+      toast.success(`${connectedPlatform.name} connected successfully!`)
+    }
+    router.replace(`/w/${workspace.id}/connectors`)
+  }, [router, searchParams, workspace.id])
 
   useEffect(() => {
     let cancelled = false

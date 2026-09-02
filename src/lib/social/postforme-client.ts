@@ -132,8 +132,11 @@ export async function getAuthUrl(params: AuthUrlParams): Promise<AuthUrlResponse
 export interface SocialAccount {
   id: string
   platform: string
-  platform_user_id: string | null
-  platform_username: string | null
+  platform_user_id?: string | null
+  platform_username?: string | null
+  /** Current Post for Me field names; the platform_* aliases remain for older responses. */
+  user_id?: string | null
+  username?: string | null
   status: string
   /**
    * Optional external identifier we supplied at auth-url creation

@@ -131,14 +131,14 @@ const WORKSPACE_OUTPUT = {
  * `social_connections` resolves to null so a request that CLEARS every gate stops at a harmless
  * 400 "not connected" instead of posting.
  */
-function serviceDouble() {
+function serviceDouble(format = 'graphic', specName = 'Infographic') {
   return {
     from: (table: string) => {
       const b: Record<string, unknown> = {}
       b.select = () => b
       b.eq = () => b
       b.is = () => b
-      const row = table === 'runs' ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } } : null
+      const row = table === 'runs' ? { format_specs: { format, spec_name: specName } } : null
       b.single = async () => ({ data: row, error: null })
       b.maybeSingle = async () => ({ data: row, error: null })
       return b
@@ -381,6 +381,46 @@ describe('/api/social/post — workspace gate keys on server state (ENG-244)', (
     expect(resolveWorkspaceActor).toHaveBeenCalledTimes(1)
     expect(vi.mocked(resolveWorkspaceActor).mock.calls[0][0]).toBe(WORKSPACE)
     expect(res.status).toBe(400) // stopped at the connection lookup, after the gate passed
+  })
+})
+
+describe('/api/social/post — caption preflight', () => {
+  const textOutput = {
+    ...WORKSPACE_OUTPUT,
+    generated_image_urls: [],
+    content: { content: { body: 'Stored AI copy that must not be used after the operator clears it.' } },
+  }
+
+  function textRequest(platform: 'facebook' | 'x', text: string) {
+    return new NextRequest('http://localhost/api/social/post', {
+      method: 'POST',
+      body: JSON.stringify({
+        contentOutputId: textOutput.id,
+        platform,
+        payload: { text },
+      }),
+    })
+  }
+
+  beforeEach(() => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('text', 'Social Post') as never)
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue(textOutput as never)
+  })
+
+  it('treats an explicit empty caption as the operator intent instead of restoring stored AI copy', async () => {
+    const res = await socialPost(textRequest('facebook', ''))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'caption_required' })
+    expect(tryClaimPostUpload).not.toHaveBeenCalled()
+  })
+
+  it('refuses an over-limit X caption before claiming an external post', async () => {
+    const res = await socialPost(textRequest('x', 'a'.repeat(281)))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'caption_too_long', limit: 280, length: 281 })
+    expect(tryClaimPostUpload).not.toHaveBeenCalled()
   })
 })
 
