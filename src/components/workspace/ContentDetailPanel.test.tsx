@@ -121,6 +121,8 @@ function carouselDetailResponse() {
           style: { archetypeRole: 'photo_explainer' },
           asset: {
             type: 'ai_fallback',
+            imageRegister: 'illustration',
+            candidateCount: 12,
             assigned: true,
             rendered: true,
           },
@@ -232,8 +234,9 @@ describe('ContentDetailPanel carousel review', () => {
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByText('Copy needs attention')).toBeInTheDocument())
-    expect(screen.getByText('AI image used')).toBeInTheDocument()
+    expect(screen.getByText('Illustrated fallback used')).toBeInTheDocument()
     expect(screen.getByText('No closely related photo found')).toBeInTheDocument()
+    expect(screen.getByText(/ai_fallback · illustration · 12 candidates/i)).toBeInTheDocument()
     expect(screen.getByText(/return to the feed and approve/i)).toBeInTheDocument()
     expect(screen.getAllByText('Original model copy')).toHaveLength(2)
     expect(screen.getByText('Original incomplete body of')).toBeInTheDocument()
