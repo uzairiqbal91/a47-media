@@ -5,6 +5,8 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 import { findRunningLensReview, listLensReviewRuns } from '@/lib/clients/lens-review-reader'
 
@@ -62,10 +64,30 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
   const resolution = await resolveApprovedLensVersion(auth.session.client, lens.lensId)
 
-  // `awaiting_promotion` is refused rather than quietly reviewing the draft. The route's contract is
-  // "review what the writer reads", and for an unpromoted lens the writer reads NOTHING — a review
-  // of the draft would answer a question the operator did not ask, under a label saying otherwise.
-  if (resolution.outcome === 'awaiting_promotion') {
+  /**
+   * ─── ENG-477: an unpromoted lens IS reviewable, during onboarding ───
+   *
+   * This used to refuse, on the reasoning that the route's contract is "review what the writer
+   * reads", and for an unpromoted lens the writer reads nothing — so reviewing the draft would
+   * answer a question nobody asked.
+   *
+   * That reasoning holds for a LIVE workspace and collapses for one still being onboarded, where
+   * the lens is unpromoted BY DESIGN: go-live is now the last click of the flow, on the article
+   * screen. Under the old rule the review could never run during onboarding at all. Reported from
+   * the third run-through: *"there's an error message that says that this master lens has never
+   * been promoted... There is no way for me to mark the master lens as definitive at all."* A dead
+   * end, on a step the flow requires before it will let the operator move on.
+   *
+   * So the draft is reviewable, and the RUN SAYS SO — `reviewing_draft` rides on the response, and
+   * the card labels it as a check of the draft rather than of what the writer reads. The contract
+   * is kept by being stated accurately, not by refusing.
+   *
+   * A live workspace with an unpromoted lens is a different matter: there the writer really is
+   * reading something else, and reviewing the draft under a label saying otherwise would be the
+   * original defect. That case still refuses.
+   */
+  const reviewingDraft = resolution.outcome === 'awaiting_promotion'
+  if (reviewingDraft && isWorkspaceUnlocked(workspaceStatusOf(auth.session.workspace))) {
     return NextResponse.json(
       {
         error: 'awaiting_promotion',
@@ -76,7 +98,11 @@ export async function POST(_req: NextRequest, { params }: Params) {
       { status: 409 },
     )
   }
-  if (resolution.outcome !== 'definitive' && resolution.outcome !== 'newest_current') {
+  if (
+    !reviewingDraft
+    && resolution.outcome !== 'definitive'
+    && resolution.outcome !== 'newest_current'
+  ) {
     return NextResponse.json(
       { error: resolution.outcome === 'error' ? 'lens_read_failed' : 'no_master_lens' },
       { status: resolution.outcome === 'error' ? 500 : 400 },
@@ -98,10 +124,29 @@ export async function POST(_req: NextRequest, { params }: Params) {
     )
   }
 
+  /**
+   * Which version to review.
+   *
+   * `awaiting_promotion` carries `version: null` by design — there IS no promoted version — so the
+   * draft path resolves the current one itself rather than reading a field the type says is empty.
+   * (A cast here would compile and then throw on the exact path this change exists to open.)
+   */
+  const target = resolution.version
+    ?? (await getCurrentLensVersion(auth.session.client, { workspaceId, lensType: 'master' })
+      .then((v) => (v ? { id: v.versionId, version_number: v.versionNumber } : null))
+      .catch(() => null))
+
+  if (!target) {
+    return NextResponse.json(
+      { error: 'no_master_lens', detail: 'This client has no Master Lens to review yet.' },
+      { status: 400 },
+    )
+  }
+
   const enqueued = await enqueueLensReview({
     workspaceId,
     lensId: lens.lensId,
-    lensVersionId: resolution.version.id,
+    lensVersionId: target.id,
     trigger: 'on_demand',
   })
 
@@ -118,11 +163,18 @@ export async function POST(_req: NextRequest, { params }: Params) {
     {
       status: 'started',
       lens_id: lens.lensId,
-      lens_version_id: resolution.version.id,
-      lens_version_number: resolution.version.version_number,
+      lens_version_id: target.id,
+      lens_version_number: target.version_number,
+      // The card labels the run honestly: a draft check, not a check of what the writer reads.
+      reviewing_draft: reviewingDraft,
     },
     { status: 202 },
   )
+}
+
+/** The workspace's lifecycle status, however the session row spells it. */
+function workspaceStatusOf(workspace: unknown): string | null {
+  return (workspace as { onboarding_status?: string | null } | null)?.onboarding_status ?? null
 }
 
 export async function GET(_req: NextRequest, { params }: Params) {

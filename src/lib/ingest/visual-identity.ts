@@ -102,6 +102,78 @@ export type VisualIdentity = z.infer<typeof visualIdentitySchema>
 /** Exported for schema tests only — production code goes through `extractVisualIdentity`. */
 export const visualIdentitySchemaForTest = visualIdentitySchema
 
+/**
+ * A stored `brand_kits.visual_identity` blob, coerced back into a usable shape.
+ *
+ * ─── Why this exists ───
+ *
+ * The column is jsonb. `extractVisualIdentity` parses through the schema above on the way IN, so
+ * every array has a default — but a READ that casts the column to `VisualIdentity` gets whatever
+ * JSON is actually in the row, and TypeScript believes the cast. The type says `palette: string[]`;
+ * the value can simply not have the key.
+ *
+ * Measured on prod 2026-09-01: **4 of 14** brand kits with a visual identity have no `palette` and
+ * no `subjects` — among them Shahroz Personal Branding, a live client. Every one of those made
+ * `researchPromptBlock` throw `Cannot read properties of undefined (reading 'length')`, which the
+ * guideline workflow's catch surfaced verbatim onto the onboarding board and left the client stuck
+ * at the rules step with an error nobody could act on.
+ *
+ * Re-parsing through the same schema is the fix, because the defaults were always there — the read
+ * path just never used them. Rows predating a field, or written by a partial scrape, come back
+ * complete instead of exploding four calls later.
+ *
+ * Returns null for a blob so malformed it cannot be parsed at all: the caller then behaves exactly
+ * as it does for a workspace that was never scraped, which is a supported, tested path.
+ */
+export function parseStoredVisualIdentity(stored: unknown): VisualIdentity | null {
+  if (!stored || typeof stored !== 'object') return null
+
+  const parsed = visualIdentitySchema.safeParse(stored)
+  if (parsed.success) return parsed.data
+
+  /**
+   * One bad field must not throw away the whole identity.
+   *
+   * `safeParse` is all-or-nothing: a `logoUrl` that is not a valid URL, a `style_reference_asset_id`
+   * that is not a UUID, or a `website_signal` written before `extracted_at` existed fails the ENTIRE
+   * object — and the caller then behaves as though the client had never been scraped, drafting their
+   * guideline with no research while a perfectly good palette, typography and subject list sat in
+   * the row. Silently: no log, no board row.
+   *
+   * That is strictly worse than the unchecked cast this function replaced, which at least passed the
+   * good fields through. So a failed parse retries field by field and keeps what validates. The
+   * point of the parse was never strictness for its own sake — it was to stop `undefined.length`
+   * reaching a caller, and a per-field parse does that just as well.
+   *
+   * Null only for a blob where nothing at all survives, which is the supported never-scraped path.
+   */
+  const salvaged: Record<string, unknown> = {}
+  const shape = visualIdentitySchema.shape as Record<string, { safeParse: (v: unknown) => { success: boolean; data?: unknown } }>
+  const row = stored as Record<string, unknown>
+  let kept = 0
+
+  for (const key of Object.keys(shape)) {
+    const field = shape[key].safeParse(row[key])
+    if (field.success) {
+      salvaged[key] = field.data
+      if (row[key] !== undefined) kept += 1
+    }
+  }
+
+  if (kept === 0) return null
+
+  // Re-parse the salvaged object so the caller still receives a value the schema vouches for,
+  // defaults and all. A field that only validates in company with another cannot survive this, and
+  // should not.
+  const rescued = visualIdentitySchema.safeParse(salvaged)
+  if (!rescued.success) return null
+
+  console.warn('[visual-identity] stored identity had unparseable fields; kept the rest', {
+    dropped: Object.keys(row).filter((k) => !(k in salvaged) || salvaged[k] === undefined).length,
+  })
+  return rescued.data
+}
+
 export interface ExtractVisualIdentityInput {
   /** Signed URLs for OUR mirrored copies. Never an origin CDN url. */
   imageUrls: string[]

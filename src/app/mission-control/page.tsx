@@ -26,9 +26,10 @@ import { loadSlopTells } from '@/lib/mission-control/slop-tells'
  * ─── "Live" is now UNLOCKED, not "Master Lens is Definitive" ───
  *
  * The page used to gate its scoreboard on a current Definitive master lens. It now keys on the same
- * predicate the workspace layout's front door enforces, so a tile always opens. The two rules can
- * disagree in both directions and the sidebar still uses the Definitive one — see the plan's
- * System-Wide Impact. A census run before this shipped found zero rows where they disagree.
+ * predicate the workspace layout's front door enforces, so a tile always opens. The sidebar made
+ * the same move (`listStaffClientWorkspaces`), so the Definitive gate has no callers at all now and
+ * `getDefinitiveLensIds` is deleted. A census run before this shipped found zero rows where the two
+ * rules disagree.
  *
  * ─── Why the query's `error` is checked rather than defaulted to [] ───
  *

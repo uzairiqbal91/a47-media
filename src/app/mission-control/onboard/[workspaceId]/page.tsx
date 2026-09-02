@@ -6,22 +6,27 @@ import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { DesktopHandoffNote } from '@/components/workspace/DesktopHandoffNote'
 import { OnboardingIntake } from '@/components/mission-control/OnboardingIntake'
-import { OnboardingBoard } from '@/components/mission-control/OnboardingBoard'
-import { OnboardingReceipt } from '@/components/mission-control/OnboardingReceipt'
-import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
-import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQuestionsCard'
-import { SampleLensCards } from '@/components/clients/SampleLensCards'
-import {
-  OnboardingLensEditors,
-  OnboardingRulesEditors,
-} from '@/components/mission-control/OnboardingBoardEditors'
+import { OnboardingJourney } from '@/components/mission-control/OnboardingJourney'
 import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
+import { deriveChapters } from '@/lib/clients/onboarding-chapter'
+import { resolveCurrentChapter } from '@/lib/clients/onboarding-step-param'
+import { lensReviewGateState } from '@/lib/clients/lens-review-open-findings'
+import { OnboardingLearned } from '@/components/mission-control/OnboardingLearned'
+import { OnboardingVoiceGuide } from '@/components/mission-control/OnboardingVoiceGuide'
+import { OnboardingVerdict } from '@/components/mission-control/OnboardingVerdict'
+import { OnboardingInterview } from '@/components/mission-control/OnboardingInterview'
+import { OnboardingGuidelineScreen } from '@/components/mission-control/OnboardingGuidelineScreen'
+import { OnboardingFirstArticle } from '@/components/mission-control/OnboardingFirstArticle'
+import { deriveFindings } from '@/lib/clients/onboarding-findings'
+import { readGuidelinePayload } from '@/lib/clients/guideline-payload'
+import type { EditorialGuidelineVersion } from '@/types/database'
+import { buildLearnedSummary } from '@/lib/clients/learned-summary'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
-import { loadClientConfirmation } from '@/lib/clients/lens-client-confirmation'
 import {
+  constraintsAreConfirmed,
   loadConfirmedConstraints,
   prefillFromExtraction,
   resolveWriterConstraints,
@@ -43,7 +48,6 @@ import {
   type DerivedConstraints,
 } from '@/lib/lens/writer-constraints'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import type { ClientConfirmationState } from '@/components/clients/ClientConfirmationCard'
 import type {
   ArticleTargetState,
   WriterConstraintsState,
@@ -51,33 +55,40 @@ import type {
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
- * `/mission-control/onboard/[workspaceId]` — ENG-421 (KD2): intake, then the build board.
+ * `/mission-control/onboard/[workspaceId]` — ENG-477: intake, then seven screens in order.
  *
- * Staff-only. Two surfaces, one route, and the fork is `sample_inputs`:
+ * Staff-only. One route. Nothing submitted yet → `OnboardingIntake`, about two minutes of typing
+ * and one button; after that the chapter named in the URL, resolved by `deriveChapters`:
  *
- *   nothing submitted yet → `OnboardingIntake`  — about two minutes of typing, one button
- *   otherwise             → `OnboardingBoard`   — one row per step, honest about each, and the
- *                                                 receipt once every row is terminal
+ *   1 brief      `OnboardingIntake`            what the operator knows before anything runs
+ *   2 learned    `OnboardingLearned`           what the reads found, said back in plain English
+ *   3 interview  `OnboardingInterview`         the call, and the transcript it produces
+ *   4 voice      `OnboardingVoiceGuide`        the voice guide, read and edited
+ *   5 guideline  `OnboardingGuidelineScreen`   the rules and the writing limits
+ *   6 verdict    `OnboardingVerdict`           the sign-off, and what it is signing off on
+ *   7 article    `OnboardingFirstArticle`      go live, then hand off to the client's own chat
  *
  * ─── What this replaced ───
  *
- * `OnboardingFlow`: ten sections down one page, four of them numbered wizard steps, three standing
- * tools most useful on day 90, and three duplicated on the workspace Brand tab. It is deleted, with
- * `PipelineStepper` and the five step components under it (ENG-421 U10). The editors that were
- * genuinely useful — the Master Lens cards, the guideline editor, the writing limits, the client
- * sign-off — are mounted by `OnboardingBoardEditors` under the row each belongs to, and by the
- * Brand Book's chapters after go-live. Same components, not copies.
+ * ENG-421's build BOARD — one scrolling page of rows with the editors mounted under them and a
+ * receipt at the end. It is deleted (`OnboardingBoard`, `OnboardingBoardEditors`,
+ * `OnboardingReceipt`, `FirstTopicPicker`), because a client watching over a screen-share cannot
+ * read a page that is doing eight things at once. The editors it carried are the same components
+ * mounted here and in the Brand Book's chapters — not copies.
+ *
+ * `resolveOnboardingBoard` survives the board it was named for: the chapters and their gates are
+ * derived from those same rows, so the state model outlived its first rendering.
  *
  * ─── Onboarding is done once (KD9) ───
  *
- * After the receipt takes a workspace live, everything here has a home in the Brand Book. Nothing
+ * After screen 7 takes a workspace live, everything here has a home in the Brand Book. Nothing
  * routes a live client back to this page except the locked-workspace redirect, which by definition
  * only fires for one that is not live.
  */
 
 type Params = {
   params: Promise<{ workspaceId: string }>
-  searchParams: Promise<{ locked?: string | string[] }>
+  searchParams: Promise<{ locked?: string | string[]; step?: string | string[] }>
 }
 
 export default async function OnboardClientPage({ params, searchParams }: Params) {
@@ -85,7 +96,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // `?locked=master_lens` — appended by both locked-workspace redirects (`/w/[workspaceId]` layout,
   // `/dashboard/clients/[workspaceId]`) so this page can explain the bounce. Strict equality fails
   // closed on an array or any other value: no notice rather than a wrong one.
-  const { locked } = await searchParams
+  const { locked, step } = await searchParams
   const supabase = await createClient()
   const {
     data: { user },
@@ -266,45 +277,14 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     definitiveMaster: scopedDefinitive,
   })
 
-  // R35. Read here so the card renders on every visit, not only the one where it was recorded.
-  // Never throws the page: a confirmation is a display record, and losing the whole onboarding
-  // screen because its read failed would be a far worse outcome than not showing it.
+  // ENG-477 — the client-confirmation read is GONE with the card it fed.
   //
-  // ─── But a failed read is NOT "no confirmation" (added in review) ───
+  // It loaded a record, wrapped it in a three-way shape to keep a failed read distinct from "not
+  // confirmed", and raised an ops alert when it broke — all so one card could display it. That
+  // card is retired (Andre, 2026-09-01: "not recorded, changes nothing, completely optional"), so
+  // this had become a Supabase read and an alerting path serving nothing on screen.
   //
-  // The catch used to collapse both into `null`, which the card rendered as "Not recorded.
-  // Optional." That is the shape `docs/solutions/conventions/
-  // a-never-throwing-catch-turns-a-fail-loud-guard-back-into-a-silent-failure.md` records: the
-  // never-throw contract is right, but on its own it converts a loud failure into a silent one.
-  // Two concrete harms, not one:
-  //   1. The operator is told no confirmation exists when the truth is unknown.
-  //   2. Worse — the card then offers "Record client confirmation", and the write is an
-  //      unconditional UPDATE. Acting on that copy OVERWRITES a real record's name, note,
-  //      timestamp and recorder with no history kept.
-  // So it gets the same three-way shape `scopedDefinitive` uses above (KTD8), and the alert keeps
-  // the failure visible to staff instead of leaving it in a server log nobody reads.
-  let clientConfirmation: ClientConfirmationState = { ok: true, confirmation: null }
-  try {
-    clientConfirmation = {
-      ok: true,
-      confirmation: await loadClientConfirmation(service, workspaceId),
-    }
-  } catch (err) {
-    clientConfirmation = { ok: false }
-    console.error('[onboard] client confirmation read failed', {
-      workspaceId,
-      error: (err as Error).message,
-    })
-    // Best-effort by contract — `reportOpsAlert` never throws and never changes this path's
-    // behaviour, so awaiting it cannot cost us the page. Deduped per workspace: a persistently
-    // broken read is one row whose count climbs, not a stream.
-    await reportOpsAlert(service, {
-      kind: 'confirmation_read_failed',
-      dedupeKey: workspaceId,
-      message: `Client-confirmation read failed for workspace ${workspace.name}`,
-      context: { workspaceId, error: (err as Error).message },
-    })
-  }
+  // The POST route and the stored confirmations are untouched: the UI is retired, the data kept.
 
   // R1/R2 — the four confirmed writing constraints for the CURRENT master version.
   //
@@ -359,7 +339,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     // `assembleLensText` THROWS `LensBudgetExceededError` for an over-budget lens document
     // (`lens-assembly.ts`), so the pre-fill cannot be computed inline the way the never-throwing
     // read below can. Unguarded it would take the whole onboarding page down over a cosmetic
-    // convenience — the same loss the `clientConfirmation` block above is wrapped to prevent.
+    // convenience — the whole page would go down over four pre-filled numbers.
     //
     // Degrading to house defaults is the right fallback: the pre-fill only saves the operator typing
     // four numbers, and `suggestedFields: []` already means "nothing was read out of the lens", which
@@ -421,7 +401,15 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       writerConstraints = {
         ok: true,
         confirmed: read.status === 'confirmed' ? read.constraints : null,
-        suggestion: prefillFromExtraction(suggestionSource, statedLimits),
+        // ENG-477 — the third argument seeds the shortest/longest boxes from the client's OWN
+        // samples, which were the two that came up blank. Their §15 still outranks it; see
+        // `prefillFromExtraction`'s docblock for why a sample-measured band is evidence rather
+        // than the house default that rule forbids.
+        suggestion: prefillFromExtraction(
+          suggestionSource,
+          statedLimits,
+          sampleTargetSeed?.avgWords ?? null,
+        ),
         suggestedFields: suggestionSource?.derivedFields ?? [],
         statedLimits,
         // ENG-317 R1/R3 — the stored target, its seed, and whether the two still agree.
@@ -545,17 +533,35 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   const intakeSubmitted = (workspace.sample_inputs ?? []).length > 0
   if (!intakeSubmitted) {
     return (
-      <OnboardingIntake
-        workspaceId={workspaceId}
+      <OnboardingJourney
         workspaceName={workspace.name}
-        initialContentLanguage={workspace.content_language}
-        initialContentLanguages={workspace.content_languages ?? null}
-        initialWebsiteUrl={workspace.website_url ?? null}
-        initialInstagramHandle={lastInstagramHandle}
-        initialRegulated={regulated}
-        initialJurisdiction={compliance.jurisdiction}
-        approverCount={compliance.approvers.length}
-      />
+        chapters={deriveChapters({
+          intakeSubmitted: false,
+          board: null,
+          live: false,
+          hasVoiceGuide: false,
+          reviewState: 'clear',
+          hasGuideline: false,
+          guidelineHasContent: false,
+          constraintsConfirmed: false,
+        })}
+        current="brief"
+        // The brief owns its own way forward — its Submit is what starts everything. A Next beside
+        // it would be a second, weaker button pointing at a screen with nothing on it yet.
+        hideNext
+      >
+        <OnboardingIntake
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          initialContentLanguage={workspace.content_language}
+          initialContentLanguages={workspace.content_languages ?? null}
+          initialWebsiteUrl={workspace.website_url ?? null}
+          initialInstagramHandle={lastInstagramHandle}
+          initialRegulated={regulated}
+          initialJurisdiction={compliance.jurisdiction}
+          approverCount={compliance.approvers.length}
+        />
+      </OnboardingJourney>
     )
   }
 
@@ -577,74 +583,275 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterLens.jsonPayload })
     : null
 
+  // ENG-477 — the seven screens, and whether each one's work is finished.
+  //
+  // Rewritten from Andre's own walk-through of the flow. Every gate is derived here and nowhere
+  // else: `deriveChapters` answers both "can this be opened" and "may we move past it", so the
+  // navigation never has to decide for itself and cannot disagree with the rail.
+  const reviewState = await lensReviewGateState(
+    service,
+    workspaceId,
+    masterLens
+      ? { versionId: masterLens.versionId, versionNumber: masterLens.versionNumber }
+      : null,
+  )
+
+  /**
+   * The guideline as prose — read once, and used for two different questions.
+   *
+   * The verdict RENDERS it, and `deriveChapters` gates on whether it exists at all. Reading it here,
+   * above the derivation, is what lets the gate ask "is anything written in it" rather than "does a
+   * version row exist" — which were the same question until a blank version let an operator reach
+   * the go-live screen with no rules (ENG-477, fourth run-through).
+   *
+   * `readGuidelineProse` answers null when every field is empty, which is exactly the distinction
+   * needed. One read, one belief: the screen cannot show text the gate thinks is absent.
+   */
+  const guidelineProse = readGuidelineProse(editorialGuidelineState?.currentVersion ?? null)
+
+  /**
+   * Has a person confirmed this client's writing limits?
+   *
+   * The rule lives in `constraintsAreConfirmed` — including the trap it exists to close: this was
+   * `Boolean(applied)`, which answers a different question and left the gate permanently open.
+   *
+   * Asked about the CURRENT master version, which is the right one here: onboarding promotes it on
+   * screen 4, so it is the version this client will run on.
+   *
+   * Computed once and shared with the card below, so the gate and the form cannot hold different
+   * beliefs about whether the click has happened.
+   */
+  const constraintsConfirmed = constraintsAreConfirmed(writerConstraints)
+
+  const chapters = deriveChapters({
+    intakeSubmitted: true,
+    board,
+    live,
+    hasVoiceGuide: Boolean(masterLens),
+    reviewState,
+    hasGuideline: Boolean(editorialGuidelineState?.currentVersion),
+    guidelineHasContent: guidelineProse !== null,
+    // The writing limits live ON the guideline screen, and that screen does not finish without them.
+    constraintsConfirmed,
+  })
+
+  // ENG-477 U3 — what the machine noticed, read back from the tables that already store it.
+  //
+  // KD5: every finding is an EXISTING fact. This query asks only for the columns those facts come
+  // from, so a finding that needed a new number would need a schema change to exist at all — which
+  // is the friction that keeps the panel honest.
+  const { data: ingestRuns } = await service
+    .from('brand_kit_ingest_runs')
+    .select('source_type, status, source_ref, item_count')
+    .eq('client_workspace_id', workspaceId)
+    .order('created_at', { ascending: true })
+
+  const runRows = (ingestRuns ?? []) as Array<{
+    source_type: string | null
+    status: string | null
+    source_ref: string | null
+    item_count: number | null
+  }>
+
+  const findings = deriveFindings({
+    ingestRuns: runRows,
+    sampleCount: (workspace.sample_inputs ?? []).length,
+    questionSections,
+  })
+
+  /**
+   * ENG-477 — the short read-back that leads screen 2.
+   *
+   * Built from the SAME sample-lens document the screen keeps behind its disclosure, plus the
+   * measured sample length and the ingest counts. One document, two renderings — a summary produced
+   * from anything else would be free to disagree with the full read sitting under it.
+   */
+  const learnedSummary = buildLearnedSummary({
+    sampleLensMarkdown,
+    typicalWords: sampleTargetSeed?.avgWords ?? null,
+    ingestRuns: runRows,
+    sampleCount: (workspace.sample_inputs ?? []).length,
+  })
+
+  /**
+   * ENG-477 — which chapter is on screen, PINNED INTO THE URL.
+   *
+   * Derived state says what is REACHABLE; the URL says what is being looked at. Keeping that in the
+   * URL rather than component state is what lets the polling screens refresh without snapping the
+   * operator back mid-task.
+   *
+   * ─── Why the redirect ───
+   *
+   * Andre, fourth run-through: *"the page automatically advances to the next screen, which is the
+   * interview screen. I should only advance to screen number three once I click next on screen
+   * number two."*
+   *
+   * With no `step` in the URL, every refresh re-answered "where should we be?" from scratch — and
+   * `defaultChapter` answers "the furthest screen that can be opened". So the moment screen 2's read
+   * finished, screen 3 became openable and the next poll moved the operator onto it. The screen
+   * advanced because the WORK finished, taking the decision the operator was supposed to make.
+   *
+   * Pinning it means the question is asked ONCE, on the first landing. After that the URL carries
+   * the answer and a refresh cannot change it — only Back, Next and the rail can.
+   *
+   * This also normalises a `?step=` naming a screen that is not open yet: the URL is corrected to
+   * the screen actually being rendered, so it never describes something other than what is on
+   * screen. A `redirect()` here throws, as it does everywhere in Next — nothing below it runs.
+   */
+  const currentChapter = resolveCurrentChapter(chapters, step)
+  if (step !== currentChapter) {
+    const query = new URLSearchParams({ step: currentChapter })
+    // The locked notice is the only other param this page reads, and it explains why the operator
+    // was bounced here. Dropping it on the redirect would silently swallow that explanation.
+    if (typeof locked === 'string') query.set('locked', locked)
+    redirect(`/mission-control/onboard/${workspaceId}?${query.toString()}`)
+  }
+
+  /**
+   * The two documents the verdict shows alongside the voice guide.
+   *
+   * Both are rendered read-only there, so both are read as PROSE rather than as the editors' own
+   * structures — the verdict is for reading, and the screen that owns each one is a link away.
+   */
+  /**
+   * Which source is being read, for the progress list on screen 2.
+   *
+   * Straight off the board's own rows — the same eight states, collapsed to the four an operator
+   * needs on that screen. Derived, never a second status of our own.
+   */
+  const learnSteps = ['website', 'instagram', 'sample_lens'].map((id) => {
+    const row = board.rows.find((r) => r.id === id)
+    const label =
+      id === 'website' ? 'Their website' : id === 'instagram' ? 'Their Instagram' : 'Their writing'
+    const state =
+      row?.state === 'done'
+        ? ('done' as const)
+        : row?.state === 'not_applicable'
+          ? ('skipped' as const)
+          : row?.state === 'working'
+            ? ('working' as const)
+            : ('pending' as const)
+    /**
+     * The board's OWN verdict on whether this row can be started or skipped, carried through
+     * unchanged.
+     *
+     * Collapsing eight board states into four screen states threw these two flags away, and that is
+     * what turned a source which never started into a dead end: the board already answered
+     * `retryable: true, skippable: true` for it, and the screen that replaced the board rendered no
+     * button. Re-deriving them here would be a second opinion about whether an operator is stuck.
+     */
+    return { id, label, state, retryable: row?.retryable ?? false, skippable: row?.skippable ?? false }
+  })
+
+  /**
+   * The transcript has been read and the voice guide is being built from it.
+   *
+   * SERVER-derived so it survives a refresh: captured answers exist and no master lens does yet.
+   * The reported defect was that this state lived only in the browser — *"I refresh the page and
+   * nothing happens"* — so a reload lost the fact that anything was in flight, and the screen
+   * offered the transcript box again.
+   */
+  const transcriptBuilding =
+    !masterLens && Object.keys((interview?.captured_answers ?? {}) as Record<string, unknown>).length > 0
+
+  const constraintLines = describeConstraints(applied)
+
   return (
-    <>
-      {/* R21 — a note, not a wall. The board stays readable on a phone; only the editing is
+    <OnboardingJourney
+      workspaceName={workspace.name}
+      chapters={chapters}
+      current={currentChapter}
+      // Three screens own their own way forward and must not show a second, weaker one beside it:
+      // the interview's "Build their voice guide" is what advances it, the voice guide's button
+      // SETTLES the document before it moves on (ENG-477 — a plain link would leave it unpromoted),
+      // and the article screen's "Go live and write it" is the end of the flow.
+      hideNext={
+        currentChapter === 'interview' ||
+        currentChapter === 'voice' ||
+        currentChapter === 'article'
+      }
+    >
+      {/* R21 — a note, not a wall. These screens stay readable on a phone; only the editing is
           better at a desk, and taking the reading away to protect the writing would be worse. */}
       <DesktopHandoffNote>
-        You can read the build board here. Filling in a brand, editing the lens or approving
-        the rules is much easier on a computer — open this same page there when you are ready.
+        You can read this here. Filling in a brand, editing the voice guide or confirming the rules
+        is much easier on a computer — open this same page there when you are ready.
       </DesktopHandoffNote>
-      <>
-        <OnboardingBoard
+
+      {currentChapter === 'learned' && (
+        <OnboardingLearned
           workspaceId={workspaceId}
           workspaceName={workspace.name}
-          initial={{ ...board, rulesReview }}
-          sampleLensSlot={
-            // R9 — READ-ONLY. Voice editing happens on the Master Lens, and later in the Brand Book;
-            // an edit here never survived, because the Master Lens re-derives from it.
-            sampleLensMarkdown ? <SampleLensCards initialMd={sampleLensMarkdown} /> : undefined
-          }
-          questionsSlot={
-            <InterviewQuestionsCard sections={questionSections} clientName={workspace.name} />
-          }
-          transcriptSlot={
-            <OnboardingTranscriptStep
-              workspaceId={workspaceId}
-              interviewId={interview?.id ?? null}
-              initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
-            />
-          }
-          masterLensSlot={
-            // R12/R13 — the SAME editors the Brand Book mounts. A workspace mid-onboarding has no
-            // Book to send the operator to, so the row carries them; after go-live the Book does.
-            masterLens ? (
-              <OnboardingLensEditors
-                workspaceId={workspaceId}
-                lensId={masterLens.lensId}
-                versionId={masterLens.versionId}
-                versionNumber={masterLens.versionNumber}
-                markdown={masterLensMarkdown ?? ''}
-                isDefinitive={masterLensDefinitiveSet}
-                clientConfirmation={clientConfirmation}
-                live={live}
-              />
-            ) : undefined
-          }
-          rulebookSlot={
-            <OnboardingRulesEditors
-              workspaceId={workspaceId}
-              rulesReview={rulesReview}
-              guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
-              currentUserDisplayName={currentUserDisplayName}
-              lensId={masterLens?.lensId ?? null}
-              currentVersionId={masterLens?.versionId ?? null}
-              currentVersionNumber={masterLens?.versionNumber ?? null}
-              writerConstraints={writerConstraints}
-              applied={applied}
-            />
-          }
-          receiptSlot={
-            <OnboardingReceipt
-              workspaceId={workspaceId}
-              workspaceName={workspace.name}
-              summary={receiptSummary}
-              live={live}
-            />
-          }
+          sampleLensMarkdown={sampleLensMarkdown}
+          summary={learnedSummary}
+          findings={findings}
+          complete={chapters.find((c) => c.id === 'learned')?.canAdvance ?? false}
+          steps={learnSteps}
         />
-      </>
-    </>
+      )}
+
+      {currentChapter === 'interview' && (
+        <OnboardingInterview
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          questionSections={questionSections}
+          interviewId={interview?.id ?? null}
+          initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
+          hasVoiceGuide={Boolean(masterLens)}
+          building={transcriptBuilding}
+        />
+      )}
+
+      {currentChapter === 'voice' && (
+        <OnboardingVoiceGuide
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          lensId={masterLens?.lensId ?? null}
+          versionId={masterLens?.versionId ?? null}
+          versionNumber={masterLens?.versionNumber ?? null}
+          markdown={masterLensMarkdown}
+          isDefinitive={masterLensDefinitiveSet}
+          canAdvance={chapters.find((c) => c.id === 'voice')?.canAdvance ?? false}
+          blockedReason={chapters.find((c) => c.id === 'voice')?.blockedReason ?? null}
+        />
+      )}
+
+      {currentChapter === 'guideline' && (
+        <OnboardingGuidelineScreen
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          rulesReview={rulesReview}
+          guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
+          currentUserDisplayName={currentUserDisplayName}
+          lensId={masterLens?.lensId ?? null}
+          currentVersionId={masterLens?.versionId ?? null}
+          currentVersionNumber={masterLens?.versionNumber ?? null}
+          writerConstraints={writerConstraints}
+          applied={applied}
+          constraintsConfirmed={constraintsConfirmed}
+        />
+      )}
+
+      {currentChapter === 'verdict' && (
+        <OnboardingVerdict
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          summary={receiptSummary}
+          voiceGuideMarkdown={masterLensMarkdown}
+          guidelineMarkdown={guidelineProse}
+          constraintLines={constraintLines}
+          blockedReason={chapters.find((c) => c.id === 'verdict')?.blockedReason ?? null}
+        />
+      )}
+
+      {currentChapter === 'article' && (
+        <OnboardingFirstArticle
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          live={live}
+        />
+      )}
+    </OnboardingJourney>
   )
 }
 
@@ -669,4 +876,82 @@ function readQuestionSections(
       },
     ]
   })
+}
+
+/**
+ * The editorial guideline as readable prose, for the verdict's read-only rendering.
+ *
+ * Tolerant on purpose: the payload is jsonb and has held more than one shape over its life. An
+ * unreadable one yields null, which the verdict renders as "there is no editorial guideline yet" —
+ * an honest sentence rather than an empty section that reads as nothing-to-say.
+ */
+function readGuidelineProse(version: EditorialGuidelineVersion | null): string | null {
+  // Through `readGuidelinePayload`, which owns the COLUMN NAME. This read used to spell it
+  // `payload` inline; the column is `json_payload`, so it answered null for every client —
+  // `guidelineHasContent` was false for everyone, the verdict refused to release, and the article
+  // screen never opened. ENG-477, sixth run-through: *"I AM NOT able to proceed to the next page."*
+  const payload = readGuidelinePayload(version)
+  if (!payload) return null
+
+  const sections = payload.sections as unknown
+  if (!sections || typeof sections !== 'object') return null
+
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(sections as Record<string, unknown>)) {
+    const fields = (value as { fields?: unknown })?.fields
+    if (!fields || typeof fields !== 'object') continue
+    for (const [fieldKey, fieldValue] of Object.entries(fields as Record<string, unknown>)) {
+      const text = readFieldText(fieldValue)
+      if (text) parts.push(`**${prettyKey(fieldKey || key)}**\n\n${text}`)
+    }
+  }
+
+  return parts.length > 0 ? parts.join('\n\n') : null
+}
+
+/** A guideline field's text, whatever wrapper it arrived in. */
+function readFieldText(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) return value.filter((v) => typeof v === 'string').join(', ')
+  if (value && typeof value === 'object') {
+    const inner = (value as { value?: unknown }).value
+    if (typeof inner === 'string') return inner.trim()
+    if (Array.isArray(inner)) return inner.filter((v) => typeof v === 'string').join(', ')
+  }
+  return ''
+}
+
+/** `section_04.tone_style` → `Tone style`. */
+function prettyKey(key: string): string {
+  const last = key.split('.').pop() ?? key
+  const words = last.replace(/_/g, ' ').trim()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/**
+ * The confirmed writing limits, as sentences.
+ *
+ * Only what is actually SET is listed. A limit rendered as "no cap" is noise on a read-only page —
+ * and worse, it reads as a rule the client agreed to, when the truth is that nobody set one.
+ */
+function describeConstraints(applied: AppliedWriterConstraints | null): string[] {
+  if (!applied) return []
+  const lines: string[] = []
+
+  const band = applied.articleBand
+  if (band && (band.min !== null || band.max !== null)) {
+    if (band.min !== null && band.max !== null) {
+      lines.push(`Articles run ${band.min}–${band.max} words.`)
+    } else if (band.max !== null) {
+      lines.push(`Articles run up to ${band.max} words.`)
+    } else {
+      lines.push(`Articles run at least ${band.min} words.`)
+    }
+  }
+
+  if (applied.confirmationCoverage) {
+    lines.push(`Their writing limits were confirmed (${applied.confirmationCoverage}).`)
+  }
+
+  return lines
 }

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { BrandResearch } from './guideline-research'
-import type { VisualIdentity } from '@/lib/ingest/visual-identity'
+import { parseStoredVisualIdentity } from '@/lib/ingest/visual-identity'
 
 /**
  * Assemble the `BrandResearch` for a workspace from what the ingestion pipeline has stored, so the
@@ -24,9 +24,16 @@ export async function buildBrandResearchForWorkspace(
     .eq('client_workspace_id', workspaceId)
     .maybeSingle()
 
-  const visualIdentity =
-    (kit as { visual_identity?: VisualIdentity | null } | null)?.visual_identity ?? null
-  if (!visualIdentity) return undefined // nothing read from a scrape yet
+  // PARSED, not cast. `visual_identity` is jsonb, and a cast makes TypeScript believe a shape the
+  // row may not have — measured on prod 2026-09-01, 4 of 14 stored kits have no `palette` and no
+  // `subjects`, which made `researchPromptBlock` throw "Cannot read properties of undefined
+  // (reading 'length')" and stranded those clients at the rules step of onboarding.
+  //
+  // The schema's defaults were always there; this read simply never went through them.
+  const visualIdentity = parseStoredVisualIdentity(
+    (kit as { visual_identity?: unknown } | null)?.visual_identity,
+  )
+  if (!visualIdentity) return undefined // nothing read from a scrape yet, or a blob beyond repair
 
   // Provenance: WHICH accounts the scrape drew from. `researchPromptBlock` renders `sources` and
   // nothing else, so that is all this reads.

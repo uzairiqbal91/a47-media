@@ -466,4 +466,5 @@ describe('the target survives regeneration; attestations do not (R9, AE7)', () =
 
     expect(insertedColumns()).toEqual({ writer_target_article_words: null })
   })
+
 })

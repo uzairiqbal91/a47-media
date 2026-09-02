@@ -3,6 +3,13 @@
 *Run: 2026-08-30. Instrument: `scripts/slop-live-claim-check-remeasure.ts`. Corpus: the frozen
 ENG-171 calibration corpus (`scripts/corpus/corpus.json`, frozen 2026-07-25).*
 
+> **The instrument and its corpus are both gone (2026-09-02).** PR #718 purged
+> `scripts/lib/claim-check-measure.ts`, which this harness imported and could not run without, and
+> `scripts/corpus/corpus.json` with it. The harness was removed too rather than left as a file that
+> compiles and always throws. **The figures below stand as a record of what that run measured**; what
+> is no longer available is the ability to re-run it. Reproducing this would mean restoring both from
+> git history (`847d6d1f` added the measure module).
+
 **Verdict: GATE HELD.** False flags rose 2 points against a 6-point tolerance; detection did not
 fall. Figures below. This document was written criteria-first — the bar comes from R20 in the plan,
 dated before any of this code existed.

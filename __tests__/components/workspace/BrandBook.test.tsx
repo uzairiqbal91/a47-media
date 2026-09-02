@@ -17,9 +17,6 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.f
 vi.mock('@/components/clients/MasterLensCards', () => ({
   MasterLensCards: () => <div data-testid="master-lens-editor" />,
 }))
-vi.mock('@/components/clients/ClientConfirmationCard', () => ({
-  ClientConfirmationCard: () => <div data-testid="client-confirmation" />,
-}))
 vi.mock('@/components/clients/LensReviewCard', () => ({ LensReviewCard: () => <div /> }))
 vi.mock('@/components/clients/WriterConstraintsCard', () => ({
   WriterConstraintsCard: () => <div data-testid="writer-constraints-card" />,
@@ -76,7 +73,6 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
       markdown: '# Brand Voice\n\nWarm and direct.',
       isDefinitive: true,
     },
-    clientConfirmation: { ok: true, confirmation: null },
     guidelineVersion: null,
     rulesReview: {
       guideline: { kind: 'reviewed_current' },

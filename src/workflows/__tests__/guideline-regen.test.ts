@@ -178,13 +178,22 @@ beforeEach(() => {
 })
 
 describe('an onboarding workspace', () => {
-  it('regenerates and reviews, and does not promote (R29/KTD3)', async () => {
+  it('regenerates and does not promote (R29/KTD3)', async () => {
     await run({ savedFromLiveWorkspace: false })
 
     expect(markMasterDefinitive).not.toHaveBeenCalled()
     expect(regenerateEditorialGuideline).toHaveBeenCalledTimes(1)
-    expect(enqueueLensReview).toHaveBeenCalledTimes(1)
     expect(rows[0]).toMatchObject({ status: 'completed', lens_version_id: V1 })
+  })
+
+  it('ENG-477: does NOT start a review — a human asks for those now', async () => {
+    // This workflow ran a review after every rules rebuild. The onboarding chain rebuilds the rules
+    // from the FIRST generated lens (R14), so that put a review in front of an operator during
+    // onboarding for a document nobody had edited. It was the third of three triggers and the one
+    // that survived removing the two obvious ones.
+    await run({ savedFromLiveWorkspace: false })
+
+    expect(enqueueLensReview).not.toHaveBeenCalled()
   })
 
   it('regenerates from the version that was SAVED, not the resolver default', async () => {
@@ -391,14 +400,16 @@ describe('failures are recorded, never thrown', () => {
     expect(rows[0]).toMatchObject({ status: 'failed', failure_reason: 'connection reset' })
   })
 
-  it('still runs the advisory review after a failed regeneration', async () => {
-    // The review reads the LENS, not the rulebook. A rulebook that failed to rebuild is no reason
-    // to withhold findings about the voice the operator just wrote.
+  it('ENG-477: starts no review after a failed regeneration either', async () => {
+    // This asserted the opposite, and the reasoning was sound as far as it went: the review reads
+    // the LENS, not the rulebook, so a failed rebuild was no reason to withhold findings about the
+    // voice. What it missed is that a review here was never asked for by anyone — and on the
+    // onboarding path the "voice the operator just wrote" was a voice the generator just wrote.
     regenerateEditorialGuideline.mockResolvedValue({ status: 'ai_error', message: 'upstream 503' })
 
     await run()
 
-    expect(enqueueLensReview).toHaveBeenCalledTimes(1)
+    expect(enqueueLensReview).not.toHaveBeenCalled()
   })
 })
 
