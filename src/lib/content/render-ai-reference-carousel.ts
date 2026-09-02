@@ -330,7 +330,19 @@ export async function renderAiReferenceCarouselForRun(params: {
     client: params.serviceClient,
     variantId: variant.id,
     status: complete ? 'needs_review' : 'failed',
-    imageUrls: urls.filter(Boolean),
+    // ENG-454 — POSITION-ALIGNED, so a failed slide leaves a gap rather than shifting the rest up.
+    //
+    // This was `urls.filter(Boolean)`, which compacted the array. Proven on prod variant 52c13615
+    // (slides 1, 2 and 5 failed): `image_urls[0]` was slide-3.png and `[1]` was slide-4.png. Two
+    // slides rendered fine and neither appeared where it belonged, because every consumer pairs by
+    // index — `ContentDetailPanel` does `variant.imageUrls[index]`, and the regenerate-slide route
+    // does `result.imageUrls[slideIndex]`. That is why a failed render "reads as a styling bug":
+    // the pictures were not missing, they were in the wrong places.
+    //
+    // `select_content_render_variant` already documents this contract and depends on it — its
+    // `invalid_url_count` guard looks for exactly these '' entries and could never fire while they
+    // were being deleted before the row was written. One change repairs both.
+    imageUrls: urls,
     model: models.size === 1 ? [...models][0] : models.size > 1 ? 'mixed' : null,
     qaSnapshot: {
       version: 1,
@@ -398,7 +410,19 @@ export async function renderAiReferenceCarouselForRun(params: {
     ok: complete,
     rendered,
     total: context.input.slides.length,
-    imageUrls: urls.filter(Boolean),
+    // ENG-454 — POSITION-ALIGNED, so a failed slide leaves a gap rather than shifting the rest up.
+    //
+    // This was `urls.filter(Boolean)`, which compacted the array. Proven on prod variant 52c13615
+    // (slides 1, 2 and 5 failed): `image_urls[0]` was slide-3.png and `[1]` was slide-4.png. Two
+    // slides rendered fine and neither appeared where it belonged, because every consumer pairs by
+    // index — `ContentDetailPanel` does `variant.imageUrls[index]`, and the regenerate-slide route
+    // does `result.imageUrls[slideIndex]`. That is why a failed render "reads as a styling bug":
+    // the pictures were not missing, they were in the wrong places.
+    //
+    // `select_content_render_variant` already documents this contract and depends on it — its
+    // `invalid_url_count` guard looks for exactly these '' entries and could never fire while they
+    // were being deleted before the row was written. One change repairs both.
+    imageUrls: urls,
     variant: final,
     ...(!complete ? { error: `AI-reference render produced ${rendered}/${context.input.slides.length} slides` } : {}),
   }
