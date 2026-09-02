@@ -725,30 +725,16 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    *    safely is real work, and swapping the mechanism at round seven would discard the hardening
    *    these rounds bought and start a fresh one.
    *
-   * 4. "Still rendering?" is INFERRED from `hasCarousel && !hasImages` plus a wall clock, while
-   *    `content_render_variants.status` already records `queued|rendering|pass|needs_review|failed`
-   *    for this exact row, keyed by the `content_output_id` and `client_workspace_id` the route
-   *    already filters on. So a FAILED render is indistinguishable from a slow one: it is polled
-   *    for ten minutes and then left as an unexplained grey card — which is the ENG-427 experience
-   *    this whole PR exists to end, and which `graphicStatus` already avoids for infographics.
-   *    Reading that status would retire the age window, the attempt budget and the clock
-   *    correction together. It is the right next piece of work and it is a feature, not a fix:
-   *    it needs a card state, a failure copy and a retry affordance, none of which belong in a
-   *    hotfix. Filed rather than smuggled in.
-   *
-   * 5. THE DETAIL PANEL still has this bug. It reads `/detail` once when you open a piece and
-   *    never again, so opening a pending carousel shows it empty until you close and re-open —
-   *    the same symptom, on the surface you go to precisely BECAUSE the card looks blank. The fix
-   *    is built and reviewed (rounds 8-9) and ships separately: it broke twice inside this PR's
-   *    review loop, and both times it broke the feed alongside it. Branch
-   *    `eng-429-detail-panel-reload`.
-   *
-   * 6. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
+   * 4. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
    *    exhausted after switching filters and back, and both Maps grow for the life of the mount.
    *    Left ALONE deliberately: pruning on absence from `items` is precisely how a permanently
    *    stuck row buys itself fresh bursts — scroll it out, scroll it back, full budget again —
    *    which is the unbounded behaviour the per-item counter replaced. A few hundred
    *    UUID→number entries is not a leak worth trading that bound for.
+   *
+   * ENG-475 retired the old items 4 and 5 from this list: the feed now reads
+   * `content_render_variants.status` (so a failed render is no longer indistinguishable from a
+   * slow one), and the detail panel polls while `rendering`.
    */
   const awaitingImageIds = useMemo(
     () =>
@@ -800,8 +786,18 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * DRAWS lives on the item itself — this one only decides whether to keep asking.
    */
   const renderStatesRef = useRef<Map<string, FeedRenderStatus>>(new Map())
+  /** One warning per mount: a refused poll repeats every 5s and must not become its own firehose. */
+  const loggedImageStatusFailureRef = useRef(false)
   /**
-   * A WORKSPACE SWITCH clears the budgets. Not a contradiction of KNOWN LIMIT 5, which refuses to
+   * One toast per mount when the UNKNOWN budget is spent (ENG-475 review).
+   *
+   * A `rendering` row is never retired by this budget. An `unknown` one still is — and before this
+   * latch the card simply went quiet, which is Cause 5 of the ticket: giving up watching also erased
+   * the explanation. Same shape as `useInFlightRunWatcher`'s fifteen-minute toast.
+   */
+  const warnedUnknownBudgetRef = useRef(false)
+  /**
+   * A WORKSPACE SWITCH clears the budgets. Not a contradiction of KNOWN LIMIT 4, which refuses to
    * prune on absence from `items`: that is how a permanently stuck row buys itself fresh bursts by
    * scrolling out and back. This is a different boundary — different rows entirely.
    *
@@ -815,9 +811,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     awaitingAttemptsRef.current.clear()
     reviewEpochRef.current.clear()
     renderStatesRef.current.clear()
+    warnedUnknownBudgetRef.current = false
+    loggedImageStatusFailureRef.current = false
   }, [workspace.id])
-  /** One warning per mount: a refused poll repeats every 5s and must not become its own firehose. */
-  const loggedImageStatusFailureRef = useRef(false)
   useEffect(() => {
     if (!awaitingImageIds) return
     const watched = awaitingImageIds.split(',').map((entry) => {
@@ -853,6 +849,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       const live = charged
       if (cancelled || live.length === 0) return
       for (const id of live) attempts.set(id, (attempts.get(id) ?? 0) + 1)
+      // Tell the operator when we stop guessing — not when a live `rendering` answer keeps us going.
+      for (const id of live) {
+        if (renderStatesRef.current.get(id)?.state === 'rendering') continue
+        if ((attempts.get(id) ?? 0) < UNKNOWN_RENDER_MAX_POLLS) continue
+        if (warnedUnknownBudgetRef.current) break
+        warnedUnknownBudgetRef.current = true
+        toast.error('Still waiting on images after 10 minutes — reload to check on it.')
+        break
+      }
 
       // Captured BEFORE the request, per id: a review decision on THIS card while the request is
       // in flight makes its review fields stale, whichever way the row happened to move. A decision
@@ -955,7 +960,19 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
             setItems((prev) =>
               prev.map((item) => {
                 const state = render[item.id]
-                if (!state || item.renderState?.state === state.state) return item
+                if (!state) return item
+                // Compare the WHOLE answer, not just `.state`. Progress (`renderedSlides`) advances
+                // while status stays `rendering` — skipping on state alone froze the chip at
+                // "Drawing 0/5" for the life of the render (ENG-475 review F1).
+                const prev = item.renderState
+                if (
+                  prev &&
+                  prev.state === state.state &&
+                  prev.renderedSlides === state.renderedSlides &&
+                  prev.expectedSlides === state.expectedSlides
+                ) {
+                  return item
+                }
                 return { ...item, renderState: state }
               }),
             )
