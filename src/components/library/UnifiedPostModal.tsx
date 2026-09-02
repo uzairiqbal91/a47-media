@@ -9,7 +9,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { CheckCircle, AlertCircle, Loader2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
-import { captionLength, fitCaption, platformCaptionLimit } from '@/lib/social/fit-caption'
+import {
+  captionLength,
+  fitCaption,
+  platformCaptionLimit,
+  splitSourcesTail,
+} from '@/lib/social/fit-caption'
+import { sourceDomainLineFromText } from '@/lib/content/sources'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
 
 interface UnifiedPostModalProps {
@@ -71,19 +77,47 @@ export function UnifiedPostModal({
 
   const [seedWasShortened, setSeedWasShortened] = useState(false)
   const [requiredSourcesDoNotFit, setRequiredSourcesDoNotFit] = useState(false)
-  /**
-   * Off by default: a post ships with exactly the words in the box unless the operator asks for the
-   * citations. Not persisted — each post is its own decision, so an earlier tick never silently
-   * carries into the next one.
-   */
   const [includeSources, setIncludeSources] = useState(false)
+  const [seedSourcesTail, setSeedSourcesTail] = useState('')
+  const [isRewriting, setIsRewriting] = useState(false)
+  const [rewriteNote, setRewriteNote] = useState<string | null>(null)
 
   const platformName = PLATFORM_NAMES[platform]
   const captionLimit = platformCaptionLimit(platform)
-  // Counted the way the PLATFORM counts, not with String.length: X weights CJK and emoji as two
-  // and rewrites any link to a flat 23, so the two numbers disagree by a lot on real captions.
   const usedLength = captionLength(caption, platform)
-  const overBy = usedLength - captionLimit
+
+  // Match the compact domain line appended by the publish route.
+  const sourcesLine = sourceDomainLineFromText(seedSourcesTail)
+  const sourcesCost = includeSources && sourcesLine ? captionLength(sourcesLine, platform) : 0
+  const effectiveLimit = Math.max(0, captionLimit - sourcesCost)
+  const overBy = usedLength - effectiveLimit
+
+  const rewriteToFit = async () => {
+    const source = caption
+    setIsRewriting(true)
+    setRewriteNote(null)
+    try {
+      const res = await fetch('/api/social/caption/rewrite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ caption: source, platform, platformName, overrideLimit: effectiveLimit }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Could not rewrite the caption.')
+      setCaption(data.text)
+      setRequiredSourcesDoNotFit(Boolean(data.droppedSources))
+      setSeedWasShortened(data.method === 'clipped')
+      setRewriteNote(
+        data.method === 'rewritten'
+          ? `Rewritten to fit ${platformName}. Read it before posting.`
+          : `Could not write a shorter version, so this was trimmed instead. Read it before posting.`,
+      )
+    } catch (err) {
+      setRewriteNote((err as Error).message)
+    } finally {
+      setIsRewriting(false)
+    }
+  }
 
   // Reset state when modal opens
   useEffect(() => {
@@ -95,12 +129,14 @@ export function UnifiedPostModal({
     if (initializedRef.current) return
     initializedRef.current = true
 
-    // Programmatic defaults bypass textarea maxLength. Fit safely, then tell the operator whenever
-    // the preview was shortened so the exact text can be reviewed before posting.
-    const seed = fitCaption(defaultText || '', platform)
-    setCaption(seed.text)
-    setSeedWasShortened(seed.trimmed)
-    setRequiredSourcesDoNotFit(seed.droppedSources)
+    // Sources stay outside the editable caption and are appended only when selected.
+    const { body, tail } = splitSourcesTail(defaultText || '')
+    setCaption(body.trim())
+    setSeedSourcesTail(tail)
+    setIncludeSources(false)
+    setSeedWasShortened(false)
+    setRequiredSourcesDoNotFit(false)
+    setRewriteNote(null)
     setTitle(articleTitle || '')
     setPrivacy('public')
     setModalState('idle')
@@ -318,28 +354,46 @@ export function UnifiedPostModal({
             />
             <div className="flex items-start justify-between gap-3">
               <p className={`text-xs ${overBy > 0 ? 'text-destructive font-medium' : 'text-muted-foreground'}`}>
-                {usedLength}/{captionLimit}
+                {usedLength}/{effectiveLimit}
+                {sourcesCost > 0 && ` (${sourcesCost} reserved for sources)`}
                 {overBy > 0 && ` — ${overBy} over ${platformName}'s limit`}
               </p>
-              {overBy > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const fit = fitCaption(caption, platform)
-                    setCaption(fit.text)
-                    setSeedWasShortened(fit.trimmed)
-                    setRequiredSourcesDoNotFit(fit.droppedSources)
-                  }}
-                  className="text-xs font-medium text-primary hover:underline shrink-0"
-                >
-                  Shorten to fit
-                </button>
-              )}
+              <div className="flex items-center gap-3 shrink-0">
+                {(overBy > 0 || seedWasShortened) && (
+                  <button
+                    type="button"
+                    onClick={rewriteToFit}
+                    disabled={isRewriting}
+                    className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                  >
+                    {isRewriting ? 'Writing…' : `Write a version for ${platformName}`}
+                  </button>
+                )}
+                {overBy > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fit = fitCaption(caption, platform, effectiveLimit)
+                      setCaption(fit.text)
+                      setSeedWasShortened(fit.trimmed)
+                      setRequiredSourcesDoNotFit(fit.droppedSources)
+                      setRewriteNote(null)
+                    }}
+                    className="text-xs font-medium text-muted-foreground hover:underline"
+                  >
+                    Just trim it
+                  </button>
+                )}
+              </div>
             </div>
-            {seedWasShortened && overBy <= 0 && (
+            {rewriteNote && (
+              <p className="text-xs text-amber-700">{rewriteNote}</p>
+            )}
+            {!rewriteNote && seedWasShortened && overBy <= 0 && (
               <p className="text-xs text-amber-700">
-                This was shortened to fit {platformName}&apos;s {captionLimit}-character limit. Read it
-                before posting.
+                This was cut off to fit {platformName}&apos;s {captionLimit}-character limit, so it
+                stops mid-thought. Use <span className="font-medium">Write a version for {platformName}</span>{' '}
+                for a caption written for {platformName}.
               </p>
             )}
             {requiredSourcesDoNotFit && (
@@ -349,7 +403,6 @@ export function UnifiedPostModal({
             )}
           </div>
 
-          {/* Sources — opt in, per post. */}
           <label className="flex items-start gap-2.5 cursor-pointer">
             <input
               type="checkbox"
@@ -360,12 +413,34 @@ export function UnifiedPostModal({
             <span className="text-xs leading-relaxed">
               <span className="font-medium">Add the source list to this post</span>
               <span className="block text-muted-foreground">
-                Off by default. When on, the research links are appended below your caption and
-                count towards {platformName}&apos;s {captionLimit}-character limit. Clients on a
-                regulated plan always publish with their sources.
+                Off by default. When on, the source website names are added at the end of your
+                caption and count towards {platformName}&apos;s {captionLimit}-character limit.
+                Repeated websites are shown once. Clients on a regulated plan always publish with
+                their sources.
               </span>
             </span>
           </label>
+
+          {includeSources && (
+            <div className="rounded-lg border border-black/10 bg-muted/40 p-3">
+              {sourcesLine ? (
+                <>
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Added at the end of your caption when you post — {sourcesCost} of{' '}
+                    {platformName}&apos;s {captionLimit} characters
+                  </p>
+                  <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
+                    {sourcesLine.trim()}
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No source list came with this piece, so there is nothing to show here. A client on
+                  a regulated plan still publishes with the sources held on their record.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* YouTube privacy */}
           {platform === 'youtube' && (

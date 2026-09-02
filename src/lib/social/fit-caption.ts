@@ -17,11 +17,10 @@ function splitGraphemes(text: string): string[] {
 /**
  * A trailing sources block, if the caption has one.
  *
- * `applyCaptionSources` appends `Sources: a.com, b.com` (compact) or a `Sources` footnote (text
- * formats) as the LAST paragraph. It has to survive the trim, so it is detached before the body is
- * cut and re-attached after.
+ * `applyCaptionSources` appends a `Sources:` paragraph last. It has to survive the trim, so it is
+ * detached before the body is cut and re-attached after.
  */
-function splitSourcesTail(text: string): { body: string; tail: string } {
+export function splitSourcesTail(text: string): { body: string; tail: string } {
   const paragraphs = text.split(/\n{2,}/)
   if (paragraphs.length < 2) return { body: text, tail: '' }
   const last = paragraphs[paragraphs.length - 1]
