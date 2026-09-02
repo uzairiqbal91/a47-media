@@ -727,7 +727,11 @@ export function ChatPanel() {
         `/api/agent/${workspace.id}/conversations/${conversation}/messages`,
       )
       if (!response.ok) return
-      const data = await response.json()
+      // Typed rather than left as `any`: `response.json()` returns `any`, which made `mapped` any
+      // and the `.filter` callback below an implicit-any parameter — a hard error under
+      // `noImplicitAny`, and `next build` type-checks this file. Annotation only; no behaviour
+      // changes.
+      const data = (await response.json()) as { messages?: DbMessage[] } | null
       if (
         streamScopeRef.current !== scope
         || conversationIdRef.current !== conversation

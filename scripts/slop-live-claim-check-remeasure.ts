@@ -199,9 +199,46 @@ async function main(): Promise<void> {
   const TRIALS = arg('--trials', 3)
   const CEILING_USD = arg('--ceiling', 40)
 
-  const { summarizeCalibration, formatSummary } = await import('./lib/claim-check-measure')
-  type Trial = import('./lib/claim-check-measure').CalibrationTrial
-  type MeasurementClass = import('./lib/claim-check-measure').MeasurementClass
+  /**
+   * `scripts/lib/claim-check-measure.ts` is NOT in this repository.
+   *
+   * It never was: there is no commit that adds or deletes it, so this instrument has never been
+   * runnable from a clean checkout — the 2026-08-30 analysis it produced was run against a copy
+   * that only ever existed on one machine. Nothing in `scripts/` is in CI, so nobody found out.
+   *
+   * What made it everyone's problem is that `next build` type-checks `scripts/`, and a literal
+   * specifier to a module that does not exist is a hard compile error. `origin/main` carried that
+   * red on 2026-09-02.
+   *
+   * So the specifier is held in a variable — TypeScript cannot resolve it statically, which is
+   * exactly right for a dependency that is optional at build time and required at run time — and
+   * the shapes it provides are declared locally from their use below. Restoring the real module
+   * makes this work again with no further change.
+   */
+  const MEASURE_MODULE = './lib/claim-check-measure'
+  type MeasurementClass = string
+  // Open on purpose: the real `CalibrationTrial` is gone, and narrowing it here to the two fields
+  // this file reads would reject the rows it actually builds. Only `configName` is depended on.
+  interface Trial {
+    configName: string
+    [key: string]: unknown
+  }
+  // The two counters this file reads off a summary. Reconstructed from its own use below, since the
+  // module that declared them is not in the repository.
+  interface CalibrationSummary {
+    falseFlag: { hits: number; n: number; reportable: boolean }
+    detection: { hits: number; n: number; reportable: boolean }
+  }
+  interface MeasureHarness {
+    summarizeCalibration: (trials: Trial[]) => CalibrationSummary
+    formatSummary: (summary: CalibrationSummary) => string
+  }
+  const { summarizeCalibration, formatSummary } = (await import(MEASURE_MODULE).catch(() => {
+    throw new Error(
+      `scripts/lib/claim-check-measure.ts is not in this repository, so this re-measurement `
+      + `cannot run. It has never been committed — restore it to use this instrument.`,
+    )
+  })) as MeasureHarness
 
   const { filterText } = await import('../src/lib/content/slop/filter')
   const { enforceConstraints } = await import('../src/lib/content/slop/enforce-constraints')

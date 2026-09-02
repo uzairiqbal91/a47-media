@@ -317,8 +317,9 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
       board: null,
       live: false,
       hasVoiceGuide: false,
-      hasOpenReviewFindings: false,
+      reviewState: 'clear',
       hasGuideline: false,
+      guidelineHasContent: false,
       constraintsConfirmed: false,
     })
 
