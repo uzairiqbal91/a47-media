@@ -146,9 +146,17 @@ function firstSentence(section: string | undefined): string | null {
   return null
 }
 
-/** A short line with no sentence punctuation and no colon is a label, not a claim. */
+/**
+ * A short line with no sentence punctuation is a label, not a claim.
+ *
+ * A COMMA disqualifies it: the sub-headings a lens writes ('Observed patterns', 'Observable
+ * signals', 'Avoid', 'Signals & Uncertainties') never contain one, while a short comma-separated
+ * topic list — 'AI infrastructure, enterprise buying, regulation' — is five words and no full stop,
+ * and was being skipped as a heading. That emptied the Covers line for every client whose lens
+ * writes topics as prose rather than bullets.
+ */
 function isSubHeading(line: string): boolean {
-  if (/[.!?:]/.test(line)) return false
+  if (/[.!?:,]/.test(line)) return false
   return line.split(/\s+/).length <= 5
 }
 
@@ -198,28 +206,43 @@ function readClaim(line: string): string | null {
 function listItems(section: string | undefined): string[] {
   if (!section) return []
 
-  const bullets = section
-    .split('\n')
+  /**
+   * Only the FIRST sub-section lists topics. Everything after it is scaffolding.
+   *
+   * A generated lens section is a sequence of sub-headings: "Observed patterns" holds the claims,
+   * then "Observable signals" holds the interviewer's prompts, then "Avoid", then "Signals &
+   * Uncertainties". Reading the whole section put the prompts on screen as topics — Torchlight 10's
+   * Covers line read "Consistent attention to regulatory gaps or inaction · Dominant subjects ·
+   * Niche or breadth · Recurring frames" on the screen that tells a client what they write about.
+   *
+   * The first attempt filtered bullets that open with a question. That was the wrong discriminator
+   * and it is worth recording why: this client's prompts are written `Dominant subjects: Platform
+   * economics`, with a COLON, so they read as ordinary claims and sailed through. The shape that
+   * actually separates them is the sub-heading, not the punctuation — which is the same structure
+   * `firstSentence` already navigates.
+   *
+   * Stopping at the second sub-heading needs no list of known headings, so a renamed or added one
+   * cannot silently reopen this.
+   */
+  const lines: string[] = []
+  let started = false
+  for (const raw of section.split('\n')) {
+    const line = raw.replace(/\*\*/g, '').trim()
+    if (!line) continue
+    // A BULLETED line is never a sub-heading, however short. Sub-headings carry no marker, and
+    // testing them alike made '- Enterprise buying cycles' look like one and truncated the list.
+    const isBullet = /^[-*•]/.test(line)
+    if (!isBullet && isSubHeading(line)) {
+      if (started) break
+      continue
+    }
+    started = true
+    lines.push(raw)
+  }
+
+  const bullets = lines
     .filter((line) => /^\s*[-*•]/.test(line))
     .map((line) => line.replace(/^\s*[-*•]\s*/, '').replace(/\*\*/g, '').trim())
-    /**
-     * Drop the interviewer's own prompts, BEFORE anything is trimmed off them.
-     *
-     * The lens's "Observable signals" sub-section is a list of QUESTIONS for the call, each followed
-     * by its answer: "Dominant subjects? Platform economics…", "Niche or breadth? Narrow and deep".
-     * They sit in the same bullets as the topics. On the end-to-end run (2026-09-02) Torchlight 10's
-     * Covers line read "Consistent attention to regulatory gaps or inaction · Dominant subjects ·
-     * Niche or breadth · Recurring frames" — one real topic and three question labels, on the screen
-     * that tells a client what they write about.
-     *
-     * The test is a `?` reached before any `:` or `.`, which is what "this bullet opens with a
-     * question" looks like. Checking `endsWith('?')` does not work and was the first attempt: the
-     * question is followed by its answer, so the line ends on the answer.
-     *
-     * Same rule the voice line already applies: a question is a prompt for the interviewer, never a
-     * description of the client.
-     */
-    .filter((line) => !/^[^.:]*\?/.test(line))
     // A bullet that runs to a full sentence is a paragraph wearing a dash. Keep the part before the
     // first colon or full stop, which is where these lenses put the topic itself.
     .map((line) => line.split(/[:.]/)[0].trim())
@@ -227,7 +250,9 @@ function listItems(section: string | undefined): string[] {
 
   if (bullets.length > 0) return bullets
 
-  const flat = section.replace(/\*\*/g, '').split('\n')[0]
+  // Both shapes occur in real lenses. A bullets-only reader produced an empty topic list for every
+  // client whose lens used the prose form.
+  const flat = (lines[0] ?? '').replace(/\*\*/g, '')
   return flat
     .split(/[,;]/)
     .map((part) => part.trim())

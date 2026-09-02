@@ -286,6 +286,40 @@ describe('a partial read still counts', () => {
  * client what they write about.
  */
 describe('the covers line', () => {
+  it('stops at the second sub-heading, whatever the labels look like', () => {
+    /**
+     * The shape that defeated the first fix, captured from Torchlight 10 on 2026-09-02.
+     *
+     * The first attempt filtered bullets that OPEN WITH A QUESTION. This client's prompts are
+     * written with a COLON — "Dominant subjects: Platform economics" — so they read as ordinary
+     * claims and sailed through onto the client-facing screen. Punctuation is not the discriminator;
+     * the sub-heading is.
+     */
+    const section = [
+      '# Topics Covered',
+      '',
+      'Observed patterns',
+      '- Regulatory lag behind market evolution: "the rules were drafted when" [sample 1]',
+      '- Infrastructure constraints in developing markets',
+      'Observable signals',
+      '- Dominant subjects: Platform economics, infrastructure buildout',
+      '- Niche or breadth: Narrow and deep',
+      '- Recurring frames: Gap between narrative and reality',
+    ].join('\n')
+
+    expect(
+      buildLearnedSummary({
+        sampleLensMarkdown: section,
+        typicalWords: null,
+        ingestRuns: [],
+        sampleCount: 0,
+      }).covers,
+    ).toEqual([
+      'Regulatory lag behind market evolution',
+      'Infrastructure constraints in developing markets',
+    ])
+  })
+
   it('drops the interviewer question labels', () => {
     const section = [
       '# Topics Covered',
