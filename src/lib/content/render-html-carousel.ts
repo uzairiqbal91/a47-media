@@ -555,6 +555,8 @@ async function resolveAiAsset(params: {
   contentReferenceUrls?: string[]
   protectedPersonNames?: string[]
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+  /** Size of the researched photo pool when this slide fell through to generation. */
+  candidateCount: number
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
@@ -592,6 +594,7 @@ async function resolveAiAsset(params: {
           // than inferred, so "how often did we fill an evidence gap, and with what?" is answerable
           // from the row instead of from reading the prompt.
           imageRegister: 'illustration',
+          candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
           ...(contentReferenceDropped ? { reasonCodes: ['content_reference_unsupported'] } : {}),
           generationModel: generated.model,
@@ -605,6 +608,7 @@ async function resolveAiAsset(params: {
       return {
         asset: {
           assetType: 'typographic_fallback',
+          candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
           generationPrompt: prompt,
         },
@@ -615,6 +619,7 @@ async function resolveAiAsset(params: {
   return {
     asset: {
       assetType: 'typographic_fallback',
+      candidateCount: params.candidateCount,
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
     },
@@ -1112,6 +1117,7 @@ export async function loadHtmlCarouselContext(
         ? undefined
         : contentReferencesByPosition.get(slide.position),
       fallbackReason,
+      candidateCount: realImageCandidates.length,
       model: options.contentAssetModel,
       fallbackModels: options.contentAssetFallbackModels,
     })
@@ -1315,6 +1321,9 @@ async function saveSlideUrls(
       return {
       position: slide.position,
       asset_type: slide.asset.assetType,
+      // ENG-476 — structured medium + pool size must land on the durable row, not only in memory.
+      image_register: slide.asset.imageRegister,
+      candidate_count: slide.asset.candidateCount,
       reason_code: slide.asset.reasonCode,
       source_url: slide.asset.sourceUrl,
       credit: slide.asset.credit,

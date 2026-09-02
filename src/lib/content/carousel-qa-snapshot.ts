@@ -109,6 +109,10 @@ export const carouselQaSlideSnapshotSchema = z.object({
   asset: z.object({
     type: optionalText,
     reasonCode: optionalText,
+    /** ENG-476 — medium asked of a generated image (`illustration`). Absent on real photos. */
+    imageRegister: z.enum(['illustration']).optional(),
+    /** ENG-476 — researched photo pool size when this slide fell back. */
+    candidateCount: z.number().int().min(0).nullable().optional(),
     sourceUrl: optionalText,
     candidateId: optionalText,
     matchScore: z.number().nullable().optional(),
@@ -375,6 +379,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       asset: {
         type: text(decision.asset_type),
         reasonCode: text(decision.reason_code),
+        imageRegister: decision.image_register === 'illustration' ? 'illustration' : undefined,
+        candidateCount: number(decision.candidate_count) ?? null,
         sourceUrl: text(decision.source_url),
         candidateId: text(decision.candidate_id),
         matchScore: number(decision.match_score) ?? null,
