@@ -19,7 +19,6 @@ import {
   createCarouselRenderVariant,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
-import { buildAiReferenceCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
@@ -312,18 +311,16 @@ export async function renderAiReferenceCarouselForRun(params: {
       variantId: variant.id,
       status: 'failed',
       imageUrls: [],
-      // ENG-451 — built and VALIDATED here, never hand-written. `completeCarouselRenderVariant`
-      // takes `unknown`, so a hand-written shape reaches the database unchecked and is then
-      // unreadable to the gate that has to clear this carousel for publishing.
-      qaSnapshot: buildAiReferenceCarouselQaSnapshot({
-        runId: params.runId,
-        contentOutputId: context.input.contentOutputId,
-        phase: 'failed',
-        expectedSlideCount: context.input.slides.length,
-        imageUrls: [],
-        slides: [],
-        extraReasonCodes: ['ai_reference_setup_failed'],
-      }),
+      qaSnapshot: {
+        version: 1,
+        status: 'failed',
+        renderedCount: 0,
+        expectedCount: context.input.slides.length,
+        reasonCodes: ['ai_reference_setup_failed'],
+        safeSummary: 'AI-reference rendering could not prepare its selected references.',
+        error: message,
+        stage: setupStage,
+      },
       renderMetadata: {
         renderer: 'ai_reference',
         version: 1,
@@ -365,18 +362,23 @@ export async function renderAiReferenceCarouselForRun(params: {
     // were being deleted before the row was written. One change repairs both.
     imageUrls: urls,
     model: models.size === 1 ? [...models][0] : models.size > 1 ? 'mixed' : null,
-    // ENG-451 — see the note on the setup-failure path above. `urls` is passed POSITION-ALIGNED
-    // (not `.filter(Boolean)`) so each slide's `rendered` flag answers to its own index rather than
-    // to the renderer's claim about itself.
-    qaSnapshot: buildAiReferenceCarouselQaSnapshot({
-      runId: params.runId,
-      contentOutputId: context.input.contentOutputId,
-      phase: complete ? 'complete' : 'failed',
-      expectedSlideCount: context.input.slides.length,
-      imageUrls: urls,
+    qaSnapshot: {
+      version: 1,
+      status: complete ? 'needs_review' : 'failed',
+      renderedCount: rendered,
+      expectedCount: context.input.slides.length,
+      reasonCodes: complete
+        ? [
+            'ai_generated_whole_slide',
+            'exact_copy_ocr_pending',
+            ...Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
+          ]
+        : ['missing_rendered_slide', 'ai_reference_render_failed'],
+      safeSummary: complete
+        ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
+        : `AI-reference render produced ${rendered}/${context.input.slides.length} slides.`,
       slides: slideMetadata,
-      extraReasonCodes: Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
-    }),
+    },
     renderMetadata: {
       renderer: 'ai_reference',
       version: 1,

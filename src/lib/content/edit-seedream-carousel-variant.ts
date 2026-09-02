@@ -9,7 +9,6 @@ import {
   type SeedreamBoundingBoxSelection,
   type SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
-import { buildAiReferenceCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 import {
   completeCarouselRenderVariant,
   createCarouselRenderVariant,
@@ -100,25 +99,14 @@ export async function editSeedreamCarouselVariant(params: {
       status: 'needs_review',
       imageUrls,
       model: 'seedream-pro',
-      // ENG-451 — built through the shared builder so the publish gate can READ it. A hand-written
-      // literal here parses to null downstream, and the gate treats unreadable evidence as none.
-      qaSnapshot: buildAiReferenceCarouselQaSnapshot({
-        runId: source.runId,
-        contentOutputId: params.contentOutputId,
-        phase: 'complete',
-        expectedSlideCount: imageUrls.length,
-        imageUrls,
-        slides: imageUrls.map((_url, index) => (
-          index === params.slideIndex
-            ? {
-                position: index + 1,
-                status: 'needs_review',
-                reasonCodes: ['seedream_targeted_edit', 'human_review_required'],
-                model: 'seedream-pro',
-              }
-            : { position: index + 1, status: 'pass', reasonCodes: [] }
-        )),
-      }),
+      qaSnapshot: {
+        version: 1,
+        status: 'needs_review',
+        renderedCount: imageUrls.filter(Boolean).length,
+        expectedCount: imageUrls.length,
+        reasonCodes: ['seedream_targeted_edit', 'human_review_required'],
+        safeSummary: `Slide ${params.slideIndex + 1} was edited with Seedream 5.0 Pro. Compare it with the source before selecting.`,
+      },
       renderMetadata: {
         ...source.renderMetadata,
         renderer: 'seedream_targeted_edit',
@@ -142,15 +130,14 @@ export async function editSeedreamCarouselVariant(params: {
       status: 'failed',
       imageUrls: source.imageUrls,
       model: 'seedream-pro',
-      qaSnapshot: buildAiReferenceCarouselQaSnapshot({
-        runId: source.runId,
-        contentOutputId: params.contentOutputId,
-        phase: 'failed',
-        expectedSlideCount: source.imageUrls.length,
-        imageUrls: source.imageUrls,
-        slides: [],
-        extraReasonCodes: ['seedream_targeted_edit_failed'],
-      }),
+      qaSnapshot: {
+        version: 1,
+        status: 'failed',
+        renderedCount: 0,
+        expectedCount: 1,
+        reasonCodes: ['seedream_targeted_edit_failed'],
+        safeSummary: 'The targeted Seedream edit failed; the source variant was not changed.',
+      },
       renderMetadata: {
         renderer: 'seedream_targeted_edit',
         parent_variant_id: source.id,

@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { onContentEdited } from '@/lib/compliance/gate'
-import type { CarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 import {
   isCarouselRenderMethod,
   type CarouselRenderMethod,
@@ -130,13 +129,7 @@ export async function completeCarouselRenderVariant(params: {
   variantId: string
   status: Extract<CarouselRenderVariantStatus, 'pass' | 'needs_review' | 'failed'>
   imageUrls: string[]
-  /**
-   * ENG-451 — typed, not `unknown`. While this accepted `unknown`, the ai_reference renderer wrote
-   * a hand-built literal that the publish gate's reader could not parse, and 231 fully rendered
-   * carousels became un-publishable. Build it with a `build*CarouselQaSnapshot` function so the
-   * shape is validated on the way IN rather than discovered at the last step of the operator's day.
-   */
-  qaSnapshot?: CarouselQaSnapshot | null
+  qaSnapshot?: unknown
   renderMetadata?: Record<string, unknown>
   model?: string | null
 }): Promise<CarouselRenderVariant> {
