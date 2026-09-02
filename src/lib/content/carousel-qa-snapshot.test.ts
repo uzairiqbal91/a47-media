@@ -166,6 +166,40 @@ describe('carousel QA snapshot', () => {
     ]))
   })
 
+  it('ENG-476 — carries image_register and candidate_count from asset_decisions into the QA asset', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-eng-476',
+      contentOutputId: 'output-eng-476',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          asset_type: 'ai_fallback',
+          image_register: 'illustration',
+          candidate_count: 12,
+          reason_code: 'no_semantic_image_match',
+          image_assigned: true,
+          image_rendered: true,
+          source_url: undefined,
+        }],
+      },
+    })
+
+    expect(snapshot.slides[0].asset).toMatchObject({
+      type: 'ai_fallback',
+      imageRegister: 'illustration',
+      candidateCount: 12,
+      reasonCode: 'no_semantic_image_match',
+    })
+    expect(snapshot.slides[0].reasonCodes).toEqual(expect.arrayContaining([
+      'ai_fallback_used',
+      'no_semantic_image_match',
+    ]))
+  })
+
   it('flags an unusable uploaded heading face from layout metrics', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-3',

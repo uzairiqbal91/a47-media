@@ -1931,8 +1931,8 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'The copy could not be fitted into this reference layout without losing or overcrowding text.',
   },
   ai_fallback_used: {
-    label: 'AI image used',
-    detail: 'No approved real photo was available for this slide, so a text-free AI fallback was used.',
+    label: 'Illustrated fallback used',
+    detail: 'No approved real photo matched this slide, so a non-photorealistic illustration was generated instead of a synthetic photograph.',
   },
   no_semantic_image_match: {
     label: 'No closely related photo found',
@@ -2148,6 +2148,10 @@ function CarouselQaDetails({
                 <dt className="text-muted-foreground">Image</dt>
                 <dd>
                   {slide.asset.type || 'Unknown'}
+                  {slide.asset.imageRegister ? ` · ${slide.asset.imageRegister}` : ''}
+                  {slide.asset.candidateCount != null
+                    ? ` · ${slide.asset.candidateCount} candidate${slide.asset.candidateCount === 1 ? '' : 's'}`
+                    : ''}
                   {slide.asset.matchScore != null ? ` · score ${slide.asset.matchScore.toFixed(2)}` : ''}
                   {slide.asset.sourceUrl ? (
                     <> · <a className="underline" href={slide.asset.sourceUrl} target="_blank" rel="noreferrer">{sourceLabel(slide.asset.sourceUrl)}</a></>

@@ -16,6 +16,12 @@ export interface CarouselSlideAssetDecision {
    * slide honestly.
    */
   imageRegister?: 'illustration'
+  /**
+   * ENG-476 — how many researched photo candidates the matcher had when this slide fell back.
+   * Distinguishes "pool empty" from "pool had N options and none fitted". Present on fallbacks;
+   * absent when a real photo won the slide.
+   */
+  candidateCount?: number
   reasonCode:
     | 'operator_source_primary_image'
     | 'verified_source_relevant_image'
