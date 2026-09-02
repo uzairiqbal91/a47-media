@@ -8,6 +8,7 @@ import { AlertTriangle, Globe2, Instagram, Loader2, ShieldCheck, Sparkles } from
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { CHAPTER_BODY_CLASS, ChapterHeader } from '@/components/mission-control/journey-chrome'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -174,19 +175,53 @@ export function OnboardingIntake({
         return
       }
 
-      // The two source reads, fired here rather than on the server: `/api/brand-kits/[id]/ingest`
-      // owns the advisory lock, the run rows the board reads, the Apify gate and the SSRF-checked
-      // fetch. A blank field is never kicked — that row is `not applicable` on the board (R2), not
-      // a doomed fetch.
+      /**
+       * The two source reads, fired here rather than on the server: `/api/brand-kits/[id]/ingest`
+       * owns the advisory lease, the run rows the board reads, the Apify gate and the SSRF-checked
+       * fetch. A blank field is never kicked — that row is `not applicable` on the board (R2), not
+       * a doomed fetch.
+       *
+       * ─── Why these may go out together (ENG-477) ───
+       *
+       * They could not, for one release. The ingest lease was keyed on the BRAND KIT rather than
+       * the source, so two concurrent kicks contended, the loser got a 409, and — because the run
+       * row is inserted inside the lease — left no row at all. The board then showed "Not started
+       * yet" forever and screen 2's gate, which needs every source settled, never opened. Any
+       * client with both a website and an Instagram was stuck. Caught by running the flow:
+       * Torchlight 9's Instagram read 30 posts and its website never started.
+       *
+       * The fix was to narrow the lease key to the source, in the route, where it holds for every
+       * caller including the board's retry button. Serialising here was the stopgap and cost real
+       * time on the critical path: a website read completes SYNCHRONOUSLY inside its lease, so the
+       * Instagram actor — the slow one, minutes of its own — did not start until the website
+       * finished. Both refusals are still said out loud, per source.
+       */
       const wantsWebsite = Boolean(websiteUrl.trim())
       const wantsInstagram = Boolean(instagram.trim())
       if (wantsWebsite || wantsInstagram) {
         const kitId = await ensureBrandKitId(workspaceId)
         if (kitId) {
-          await Promise.all([
-            wantsWebsite ? kickIngest(kitId, 'website', websiteUrl.trim()) : null,
-            wantsInstagram ? kickIngest(kitId, 'instagram', instagram.trim()) : null,
-          ])
+          const kicks: Array<Promise<string | null>> = []
+          if (wantsWebsite) {
+            kicks.push(
+              kickIngest(kitId, 'website', websiteUrl.trim()).then((ok) => (ok ? null : 'website')),
+            )
+          }
+          if (wantsInstagram) {
+            kicks.push(
+              kickIngest(kitId, 'instagram', instagram.trim()).then((ok) =>
+                ok ? null : 'Instagram',
+              ),
+            )
+          }
+          // Said out loud. A swallowed refusal is what turned a lease collision into a dead end
+          // with nothing on screen to act on — see `kickIngest`.
+          const failed = (await Promise.all(kicks)).filter((f): f is string => f !== null)
+          if (failed.length > 0) {
+            toast.warning(
+              `Could not start the ${failed.join(' and ')} read. Start it again from the next screen.`,
+            )
+          }
         } else {
           // Not fatal: the voice work is already running. The board shows these rows as failed and
           // the operator can retry them there.
@@ -220,11 +255,18 @@ export function OnboardingIntake({
   const valid = validSampleCount(samples)
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-8 p-6">
-      <header className="space-y-2">
-        <h1 className="font-display text-2xl font-semibold text-foreground">{INTAKE_COPY.title}</h1>
-        <p className="font-sans text-sm text-muted-foreground">{INTAKE_COPY.lede}</p>
-      </header>
+    // ENG-477 U4 — the brief, in the editorial register, with a standing panel beside it.
+    //
+    // Same fields, same payload, same submit: the intake's content was never the problem (measured
+    // 2026-09-01 — the samples are PASTED, so this screen is barely typing at all). What it lacked
+    // was a reason for the client to watch it. The panel on the right fills in as answers land, so
+    // they see their own masthead assemble instead of watching someone fill in a form.
+    //
+    // Two columns, not a wizard: splitting six short fields across six screens would add clicks to
+    // a step that already costs about four minutes, to solve a problem it does not have.
+    <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-14">
+      <div className={CHAPTER_BODY_CLASS}>
+        <ChapterHeader kicker="The brief" title={INTAKE_COPY.title} lede={INTAKE_COPY.lede} />
 
       {/* ─── Languages ─── */}
       <section className="space-y-2">
@@ -398,23 +440,94 @@ export function OnboardingIntake({
         </Button>
       </footer>
 
-      {/* A quiet running total, so the operator can see the bar without reading the blocker. */}
-      <p className="sr-only" aria-live="polite">
-        {valid} of {MIN_SAMPLES} writing samples ready.
-      </p>
+        {/* A quiet running total, so the operator can see the bar without reading the blocker. */}
+        <p className="sr-only" aria-live="polite">
+          {valid} of {MIN_SAMPLES} writing samples ready.
+        </p>
+      </div>
+
+      {/*
+        The standing panel. Read-only and derived entirely from the fields on the left — it holds no
+        state of its own, so it cannot disagree with what will actually be submitted.
+
+        `aria-hidden`: every value here is already announced by the control that owns it, and a
+        screen reader hearing each answer twice is worse than not having the panel at all. It is a
+        visual aid for the person on the other end of the screen-share.
+      */}
+      <aside
+        aria-hidden="true"
+        className="hidden h-fit border-t-2 border-editorial-rust pt-5 lg:block"
+      >
+        <p className="font-display text-xl font-medium leading-tight text-editorial-ink">
+          {workspaceName}
+        </p>
+        <dl className="mt-4">
+          <PanelFact label="Publishes in" value={languageSummary(languageSet)} />
+          <PanelFact label="Website" value={websiteUrl.trim() || null} />
+          <PanelFact label="Instagram" value={instagram.trim() || null} />
+          <PanelFact label="Regulated" value={regulated ? jurisdiction || 'Yes' : null} />
+          <PanelFact
+            label="Writing samples"
+            value={valid > 0 ? `${valid} of ${MIN_SAMPLES} pasted` : null}
+          />
+        </dl>
+      </aside>
     </div>
   )
 }
 
-async function kickIngest(kitId: string, sourceType: 'website' | 'instagram', sourceRef: string) {
+/** One line of the standing panel. An unanswered field shows a rule, never a blank. */
+function PanelFact({ label, value }: { label: string; value: string | null }) {
+  return (
+    <div className="border-b border-editorial-rule/60 py-2.5 last:border-b-0">
+      <dt className="font-sans text-[10px] font-semibold uppercase tracking-[0.16em] text-editorial-muted">
+        {label}
+      </dt>
+      <dd
+        className={`font-sans text-sm ${value ? 'text-editorial-ink' : 'text-editorial-muted'}`}
+      >
+        {value ?? '—'}
+      </dd>
+    </div>
+  )
+}
+
+/** The chosen languages, named rather than counted — a client reads this over a shoulder. */
+function languageSummary(selected: Set<string>): string | null {
+  const names = CONTENT_LANGUAGES.filter((l) => selected.has(l.value)).map((l) => l.label)
+  if (names.length === 0) return null
+  if (names.length <= 3) return names.join(', ')
+  return `${names.slice(0, 3).join(', ')} +${names.length - 3}`
+}
+
+/**
+ * Start one source read. Answers whether it actually started.
+ *
+ * ─── Why the return value exists (ENG-477, end-to-end run 2026-09-02) ───
+ *
+ * This used to swallow everything, on the reasoning that "the board is the record — a read that
+ * never started shows there as a row the operator can retry". That premise is false for the one
+ * failure that matters: the ingest route inserts its run row INSIDE the advisory lock, so a request
+ * refused before the lock (409 contention, 404, a validation 400) creates NO ROW. There is nothing
+ * on the board to retry and nothing anywhere that says a read was refused.
+ *
+ * A non-OK response is therefore reported now. The thrown case stays quiet in here and is reported
+ * by the caller through the same channel, so a network drop and a refusal read the same to the
+ * operator: this source did not start, start it again.
+ */
+async function kickIngest(
+  kitId: string,
+  sourceType: 'website' | 'instagram',
+  sourceRef: string,
+): Promise<boolean> {
   try {
-    await fetch(`/api/brand-kits/${kitId}/ingest`, {
+    const res = await fetch(`/api/brand-kits/${kitId}/ingest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sourceType, sourceRef }),
     })
+    return res.ok
   } catch {
-    // The board is the record. A read that never started shows there as a row the operator can
-    // retry, which beats a toast they have already navigated away from.
+    return false
   }
 }

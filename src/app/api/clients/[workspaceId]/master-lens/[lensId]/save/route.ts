@@ -44,9 +44,12 @@ import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
  *     surface a conflict-resolution UI.
  *
  * ENG-421 U3: on success this enqueues the lens-saved workflow — promote (if the workspace was
- * already live), regenerate the editorial guideline from the version just saved, then run the
- * advisory lens review. BOTH body shapes funnel through the one enqueue below; a section save and
- * a whole-document save owe the client exactly the same follow-on work.
+ * already live) and regenerate the editorial guideline from the version just saved. It does NOT
+ * start a lens review: ENG-477 made that the operator's explicit ask through
+ * `POST /api/clients/[workspaceId]/lens-review`, because three implicit triggers is how a review
+ * ended up in front of someone who had not touched the document. BOTH body shapes funnel through
+ * the one enqueue below; a section save and a whole-document save owe the client exactly the same
+ * follow-on work.
  *
  * 200 → `{ version_id, version_number, master_lens_md, is_definitive }`
  * 400 → bad body (missing fields, wrong types)

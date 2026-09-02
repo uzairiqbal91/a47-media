@@ -3,7 +3,6 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { getCurrentLensVersion, getMasterLensMarkdown } from './lens-persistence'
 import { getCurrentGuidelineVersion } from './editorial-guideline-persistence'
 import { loadComplianceConfig } from './compliance-config'
-import { loadClientConfirmation } from './lens-client-confirmation'
 import {
   loadConfirmedConstraints,
   prefillFromExtraction,
@@ -59,18 +58,6 @@ export interface BrandBookData {
     markdown: string
     isDefinitive: boolean
   } | null
-  /**
-   * The CARD's three-way state, not the row.
-   *
-   * `{ ok: false }` is a real arm and must survive: the card's write is an unconditional UPDATE, so
-   * rendering a failed read as "nobody has confirmed" offers a button that overwrites a real
-   * record's name, note and timestamp. The onboarding page has carried this shape since U9a for
-   * exactly that reason; collapsing it here would reopen the defect on the other surface.
-   */
-  clientConfirmation:
-    | { ok: true; confirmation: Awaited<ReturnType<typeof loadClientConfirmation>> }
-    | { ok: false }
-
   /** Rules chapter (R15, R16, R20). */
   guidelineVersion: EditorialGuidelineVersion | null
   rulesReview: RulesReviewState
@@ -120,8 +107,7 @@ export async function loadBrandBook(
     ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterVersion.jsonPayload })
     : null
 
-  const [clientConfirmation, constraints, applied] = await Promise.all([
-    readClientConfirmation(client, workspaceId, masterVersion !== null),
+  const [constraints, applied] = await Promise.all([
     loadBookConstraints(client, workspaceId, masterVersion, markdown, guidelineVersion),
     masterVersion ? resolveApplied(client, workspaceId) : Promise.resolve(null),
   ])
@@ -160,8 +146,6 @@ export async function loadBrandBook(
             isDefinitive: definitiveVersionId !== null && definitiveVersionId === masterVersion.versionId,
           }
         : null,
-    clientConfirmation,
-
     guidelineVersion: (guidelineVersion as EditorialGuidelineVersion | null) ?? null,
     rulesReview,
     writerConstraints: constraints,
@@ -235,25 +219,6 @@ async function loadBookConstraints(
     confirmed: read.status === 'confirmed' ? read.constraints : null,
     suggestion,
     suggestedFields: [],
-  }
-}
-
-/**
- * The client's sign-off, keeping "we could not read it" apart from "nobody has signed off".
- *
- * The card's write is an unconditional UPDATE: presenting a failed read as an absent confirmation
- * offers a button that silently replaces a real record's name, note and timestamp.
- */
-async function readClientConfirmation(
-  client: SupabaseClient,
-  workspaceId: string,
-  hasMasterLens: boolean,
-): Promise<BrandBookData['clientConfirmation']> {
-  if (!hasMasterLens) return { ok: true, confirmation: null }
-  try {
-    return { ok: true, confirmation: await loadClientConfirmation(client, workspaceId) }
-  } catch {
-    return { ok: false }
   }
 }
 

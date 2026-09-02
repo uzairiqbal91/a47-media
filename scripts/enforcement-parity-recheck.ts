@@ -552,12 +552,38 @@ interface PriorHarness {
   assertLooksLikeProse: (s: string, arm: string, trial: number) => void
 }
 let PRIOR: PriorHarness | null = null
+
+/**
+ * The spike harness this recheck compares against — `scripts/spike-projection-delivery.ts`.
+ *
+ * ─── Why the path is a variable ───
+ *
+ * That file is no longer in the repository. `next build` type-checks `scripts/`, and a literal
+ * specifier to a deleted module is a hard compile error — so its absence was breaking the BUILD
+ * for the whole repo, not merely this script. `origin/main` carried that red on 2026-09-02: the
+ * importing file was present, the imported file was not.
+ *
+ * Held in a variable so TypeScript cannot resolve it statically. That is deliberate and is the
+ * whole point: the dependency is genuinely optional at build time and genuinely required at run
+ * time, and only the second of those should be able to fail.
+ */
+const PRIOR_HARNESS_MODULE = './spike-projection-delivery'
+
 async function prior(): Promise<PriorHarness> {
   if (PRIOR) return PRIOR
   const saved = process.argv
   process.argv = [saved[0]!, saved[1]!]
   try {
-    PRIOR = (await import('./spike-projection-delivery')) as unknown as PriorHarness
+    // A named error rather than a module-not-found stack: the comparison arms of this recheck
+    // cannot run without the spike harness, and someone reading the failure needs to know the file
+    // is gone rather than that something is misconfigured. `--selftest` does not reach here.
+    PRIOR = (await import(PRIOR_HARNESS_MODULE).catch(() => {
+      throw new Error(
+        `scripts/spike-projection-delivery.ts is not in this repository, so the prior-harness `
+        + `comparison cannot run. Restore that file to use the comparison arms; --selftest does `
+        + `not need it.`,
+      )
+    })) as unknown as PriorHarness
   } finally {
     process.argv = saved
   }

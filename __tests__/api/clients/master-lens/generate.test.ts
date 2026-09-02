@@ -162,19 +162,20 @@ describe('ENG-421 KTD3 — generation never takes the workspace live', () => {
     expect(vi.mocked(markMasterDefinitive)).not.toHaveBeenCalled()
   })
 
-  it('still enqueues the advisory lens review for the draft it generated', async () => {
-    // Removing promotion must not remove the review: a contradiction is cheapest to fix before
-    // anyone reads the receipt.
+  it('ENG-477: does NOT queue a review for a lens it just generated', async () => {
+    // This inverts ENG-404 U12. That version reviewed every generated Master Lens on the reasoning
+    // that a contradiction is cheapest to fix early — which is still true, and is why the coherence
+    // check moved INSIDE generation rather than disappearing.
+    //
+    // What the old behaviour produced on screen: a review task in front of an operator who had not
+    // yet read the document, asking them to adjudicate something a generator had just written, and
+    // reappearing on every refresh because the run row persists. A review is now what a human asks
+    // for after editing, behind an explicit control.
     arrange('onboarding')
 
     await POST(req(), PARAMS)
 
-    expect(vi.mocked(enqueueLensReview)).toHaveBeenCalledWith({
-      workspaceId: WS,
-      lensId: LENS,
-      lensVersionId: VERSION,
-      trigger: 'auto',
-    })
+    expect(vi.mocked(enqueueLensReview)).not.toHaveBeenCalled()
   })
 })
 
