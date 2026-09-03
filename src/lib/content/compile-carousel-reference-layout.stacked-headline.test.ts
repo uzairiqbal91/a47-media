@@ -178,3 +178,139 @@ describe('a two-line reference title compiles as one headline (ENG-515)', () => 
     expect(layout?.bodySlot?.presence).toBe('required')
   })
 })
+
+/**
+ * The merge is a rule about GEOMETRY applied to whatever the analyser produced, and every one of
+ * these was reachable on real reference art. Each was reproduced against the first implementation
+ * before it was guarded — the numbers in the names are what that run actually returned.
+ */
+describe('ENG-515 — the merge cannot damage the budget it exists to widen', () => {
+  const headlinePart = (
+    id: string,
+    y: number,
+    over: Partial<ReferenceCarouselAnalysis['slides'][number]['components'][number]> = {},
+  ) => ({
+    role: 'headline' as const,
+    componentId: id,
+    text: 'Some words here',
+    box: { x: 0.073, y, width: 0.548, height: 0.051 },
+    evidence: { source: 'vision_classification' as const, confidence: 0.95 },
+    align: 'left' as const,
+    lineCount: 1,
+    wordCount: 3,
+    textPresent: true,
+    typography: { family: 'sans' as const, sizePx: 58, weight: 500, lineHeight: 1.1, letterSpacingEm: 0.02 },
+    ...over,
+  })
+
+  it('does not throw the whole run away when a dense reference merges past the slot caps', () => {
+    // `minWords`/`maxWords` cap at 80/120 and the compile ends in a `carouselStyleProfileSchema
+    // .parse`. Nothing between here and `generateContentForRun` catches a ZodError, so two stacked
+    // 65-word body blocks (a legitimate text-dense reference) failed the entire content run and
+    // returned Brand Setup a 422. It threw `too_big: maximum 80`.
+    const denseBody = (id: string, y: number) => ({
+      role: 'body' as const,
+      componentId: id,
+      text: 'word '.repeat(65).trim(),
+      box: { x: 0.08, y, width: 0.8, height: 0.10 },
+      evidence: { source: 'vision_classification' as const, confidence: 0.9 },
+      align: 'left' as const,
+      lineCount: 4,
+      wordCount: 65,
+      textPresent: true,
+      typography: { family: 'sans' as const, sizePx: 30, weight: 400, lineHeight: 1.3, letterSpacingEm: 0 },
+    })
+
+    const compiled = compileCarouselReferenceLayouts(
+      profile,
+      analysisWith([denseBody('body_a', 0.30), denseBody('body_b', 0.43)]),
+    )
+    const slot = compiled.referenceSequence[0].layout?.bodySlot
+    expect(slot?.maxWords).toBeLessThanOrEqual(120)
+    expect(slot?.minWords).toBeLessThanOrEqual(80)
+    expect(slot!.minWords).toBeLessThanOrEqual(slot!.maxWords)
+  })
+
+  it('refuses a faint second line rather than dropping the headline below the confidence floor', () => {
+    // The merge takes the WEAKER confidence, so a 0.55 second line dragged a 0.96 headline under
+    // `TEXT_CONFIDENCE` (0.7) and `strongest()` returned nothing: `headlineSlot` was null and the
+    // slide lost its headline contract entirely — worse than the narrow budget being fixed.
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith([
+      headlinePart('headline_part_1', 0.602, { evidence: { source: 'vision_classification', confidence: 0.96 } }),
+      headlinePart('headline_part_2', 0.66, { evidence: { source: 'vision_classification', confidence: 0.55 }, wordCount: 2 }),
+    ]))
+
+    const slot = compiled.referenceSequence[0].layout?.headlineSlot
+    expect(slot?.presence).toBe('required')
+    expect(slot?.observedWords).toBe(3)
+    expect(compiled.referenceSequence[0].layout).toBeDefined()
+  })
+
+  it('treats a missing word count as unknown, not as zero', () => {
+    // `(previous.wordCount ?? 0) + ...` made a part with no `wordCount` count as nothing, so a
+    // five-word title compiled `min 1 / max 2` — narrower than keeping part 1 alone, and the same
+    // two-words-at-hero-scale symptom through a different door.
+    const withoutCount = headlinePart('headline_part_1', 0.602)
+    delete (withoutCount as { wordCount?: number }).wordCount
+
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith([
+      withoutCount,
+      headlinePart('headline_part_2', 0.66, { wordCount: 2 }),
+    ]))
+
+    const slot = compiled.referenceSequence[0].layout?.headlineSlot
+    expect(slot?.observedWords).toBeUndefined()
+    expect(slot!.maxWords).toBeGreaterThan(2)
+  })
+
+  it('does not merge two DETECTIONS of the same line into a doubled budget', () => {
+    // A vision pass and an OCR pass reconciling on one headline overlap rather than stack. With no
+    // lower bound on `gap`, any negative gap passed: a 3-word headline compiled `min 5 / max 6`
+    // over 3 lines. `mergeAdjacentOcrParagraphs` guards the same case with `verticalGap >= -0.006`.
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith([
+      headlinePart('h_a', 0.100, { lineCount: 2 }),
+      headlinePart('h_b', 0.105, { lineCount: 2 }),
+    ]))
+
+    const slot = compiled.referenceSequence[0].layout?.headlineSlot
+    expect(slot?.observedWords).toBe(3)
+    expect(compiled.slideArchetypes.length).toBeGreaterThanOrEqual(0)
+  })
+
+  it('joins a title declared on THREE lines, not just the first two', () => {
+    // `previous.componentId = prefix` erased the `_part_N` declaration on the first join, so part 3
+    // was judged by the stricter geometry rule against the merged block's inflated line-height and
+    // was dropped — 5 words over 2 lines instead of 8 over 3.
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith([
+      headlinePart('headline_part_1', 0.30),
+      headlinePart('headline_part_2', 0.356),
+      headlinePart('headline_part_3', 0.53, { wordCount: 2 }),
+    ]))
+
+    const slide = compiled.referenceAnalysis?.slides[0]
+    expect(slide?.warnings).toContain('stacked_text_parts_merged:2')
+    expect(compiled.referenceSequence[0].layout?.headlineSlot?.observedWords).toBe(8)
+  })
+
+  it('merges on GEOMETRY alone when the analyser declared no parts, and only at a comparable size', () => {
+    // The undeclared path is the looser of the two doors (1.5 line-heights, 25% size tolerance) and
+    // is what fixed Myco's "BARCA GANG" cover. Both halves asserted: it joins a true second line,
+    // and it refuses a small kicker that merely sits close.
+    const joined = compileCarouselReferenceLayouts(profile, analysisWith([
+      headlinePart('component_1', 0.30, { wordCount: 1, text: 'BARCA' }),
+      headlinePart('component_2', 0.356, { wordCount: 1, text: 'GANG' }),
+    ]))
+    expect(joined.referenceSequence[0].layout?.headlineSlot?.observedWords).toBe(2)
+    expect(joined.referenceAnalysis?.slides[0]?.warnings).toContain('stacked_text_parts_merged:1')
+
+    const kept = compileCarouselReferenceLayouts(profile, analysisWith([
+      headlinePart('component_1', 0.30, { wordCount: 3 }),
+      headlinePart('component_2', 0.356, {
+        wordCount: 4,
+        typography: { family: 'sans', sizePx: 20, weight: 400, lineHeight: 1.2, letterSpacingEm: 0 },
+      }),
+    ]))
+    expect(kept.referenceAnalysis?.slides[0]?.warnings ?? []).not.toContain('stacked_text_parts_merged:1')
+    expect(kept.referenceSequence[0].layout?.headlineSlot?.observedWords).toBe(3)
+  })
+})

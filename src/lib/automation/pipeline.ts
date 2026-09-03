@@ -159,8 +159,10 @@ import {
   writeStoryboardField,
 } from '@/lib/content/slop/seam-fields'
 import { resolveCarouselStyleContract } from '@/lib/content/carousel-style-contract'
-import { resolveCarouselStyleProfile } from '@/lib/content/carousel-style-profile'
-import { referenceLedStyleProfile } from '@/lib/content/render-html-carousel'
+import {
+  referenceLedStyleProfile,
+  resolveCarouselStyleProfile,
+} from '@/lib/content/carousel-style-profile'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import type { CarouselSlideKind } from '@/lib/content/carousel-render-contract'
 import {
@@ -1125,7 +1127,23 @@ export async function generateContentForRun(
     const carouselFormatGuidance = intent
       ? `## REQUESTED STYLE\n${intent.description}\n${operatorDirectionBlock(intent)}\n`
       : ''
-    const selectedStyleRule = styleContract.source === 'selected_style'
+    /**
+     * ENG-515 (2a) — the attachment silences the selected reference HERE too, or the prompt
+     * contradicts itself.
+     *
+     * `styleProfile` above already yields to the neutral house profile when the run carries an
+     * attachment, so the POSITION-SPECIFIC COPY CONTRACTS printed below are house defaults. Left
+     * alone, this rule went on telling the writer that "the selected carousel style is an exact
+     * structural contract" for a deck the same prompt had just stopped describing — two sources of
+     * truth in one prompt, which is the disagreement this ticket exists to end.
+     *
+     * `slideCount` deliberately still comes from `styleContract`: it is also fed by the operator's
+     * request and the format preset, and it backs the hard `parsed.slides.length !== slideCount`
+     * check below. Changing how many slides an attachment run produces is a product decision, not
+     * a consistency fix, so it stays as it is.
+     */
+    const referencesGovernCopy = pipelineAdHocReferences.length === 0
+    const selectedStyleRule = referencesGovernCopy && styleContract.source === 'selected_style'
       ? styleContract.reasonCode === 'partial_style_reference_adapted'
         ? `- The selected carousel reference is partial (${styleContract.selectedReferenceCount} of ${styleContract.referenceSlideCount} positions available). Use the available palette, typography, spacing, and semantic role evidence, and extrapolate missing positions. Do not claim exact position mapping.`
         : styleContract.fidelityMode === 'brand_adapted'
@@ -1163,7 +1181,7 @@ ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 ${generationCopyContractPrompt}
 
 Rules:
-- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story; only make it a call to action when the selected reference style actually contains a CTA/outro.
+- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}
 ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.

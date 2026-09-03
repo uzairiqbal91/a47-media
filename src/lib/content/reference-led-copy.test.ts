@@ -17,9 +17,9 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { referenceLedStyleProfile } from '@/lib/content/render-html-carousel'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
+  referenceLedStyleProfile,
   resolveCarouselSlideTextSlots,
   type CarouselStyleProfile,
 } from '@/lib/content/carousel-style-profile'
@@ -90,7 +90,24 @@ describe('an attachment sets the selected references aside for copy too (ENG-515
       'utf8',
     )
     const carouselBlock = source.slice(source.indexOf('isCarouselFormat'))
-    expect(carouselBlock).toContain('referenceLedStyleProfile(')
-    expect(carouselBlock).toContain('sanitizeAdHocReferencePaths(')
+    // Assert the BRANCH, not the mention: `toContain('referenceLedStyleProfile(')` passes just as
+    // happily on `length === 0 ? referenceLedStyleProfile(...) : brandStyleProfile`, which is the
+    // one regression a seam test exists to catch.
+    expect(carouselBlock).toMatch(
+      /pipelineAdHocReferences\.length > 0\s*\?\s*referenceLedStyleProfile\(brandStyleProfile\)\s*:\s*brandStyleProfile/,
+    )
+    // And that the attachment list is re-validated against THIS workspace, not read raw.
+    expect(carouselBlock).toMatch(
+      /sanitizeAdHocReferencePaths\(\s*\(run\.metadata[^)]*\)\?\.ad_hoc_references,\s*run\.client_workspace_id,/,
+    )
+    // Swapping the copy CONTRACTS while still telling the writer the selected reference "is an
+    // exact structural contract" puts two sources of truth in one prompt. The narrative rule has
+    // to yield to the attachment on the same condition the contracts do.
+    expect(carouselBlock).toMatch(
+      /const referencesGovernCopy = pipelineAdHocReferences\.length === 0/,
+    )
+    expect(carouselBlock).toMatch(
+      /const selectedStyleRule = referencesGovernCopy && styleContract\.source === 'selected_style'/,
+    )
   })
 })

@@ -11,7 +11,10 @@ import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
-import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  referenceLedStyleProfile,
+} from '@/lib/content/carousel-style-profile'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
@@ -464,35 +467,6 @@ function adHocStyleReferenceUrls(brand: BrandIdentity): string[] {
   const count = brand.adHocReferenceCount
   if (count <= 0) return []
   return brand.referenceImageUrls.slice(0, count)
-}
-
-/**
- * The brand's style profile with its LOOK removed and its SKELETON kept.
- *
- * Everything visual — colours, per-slide-class layout, image treatment, heading family, frame —
- * comes from the neutral house default so the attached reference is the only style signal the
- * renderer carries. `middle.copyCapacity` is carried over from the client's own profile because it
- * is a fit constraint, not a look: it says how many words a headline and body can hold at this
- * layout, and a poster cannot supply it. (`cover` carries no capacity in the schema.)
- *
- * `referenceSequence` / `slideArchetypes` deliberately do NOT come across. They map slide positions
- * onto the brand's own reference deck, and anchoring a reference-led render to a deck it is not
- * copying is how one carousel ended up wearing two different brand templates.
- */
-/**
- * Exported for ENG-515 (2a): the copy pipeline applies this SAME swap when the run carries
- * `ad_hoc_references`, so the write stage and the render stage cannot disagree about whether the
- * selected references govern a run. The rule itself is unchanged — the look yields wholesale, and
- * only `copyCapacity` (how much text a slide can hold) survives from the brand profile.
- */
-export function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): CarouselStyleProfile {
-  return {
-    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
-    middle: {
-      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
-      ...(brandProfile.middle?.copyCapacity ? { copyCapacity: brandProfile.middle.copyCapacity } : {}),
-    },
-  }
 }
 
 export function buildAiReferencePayload(params: {
