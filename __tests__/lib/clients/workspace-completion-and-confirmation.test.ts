@@ -385,14 +385,14 @@ describe('R35 is RETIRED — the client-confirmation card is gone from both surf
   // unnoticed; this one fails if a mount reappears, which is the same protection pointed the other
   // way. The API route and the stored confirmations are deliberately untouched — the UI is retired,
   // the data is preserved.
-  it('is mounted by neither onboarding nor the Brand Book', () => {
+  it('is mounted by neither onboarding nor the Brand Setup voice screen', () => {
     // `OnboardingBoardEditors.tsx` was the third host and is now DELETED along with the rest of the
     // build board, so naming it here would fail on a missing file rather than on a returning mount.
     // The onboarding surface it belonged to is `OnboardingGuidelineScreen`, which is where an
     // editor for this would land if anyone re-added one.
     for (const host of [
       'src/components/mission-control/OnboardingGuidelineScreen.tsx',
-      'src/components/workspace/brand/BrandBook.tsx',
+      'src/components/workspace/brand/VoiceScreen.tsx',
     ]) {
       expect(readFileSync(join(process.cwd(), host), 'utf8'), host).not.toMatch(
         /<ClientConfirmationCard/,

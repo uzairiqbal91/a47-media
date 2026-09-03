@@ -52,6 +52,15 @@ interface SectionDef {
   group: 'overview' | 'lens' | 'appendix'
 }
 
+/**
+ * ENG-481 — the anchor a section card carries, so a rail beside the editor can jump to it.
+ * One spelling, exported, because the rail and the card must agree byte for byte.
+ */
+export function lensSectionAnchorId(sectionId: string): string {
+  return `lens-section-${sectionId.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}`
+}
+
+/** The sections the editor renders, in order — exported for the Voice screen's rail (ENG-481). */
 const SECTIONS: SectionDef[] = [
   { id: CARD_SUMMARY_SECTION, label: 'Card Summary', group: 'overview' },
   { id: 'Brand Voice & Personality', label: 'Brand Voice & Personality', group: 'lens' },
@@ -67,6 +76,8 @@ const SECTIONS: SectionDef[] = [
   },
   { id: 'Voice Fidelity Sample', label: 'Voice Fidelity Sample', group: 'appendix' },
 ]
+
+export const MASTER_LENS_SECTIONS: ReadonlyArray<SectionDef> = SECTIONS
 
 export interface MasterLensCardsProps {
   workspaceId: string
@@ -382,8 +393,9 @@ function SectionCard(props: SectionCardProps) {
 
   return (
     <div
+      id={lensSectionAnchorId(props.section.id)}
       className={
-        `rounded-md border p-4 transition-colors ` +
+        `scroll-mt-24 rounded-md border p-4 transition-colors ` +
         (props.isEditing
           ? 'border-primary ring-1 ring-primary/20 '
           : 'border-border ') +

@@ -37,6 +37,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { getLensReviewRun, type LensReviewFindingRow } from './lens-review-reader'
 import { saveMasterLens } from './master-lens-saver'
 import { getCurrentLensVersion, getMasterLensMarkdown } from './lens-persistence'
+import { promoteDraftAndRegen, type DraftPromotionOutcome } from './lens-draft-promotion'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 export type ApplyLensReviewResult =
   | {
@@ -45,9 +47,15 @@ export type ApplyLensReviewResult =
       versionNumber: number
       isDefinitive: boolean
       applied: number
+      /**
+       * ENG-481 round 2 — on a live workspace the applied version is promoted and the rules
+       * rebuilt as part of the apply; null when the workspace is not live (onboarding promotes on
+       * settle). A non-`promoted` status says why the writer is still on the old voice.
+       */
+      promotion: DraftPromotionOutcome | null
     }
   /** Every card was rejected, or none carried a rewrite. Decisions stand; no version written. */
-  | { status: 'nothing_to_apply'; applied: 0 }
+  | { status: 'nothing_to_apply'; applied: 0; promotion: DraftPromotionOutcome | null }
   /** The lens moved since the review ran. Nothing written; the operator re-runs the review. */
   | { status: 'lens_changed'; currentVersion: number | null }
   | { status: 'run_not_found' }
@@ -269,17 +277,13 @@ export async function applyLensReview(
 
   const rewrites = rewritesToApply(run.findings)
 
-  // Record that the walk-through is finished even when nothing changes. An all-rejected review IS a
-  // completed review — leaving it open would show the operator an in-progress badge forever for work
-  // they finished, which is the same "forever pending" failure the stale reaper exists to prevent.
-  if (rewrites.length === 0) {
-    await markWalkthroughFinished(client, params.runId, null)
-    return { status: 'nothing_to_apply', applied: 0 }
-  }
-
-  // The version the writer reads NOW. Compared against the reviewed one by IDENTITY, not by number:
-  // a regenerate produces a new row, and a number comparison alone would pass if numbering restarted
-  // or if two rows shared a number.
+  // The version the writer reads NOW, resolved BEFORE either branch acts.
+  //
+  // ENG-481 round 2 hoisted this above the all-rejected branch. That branch used to stamp the run
+  // finished and then promote `run.lensVersionId` without checking it was still current — so a
+  // save landing between the review and the walk-through closed the run forever (`already_finished`
+  // on every retry) while promoting nothing. Both branches now refuse the same way, and neither
+  // writes anything when the document has moved underneath the review.
   const current = await getCurrentLensVersion(client, {
     workspaceId: params.workspaceId,
     lensType: 'master',
@@ -288,6 +292,25 @@ export async function applyLensReview(
     return { status: 'lens_changed', currentVersion: current?.versionNumber ?? null }
   }
 
+  // Record that the walk-through is finished even when nothing changes. An all-rejected review IS a
+  // completed review — leaving it open would show the operator an in-progress badge forever for work
+  // they finished, which is the same "forever pending" failure the stale reaper exists to prevent.
+  if (rewrites.length === 0) {
+    await markWalkthroughFinished(client, params.runId, null)
+    // ENG-481 round 2 — an all-rejected review is the "clear" path: on a live workspace the held
+    // draft it reviewed goes live now, exactly as an applied one would.
+    const promotion = await promoteHeldDraftIfLive(client, {
+      workspaceId: params.workspaceId,
+      lensId: run.lensId,
+      versionId: run.lensVersionId,
+      actorUserId: params.actorUserId,
+    })
+    return { status: 'nothing_to_apply', applied: 0, promotion }
+  }
+
+  // Compared against the reviewed one by IDENTITY above, not by number: a regenerate produces a
+  // new row, and a number comparison alone would pass if numbering restarted or if two rows
+  // shared a number.
   const markdown = getMasterLensMarkdown({
     lens_type: 'master',
     json_payload: current.jsonPayload,
@@ -320,13 +343,43 @@ export async function applyLensReview(
 
   await markWalkthroughFinished(client, params.runId, saved.versionId)
 
+  // ENG-481 round 2 — the version the apply just inserted is the one to promote: it is the
+  // current row now, and `promote_master_to_definitive` answers `stale` for anything that is not.
+  const promotion = await promoteHeldDraftIfLive(client, {
+    workspaceId: params.workspaceId,
+    lensId: run.lensId,
+    versionId: saved.versionId,
+    actorUserId: params.actorUserId,
+  })
+
   return {
     status: 'ok',
     versionId: saved.versionId,
     versionNumber: saved.versionNumber,
-    isDefinitive: saved.isDefinitive,
+    isDefinitive: promotion?.status === 'promoted' ? true : saved.isDefinitive,
     applied: rewrites.length,
+    promotion,
   }
+}
+
+/**
+ * Live workspaces only. Onboarding workspaces promote on settle (screen 4) and go live on the
+ * receipt; a review applied during onboarding must not pre-empt either.
+ */
+async function promoteHeldDraftIfLive(
+  client: SupabaseClient,
+  params: { workspaceId: string; lensId: string; versionId: string; actorUserId: string },
+): Promise<DraftPromotionOutcome | null> {
+  const { data } = await client
+    .from('client_workspaces')
+    .select('onboarding_status')
+    .eq('id', params.workspaceId)
+    .maybeSingle()
+  const live = isWorkspaceUnlocked(
+    (data as { onboarding_status?: string | null } | null)?.onboarding_status ?? null,
+  )
+  if (!live) return null
+  return promoteDraftAndRegen(client, params)
 }
 
 async function markWalkthroughFinished(

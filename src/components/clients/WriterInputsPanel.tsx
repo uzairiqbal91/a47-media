@@ -62,6 +62,16 @@ function StateBadge({ input }: { input: StandingWriterInput }) {
       </span>
     )
   }
+  if (input.state === 'held_for_review') {
+    // ENG-481 round 2 — amber, like `awaiting_first_use`: a draft waiting for its review is the
+    // designed state after every live voice edit, not a failure. Red here would cry wolf daily.
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm border border-amber-200 bg-amber-50 px-2 py-0.5 font-sans text-xs text-amber-700">
+        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+        Held for review
+      </span>
+    )
+  }
   if (input.state === 'awaiting_first_use') {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-sm border border-amber-200 bg-amber-50 px-2 py-0.5 font-sans text-xs text-amber-700">

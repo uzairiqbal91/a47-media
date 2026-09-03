@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), warning: vi.fn() } }))
 // The upload path's client-side compressor is irrelevant here — keep it out of the test.
 vi.mock('@/lib/ai/image-compress', () => ({
   compressToJpeg: vi.fn(),
@@ -142,7 +142,9 @@ describe('BrandSources management (U6)', () => {
     }) as unknown as typeof fetch
 
     render(<BrandSources workspaceId={WS} />)
-    const input = document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]') as HTMLInputElement
+    // ENG-481 round 2 moved "Upload references" (the MULTIPLE input) above the logo card, so the
+    // logo input is the single-file one, not the first file input in the document.
+    const input = document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]:not([multiple])') as HTMLInputElement
     const logo = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'brand-logo.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [logo] } })
 
@@ -196,7 +198,7 @@ describe('BrandSources management (U6)', () => {
 
   it('renders the tiles, dimming the not-usable one with an "AI ref off" badge (R15)', async () => {
     render(<BrandSources workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByText(/2 images in this client/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/2 images from 2 sources/)).toBeInTheDocument())
     expect(screen.getByText('AI ref off')).toBeInTheDocument()
     expect(screen.getByText(/1 AI refs off/)).toBeInTheDocument()
   })
@@ -302,7 +304,7 @@ describe('BrandSources management (U6)', () => {
     render(<BrandSources workspaceId={WS} />)
 
     await waitFor(() =>
-      expect(screen.getByText('Single-image styles and references')).toBeInTheDocument(),
+      expect(screen.getAllByText('Single-image styles and references')[0]).toBeInTheDocument(),
     )
     const styleButtons = screen.getAllByRole('button', { name: 'Use as style' })
     expect(styleButtons).toHaveLength(2)
@@ -363,8 +365,8 @@ describe('BrandSources management (U6)', () => {
         ])
     )).toBe(true))
 
-    expect(screen.getByText(/Missing roles use brand-safe fallback layouts/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Rescan styles' })).toBeInTheDocument()
+    expect(screen.getAllByText(/Missing roles use brand-safe fallback layouts/i)[0]).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Rescan styles' })[0]).toBeInTheDocument()
   })
 
   it('the usable toggle PATCHes is_usable and flips the tile optimistically (R17)', async () => {
@@ -434,5 +436,149 @@ describe('BrandSources management (U6)', () => {
     ) as unknown as typeof fetch
     render(<BrandSources workspaceId={WS} />)
     await waitFor(() => expect(screen.getByText(/No references yet/)).toBeInTheDocument())
+  })
+})
+
+/**
+ * ENG-481 round 2 — references are grouped by SOURCE, one collapsed row each, with a Remove that
+ * confirms inline and names what goes. "Uploaded by you" is its own row.
+ */
+describe('references grouped by source (ENG-481 round 2)', () => {
+  const GROUPED = {
+    assets: [
+      { id: 'ig-1', url: 'https://signed/ig-1.jpg', kind: 'image', sourceUrl: null, ingestRunId: 'run-ig', uploaded: false, usable: true, width: null, height: null },
+      { id: 'ig-2', url: 'https://signed/ig-2.jpg', kind: 'image', sourceUrl: null, ingestRunId: 'run-ig', uploaded: false, usable: true, width: null, height: null },
+      { id: 'up-1', url: 'https://signed/up-1.jpg', kind: 'image', sourceUrl: null, ingestRunId: null, uploaded: true, usable: true, width: null, height: null },
+    ],
+    runs: [],
+    visualIdentity: null,
+    sources: [
+      { key: 'instagram:@takaful', sourceType: 'instagram', sourceRef: '@takaful', runIds: ['run-ig'], assetIds: ['ig-1', 'ig-2'], latestRunAt: '2026-08-12T10:00:00.000Z', latestStatus: 'completed' },
+    ],
+    uploads: { assetIds: ['up-1'] },
+  }
+
+  function mockGroupedFetch() {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = []
+    global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      calls.push({ url: String(url), method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      if (method === 'DELETE') {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : {}
+        // The dry run and the real removal answer the same numbers — that is the point of asking
+        // the same pass twice.
+        return new Response(
+          JSON.stringify({ success: true, removed: 2, kept: 1, storageFailures: 0, ...(parsed.dryRun ? { dryRun: true } : {}) }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify(GROUPED), { status: 200 })
+    }) as unknown as typeof fetch
+    return { calls }
+  }
+
+  it('renders one row per source with its label and count, and one for uploads', async () => {
+    mockGroupedFetch()
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('reference-group-instagram:@takaful')).toBeInTheDocument())
+    expect(screen.getByTestId('reference-group-instagram:@takaful')).toHaveTextContent('@takaful')
+    expect(screen.getByTestId('reference-group-instagram:@takaful')).toHaveTextContent('2 images')
+    expect(screen.getByTestId('reference-group-uploads')).toHaveTextContent('Uploaded by you')
+    expect(screen.getByTestId('reference-group-uploads')).toHaveTextContent('1 image')
+    expect(screen.queryByTestId('reference-group-other')).toBeNull()
+    // Collapsed by default: ten sources are ten short rows, not ten rows of images.
+    for (const details of document.querySelectorAll('details[data-testid^="reference-group-"]')) {
+      expect((details as HTMLDetailsElement).open).toBe(false)
+    }
+  })
+
+  it('"Remove source" confirms inline, names the count and the past-posts rule, then sends the source', async () => {
+    const { calls } = mockGroupedFetch()
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('reference-group-instagram:@takaful'))
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove source' }))
+    })
+    // Arming asks the server what would go; it must not delete anything yet.
+    const destructive = (c: { method: string; body?: unknown }) =>
+      c.method === 'DELETE' && !(c.body as { dryRun?: boolean } | undefined)?.dryRun
+    expect(calls.some(destructive)).toBe(false)
+    expect(calls.some((c) => c.method === 'DELETE' && (c.body as { dryRun?: boolean }).dryRun)).toBe(true)
+    // The count in the confirm is the SERVER's, not the gallery's.
+    expect(screen.getByText(/Remove @takaful and the 2 images it brought in/)).toBeInTheDocument()
+    expect(screen.getByText(/1 image shared with another source will stay/)).toBeInTheDocument()
+    expect(screen.getByText(/past posts keep their images/i)).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^remove$/i }))
+    })
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.method === 'DELETE' &&
+            JSON.stringify(c.body) === JSON.stringify({ source: { sourceType: 'instagram', sourceRef: '@takaful' } }),
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/Removed 2 references/)))
+  })
+
+  it('"Remove all" on the uploads row sends the uploads flag', async () => {
+    const { calls } = mockGroupedFetch()
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('reference-group-uploads'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove all' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^remove$/i }))
+    })
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'DELETE' && JSON.stringify(c.body) === JSON.stringify({ uploads: true }))).toBe(true),
+    )
+  })
+
+  it('"Keep" disarms without sending anything', async () => {
+    const { calls } = mockGroupedFetch()
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('reference-group-instagram:@takaful'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove source' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^keep$/i }))
+    })
+    expect(screen.queryByText(/it brought in/)).toBeNull()
+    expect(
+      calls.some((c) => c.method === 'DELETE' && !(c.body as { dryRun?: boolean } | undefined)?.dryRun),
+    ).toBe(false)
+  })
+
+  it('says so when the files could not be deleted, instead of reporting a clean removal', async () => {
+    global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (method === 'DELETE') {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : {}
+        return new Response(
+          JSON.stringify({ success: true, removed: 2, kept: 0, storageFailures: parsed.dryRun ? 0 : 2 }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify(GROUPED), { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('reference-group-instagram:@takaful'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove source' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^remove$/i }))
+    })
+    await waitFor(() =>
+      expect(vi.mocked(toast.warning)).toHaveBeenCalledWith(expect.stringMatching(/2 image files could not be deleted/)),
+    )
   })
 })

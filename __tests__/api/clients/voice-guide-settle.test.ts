@@ -29,6 +29,7 @@ vi.mock('@/lib/clients/master-lens-definitive', () => ({
   WORKSPACE_UNLOCK_FAILURE_KIND: 'workspace_unlock_failure',
 }))
 vi.mock('@/lib/clients/lens-persistence', () => ({ getCurrentLensVersion: vi.fn() }))
+vi.mock('@/lib/clients/lens-draft-promotion', () => ({ promoteDraftAndRegen: vi.fn() }))
 vi.mock('@/lib/clients/lens-review-open-findings', () => ({
   hasOpenLensReviewFindings: vi.fn(),
 }))
@@ -41,6 +42,7 @@ import {
 } from '@/lib/clients/master-lens-definitive'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import { hasOpenLensReviewFindings } from '@/lib/clients/lens-review-open-findings'
+import { promoteDraftAndRegen } from '@/lib/clients/lens-draft-promotion'
 import { POST } from '@/app/api/clients/[workspaceId]/voice-guide/settle/route'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -48,10 +50,22 @@ const LENS = '33333333-3333-3333-3333-333333333333'
 const VERSION = '44444444-4444-4444-4444-444444444444'
 const USER = '55555555-5555-5555-5555-555555555555'
 
-function call() {
-  return POST(new NextRequest('http://localhost/api/clients/x/voice-guide/settle', { method: 'POST' }), {
-    params: Promise.resolve({ workspaceId: WS }),
-  })
+function call(body?: unknown) {
+  return POST(
+    new NextRequest('http://localhost/api/clients/x/voice-guide/settle', {
+      method: 'POST',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+    { params: Promise.resolve({ workspaceId: WS }) },
+  )
+}
+
+function arrange(onboardingStatus: string) {
+  vi.mocked(createStaffWorkspaceSession).mockResolvedValue({
+    ok: true,
+    client: {} as never,
+    workspace: { id: WS, onboarding_status: onboardingStatus } as never,
+  } as never)
 }
 
 beforeEach(() => {
@@ -60,10 +74,7 @@ beforeEach(() => {
   vi.mocked(createClient).mockResolvedValue({
     auth: { getUser: vi.fn(async () => ({ data: { user: { id: USER } } })) },
   } as never)
-  vi.mocked(createStaffWorkspaceSession).mockResolvedValue({
-    ok: true,
-    client: {} as never,
-  } as never)
+  arrange('onboarding')
   vi.mocked(getCurrentLensVersion).mockResolvedValue({
     lensId: LENS,
     versionId: VERSION,
@@ -170,5 +181,56 @@ describe('the refusals', () => {
       expect(res.status, status).toBe(409)
       await expect(res.json()).resolves.toMatchObject({ ok: false, status })
     }
+  })
+})
+
+describe('ENG-481 round 2 — "Apply without review", the second door, LIVE workspaces only', () => {
+  it('on a live workspace, promotes AND rebuilds through the shared helper, and says so', async () => {
+    arrange('onboarded')
+    vi.mocked(promoteDraftAndRegen).mockResolvedValue({ status: 'promoted', regenStarted: true })
+
+    const res = await call({ skipReview: true, versionId: VERSION })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ ok: true, status: 'promoted_without_review' })
+    expect(promoteDraftAndRegen).toHaveBeenCalledWith(expect.anything(), {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: VERSION,
+      actorUserId: USER,
+    })
+    // The review bar is NOT asked on this door — that is the point of it.
+    expect(hasOpenLensReviewFindings).not.toHaveBeenCalled()
+    expect(promoteMasterLens).not.toHaveBeenCalled()
+  })
+
+  it('is refused before go-live — the onboarding gate keeps its one door', async () => {
+    arrange('onboarding')
+
+    const res = await call({ skipReview: true, versionId: VERSION })
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('not_live')
+    expect(promoteDraftAndRegen).not.toHaveBeenCalled()
+  })
+
+  it('refuses a version id that is no longer current — someone else saved since the page loaded', async () => {
+    arrange('onboarded')
+
+    const res = await call({ skipReview: true, versionId: '99999999-9999-9999-9999-999999999999' })
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('stale')
+    expect(promoteDraftAndRegen).not.toHaveBeenCalled()
+  })
+
+  it('reports a refused promotion by the RPC’s own word', async () => {
+    arrange('onboarded')
+    vi.mocked(promoteDraftAndRegen).mockResolvedValue({ status: 'no_am' })
+
+    const res = await call({ skipReview: true, versionId: VERSION })
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ ok: false, status: 'no_am' })
   })
 })

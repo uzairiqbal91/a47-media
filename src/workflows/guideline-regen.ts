@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { createServiceClient } from '@/lib/supabase/service'
 import { getCurrentLensVersion, getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { regenerateEditorialGuideline } from '@/lib/clients/guideline-regeneration'
 import { closeRegenRunAndClaimRerun, startRegenRun } from '@/lib/clients/guideline-regen-runs'
 import {
@@ -101,7 +102,28 @@ async function promoteIfLive(
       changedByUserId: input.savedByUserId,
     })
     if (promotion.status === 'ok' || promotion.status === 'already_definitive') return 'promoted'
-    if (promotion.status === 'stale') return 'superseded'
+    if (promotion.status === 'stale') {
+      // ENG-481 round 2 — `stale` means only "this version is not the CURRENT row". Under the old
+      // model that always meant a newer save had superseded this one, and that save owned the
+      // follow-on work. On a live workspace it no longer does: a held draft sits above the
+      // promoted version by design, and the two callers that promote before enqueuing
+      // (`lens-draft-promotion.ts`, and the maintenance cron seeding from the definitive row)
+      // hand us a version that is definitive AND not current. Aborting there left the rules stale
+      // with nothing scheduled to rebuild them — the live save enqueues nothing now, so there is
+      // no second owner to fall back on.
+      //
+      // So ask the question the status cannot answer: is this version the one the writer reads?
+      // If it is, promotion is a no-op and the rebuild must still run. If it is not, a newer save
+      // genuinely superseded us and its own workflow owns the work.
+      const { data: row } = await client
+        .from('lens_versions')
+        .select('is_definitive')
+        .eq('id', input.versionId)
+        .maybeSingle()
+      return (row as { is_definitive?: boolean | null } | null)?.is_definitive === true
+        ? 'promoted'
+        : 'superseded'
+    }
 
     await reportOpsAlert(client, {
       kind: WORKSPACE_UNLOCK_FAILURE_KIND,
@@ -179,11 +201,20 @@ async function regenerateOnce(
 
   let versionId = input.versionId
   if (options.fromCurrentVersion) {
-    const current = await getCurrentLensVersion(client, {
-      workspaceId: input.workspaceId,
-      lensType: 'master',
-    })
-    if (current) versionId = current.versionId
+    if (input.savedFromLiveWorkspace) {
+      // ENG-481 round 2 — on a live workspace the current version may be a draft held for review.
+      // The trailing pass exists to pick up edits that landed mid-run, but a held draft is not
+      // in force: rebuilding the rules from it would hand the writer rules for a voice it does
+      // not read. Rebuild from the promoted version instead.
+      const approved = await resolveApprovedLensVersion(client, input.lensId).catch(() => null)
+      if (approved && approved.outcome === 'definitive') versionId = approved.version.id
+    } else {
+      const current = await getCurrentLensVersion(client, {
+        workspaceId: input.workspaceId,
+        lensType: 'master',
+      })
+      if (current) versionId = current.versionId
+    }
   }
 
   const started = await startRegenRun(client, {

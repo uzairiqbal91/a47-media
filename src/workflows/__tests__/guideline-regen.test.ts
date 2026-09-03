@@ -33,8 +33,10 @@ vi.mock('@/lib/clients/lens-persistence', () => ({
   getMasterLensMarkdown: (...a: unknown[]) => getMasterLensMarkdown(...a),
 }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => fakeClient }))
+vi.mock('@/lib/lens/approved-lens', () => ({ resolveApprovedLensVersion: vi.fn() }))
 
 import { guidelineRegenWorkflow } from '../guideline-regen'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const LENS = '22222222-2222-4222-8222-222222222222'
@@ -292,6 +294,35 @@ describe('a burst of saves coalesces (KTD4)', () => {
     expect(calls).toBe(2)
     expect(rows).toHaveLength(2)
     expect(rows.every((r) => r.status === 'completed')).toBe(true)
+  })
+
+  it('ENG-481 round 2: on a LIVE workspace the trailing pass rebuilds from the PROMOTED version, never a held draft', async () => {
+    // The current version can now be a draft waiting for the lens review. Rebuilding the rules
+    // from it would hand the writer rules for a voice it does not read.
+    vi.mocked(resolveApprovedLensVersion).mockResolvedValue({
+      outcome: 'definitive',
+      version: { id: V1, version_number: 1 },
+    } as never)
+    let inFlight: (() => void) | null = null
+    const firstPass = new Promise<void>((resolve) => {
+      inFlight = resolve
+    })
+    let calls = 0
+    regenerateEditorialGuideline.mockImplementation(async () => {
+      calls += 1
+      if (calls === 1) await firstPass
+      return { status: 'ok', guidelineId: 'g', versionId: 'v', versionNumber: calls, payload: {}, carriedFields: [] }
+    })
+
+    const first = run({ versionId: V1, savedFromLiveWorkspace: true })
+    await Promise.resolve()
+    await run({ versionId: V9, savedFromLiveWorkspace: true })
+    inFlight!()
+    await first
+
+    // The current version (V9, per the lens-persistence mock) is NOT what the trailing pass used.
+    expect(rows.map((r) => r.lens_version_id)).toEqual([V1, V1])
+    expect(resolveApprovedLensVersion).toHaveBeenCalled()
   })
 
   it('the trailing pass regenerates from the CURRENT lens, not its own stale input', async () => {

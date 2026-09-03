@@ -219,7 +219,15 @@ describe('the existing empty states are unchanged (R33 · defect #2)', () => {
 
     const staff = renderSection({ version: null, canApprove: true })
     expect(missionControlLinks(staff.container)).toHaveLength(0)
-    expect(screen.getByText(/Refresh above builds them/)).toBeInTheDocument()
+    expect(screen.getByText(/Refresh builds them/)).toBeInTheDocument()
+    // ENG-481: the Refresh the sentence points at is mounted HERE, in the empty state. It used to
+    // be the Brand Book's own mount above this component, which the Book no longer provides.
+    expect(screen.getByTestId('brand-research')).toBeInTheDocument()
+    staff.unmount()
+
+    // Non-staff get the sentence about their account manager and no control.
+    renderSection({ version: null, canApprove: false })
+    expect(screen.queryByTestId('brand-research')).not.toBeInTheDocument()
   })
 })
 

@@ -88,7 +88,20 @@ export function PrintableBrandBook({ data, autoPrint, generatedAt }: PrintableBr
 
         <PrintChapter title="Voice" number={1}>
           {data.masterLens ? (
-            <GuideRenderer markdown={data.masterLens.markdown} />
+            <>
+              {/* ENG-481 round 2 — on a live client the current version can be a draft held for
+                  review. A printed document that did not say so would hand a client words the
+                  writer is not using. */}
+              {data.live && !data.masterLens.isDefinitive && (
+                <p className="mb-4 font-sans text-sm text-neutral-600">
+                  Draft — version {data.masterLens.versionNumber}, not yet in use.
+                  {data.masterLens.definitiveVersionNumber !== null
+                    ? ` The writer is on version ${data.masterLens.definitiveVersionNumber}.`
+                    : ''}
+                </p>
+              )}
+              <GuideRenderer markdown={data.masterLens.markdown} />
+            </>
           ) : (
             <EmptyLine>No voice guide has been built for this client yet.</EmptyLine>
           )}

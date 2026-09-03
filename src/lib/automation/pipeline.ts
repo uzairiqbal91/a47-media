@@ -116,6 +116,7 @@ import {
   NO_LENS_SENTINEL,
   type ArticleRequirements,
 } from '@/lib/lens/writer-constraints'
+import { clampAssembledLensHead } from '@/lib/lens/lens-brief'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
@@ -1204,6 +1205,7 @@ ${selectedStyleRule}
       headline: string
       body?: string
     }> = []
+    const carouselVoiceBrief = lensMarkdown ? clampAssembledLensHead(lensMarkdown) : null
     for (let index = 0; index < slideCount; index++) {
       const generated = parsed.slides[index] as Record<string, unknown>
       const source = {
@@ -1219,6 +1221,9 @@ ${selectedStyleRule}
         articleTitle: news?.title || 'Untitled Article',
         articleSummary: news?.deep_research_article || news?.summary || '',
         siblingSlides: preparedSiblings,
+        // ENG-481 round 2 — the fit rewrites keep the voice the copy pass wrote in. The BRIEF
+        // (bounded head of the lens), because this runs per slide.
+        brandVoiceBrief: carouselVoiceBrief,
       })
       slides.push({
         position: index + 1,

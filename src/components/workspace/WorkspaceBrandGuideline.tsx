@@ -98,17 +98,30 @@ export function WorkspaceBrandGuideline({
     // `/dashboard`, ejecting them from their own workspace. The action that builds these rules now
     // sits directly above this empty state, in the same chapter: Refresh rebuilds them from the
     // client's voice. A link away from the thing that does the job was always the weaker answer.
+    //
+    // ENG-481: the Refresh control is mounted HERE as well as above the editor. The Brand Book
+    // used to mount a second copy of it outside this component, which was the only Refresh a
+    // staff member saw in this empty state — and rendered twice once a version existed. One
+    // mount inside each branch, none outside.
     return (
-      <div className="rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center">
-        <FileText className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden="true" />
-        <p className="mt-2 font-sans text-sm text-muted-foreground">
-          No rules yet. {GUIDELINE_OPTIONAL}
-        </p>
-        <p className="mt-2 font-sans text-xs text-muted-foreground">
-          {canApprove
-            ? 'Refresh above builds them from this client’s voice.'
-            : 'Your account manager builds these from the client’s voice.'}
-        </p>
+      <div className="space-y-4">
+        {canApprove && (
+          <GuidelineRefreshControl
+            workspaceId={workspaceId}
+            onCompleted={() => actions.refetchEverything()}
+          />
+        )}
+        <div className="rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center">
+          <FileText className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden="true" />
+          <p className="mt-2 font-sans text-sm text-muted-foreground">
+            No rules yet. {GUIDELINE_OPTIONAL}
+          </p>
+          <p className="mt-2 font-sans text-xs text-muted-foreground">
+            {canApprove
+              ? 'Refresh builds them from this client’s voice.'
+              : 'Your account manager builds these from the client’s voice.'}
+          </p>
+        </div>
       </div>
     )
   }

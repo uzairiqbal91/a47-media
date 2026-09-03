@@ -119,10 +119,14 @@ describe('the overflow control (R2)', () => {
     }
   })
 
-  it('marks every row as needing a desktop BEFORE it is tapped', () => {
+  it('marks every desktop-only row as such BEFORE it is tapped — and not the one that reads on a phone', () => {
     const { container } = render(<WorkspaceTabs workspaceId="ws-1" />)
     fireEvent.click(within(phoneRow(container)).getByRole('button'))
-    expect(screen.getAllByText('Desktop')).toHaveLength(4)
+    // ENG-481: the Brand Setup overview reads on a phone (its editors stay walled one tap
+    // deeper), so it carries no mark. The other three still do.
+    expect(screen.getAllByText('Desktop')).toHaveLength(3)
+    const brand = screen.getByRole('link', { name: /Brand Setup/ })
+    expect(within(brand).queryByText('Desktop')).toBeNull()
   })
 })
 
