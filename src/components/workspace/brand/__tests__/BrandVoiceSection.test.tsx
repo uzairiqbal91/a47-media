@@ -31,12 +31,34 @@ const CLONE = {
   createdAt: '2026-09-03T00:00:00.000Z',
 }
 
+/** A studio-catalogue row, in the shape `voice_samples` actually returns. */
+const STOCK_LIAM = {
+  slug: 'elevenlabs-liam',
+  voice_label: 'Liam',
+  description: 'A warm news read.',
+  gender: 'male',
+  provider: 'elevenlabs',
+  public_url: 'https://cdn/liam.mp3',
+}
+
 function mockFetch(payload: Record<string, unknown>) {
   const posts: Array<Record<string, unknown>> = []
+  const deletes: string[] = []
   global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-    if ((init?.method ?? 'GET') === 'POST') {
-      posts.push(JSON.parse(String(init?.body)))
+    const method = init?.method ?? 'GET'
+    if (method === 'DELETE') {
+      deletes.push(String(url))
       return new Response(JSON.stringify({ success: true }), { status: 200 })
+    }
+    if (method === 'POST') {
+      posts.push(JSON.parse(String(init?.body)))
+      // The paid studio path answers with a playable URL; the brand-kit write does not.
+      return new Response(
+        JSON.stringify(String(url).includes('/api/ai-voice')
+          ? { generation: { id: 'gen-1' }, audioUrl: 'https://signed/preview.wav' }
+          : { success: true }),
+        { status: 200 },
+      )
     }
     if (String(url).includes('/brand-kit/voices')) {
       return new Response(
@@ -44,7 +66,7 @@ function mockFetch(payload: Record<string, unknown>) {
           brandVoice: null,
           videoConfig: { voiceSlug: null, visualStyle: 'cinematic', aspectRatio: '9:16', preferredModel: null, qualityTier: null },
           clones: [],
-          stockVoices: [{ slug: 'liam', name: 'Liam', sample_url: 'https://signed/liam.mp3', is_default: true }],
+          stockVoices: [STOCK_LIAM],
           ...payload,
         }),
         { status: 200 },
@@ -52,7 +74,7 @@ function mockFetch(payload: Record<string, unknown>) {
     }
     return new Response('{}', { status: 200 })
   }) as unknown as typeof fetch
-  return { posts }
+  return { posts, deletes }
 }
 
 beforeEach(() => vi.clearAllMocks())
@@ -73,7 +95,7 @@ describe('what is in use', () => {
   })
 
   it('marks exactly one row as in use', async () => {
-    mockFetch({ brandVoice: { kind: 'stock', slug: 'liam' }, clones: [CLONE] })
+    mockFetch({ brandVoice: { kind: 'stock', slug: 'elevenlabs-liam', source: 'voice_samples' }, clones: [CLONE] })
     render(<BrandVoiceSection workspaceId={WS} />)
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
     expect(screen.getAllByText('In use')).toHaveLength(1)
@@ -105,7 +127,8 @@ describe('choosing a voice', () => {
     await waitFor(() => expect(posts).toHaveLength(1))
     expect(posts[0]).toEqual({
       video_config: expect.objectContaining({
-        voiceSlug: 'liam',
+        voiceSlug: 'elevenlabs-liam',
+        voiceSource: 'voice_samples',
         visualStyle: 'cinematic',
         aspectRatio: '9:16',
       }),
@@ -113,7 +136,7 @@ describe('choosing a voice', () => {
   })
 
   it('offers no Use button on the voice already in use', async () => {
-    mockFetch({ brandVoice: { kind: 'stock', slug: 'liam' } })
+    mockFetch({ brandVoice: { kind: 'stock', slug: 'elevenlabs-liam', source: 'voice_samples' } })
     render(<BrandVoiceSection workspaceId={WS} />)
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
     expect(within(screen.getByTestId('voice-row-Liam')).queryByRole('button', { name: 'Use' })).toBeNull()
@@ -153,9 +176,145 @@ describe('cloning the client’s voice', () => {
 
 describe('previews', () => {
   it('disables the play control for a voice with no recorded sample', async () => {
-    mockFetch({ stockVoices: [{ slug: 'mute', name: 'Mute', sample_url: null, is_default: false }] })
+    mockFetch({ stockVoices: [{ ...STOCK_LIAM, slug: 'mute', voice_label: 'Mute', public_url: null }] })
     render(<BrandVoiceSection workspaceId={WS} />)
     await waitFor(() => expect(screen.getByTestId('voice-row-Mute')).toBeInTheDocument())
     expect(screen.getByRole('button', { name: /No preview for Mute/ })).toBeDisabled()
+  })
+})
+
+
+/**
+ * ENG-481 PR 2 round 2 — Andre's three findings on the live screen: no stock voices to pick from,
+ * no way to hear a clone say your own words, and no way to delete one.
+ */
+describe('the stock catalogue', () => {
+  const many = Array.from({ length: 12 }, (_, i) => ({
+    ...STOCK_LIAM,
+    slug: `voice-${i}`,
+    voice_label: i === 3 ? 'Cherry' : `Voice ${i}`,
+    description: i === 3 ? 'A bright, quick read.' : 'Stock voice.',
+  }))
+
+  it('lists every voice the catalogue returns', async () => {
+    mockFetch({ stockVoices: many })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Cherry')).toBeInTheDocument())
+    expect(screen.getByTestId('voice-row-Voice 0')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-row-Voice 11')).toBeInTheDocument()
+  })
+
+  it('filters a long list down by name', async () => {
+    mockFetch({ stockVoices: many })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Cherry')).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Filter stock voices'), { target: { value: 'cherry' } })
+
+    expect(screen.getByTestId('voice-row-Cherry')).toBeInTheDocument()
+    expect(screen.queryByTestId('voice-row-Voice 0')).toBeNull()
+  })
+
+  it('says so when the filter matches nothing, rather than looking broken', async () => {
+    mockFetch({ stockVoices: many })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Cherry')).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Filter stock voices'), { target: { value: 'zzzz' } })
+
+    expect(screen.getByRole('status')).toHaveTextContent(/No voice matches/)
+  })
+
+  it('plays a stock preview straight from its public sample', async () => {
+    mockFetch({})
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Play Liam' })).toBeEnabled()
+  })
+
+  it('explains a voice held in the older catalogue instead of showing nothing selected', async () => {
+    mockFetch({ brandVoice: { kind: 'stock', slug: 'walter', source: 'video_voices' } })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('brand-voice-current')).toHaveTextContent('walter'))
+    expect(screen.getByText(/older narration voice that is not in the list/)).toBeInTheDocument()
+    // And it must not mark an unrelated row as in use.
+    expect(screen.queryByText('In use')).toBeNull()
+  })
+})
+
+describe('hearing a cloned voice say something', () => {
+  it('sends the typed line to the paid studio path and plays what comes back', async () => {
+    const { posts } = mockFetch({ clones: [CLONE] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Text for Amna to read'), { target: { value: 'Good evening.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Hear it/ }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ text: 'Good evening.', voice: { type: 'clone', cloneId: 'clone-1' } })
+  })
+
+  it('says on the button that it costs a credit, so nothing is charged silently', async () => {
+    mockFetch({ clones: [CLONE] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: /Hear it — 1 credit/ })).toBeInTheDocument()
+  })
+
+  it('will not spend a credit on an empty line', async () => {
+    const { posts } = mockFetch({ clones: [CLONE] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Text for Amna to read'), { target: { value: '   ' } })
+
+    expect(screen.getByRole('button', { name: /Hear it/ })).toBeDisabled()
+    expect(posts).toHaveLength(0)
+  })
+
+  it('offers no such box on a stock voice, which already has a sample', async () => {
+    mockFetch({})
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /Hear it/ })).toBeNull()
+  })
+})
+
+describe('deleting a cloned voice', () => {
+  it('asks first, and says the spent credits are not coming back', async () => {
+    const { deletes } = mockFetch({ clones: [CLONE] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
+
+    const confirm = screen.getByRole('alertdialog')
+    expect(confirm).toHaveTextContent(/deleted for good/)
+    expect(confirm).toHaveTextContent(/credits already spent are not returned/)
+    expect(deletes).toHaveLength(0)
+  })
+
+  it('deletes only after the second click', async () => {
+    const { deletes } = mockFetch({ clones: [CLONE] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
+    fireEvent.click(screen.getByRole('button', { name: /Remove for good/ }))
+
+    await waitFor(() => expect(deletes).toEqual(['/api/voices/clone-1']))
+  })
+
+  it('backs out without deleting', async () => {
+    const { deletes } = mockFetch({ clones: [CLONE] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it' }))
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(deletes).toHaveLength(0)
   })
 })

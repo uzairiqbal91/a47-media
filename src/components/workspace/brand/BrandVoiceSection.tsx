@@ -1,13 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Check, Loader2, Mic, Pause, Play, Upload } from 'lucide-react'
+import { Check, Loader2, Mic, Pause, Play, Search, Trash2, Upload, Volume2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { VoiceCloneSheet } from '@/components/ai-voice/VoiceCloneSheet'
 import { VOICE_CLONE_COST, type StudioClonedVoice } from '@/lib/ai/voice-clones'
-import type { VideoConfig } from '@/lib/brand/video-config'
+import type { VideoConfig, VoiceSource } from '@/lib/brand/video-config'
 
 /**
  * ENG-481 PR 2 — the client's brand voice: the ONE voice every video voiceover and every audio
@@ -20,6 +21,21 @@ import type { VideoConfig } from '@/lib/brand/video-config'
  * other reached audio, neither said so, and a client could end up with two different readers.
  * There is one setting here, and choosing anything replaces whatever was chosen before.
  *
+ * ─── Why the stock list is long ───
+ *
+ * The first cut offered `video_voices` — four voices, of which exactly one had a sample anyone
+ * could play. A voice you cannot hear before choosing is not a choice, so this offers the studio
+ * catalogue instead: 53 voices, every one with a stored preview. Long enough to need a filter,
+ * which is the trade.
+ *
+ * ─── Hearing a cloned voice say something ───
+ *
+ * A stock voice ships with a sample. A CLONE does not — the only recording of it is the client
+ * reading whatever they happened to read, which does not tell you how it handles your copy. So a
+ * clone gets a text box, and synthesising costs a credit. It goes through `/api/ai-voice`, the
+ * studio's own paid path, rather than a second billing route: that one already has the deduct,
+ * the refund and the indeterminate-failure handling this must not reimplement.
+ *
  * ─── Cloning happens here, not on the consumer page ───
  *
  * The client's own voice is the point of this screen, so recording it is a control on it rather
@@ -31,16 +47,34 @@ import type { VideoConfig } from '@/lib/brand/video-config'
  * bounded, because a stuck clone should read as stuck rather than spin forever.
  */
 
+interface StockVoice {
+  slug: string
+  voice_label: string
+  description: string
+  gender: string
+  provider: string
+  public_url: string
+}
+
+type BrandVoice =
+  | { kind: 'clone'; id: string }
+  | { kind: 'stock'; slug: string; source: VoiceSource }
+
 interface BrandVoiceState {
-  brandVoice: { kind: 'clone'; id: string } | { kind: 'stock'; slug: string } | null
+  brandVoice: BrandVoice | null
   videoConfig: VideoConfig
   clones: StudioClonedVoice[]
-  stockVoices: Array<{ slug: string; name: string; sample_url: string | null; is_default: boolean }>
+  stockVoices: StockVoice[]
 }
 
 /** A clone is worth polling for about four minutes; past that it is stuck, not slow. */
 const POLL_INTERVAL_MS = 5000
 const MAX_POLLS = 48
+
+/** Long enough to judge a voice, short enough that one credit is a fair price for it. */
+const PREVIEW_MAX_CHARS = 200
+const DEFAULT_PREVIEW_TEXT =
+  'Here is how this voice sounds reading a line of our copy, at the pace of a finished piece.'
 
 export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
   const [state, setState] = useState<BrandVoiceState | null>(null)
@@ -49,6 +83,11 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
   const [cloneSheetOpen, setCloneSheetOpen] = useState(false)
   const [consented, setConsented] = useState(false)
   const [playing, setPlaying] = useState<string | null>(null)
+  const [filter, setFilter] = useState('')
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [previewText, setPreviewText] = useState(DEFAULT_PREVIEW_TEXT)
+  const [previewing, setPreviewing] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const pollsRef = useRef(0)
 
@@ -88,7 +127,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
 
   useEffect(() => () => audioRef.current?.pause(), [])
 
-  function preview(key: string, url: string | null) {
+  const play = useCallback((key: string, url: string | null) => {
     if (!url) return
     if (playing === key) {
       audioRef.current?.pause()
@@ -104,7 +143,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
       toast.error('That preview could not be played.')
     }
     void audio.play().then(() => setPlaying(key)).catch(() => setPlaying(null))
-  }
+  }, [playing])
 
   /**
    * Choose the brand voice. The two shapes go to the same endpoint, which clears whichever one is
@@ -117,9 +156,16 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
       const body =
         choice.kind === 'clone'
           ? { cloned_voice_id: choice.id }
-          : // The whole config, because the write replaces it wholesale: sending the slug alone
-            // would silently reset the aspect ratio and visual style.
-            { video_config: { ...(state?.videoConfig ?? {}), voiceSlug: choice.slug } }
+          : {
+              // The whole config, because the write REPLACES it wholesale: sending the slug alone
+              // would silently reset the aspect ratio and visual style. The source travels with
+              // the slug so the server validates against the catalogue it actually came from.
+              video_config: {
+                ...(state?.videoConfig ?? {}),
+                voiceSlug: choice.slug,
+                voiceSource: 'voice_samples' satisfies VoiceSource,
+              },
+            }
       const res = await fetch(`/api/w/${workspaceId}/brand-kit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -136,16 +182,71 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  /** Synthesise the typed line in a cloned voice. Charged, and the button says so. */
+  async function hearClone(clone: StudioClonedVoice) {
+    const text = previewText.trim()
+    if (!text) return
+    setPreviewing(clone.id)
+    try {
+      const res = await fetch('/api/ai-voice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          voice: { type: 'clone', cloneId: clone.id },
+          generationId: crypto.randomUUID(),
+        }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { audioUrl?: string | null; error?: string }
+      if (!res.ok) throw new Error(data.error || 'Could not play that back')
+      if (!data.audioUrl) throw new Error('The voice was generated but has no audio to play yet.')
+      play(`say:${clone.id}`, data.audioUrl)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not play that back')
+    } finally {
+      setPreviewing(null)
+    }
+  }
+
+  /** Delete a cloned voice. Irreversible: it goes at the provider and the recording goes with it. */
+  async function removeClone(clone: StudioClonedVoice) {
+    setRemoving(clone.id)
+    try {
+      const res = await fetch(`/api/voices/${clone.id}`, { method: 'DELETE' })
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) throw new Error(data.error || 'Could not remove that voice')
+      toast.success(`“${clone.name}” removed.`)
+      setConfirmRemove(null)
+      await load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not remove that voice')
+    } finally {
+      setRemoving(null)
+    }
+  }
+
+  const brandVoice = state?.brandVoice ?? null
+  const readyClones = useMemo(
+    () => (state?.clones ?? []).filter((c) => c.status === 'ready'),
+    [state?.clones],
+  )
+  const pendingClones = (state?.clones ?? []).filter((c) => c.status !== 'ready')
+
+  const stockVoices = state?.stockVoices ?? []
+  const visibleStock = useMemo(() => {
+    const needle = filter.trim().toLowerCase()
+    if (!needle) return stockVoices
+    return stockVoices.filter((v) =>
+      `${v.voice_label} ${v.description} ${v.gender}`.toLowerCase().includes(needle),
+    )
+  }, [stockVoices, filter])
+
   if (loading) {
     return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Loading voices" />
   }
 
-  const brandVoice = state?.brandVoice ?? null
-  const readyClones = (state?.clones ?? []).filter((c) => c.status === 'ready')
-  const pendingClones = (state?.clones ?? []).filter((c) => c.status !== 'ready')
-
   return (
-    <section className="space-y-4" aria-label="Brand voice">
+    <section className="space-y-5" aria-label="Brand voice">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Mic className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -167,19 +268,107 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
           <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             This client&apos;s own voice
           </p>
-          {readyClones.map((clone) => (
-            <VoiceRow
-              key={clone.id}
-              name={clone.name}
-              detail="their own voice, cloned"
-              selected={brandVoice?.kind === 'clone' && brandVoice.id === clone.id}
-              busy={saving === `clone:${clone.id}`}
-              playing={playing === `clone:${clone.id}`}
-              sampleUrl={clone.sampleUrl}
-              onPreview={() => preview(`clone:${clone.id}`, clone.sampleUrl)}
-              onUse={() => choose({ kind: 'clone', id: clone.id })}
-            />
-          ))}
+          {readyClones.map((clone) => {
+            const selected = brandVoice?.kind === 'clone' && brandVoice.id === clone.id
+            return (
+              <div
+                key={clone.id}
+                data-testid={`voice-row-${clone.name}`}
+                className={`space-y-3 rounded-md border px-3 py-2.5 ${
+                  selected ? 'border-primary bg-primary/5' : 'border-border'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <PlayButton
+                    name={clone.name}
+                    url={clone.sampleUrl}
+                    playing={playing === `clone:${clone.id}`}
+                    onClick={() => play(`clone:${clone.id}`, clone.sampleUrl)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-sans text-[13px] font-medium text-foreground">{clone.name}</p>
+                    <p className="font-sans text-[11px] text-muted-foreground">their own voice, cloned</p>
+                  </div>
+                  {selected ? (
+                    <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      In use
+                    </span>
+                  ) : (
+                    <Button
+                      type="button" variant="outline" size="sm"
+                      disabled={saving === `clone:${clone.id}`}
+                      onClick={() => choose({ kind: 'clone', id: clone.id })}
+                      className="h-7 px-2 text-xs"
+                    >
+                      {saving === `clone:${clone.id}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+                      Use
+                    </Button>
+                  )}
+                  <Button
+                    type="button" variant="ghost" size="sm"
+                    onClick={() => setConfirmRemove(clone.id)}
+                    aria-label={`Remove ${clone.name}`}
+                    className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+
+                {/* Hear it say your own words — the recorded sample cannot tell you that. */}
+                <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
+                  <Input
+                    value={previewText}
+                    maxLength={PREVIEW_MAX_CHARS}
+                    onChange={(e) => setPreviewText(e.target.value)}
+                    aria-label={`Text for ${clone.name} to read`}
+                    placeholder="Type a line for this voice to read"
+                    className="h-8 min-w-[16rem] flex-1 text-xs"
+                  />
+                  <Button
+                    type="button" variant="outline" size="sm"
+                    disabled={previewing === clone.id || previewText.trim().length === 0}
+                    onClick={() => void hearClone(clone)}
+                    className="h-8 gap-1.5 px-2.5 text-xs"
+                  >
+                    {previewing === clone.id
+                      ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      : <Volume2 className="h-3 w-3" aria-hidden="true" />}
+                    Hear it — 1 credit
+                  </Button>
+                </div>
+
+                {confirmRemove === clone.id && (
+                  <div
+                    role="alertdialog"
+                    aria-label={`Confirm removing ${clone.name}`}
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2"
+                  >
+                    <p className="flex-1 font-sans text-xs text-foreground">
+                      Remove “{clone.name}”? The recording and the voice are deleted for good. The
+                      {' '}{VOICE_CLONE_COST} credits already spent are not returned.
+                    </p>
+                    <Button
+                      type="button" variant="ghost" size="sm"
+                      onClick={() => setConfirmRemove(null)}
+                      className="h-7 px-2 text-xs"
+                    >
+                      Keep it
+                    </Button>
+                    <Button
+                      type="button" variant="destructive" size="sm"
+                      disabled={removing === clone.id}
+                      onClick={() => void removeClone(clone)}
+                      className="h-7 px-2 text-xs"
+                    >
+                      {removing === clone.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+                      Remove for good
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
         </div>
       )}
 
@@ -193,28 +382,6 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
           Building “{clone.name}” — about a minute. It appears here when it is ready.
         </p>
       ))}
-
-      <div className="space-y-2">
-        <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-          Stock voices
-        </p>
-        {(state?.stockVoices ?? []).map((voice) => (
-          <VoiceRow
-            key={voice.slug}
-            name={voice.name}
-            detail={voice.is_default ? 'the default narrator' : 'stock voice'}
-            selected={brandVoice?.kind === 'stock' && brandVoice.slug === voice.slug}
-            busy={saving === `stock:${voice.slug}`}
-            playing={playing === `stock:${voice.slug}`}
-            sampleUrl={voice.sample_url}
-            onPreview={() => preview(`stock:${voice.slug}`, voice.sample_url)}
-            onUse={() => choose({ kind: 'stock', slug: voice.slug })}
-          />
-        ))}
-        {(state?.stockVoices ?? []).length === 0 && (
-          <p className="font-sans text-xs text-muted-foreground">No stock voices are available.</p>
-        )}
-      </div>
 
       <div className="space-y-3 rounded-lg border border-border bg-card p-4">
         <h4 className="font-display text-sm font-semibold text-foreground">Clone their voice</h4>
@@ -235,8 +402,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
           </span>
         </label>
         <Button
-          type="button"
-          variant="outline"
+          type="button" variant="outline"
           disabled={!consented}
           onClick={() => setCloneSheetOpen(true)}
           className="gap-2"
@@ -244,6 +410,86 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
           <Upload className="h-4 w-4" aria-hidden="true" />
           Record or upload a sample
         </Button>
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+            Stock voices
+          </p>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              aria-label="Filter stock voices"
+              placeholder="Filter voices"
+              className="h-8 w-56 pl-7 text-xs"
+            />
+          </div>
+        </div>
+
+        {stockVoices.length === 0 ? (
+          <p className="font-sans text-xs text-muted-foreground">No stock voices are available.</p>
+        ) : visibleStock.length === 0 ? (
+          <p className="font-sans text-xs text-muted-foreground" role="status">
+            No voice matches “{filter}”.
+          </p>
+        ) : (
+          <div className="max-h-[26rem] space-y-2 overflow-y-auto pr-1">
+            {visibleStock.map((voice) => {
+              const selected =
+                brandVoice?.kind === 'stock'
+                && brandVoice.source === 'voice_samples'
+                && brandVoice.slug === voice.slug
+              return (
+                <div
+                  key={voice.slug}
+                  data-testid={`voice-row-${voice.voice_label}`}
+                  className={`flex items-center gap-3 rounded-md border px-3 py-2.5 ${
+                    selected ? 'border-primary bg-primary/5' : 'border-border'
+                  }`}
+                >
+                  <PlayButton
+                    name={voice.voice_label}
+                    url={voice.public_url}
+                    playing={playing === `stock:${voice.slug}`}
+                    onClick={() => play(`stock:${voice.slug}`, voice.public_url)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-sans text-[13px] font-medium text-foreground">{voice.voice_label}</p>
+                    <p className="truncate font-sans text-[11px] text-muted-foreground">{voice.description}</p>
+                  </div>
+                  {selected ? (
+                    <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      In use
+                    </span>
+                  ) : (
+                    <Button
+                      type="button" variant="outline" size="sm"
+                      disabled={saving === `stock:${voice.slug}`}
+                      onClick={() => choose({ kind: 'stock', slug: voice.slug })}
+                      className="h-7 px-2 text-xs"
+                    >
+                      {saving === `stock:${voice.slug}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+                      Use
+                    </Button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {/* A voice chosen before this screen offered the studio catalogue lives in the other list,
+            so it will not appear above. Say so rather than showing nothing selected. */}
+        {brandVoice?.kind === 'stock' && brandVoice.source !== 'voice_samples' && (
+          <p className="font-sans text-xs text-muted-foreground" role="status">
+            This client is on “{brandVoice.slug}”, an older narration voice that is not in the list
+            above. Choosing any voice here replaces it.
+          </p>
+        )}
       </div>
 
       <VoiceCloneSheet
@@ -262,67 +508,31 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
   )
 }
 
-function currentName(
-  brandVoice: NonNullable<BrandVoiceState['brandVoice']>,
-  state: BrandVoiceState | null,
-): string {
+function currentName(brandVoice: BrandVoice, state: BrandVoiceState | null): string {
   if (brandVoice.kind === 'clone') {
     return state?.clones.find((c) => c.id === brandVoice.id)?.name ?? 'a cloned voice'
   }
-  return state?.stockVoices.find((v) => v.slug === brandVoice.slug)?.name ?? brandVoice.slug
+  return state?.stockVoices.find((v) => v.slug === brandVoice.slug)?.voice_label ?? brandVoice.slug
 }
 
-function VoiceRow({
-  name,
-  detail,
-  selected,
-  busy,
-  playing,
-  sampleUrl,
-  onPreview,
-  onUse,
+function PlayButton({
+  name, url, playing, onClick,
 }: {
   name: string
-  detail: string
-  selected: boolean
-  busy: boolean
+  url: string | null
   playing: boolean
-  sampleUrl: string | null
-  onPreview: () => void
-  onUse: () => void
+  onClick: () => void
 }) {
   return (
-    <div
-      data-testid={`voice-row-${name}`}
-      className={`flex items-center gap-3 rounded-md border px-3 py-2.5 ${
-        selected ? 'border-primary bg-primary/5' : 'border-border'
-      }`}
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={!url}
+      aria-label={url ? `Play ${name}` : `No preview for ${name}`}
+      title={url ? undefined : 'No preview recorded for this voice'}
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border text-foreground disabled:opacity-40"
     >
-      <button
-        type="button"
-        onClick={onPreview}
-        disabled={!sampleUrl}
-        aria-label={sampleUrl ? `Play ${name}` : `No preview for ${name}`}
-        title={sampleUrl ? undefined : 'No preview recorded for this voice'}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border text-foreground disabled:opacity-40"
-      >
-        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-      </button>
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-sans text-[13px] font-medium text-foreground">{name}</p>
-        <p className="font-sans text-[11px] text-muted-foreground">{detail}</p>
-      </div>
-      {selected ? (
-        <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
-          In use
-        </span>
-      ) : (
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onUse} className="h-7 px-2 text-xs">
-          {busy && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
-          Use
-        </Button>
-      )}
-    </div>
+      {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+    </button>
   )
 }

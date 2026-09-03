@@ -114,15 +114,32 @@ export async function POST(
     // avatars rendered in that victim's voice. Admit ONLY a system voice (`created_by IS NULL`) or one
     // the actor owns — mirroring the sibling `cloned_voice_id` check and the read-path filter
     // (`status = 'active'`). The slug goes through the parameterized `.eq`, never the raw `.or()`.
+    //
+    // ENG-481 PR 2 round 2 — the gate now covers TWO catalogues, and checks the one the choice
+    // NAMES rather than searching both. `voice_samples` is the studio catalogue the Brand Setup
+    // picker offers; it has no per-user rows, so its whole contents are system voices and the
+    // ownership arm has nothing to add. `video_voices` keeps the arm exactly as it was, because
+    // that is the list that can hold a private registration.
     if (resolvedVideoConfig?.voiceSlug) {
-      const { data: ownedVoice } = await client
-        .from('video_voices')
-        .select('slug')
-        .eq('slug', resolvedVideoConfig.voiceSlug)
-        .eq('status', 'active')
-        .or(`created_by.is.null,created_by.eq.${user.id}`)
-        .maybeSingle()
-      if (!ownedVoice) {
+      const admitted =
+        resolvedVideoConfig.voiceSource === 'voice_samples'
+          ? await client
+              .from('voice_samples')
+              .select('slug')
+              .eq('slug', resolvedVideoConfig.voiceSlug)
+              // ILMU cannot be synthesised by the shared audio pipeline — `getProvider` and
+              // `getProviderName` both throw for it — so storing one would turn a voice choice
+              // into a failed generation. Refuse it at the point of choosing.
+              .neq('provider', 'ilmu')
+              .maybeSingle()
+          : await client
+              .from('video_voices')
+              .select('slug')
+              .eq('slug', resolvedVideoConfig.voiceSlug)
+              .eq('status', 'active')
+              .or(`created_by.is.null,created_by.eq.${user.id}`)
+              .maybeSingle()
+      if (!admitted.data) {
         return NextResponse.json(
           { error: 'That narration voice is not available — you can only configure a system voice or one you own.' },
           { status: 400 },

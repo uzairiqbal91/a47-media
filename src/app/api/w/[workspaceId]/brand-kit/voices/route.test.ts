@@ -54,6 +54,7 @@ function makeQuery(table: string) {
   q.select = () => q
   q.eq = record
   q.is = record
+  q.neq = record
   q.order = () => q
   q.limit = () => q
   q.maybeSingle = async () => ({ data: resolveSingle(table), error: null })
@@ -70,7 +71,7 @@ function resolveSingle(table: string) {
 }
 
 function resolveList(table: string, applied: Array<[string, unknown]>) {
-  if (table === 'video_voices') return stockVoices
+  if (table === 'voice_samples') return stockVoices
   if (table !== 'cloned_voices') return []
   // The two clone reads are told apart by how each fences `client_workspace_id`: the workspace's
   // own clones match a value, the actor's unclaimed ones match null.
@@ -109,7 +110,10 @@ beforeEach(() => {
   filters = []
   workspaceClones = []
   ownClones = []
-  stockVoices = [{ slug: 'liam', name: 'Liam', sample_url: 'https://cdn/liam.mp3', is_default: true }]
+  stockVoices = [{
+    slug: 'elevenlabs-liam', voice_label: 'Liam', description: 'A warm news read.',
+    gender: 'male', provider: 'elevenlabs', public_url: 'https://cdn/liam.mp3',
+  }]
   kitRow = { cloned_voice_id: null, video_config: {} }
   signedPaths = {}
   mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
@@ -146,10 +150,12 @@ describe('what comes back', () => {
     expect(body.clones[0].name).toBe('Amna')
   })
 
-  it('offers only the system stock catalogue, not someone’s private registration', async () => {
+  it('offers the studio catalogue, minus the provider the audio pipeline cannot render', async () => {
+    // ILMU is excluded at the source: `getProvider` and `getProviderName` both throw for it, so
+    // offering one would be offering a voice that fails at generation time.
     await call()
-    expect(filters).toContainEqual(['video_voices', 'created_by', null])
-    expect(filters).toContainEqual(['video_voices', 'status', 'active'])
+    expect(filters).toContainEqual(['voice_samples', 'provider', 'ilmu'])
+    expect(filters.map(([table]) => table)).not.toContain('video_voices')
   })
 
   it('lists the workspace’s clones and the actor’s unclaimed ones, each once', async () => {
@@ -190,9 +196,10 @@ describe('which voice is in force', () => {
     expect(body.brandVoice).toEqual({ kind: 'clone', id: 'clone-1' })
   })
 
-  it('reports the stock slug when no clone is linked', async () => {
+  it('reports a voice stored before the catalogue was recorded as the legacy one', async () => {
     kitRow = { cloned_voice_id: null, video_config: { voiceSlug: 'liam' } }
-    expect((await (await call()).json()).brandVoice).toEqual({ kind: 'stock', slug: 'liam' })
+    expect((await (await call()).json()).brandVoice)
+      .toEqual({ kind: 'stock', slug: 'liam', source: 'video_voices' })
   })
 
   it('reports nothing chosen when neither is set', async () => {
@@ -204,6 +211,12 @@ describe('which voice is in force', () => {
     const body = await (await call()).json()
     expect(body.videoConfig).toMatchObject({ aspectRatio: '16:9', visualStyle: 'cinematic' })
     expect(Object.keys(body.videoConfig)).toEqual(expect.arrayContaining(['voiceSlug', 'preferredModel', 'qualityTier']))
+  })
+
+  it('carries the catalogue back with the slug, so the screen can match the right row', async () => {
+    kitRow = { cloned_voice_id: null, video_config: { voiceSlug: 'cherry', voiceSource: 'voice_samples' } }
+    expect((await (await call()).json()).brandVoice)
+      .toEqual({ kind: 'stock', slug: 'cherry', source: 'voice_samples' })
   })
 
   it('answers with an unset voice rather than failing when the workspace has no kit', async () => {

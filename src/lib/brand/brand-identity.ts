@@ -40,6 +40,7 @@ import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
+import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
 import {
   parseBrandColorOverrides,
@@ -316,19 +317,66 @@ export async function resolveWorkspaceBrandVoice(
       if (clone) return clone
     }
 
-    const slug = resolveVideoConfig(row.video_config).voiceSlug
-    if (!slug) return null
-    const { data: voice } = await client
-      .from('video_voices')
-      .select('elevenlabs_voice_id')
-      .eq('slug', slug)
-      .eq('status', 'active')
-      .maybeSingle()
-    const voiceId = (voice as { elevenlabs_voice_id?: string | null } | null)?.elevenlabs_voice_id
-    return voiceId ? { type: 'elevenlabs', voiceId } : null
+    const { voiceSlug, voiceSource } = resolveVideoConfig(row.video_config)
+    if (!voiceSlug) return null
+    return voiceSource === 'voice_samples'
+      ? await resolveStudioCatalogueVoice(voiceSlug, client)
+      : await resolveVideoCatalogueVoice(voiceSlug, client)
   } catch {
     return null
   }
+}
+
+/**
+ * The ElevenLabs narration list the video pipeline was built on (`video_voices`).
+ *
+ * Still resolved because every voice stored before ENG-481 PR 2 named this catalogue, and three of
+ * its voices exist nowhere else. It is no longer what the picker OFFERS: only one of its four rows
+ * has a sample anyone can play.
+ */
+async function resolveVideoCatalogueVoice(
+  slug: string,
+  client: SupabaseClient,
+): Promise<VoiceConfig | null> {
+  const { data } = await client
+    .from('video_voices')
+    .select('elevenlabs_voice_id')
+    .eq('slug', slug)
+    .eq('status', 'active')
+    .maybeSingle()
+  const voiceId = (data as { elevenlabs_voice_id?: string | null } | null)?.elevenlabs_voice_id
+  return voiceId ? { type: 'elevenlabs', voiceId } : null
+}
+
+/**
+ * The studio catalogue (`voice_samples`) — what Brand Setup offers, because every row has a
+ * playable preview.
+ *
+ * The provider decides the shape. DashScope rows carry the voice NAME ("Cherry", "Aiden"), which
+ * is the `QwenTTSVoice` id the renderer looks its model up by, so `{type:'stock'}` is complete
+ * without carrying `voice_samples.model` — and must be, since the code's own table is the
+ * authority on which qwen model a voice needs.
+ *
+ * ILMU is refused rather than returned. `getProvider` and `getProviderName` both throw for it —
+ * deliberately, so an ILMU voice cannot be silently mislabelled as DashScope in stored audio
+ * metadata — which means returning one here would turn a voice choice into a failed generation.
+ * Whoever wires ILMU into the shared audio pipeline widens those two and this together.
+ */
+async function resolveStudioCatalogueVoice(
+  slug: string,
+  client: SupabaseClient,
+): Promise<VoiceConfig | null> {
+  const { data } = await client
+    .from('voice_samples')
+    .select('voice_id, provider')
+    .eq('slug', slug)
+    .maybeSingle()
+  const row = data as { voice_id?: string | null; provider?: string | null } | null
+  const voiceId = row?.voice_id
+  if (!voiceId) return null
+  if (row?.provider === 'elevenlabs') return { type: 'elevenlabs', voiceId }
+  if (row?.provider === 'dashscope') return { type: 'stock', voiceId: voiceId as QwenTTSVoice }
+  return null
 }
 
 /**

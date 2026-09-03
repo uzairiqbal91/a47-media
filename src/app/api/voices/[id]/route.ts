@@ -7,6 +7,7 @@ import {
   type VoiceCloneProviderAdapter,
 } from '@/lib/ai/voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
 const MAX_NAME_LENGTH = 100
 // `provider_adapter` is load-bearing twice over, and omitting it fails SILENTLY both times: DELETE
@@ -15,7 +16,7 @@ const MAX_NAME_LENGTH = 100
 // `mapStudioClonedVoice` would report `requiresStatusRefresh: false` on a PATCH, stopping the
 // library's /refresh polling for a clone that is still registering.
 const CLONE_SELECT = [
-  'id', 'publisher_id', 'name', 'status', 'provider_adapter', 'provider_status',
+  'id', 'publisher_id', 'client_workspace_id', 'name', 'status', 'provider_adapter', 'provider_status',
   'dashscope_voice_id', 'ref_audio_path',
   'ref_audio_bucket',
   'voice_clone_billing_id',
@@ -24,12 +25,27 @@ const CLONE_SELECT = [
 
 type CloneRow = StudioClonedVoiceServerRow & {
   publisher_id: string
+  client_workspace_id: string | null
   provider_adapter: VoiceCloneProviderAdapter
   provider_status?: string | null
   dashscope_voice_id: string | null
   ref_audio_path: string | null
   ref_audio_bucket?: string | null
   voice_clone_billing_id?: string | null
+}
+
+/**
+ * Who may delete a clone: its creator, or anyone who can reach the client workspace that owns it.
+ *
+ * The workspace arm exists because ENG-481 PR 2 moved cloning into a CLIENT's Brand Setup, where
+ * the voice is the client's and the clicker is whichever staff member was on the call. Without it,
+ * a client's voice could only ever be removed by that one person.
+ */
+async function mayDeleteClone(voice: CloneRow, actorUserId: string): Promise<boolean> {
+  if (voice.publisher_id === actorUserId) return true
+  if (!voice.client_workspace_id) return false
+  const access = await resolveWorkspaceActor(voice.client_workspace_id, actorUserId)
+  return access.ok
 }
 
 async function actor() {
@@ -78,20 +94,31 @@ export async function DELETE(
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await params
   const service = await createServiceClient()
+  // Read by id alone, then authorize in TypeScript. ENG-481 PR 2 gave a clone a second owner —
+  // the CLIENT workspace whose voice it is — and a workspace clone must be deletable by anyone who
+  // can reach that workspace, not only the staff member who happened to press record. Keeping the
+  // check out of the query is deliberate: the alternative folds a caller-supplied workspace id into
+  // a PostgREST `.or()` string beside parameterised filters.
   const { data, error: readError } = await service.from('cloned_voices').select(CLONE_SELECT)
-    .eq('id', id).eq('publisher_id', user.id).maybeSingle()
+    .eq('id', id).maybeSingle()
   if (readError) {
     console.error(`[voices] delete lookup failed for clone ${id}:`, readError)
     return NextResponse.json({ error: 'Failed to delete voice' }, { status: 500 })
   }
   const voice = data as CloneRow | null
-  if (!voice) return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
+  // A clone the caller may not touch is reported as MISSING, not forbidden: "you may not delete
+  // this" would confirm the id exists to anyone who guesses one.
+  if (!voice || !(await mayDeleteClone(voice, user.id))) {
+    return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
+  }
   if (voice.status === 'registering') {
     return NextResponse.json({ error: 'Voice creation is still in progress' }, { status: 409 })
   }
   if (voice.voice_clone_billing_id) {
+    // The billing row belongs to whoever PAID — the clone's creator — which is not necessarily
+    // the teammate deleting it.
     const { data: billing, error: billingError } = await service.from('voice_clone_billing')
-      .select('status').eq('id', voice.voice_clone_billing_id).eq('publisher_id', user.id).maybeSingle()
+      .select('status').eq('id', voice.voice_clone_billing_id).eq('publisher_id', voice.publisher_id).maybeSingle()
     if (billingError) {
       console.error(`[voices] billing lookup failed for clone ${id}:`, billingError)
       return NextResponse.json({ error: 'Failed to verify voice billing state' }, { status: 500 })
@@ -104,7 +131,7 @@ export async function DELETE(
   if (voice.status !== 'deleting') {
     const { data: claimed, error: claimError } = await service.from('cloned_voices')
       .update({ status: 'deleting', updated_at: new Date().toISOString() })
-      .eq('id', id).eq('publisher_id', user.id).eq('status', voice.status)
+      .eq('id', id).eq('publisher_id', voice.publisher_id).eq('status', voice.status)
       .select(CLONE_SELECT).maybeSingle()
     if (claimError || !claimed) {
       console.error(`[voices] delete claim failed for clone ${id}:`, claimError)
@@ -124,7 +151,9 @@ export async function DELETE(
     }
   }
   if (voice.ref_audio_path) {
-    if (!voice.ref_audio_path.startsWith(`${user.id}/`)) {
+    // The sample path is namespaced by the CREATOR's id, so this must compare against the clone's
+    // own publisher. Comparing to the caller would refuse every workspace clone a colleague made.
+    if (!voice.ref_audio_path.startsWith(`${voice.publisher_id}/`)) {
       console.error(`[voices] refusing unowned sample path for deleting clone ${id}`)
       return NextResponse.json({ error: 'Voice sample cleanup requires operator review.' }, { status: 502 })
     }
@@ -140,7 +169,7 @@ export async function DELETE(
   }
 
   const { error: deleteError } = await service.from('cloned_voices').delete()
-    .eq('id', id).eq('publisher_id', user.id).eq('status', 'deleting')
+    .eq('id', id).eq('publisher_id', voice.publisher_id).eq('status', 'deleting')
   if (deleteError) {
     console.error(`[voices] row delete failed for clone ${id}:`, deleteError)
     return NextResponse.json({ error: 'Failed to delete voice' }, { status: 500 })

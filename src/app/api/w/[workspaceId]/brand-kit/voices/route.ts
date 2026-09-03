@@ -27,12 +27,23 @@ import {
  * currently the brand voice. Bolting a workspace filter onto the consumer route would put
  * workspace authorization in the one route tree that has never needed it.
  *
+ * ─── Which stock catalogue, and why ───
+ *
+ * There are two. `video_voices` is the four-row ElevenLabs list the video pipeline was built on,
+ * and only ONE of its four rows has a sample anyone can play. `voice_samples` is the studio
+ * catalogue: 53 usable voices, every one with a stored preview. A voice you cannot hear before
+ * choosing is not really a choice, so this serves `voice_samples`.
+ *
+ * ILMU rows are excluded. `getProvider` and `getProviderName` both throw for an ILMU config — on
+ * purpose, so ILMU audio cannot be silently filed as DashScope — which means offering one would be
+ * offering a voice that fails at generation time.
+ *
  * ─── What is never returned ───
  *
  * No provider identifiers. `mapStudioClonedVoice` is the same mapper the consumer studio uses and
- * it drops `dashscope_voice_id` and the model; the stock list carries a SLUG, never the
- * `elevenlabs_voice_id` (the voice-id security rule this codebase holds everywhere). Previews are
- * signed URLs with a short life, not bucket paths.
+ * it drops `dashscope_voice_id` and the model; the stock list carries a SLUG, never the underlying
+ * `voice_id` (the voice-id security rule this codebase holds everywhere). Clone previews are
+ * signed URLs with a short life, not bucket paths; stock previews are already-public sample URLs.
  */
 
 export const dynamic = 'force-dynamic'
@@ -57,15 +68,14 @@ export async function GET(_request: Request, { params }: Params) {
 
   const [{ data: wsRow }, { data: stockRows }] = await Promise.all([
     service.from('client_workspaces').select('brand_kit_id').eq('id', workspaceId).maybeSingle(),
-    // The catalogue every workspace may use: system voices only. A voice someone registered
-    // privately is theirs, and this is a client-facing screen.
+    // The studio catalogue. It has no per-user rows, so every row is a system voice; the only
+    // exclusion is the provider the audio pipeline cannot render.
     service
-      .from('video_voices')
-      .select('slug, name, sample_url, is_default')
-      .eq('status', 'active')
-      .is('created_by', null)
-      .order('is_default', { ascending: false })
-      .order('name', { ascending: true }),
+      .from('voice_samples')
+      .select('slug, voice_label, description, gender, provider, public_url')
+      .neq('provider', 'ilmu')
+      .order('provider', { ascending: true })
+      .order('voice_label', { ascending: true }),
   ])
 
   const kitId = (wsRow as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null
@@ -117,7 +127,10 @@ export async function GET(_request: Request, { params }: Params) {
     brandVoice: clonedVoiceId
       ? { kind: 'clone' as const, id: clonedVoiceId }
       : videoConfig.voiceSlug
-        ? { kind: 'stock' as const, slug: videoConfig.voiceSlug }
+        // The source travels with the slug: the screen has to send back the catalogue it came
+        // from, and a voice stored before the catalogue was recorded is a `video_voices` one that
+        // this list will not contain — the screen says so rather than showing nothing selected.
+        ? { kind: 'stock' as const, slug: videoConfig.voiceSlug, source: videoConfig.voiceSource }
         : null,
     // The whole video config, because the brand-kit write REPLACES `video_config` wholesale: a
     // client choosing a stock voice must send the aspect ratio and visual style back with it or
@@ -126,9 +139,11 @@ export async function GET(_request: Request, { params }: Params) {
     clones,
     stockVoices: (stockRows ?? []) as Array<{
       slug: string
-      name: string
-      sample_url: string | null
-      is_default: boolean
+      voice_label: string
+      description: string
+      gender: string
+      provider: string
+      public_url: string
     }>,
   })
 }
