@@ -26,7 +26,7 @@ function isRouteActive(pathname: string | null, href: string): boolean {
   return isDashboardRouteActive(pathname, href)
 }
 
-/** Shared shape for the four pinned tabs and the More trigger, so the row stays even. */
+/** Shared shape for the direct tabs and the More trigger, so the row stays even. */
 const TAB_CLASS =
   'relative flex h-full min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium leading-none transition-colors'
 
@@ -121,7 +121,7 @@ export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
                   }}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'flex min-h-[44px] items-center gap-3 rounded-sm px-3 py-3 text-sm font-medium transition-colors',
+                    'flex min-h-[52px] items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition-colors',
                     active
                       ? 'bg-accent text-primary'
                       : 'text-foreground hover:bg-accent'

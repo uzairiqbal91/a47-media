@@ -188,7 +188,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             prompt ate the settings' height. Generate stays pinned below. */}
         <div className="flex-1 overflow-y-auto min-h-0">
         {/* ── Prompt ── */}
-        <div className="px-6 py-5 border-b border-border">
+        <div className="px-6 py-5 lg:border-b lg:border-border">
           <div className="flex items-center justify-between mb-2">
             <label htmlFor="image-prompt" className="text-sm font-semibold text-foreground">
               Describe your image
@@ -212,7 +212,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             // `lg:` because that panel is desktop-only; below it this bar
             // renders in the mobile creation sheet, whose own `dvh` cap
             // governs. See the twin comment in VideoGeneratorForm.
-            className="w-full lg:max-h-[45vh] rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
+            className="w-full rounded-xl border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 transition-colors focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/40 lg:max-h-[45vh] lg:rounded-lg"
           />
 
           {/* Enhancement preview */}
@@ -294,7 +294,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                     onClick={() => onSizeChange(s)}
                     disabled={isGenerating}
                     className={cn(
-                      'rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                      'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-lg',
                       gptSize === s
                         ? 'border-primary bg-primary/10 text-primary'
                         : 'border-border bg-background text-muted-foreground hover:border-primary/50',
@@ -360,7 +360,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               {/* Upload area (click + drag-and-drop) */}
               {referenceImages.length < maxRefs && (
                 <label
-                  className={`flex items-center gap-2 rounded-lg border-2 border-dashed px-4 py-2.5 cursor-pointer transition-colors ${
+                  className={`flex cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed px-4 py-2.5 transition-colors lg:rounded-lg ${
                     isDragOver
                       ? 'border-primary bg-primary/5'
                       : 'border-border/50 hover:border-primary/50'
@@ -426,7 +426,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                 {Array.from({ length: maxBatchFor(model) }, (_, i) => i + 1).map(n => (
                   <button key={n} type="button" onClick={() => setCount(n)}
                     aria-pressed={count === n}
-                    className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-md ${
                       count === n
                         ? 'border-primary bg-primary/10 text-primary'
                         : 'border-border bg-background text-muted-foreground hover:border-primary/50'
@@ -439,7 +439,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           )}
 
           {(model === 'gpt-image-2' || model === 'seedream') && (
-            <Accordion type="single" collapsible className="rounded-xl border border-border bg-card px-3">
+            <Accordion type="single" collapsible className="rounded-2xl border border-border bg-card px-3 lg:rounded-xl">
               <AccordionItem value="advanced" className="border-b-0">
                 <AccordionTrigger className="py-3 text-sm font-medium hover:no-underline">
                   Advanced settings
@@ -457,7 +457,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                             onClick={() => onQualityChange(q)}
                             disabled={isGenerating}
                             className={cn(
-                              'rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                              'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-lg',
                               gptQuality === q
                                 ? 'border-primary bg-primary/10 text-primary'
                                 : 'border-border bg-background text-muted-foreground hover:border-primary/50',
@@ -483,7 +483,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                         disabled={isGenerating}
                         onChange={(event) => setNegativePrompt(event.target.value)}
                         placeholder="What should the image avoid?"
-                        className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                        className="w-full resize-none rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 lg:rounded-lg"
                       />
                     </div>
                   )}
@@ -497,7 +497,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         {/* ── end of the scroll region ── */}
 
         {/* ── Pinned generate button ── */}
-        <div className="px-6 py-4 border-t border-border">
+        <div className="px-6 py-4 lg:border-t lg:border-border">
           {overCapBy > 0 && (
             <p className="mb-2 text-xs text-destructive">
               {overCapMessage(model, referenceImages.length)}
@@ -506,7 +506,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           <Button
             onClick={handleSubmit}
             disabled={!canGenerate}
-            className="w-full"
+            className="w-full rounded-xl lg:rounded-sm"
           >
             {isGenerating ? (
               <>

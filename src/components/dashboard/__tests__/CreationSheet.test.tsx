@@ -157,6 +157,16 @@ describe('CreationSheet', () => {
     expect(dialog.querySelector('.overflow-y-auto')).not.toBeNull()
   })
 
+  it('uses the rounded, divider-free mobile drawer treatment', async () => {
+    render(<Harness result={submitAccepted} />)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(dialog.className).toContain('rounded-t-3xl')
+    expect(dialog.querySelector('.border-b')).toBeNull()
+  })
+
   it('returns the result to the caller rather than swallowing it', async () => {
     const seen: unknown[] = []
 

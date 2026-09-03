@@ -44,21 +44,20 @@ export const staffOnlyNavItems: readonly NavItem[] = [
   { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
 
-/** The destinations pinned to the four-item mobile bar. */
+/** The direct destinations pinned ahead of the fourth, More tab on mobile. */
 export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard',
   '/dashboard/ai-images',
   '/dashboard/library',
-  '/mission-control',
 ]
 
 export function partitionNavItems(isStaff: boolean): {
   pinned: NavItem[]
   overflow: NavItem[]
 } {
-  const all = isStaff
-    ? [...navItems, ...accountMenuItems, ...staffOnlyNavItems]
-    : [...navItems, ...accountMenuItems]
+  // Account destinations remain in the account menu. More is reserved for the
+  // staff-only workbench destination, rather than duplicating Settings and Help.
+  const all = isStaff ? [...navItems, ...staffOnlyNavItems] : [...navItems]
 
   return {
     pinned: PINNED_NAV_HREFS.map((href) => all.find((item) => item.href === href)).filter(

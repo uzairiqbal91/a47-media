@@ -101,7 +101,7 @@ export function SocialConnectModal({
   if (!info) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon} Connect {platform}
@@ -124,7 +124,7 @@ export function SocialConnectModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="theme-creator sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
             {icon}

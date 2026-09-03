@@ -20,7 +20,7 @@ describe('MediaDetailDialog', () => {
 
     expect(screen.getByRole('region', { name: 'Image viewer' })).toHaveClass('bg-muted/25')
     expect(screen.getByRole('complementary', { name: 'Image details' })).toHaveClass('bg-card')
-    expect(screen.getByRole('dialog')).toHaveClass('lg:rounded-[28px]')
+    expect(screen.getByRole('dialog')).toHaveClass('theme-creator', 'lg:rounded-[28px]')
     expect(screen.getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary', 'rounded-[14px]')
     expect(screen.getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument()

@@ -34,7 +34,7 @@ describe('ImagePromptBar model limits', () => {
   it('shows the truthful image count and credit cost in the pinned action', () => {
     render(<ImagePromptBar {...props} model="gpt-image-2" />)
 
-    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toHaveClass('rounded-xl')
   })
 
   it('does not offer a multi-image batch for GPT Image 2', () => {
@@ -74,5 +74,13 @@ describe('ImagePromptBar model limits', () => {
     render(<ImagePromptBar {...props} model="seedream" initialPrompt="A reference-led image" isImportingReference />)
 
     expect(screen.getByRole('button', { name: /^Generate 1 image/ })).toBeDisabled()
+  })
+
+  it('uses rounded mobile fields, uploads, and quantity controls', () => {
+    render(<ImagePromptBar {...props} model="seedream" />)
+
+    expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveClass('rounded-xl')
+    expect(screen.getByText('Add reference image (optional)').closest('label')).toHaveClass('rounded-xl')
+    expect(screen.getByRole('button', { name: '1' })).toHaveClass('rounded-xl')
   })
 })

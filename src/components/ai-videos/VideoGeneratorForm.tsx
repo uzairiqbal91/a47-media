@@ -722,7 +722,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       )}
 
       {/* ── Prompt ── */}
-      <div className="px-6 py-4 border-b border-border">
+      <div className="px-6 py-4 lg:border-b lg:border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
@@ -761,7 +761,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             : 'A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows...'
           }
           className={cn(
-            'w-full rounded-lg border px-3 py-2.5 text-sm',
+            'w-full rounded-xl border px-3 py-2.5 text-sm lg:rounded-lg',
             // Roughly half the panel. The settings below share this scroll
             // region, and a prompt allowed to fill it would push them off the
             // first screenful every time.
@@ -1297,7 +1297,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       {/* ── end of the scroll region ── */}
 
       {/* ── Pinned generate button ── */}
-      <div className="px-6 py-4 border-t border-border">
+      <div className="px-6 py-4 lg:border-t lg:border-border">
         {/* Credit cost breakdown */}
         {promptLength > 0 && (
           <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
@@ -1350,7 +1350,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             (isR2V && r2vImageUrls.length === 0) ||
             availableSlots === 0
           }
-          className="w-full gap-1.5"
+          className="w-full gap-1.5 rounded-xl lg:rounded-sm"
         >
           {isSubmitting ? (
             <>

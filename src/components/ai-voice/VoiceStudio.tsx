@@ -780,7 +780,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
           aria-label={`Choose voice. ${selectedVoiceLabel} selected`}
           aria-expanded={voicePickerOpen}
           aria-controls="voice-picker"
-          className="h-auto min-h-[56px] w-full justify-between px-3 py-2 text-left"
+          className="h-auto min-h-[56px] w-full justify-between rounded-xl px-3 py-2 text-left lg:rounded-sm"
         >
           <span className="flex min-w-0 items-center gap-3">
             {selectedStockVoice ? (
@@ -812,6 +812,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
           minRows={8}
           maxRows={24}
           expandLabel="Edit script"
+          className="rounded-xl lg:rounded-sm"
         />
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>
@@ -828,7 +829,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   )
 
   const generateButton = (onGenerate: () => Promise<SubmitResult>) => (
-    <Button onClick={onGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
+    <Button onClick={onGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal rounded-xl py-2 lg:rounded-sm">
       {submitting
         ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
         : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`}

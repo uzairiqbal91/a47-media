@@ -82,7 +82,7 @@ export function InspirationVariationSheet({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         overlayClassName="bg-black/70 backdrop-blur-[3px]"
-        className="grid max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-[1240px] grid-rows-[minmax(180px,34vh)_minmax(0,1fr)] gap-0 overflow-hidden rounded-[24px] border-0 bg-card p-0 shadow-[0_28px_90px_rgba(0,0,0,0.32)] sm:rounded-[28px] lg:h-[min(780px,calc(100dvh-3rem))] lg:grid-cols-[minmax(0,1.7fr)_minmax(360px,0.9fr)] lg:grid-rows-1 [&>button]:right-4 [&>button]:top-4 [&>button]:z-20 [&>button]:rounded-full [&>button]:border [&>button]:border-border [&>button]:bg-card/90 [&>button]:opacity-100 [&>button]:backdrop-blur-sm lg:[&>button]:right-5 lg:[&>button]:top-5"
+        className="theme-creator grid max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-[1240px] grid-rows-[minmax(180px,34vh)_minmax(0,1fr)] gap-0 overflow-hidden rounded-[24px] border-0 bg-card p-0 shadow-[0_28px_90px_rgba(0,0,0,0.32)] sm:rounded-[28px] lg:h-[min(780px,calc(100dvh-3rem))] lg:grid-cols-[minmax(0,1.7fr)_minmax(360px,0.9fr)] lg:grid-rows-1 [&>button]:right-4 [&>button]:top-4 [&>button]:z-20 [&>button]:rounded-full [&>button]:border [&>button]:border-border [&>button]:bg-card/90 [&>button]:opacity-100 [&>button]:backdrop-blur-sm lg:[&>button]:right-5 lg:[&>button]:top-5"
       >
         <section
           aria-label="Inspiration preview"

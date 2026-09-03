@@ -59,7 +59,7 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
         aria-expanded={open}
         aria-label="Choose image model"
         className={cn(
-          'w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors',
+          'w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors lg:rounded-lg',
           'bg-background hover:border-primary/50',
           open ? 'border-primary ring-2 ring-primary/20' : 'border-input',
         )}
@@ -79,7 +79,7 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
 
       {/* Dropdown */}
       {open && (
-        <div role="listbox" aria-label="Image models" className="absolute z-50 mt-1 w-full overflow-hidden rounded-sm border border-border bg-card">
+        <div role="listbox" aria-label="Image models" className="absolute z-50 mt-1 w-full overflow-hidden rounded-2xl border border-border bg-card lg:rounded-lg">
           {MODEL_ORDER.map(id => {
             const model = AI_IMAGE_MODELS[id]
             const isActive = selectedModel === id

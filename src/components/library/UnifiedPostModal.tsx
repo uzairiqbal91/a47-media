@@ -192,7 +192,7 @@ export function UnifiedPostModal({
   if (modalState === 'success') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <div className="flex flex-col items-center py-6 gap-4">
             <CheckCircle className="w-12 h-12 text-emerald-500" />
             <h3 className="font-display text-lg font-bold">Posted to {platformName}!</h3>
@@ -219,7 +219,7 @@ export function UnifiedPostModal({
   if (modalState === 'error') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <div className="flex flex-col items-center py-6 gap-4">
             <AlertCircle className="w-12 h-12 text-destructive" />
             <h3 className="font-display text-lg font-bold">Post failed</h3>
@@ -242,7 +242,7 @@ export function UnifiedPostModal({
   if (modalState === 'posting') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <div className="flex flex-col items-center py-8 gap-4">
             <Loader2 className="w-10 h-10 animate-spin text-primary" />
             <p className="text-sm font-medium font-sans">
@@ -263,7 +263,7 @@ export function UnifiedPostModal({
   // ─── Idle state (form) ─────────────────────────────────────
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="theme-creator sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <span>{PLATFORM_ICONS[platform]}</span>

@@ -14,7 +14,6 @@ import { MobileTabBar } from '../MobileTabBar'
 import {
   isMissionControlTabActive,
   navItems,
-  accountMenuItems,
   partitionNavItems,
   staffOnlyNavItems,
   PINNED_NAV_HREFS,
@@ -31,7 +30,7 @@ beforeEach(() => {
 })
 
 describe('nav partition', () => {
-  it('pins Home, Create, and Library while sending account destinations to More', () => {
+  it('pins Home, Create, and Library while reserving the fourth tab for More', () => {
     const { pinned } = partitionNavItems(false)
     expect(pinned.map((item) => item.label)).toEqual([
       'Home',
@@ -40,23 +39,20 @@ describe('nav partition', () => {
     ])
   })
 
-  it('keeps Settings and Help in More for a non-staff user', () => {
-    expect(partitionNavItems(false).overflow.map((item) => item.label)).toEqual([
-      'Settings',
-      'Help Center',
-    ])
+  it('does not expose account destinations in the mobile More drawer', () => {
+    expect(partitionNavItems(false).overflow).toEqual([])
   })
 
-  it('pins Mission Control for staff and withholds it otherwise', () => {
-    expect(partitionNavItems(true).pinned.map((i) => i.label)).toContain('Mission Control')
-    expect(partitionNavItems(true).overflow.map((i) => i.label)).not.toContain('Mission Control')
+  it('moves Mission Control into More for staff and withholds it otherwise', () => {
+    expect(partitionNavItems(true).pinned.map((i) => i.label)).not.toContain('Mission Control')
+    expect(partitionNavItems(true).overflow.map((i) => i.label)).toContain('Mission Control')
     expect(partitionNavItems(false).pinned.map((i) => i.label)).not.toContain('Mission Control')
   })
 
   it('loses no destination in the split', () => {
     const { pinned, overflow } = partitionNavItems(true)
     const split = [...pinned, ...overflow].map((item) => item.href)
-    const source = [...navItems, ...accountMenuItems, ...staffOnlyNavItems].map((item) => item.href)
+    const source = [...navItems, ...staffOnlyNavItems].map((item) => item.href)
 
     expect(pinned).toHaveLength(PINNED_NAV_HREFS.length)
     expect(split.slice().sort()).toEqual(source.slice().sort())
@@ -93,7 +89,7 @@ describe('MobileTabBar', () => {
   })
 
   it('renders Home, Create, Library, and More', () => {
-    render(<MobileTabBar />)
+    render(<MobileTabBar isStaff />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
     for (const label of ['Home', 'Create', 'Library']) {
@@ -132,31 +128,24 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('ENG-436 — marks the Mission Control TAB active on /mission-control, and leaves More alone', () => {
+  it('marks More active on Mission Control', () => {
     mockPathname = '/mission-control'
     render(<MobileTabBar isStaff />)
-    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
-    expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('ENG-436 — the Mission Control tab stays active inside a client workspace', () => {
+  it('keeps More active inside a client workspace', () => {
     // From a phone the launchpad and the workspace you launched into are one place. A tab that goes
     // dark the moment you arrive reads as "you have left the app".
     mockPathname = '/w/abc/brand'
     render(<MobileTabBar isStaff />)
-    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('does not mark Mission Control active on a dashboard route', () => {
+  it('does not mark More active on a dashboard route', () => {
     mockPathname = '/dashboard/library'
     render(<MobileTabBar isStaff />)
-    expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
   })
 
   it('reports More as inactive when the route is a pinned destination for staff', () => {
@@ -165,33 +154,26 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
   })
 
-  it('opens a sheet holding the account destinations', async () => {
+  it('opens a sheet holding Mission Control for staff', async () => {
     render(<MobileTabBar isStaff />)
 
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
 
     const sheet = await screen.findByRole('dialog')
-    for (const label of ['Settings', 'Help Center']) {
-      expect(within(sheet).getByRole('link', { name: new RegExp(label) })).toBeInTheDocument()
-    }
+    expect(within(sheet).getByRole('link', { name: /Mission Control/ })).toBeInTheDocument()
+    expect(within(sheet).queryByRole('link', { name: /Settings/ })).not.toBeInTheDocument()
+    expect(within(sheet).queryByRole('link', { name: /Help Center/ })).not.toBeInTheDocument()
   })
 
-  it('shows Settings and Help in More while keeping Mission Control in the staff tab bar', async () => {
+  it('reserves More for the staff-only Mission Control destination', async () => {
     const { unmount } = render(<MobileTabBar isStaff />)
-    expect(screen.getByRole('link', { name: 'Mission Control' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     const staffSheet = await screen.findByRole('dialog')
-    expect(within(staffSheet).getByRole('link', { name: /Settings/ })).toBeInTheDocument()
-    expect(within(staffSheet).getByRole('link', { name: /Help Center/ })).toBeInTheDocument()
-    expect(within(staffSheet).queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
+    expect(within(staffSheet).getByRole('link', { name: /Mission Control/ })).toBeInTheDocument()
     unmount()
 
     render(<MobileTabBar isStaff={false} />)
-    await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    const defaultSheet = await screen.findByRole('dialog')
-    expect(within(defaultSheet).getByRole('link', { name: /Settings/ })).toBeInTheDocument()
-    expect(within(defaultSheet).getByRole('link', { name: /Help Center/ })).toBeInTheDocument()
-    expect(within(defaultSheet).queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
   })
 
   it('closes the More sheet on a route change', async () => {

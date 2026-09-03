@@ -90,7 +90,7 @@ export function FeedBoard({ workspaceId, onDraft }: FeedBoardProps) {
   if (error) {
     return (
       <div className="space-y-3">
-        <div className="rounded-md border border-[#B8451E]/40 bg-[#B8451E]/5 px-3 py-2 text-sm text-[#B8451E]">{error}</div>
+        <div className="rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm text-primary">{error}</div>
         <button onClick={() => void load()} className="text-sm text-neutral-500 hover:text-neutral-900">
           Retry
         </button>

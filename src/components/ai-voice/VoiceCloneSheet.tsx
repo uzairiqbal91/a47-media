@@ -651,7 +651,7 @@ export function VoiceCloneSheet({
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent
         side="right"
-        className="inset-0 flex h-full w-full max-w-none flex-col overflow-y-auto border-l-0 bg-background p-5 lg:inset-y-0 lg:left-auto lg:right-0 lg:w-full lg:max-w-lg lg:border-l lg:p-8"
+        className="theme-creator inset-0 flex h-full w-full max-w-none flex-col overflow-y-auto border-l-0 bg-background p-5 lg:inset-y-0 lg:left-auto lg:right-0 lg:w-full lg:max-w-lg lg:border-l lg:p-8"
         onOpenAutoFocus={() => {
           if (!returnFocusRef.current && document.activeElement instanceof HTMLElement) {
             returnFocusRef.current = document.activeElement

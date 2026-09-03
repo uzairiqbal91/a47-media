@@ -129,7 +129,7 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="rounded-2xl sm:max-w-md sm:rounded-2xl">
+      <DialogContent className="theme-creator rounded-2xl sm:max-w-md sm:rounded-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-sans text-xl font-bold">
             <Lock className="h-5 w-5" />

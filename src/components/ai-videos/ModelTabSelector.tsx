@@ -70,7 +70,7 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
         aria-expanded={open}
         aria-label="Choose video model"
         className={cn(
-          'w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors',
+          'w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors lg:rounded-lg',
           'bg-background hover:border-primary/50',
           open ? 'border-primary ring-2 ring-primary/20' : 'border-input'
         )}
@@ -95,7 +95,7 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
         <div
           role="listbox"
           aria-label="Video models"
-          className="absolute z-50 mt-1 max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-lg border border-border bg-card"
+          className="absolute z-50 mt-1 max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-2xl border border-border bg-card lg:rounded-lg"
         >
           {MODEL_ORDER.map(id => {
             const model = AI_VIDEO_MODELS[id]
