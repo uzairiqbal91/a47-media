@@ -7,6 +7,7 @@ import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { MAX_LINKS_PER_TOPIC, MAX_SCAN_TOPICS, SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -294,6 +295,34 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     breakdown: z.string(),
     source_url: z.string(),
     model: z.string(),
+    note: z.string(),
+  })),
+  /**
+   * ENG-482 — note what is NOT here: no `article_id`, no `source_urls`, no `sources`. The scan is
+   * structurally incapable of being handed to generation as if it were research, which is the
+   * property the issue asks for. `discussion_links` is chatter and is named so it cannot be
+   * mistaken for the source list every other tool calls `source_urls`.
+   */
+  scan_trending: outputSchema(z.object({
+    status: z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable']),
+    platform: z.enum(SCAN_PLATFORMS),
+    platform_label: z.string(),
+    window_hours: z.number(),
+    window_enforced: z.boolean(),
+    topics: z.array(z.object({
+      rank: z.number(),
+      topic: z.string(),
+      why_trending: z.string(),
+      traction: z.string(),
+      discussion_links: z.array(z.string()),
+    })),
+    unreadable_reason: z.string().optional(),
+    discarded_uncorroborated: z.number().optional(),
+    // ENG-482 follow-up — the beat block. Declared in BOTH layers or the model never sees it.
+    subject_scanned: z.string(),
+    subject_source: z.enum(['operator', 'workspace_beat']),
+    beat: z.string().nullable(),
+    off_beat: z.boolean(),
     note: z.string(),
   })),
   remember_desk_habit: outputSchema(z.object({
@@ -779,6 +808,32 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     breakdown: safeText,
     source_url: safeUrl,
     model: safeStatus,
+    note: safeText,
+  })),
+  /** ENG-482 — the strict twin of the loose shape above. Both layers or the model sees neither. */
+  scan_trending: safeOutputContract(safeObject({
+    status: safeValue(z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable'])),
+    platform: safeValue(z.enum(SCAN_PLATFORMS)),
+    platform_label: safeString(40),
+    window_hours: safeCount,
+    window_enforced: safeBoolean,
+    topics: safeArray(safeObject({
+      rank: safeCount,
+      topic: safeString(200),
+      why_trending: safeString(500),
+      traction: safeString(200),
+      discussion_links: safeArray(safeUrl, MAX_LINKS_PER_TOPIC),
+    }), MAX_SCAN_TOPICS),
+    unreadable_reason: safeOptional(safeText),
+    discarded_uncorroborated: safeOptional(safeCount),
+    // 400, not 200: on a generic ask this field carries the BEAT, capped at BEAT_MAX_CHARS = 400.
+    // `safeString(200)` silently `slice`d it mid-word, so the model was shown a fragment of the
+    // subject it searched while the adjacent `beat` field showed the full string — two contradictory
+    // values in one result, with nothing raising an error.
+    subject_scanned: safeString(400),
+    subject_source: safeValue(z.enum(['operator', 'workspace_beat'])),
+    beat: safeNullable(safeString(400)),
+    off_beat: safeBoolean,
     note: safeText,
   })),
   remember_desk_habit: safeOutputContract(safeObject({

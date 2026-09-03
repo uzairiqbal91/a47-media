@@ -422,6 +422,8 @@ function StepPayload({ step, rendered }: { step: ToolGroupStep; rendered: boolea
 
 /** The operator-readable view of a step's result, or null when this tool has no bespoke renderer. */
 function renderedResult(step: ToolGroupStep): ReactNode | null {
+  const scan = scanData(step)
+  if (scan) return <ScanTrendingResult data={scan} />
   const data = researchData(step)
   return data ? <ResearchResult data={data} /> : null
 }
@@ -429,7 +431,18 @@ function renderedResult(step: ToolGroupStep): ReactNode | null {
 /** Whether {@link renderedResult} will produce something — asked before rendering, to avoid
  *  repeating inline sources as chips. Kept beside it so the two cannot disagree. */
 function hasRenderedResult(step: ToolGroupStep): boolean {
-  return researchData(step) !== undefined
+  return researchData(step) !== undefined || scanData(step) !== undefined
+}
+
+/**
+ * `?? undefined` so an explicit `data: null` is treated as "nothing to render" by BOTH
+ * {@link renderedResult} and {@link hasRenderedResult}. They used different truthiness tests on this
+ * value, so a null result counted as rendered — suppressing the fallback provenance chips — while
+ * rendering nothing, leaving a bare step row with no result view at all.
+ */
+function scanData(step: ToolGroupStep): ScanResultData | undefined {
+  if (step.toolName !== 'scan_trending') return undefined
+  return (step.result as { data?: ScanResultData | null } | undefined)?.data ?? undefined
 }
 
 function researchData(step: ToolGroupStep): ResearchResultData | undefined {
@@ -502,6 +515,152 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
       {data.summary && (
         <p className="line-clamp-3 text-[11px] leading-relaxed text-muted-foreground">
           {data.summary}
+        </p>
+      )}
+    </div>
+  )
+}
+
+interface ScanTopic {
+  rank?: number
+  topic?: string
+  why_trending?: string
+  traction?: string
+  /** Chatter. NEVER sources — the result carries no `source_urls` and no article id by design. */
+  discussion_links?: string[]
+}
+
+interface ScanResultData {
+  status?: 'found' | 'nothing_found' | 'uncorroborated' | 'no_subject' | 'platform_unreadable'
+  platform_label?: string
+  window_hours?: number
+  window_enforced?: boolean
+  topics?: ScanTopic[]
+  unreadable_reason?: string
+  discarded_uncorroborated?: number
+  subject_scanned?: string
+  subject_source?: 'operator' | 'workspace_beat'
+  beat?: string | null
+  off_beat?: boolean
+}
+
+/**
+ * ENG-482 — `scan_trending`'s result, labelled as what it is.
+ *
+ * ── Why this panel is not optional ──
+ * A ranked list beside a "write this" button reads as a list of STORIES. It is the opposite: it is
+ * what people are posting about, which is the category most in need of checking. The tool's own
+ * safety is structural — the result carries no `article_id` and no `source_urls`, so nothing here
+ * can be cited or published as verified fact whatever anyone believes about the screen. This panel
+ * exists so the screen does not say something the data contradicts, and it became required the
+ * moment the tool went to every client rather than staff only.
+ *
+ * So the header states "leads, not verified stories" ALWAYS — not only when something looks
+ * doubtful — and the per-topic links are labelled "chatter", visibly separate from the source rows
+ * `ResearchResult` renders directly above in the same timeline.
+ *
+ * The four statuses are distinct on purpose and must stay so: "the platform had nothing" and
+ * "topics were found but none could be evidenced" are different facts about the world, and
+ * collapsing them is the exact silent-empty failure the tool was built to avoid.
+ */
+function ScanTrendingResult({ data }: { data: ScanResultData }) {
+  const topics = Array.isArray(data.topics) ? data.topics : []
+  const platform = data.platform_label || 'social'
+
+  const notice =
+    data.status === 'platform_unreadable' ? data.unreadable_reason
+    : data.status === 'uncorroborated'
+      ? `Found ${data.discarded_uncorroborated ?? 'some'} possible ${
+          data.discarded_uncorroborated === 1 ? 'topic' : 'topics'
+        } on ${platform}, but could not verify a real post behind any of them, so none are shown. `
+        + 'That is not the same as nothing being discussed — worth asking again.'
+    : data.status === 'no_subject'
+      // NOT "nothing was discussed" — no search ran. Saying otherwise asserts something false about
+      // the world, which is the failure this whole tool is built around.
+      ? 'No subject to scan: this workspace has not said what it covers, so there was nothing to '
+        + 'look for. Name a topic, or complete the brand setup.'
+    : data.status === 'nothing_found'
+      ? `Nothing was being discussed about this on ${platform} in the last ${data.window_hours ?? 48} hours.`
+      : null
+
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      {topics.length > 0 && (
+        <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] font-medium leading-relaxed text-amber-700">
+          Leads, not verified stories — this is what people are posting about on {platform}, not
+          reporting. Nothing here is a source. Pick one and it goes through normal research first.
+        </p>
+      )}
+
+      {notice && (
+        <p className="rounded-md border border-black/10 bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
+          {notice}
+        </p>
+      )}
+
+      {topics.length > 0 && (
+        <ul className="max-h-72 overflow-y-auto rounded-md border border-black/10 bg-card/60">
+          {topics.map((t, i) => {
+            const links = Array.isArray(t.discussion_links) ? t.discussion_links : []
+            return (
+              <li key={`${t.topic}-${i}`} className="border-b border-black/5 px-2.5 py-2 last:border-b-0">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-[10px] tabular-nums text-muted-foreground">{t.rank ?? i + 1}.</span>
+                  <span className="text-[11px] font-medium leading-snug text-foreground">{t.topic}</span>
+                  {t.traction && (
+                    <span className="ml-auto flex-shrink-0 text-[10px] text-muted-foreground">
+                      {t.traction}
+                    </span>
+                  )}
+                </div>
+                {t.why_trending && (
+                  <p className="mt-0.5 pl-4 text-[11px] leading-relaxed text-muted-foreground">
+                    {t.why_trending}
+                  </p>
+                )}
+                {links.length > 0 && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-4">
+                    {/* "chatter", never "sources" — the word is the point. */}
+                    <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
+                      chatter
+                    </span>
+                    {links.map((url, j) => (
+                      <a
+                        key={`${url}-${j}`}
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={url}
+                        className="rounded border border-black/10 px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-black/[0.03]"
+                      >
+                        {hostOf(url)} post {j + 1}
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      {/* `subject_scanned` is guarded, not assumed: `subject_source` is 'workspace_beat' whenever the
+          operator named nothing — including the platform-unreadable and no-subject paths, where the
+          subject is '' and there was no beat. Without the check this printed "Scanned this brand’s
+          own beat:" with nothing after the colon, claiming a scan that never happened. */}
+      {(data.off_beat || (data.subject_source === 'workspace_beat' && data.subject_scanned)) && (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {data.off_beat
+            ? 'Outside this brand’s usual beat — you asked for it specifically.'
+            : `Scanned this brand’s own beat: ${data.subject_scanned}`}
+        </p>
+      )}
+
+      {/* Only X can bound the window server-side; saying so beats implying a freshness we cannot enforce. */}
+      {topics.length > 0 && data.window_enforced === false && (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {platform} results cannot be limited to a recent window — some of these may be older than
+          they look.
         </p>
       )}
     </div>

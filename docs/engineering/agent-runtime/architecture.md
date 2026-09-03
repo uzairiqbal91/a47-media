@@ -32,7 +32,7 @@ WorkflowAgent is the only supported newsroom chat runtime. Do not introduce Trig
 |---|---|
 | Workflow turn | `src/workflows/agent-turn.ts` |
 | Workflow tool adapters | `src/workflows/agent-tool-adapters.ts` |
-| Tool definitions and policy | `src/lib/agent/tool-registry.ts` and adjacent policy modules |
+| Tool definitions and policy | `src/lib/agent/tool-registrations.ts` (the declarations authors edit), `src/lib/agent/tool-registry.ts`, and adjacent policy modules |
 | Durable task/event storage | `src/lib/agent/durable/` |
 | Effect protocol and execution | `src/lib/agent/effects/` |
 | Runtime reconciliation | `src/lib/agent/durable/reconciler.ts` |
@@ -56,6 +56,8 @@ Each registered tool defines enough information for the runtime to enforce its b
 - credit ceiling where spending is possible.
 
 The registry, workflow adapters, and executor handlers must remain in parity. A tool cannot become effectful merely because its implementation calls an external service; its execution and approval classes must explicitly describe that behavior.
+
+The registry is also a **bundle-safety** boundary. Its static import graph is compiled into the workflow runtime, which has no Node.js built-ins available, so a tool's declaration may only reach pure modules — the compiler follows the module edge, not the symbol, so importing a single constant admits everything its module imports. Node-only work is reached instead through the dynamic import of the executors, and a violation is invisible to type checking and to the test suite; only a production build surfaces it. See [one static import into the workflow-safe registry breaks the build](../../solutions/build-errors/one-static-import-into-the-workflow-safe-registry-breaks-the-build.md).
 
 ## Authorization and policy
 
