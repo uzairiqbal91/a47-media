@@ -21,7 +21,7 @@ import {
 } from '../scan-trending'
 import { EXPECTED_AGENT_TOOLS } from '../tool-registry-types'
 import { getAgentToolRegistration } from '../tool-registry'
-import { resolveEnabledTools } from '../tool-policy'
+import { GATED_TOOLS, resolveEnabledTools } from '../tool-policy'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '../tool-output-contracts'
 import {
   scanStatusFromToolResult,
@@ -268,12 +268,15 @@ describe('the scan prompt', () => {
 })
 
 describe('registration — discovery that cannot masquerade as research', () => {
-  it('is registered, gated, and refused to unattended runs', () => {
+  it('is registered, available to every workspace, and refused to unattended runs', () => {
     expect(EXPECTED_AGENT_TOOLS).toContain('scan_trending')
     const reg = getAgentToolRegistration('scan_trending')
 
     expect(reg).toBeDefined()
-    expect(reg!.availability).toBe('gated')
+    // Andre 2026-09-04: every workspace, current AND future. `gated` would mean per-workspace
+    // allow-lists, and those REPLACE the default set — freezing each one against future tools.
+    expect(reg!.availability).toBe('default')
+    // Still never offered to a cron: a scan proposes work to a human.
     expect(reg!.headless).toBe('forbidden')
     // The credit is taken before the vendor call, so the run must be replay-safe: a durable
     // operation is what stops a replay charging twice for one question.
@@ -374,23 +377,30 @@ describe('the chat step line tells the honest empties apart', () => {
   })
 })
 
-describe('the system prompt promises a scan only where one can run', () => {
-  const workspace = (enabledTools?: string[]) => ({
-    name: 'Test Workspace',
-    agent_config: enabledTools ? { enabledTools } : {},
+/**
+ * Rollout is a REGISTRY decision, never a per-workspace one.
+ *
+ * `agent_config.enabledTools` REPLACES the default set rather than adding to it, so switching
+ * workspaces on individually hands each a frozen snapshot of today's tools that can never pick up
+ * tomorrow's. Fourteen workspaces were given such a list while this was being tested; all were
+ * cleared when the tool went to `default`. If it ever needs narrowing again, change `availability`.
+ */
+describe('every workspace gets the scan, including ones that do not exist yet', () => {
+  it('reaches a workspace with no agent_config at all', () => {
+    // A brand-new workspace starts here — this IS the "future workspaces" case.
+    expect(resolveEnabledTools({}).has('scan_trending')).toBe(true)
+    expect(resolveEnabledTools(null).has('scan_trending')).toBe(true)
+    expect(resolveEnabledTools(undefined).has('scan_trending')).toBe(true)
   })
 
-  /**
-   * `scan_trending` is gated, so the DEFAULT workspace must not be told it can scan. A capability
-   * sentence the runtime cannot honour is how the agent ends up offering work it cannot do.
-   */
-  it('says nothing about scanning when the tool is not enabled', () => {
-    const tools = resolveEnabledTools(workspace().agent_config)
-    expect(tools.has('scan_trending')).toBe(false)
+  it('reaches a workspace whose enabledTools is an empty list', () => {
+    // Two production workspaces are in exactly this state; an empty list means "use the defaults".
+    expect(resolveEnabledTools({ enabledTools: [] }).has('scan_trending')).toBe(true)
   })
 
-  it('enables it only when the workspace names it', () => {
-    const tools = resolveEnabledTools(workspace(['scan_trending', 'research_topic']).agent_config)
-    expect(tools.has('scan_trending')).toBe(true)
+  it('is NOT among the gated tools any more', () => {
+    expect(GATED_TOOLS).not.toContain('scan_trending')
+    // publish_content still is — this change must not have widened anything else.
+    expect(GATED_TOOLS).toContain('publish_content')
   })
 })

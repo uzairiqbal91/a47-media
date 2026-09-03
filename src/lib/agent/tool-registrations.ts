@@ -316,9 +316,16 @@ export function createAgentToolRegistry(
     /**
      * ENG-482 — read what a platform is TALKING ABOUT, then hand a topic to research_topic.
      *
-     * `availability: 'gated'` is the staff-first decision, not a technical one: the U0 measurement
-     * covered two beats, and a platform that refuses honestly on a beat still costs a live search
-     * to find that out. A workspace gets this by naming it in `agent_config.enabledTools`.
+     * `availability: 'default'` (Andre, 2026-09-04) — every workspace, current AND future.
+     *
+     * ⚠ IT IS DELIBERATELY *NOT* ROLLED OUT VIA `agent_config.enabledTools`. That field REPLACES the
+     * default set rather than adding to it, so switching workspaces on one by one hands each a
+     * frozen snapshot of today's tools that can never pick up tomorrow's. Fourteen workspaces were
+     * given such a list while this was being tested and all of them have been cleared. If this ever
+     * needs narrowing again, change THIS word — never write per-workspace allow-lists.
+     *
+     * Reaching every client is also what made the leads panel non-optional: a ranked list of
+     * unverified social chatter beside a "write this" button had to say what it is on its face.
      *
      * `headless: 'forbidden'` — a scan proposes work to a human. An unattended run has nobody to
      * pick from the list. ENG-529 (the daily editorial routine, which SUPERSEDED ENG-483's morning
@@ -362,7 +369,7 @@ export function createAgentToolRegistry(
           + '"trending" in it; the tool is already time-bounded by the server.',
         ),
       }),
-      executionClass: 'external_effect', approval: 'never', availability: 'gated',
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
       headless: 'forbidden',
       // `proven_pre_submit_only`, not `bounded_read`: the search is metered before the vendor call,
       // so a retry that cannot prove the first request never left would charge the operator twice
