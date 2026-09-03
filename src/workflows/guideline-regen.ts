@@ -102,7 +102,28 @@ async function promoteIfLive(
       changedByUserId: input.savedByUserId,
     })
     if (promotion.status === 'ok' || promotion.status === 'already_definitive') return 'promoted'
-    if (promotion.status === 'stale') return 'superseded'
+    if (promotion.status === 'stale') {
+      // ENG-481 round 2 — `stale` means only "this version is not the CURRENT row". Under the old
+      // model that always meant a newer save had superseded this one, and that save owned the
+      // follow-on work. On a live workspace it no longer does: a held draft sits above the
+      // promoted version by design, and the two callers that promote before enqueuing
+      // (`lens-draft-promotion.ts`, and the maintenance cron seeding from the definitive row)
+      // hand us a version that is definitive AND not current. Aborting there left the rules stale
+      // with nothing scheduled to rebuild them — the live save enqueues nothing now, so there is
+      // no second owner to fall back on.
+      //
+      // So ask the question the status cannot answer: is this version the one the writer reads?
+      // If it is, promotion is a no-op and the rebuild must still run. If it is not, a newer save
+      // genuinely superseded us and its own workflow owns the work.
+      const { data: row } = await client
+        .from('lens_versions')
+        .select('is_definitive')
+        .eq('id', input.versionId)
+        .maybeSingle()
+      return (row as { is_definitive?: boolean | null } | null)?.is_definitive === true
+        ? 'promoted'
+        : 'superseded'
+    }
 
     await reportOpsAlert(client, {
       kind: WORKSPACE_UNLOCK_FAILURE_KIND,

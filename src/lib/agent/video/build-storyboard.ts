@@ -26,6 +26,7 @@ import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import { styleDirective } from '@/lib/ai/story-studio/prompts'
 import { negativesList } from '@/lib/ai/seedance-prompt-kit'
 import { clampAssembledLensHead } from '@/lib/lens/lens-brief'
+import { clampToBoundary, GUIDELINE_SLOT_MAX_CHARS } from '@/lib/brand/brand-brief'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 export {
   MAX_SCENES,
@@ -198,9 +199,17 @@ function buildPrompts(input: BuildStoryboardInput): { system: string; user: stri
   // the fragment, not ship an opened wrapper that never closes (round 2). Null (nothing usable
   // survives the clamp) omits the block, same as no brand context at all.
   const brandBrief = brandContext?.trim() ? clampAssembledLensHead(brandContext) : null
-  // Same bound, same boundary-aware clamp: the rules are a document too, and a cut mid-heading
-  // ships half a rule. Null when nothing survives, which omits the block.
-  const editorialRules = guidelineContext?.trim() ? clampAssembledLensHead(guidelineContext) : null
+  // The guideline gets the GUIDELINE bound, not the lens-brief one. The first cut of this block
+  // reused `LENS_BRIEF_MAX_CHARS` — derived from the longest live lens card summary, 632 chars —
+  // which delivered about the first fifth of a 4,000-character rulebook while the Brand Setup
+  // page told the operator that video scripts read the rules. `GUIDELINE_SLOT_MAX_CHARS` is
+  // anchored to the longest live guideline instead, so every live one arrives whole and the
+  // clamp is a defensive ceiling. `clampToBoundary`, not the tag-aware lens clamp: guideline
+  // markdown carries no `<voice_fidelity_sample>` wrapper for that back-off to protect.
+  const clampedRules = guidelineContext?.trim()
+    ? clampToBoundary(guidelineContext, GUIDELINE_SLOT_MAX_CHARS)
+    : ''
+  const editorialRules = clampedRules.length > 0 ? clampedRules : null
 
   const user = [
     `<REQUEST>\n${prompt.trim()}\n</REQUEST>`,

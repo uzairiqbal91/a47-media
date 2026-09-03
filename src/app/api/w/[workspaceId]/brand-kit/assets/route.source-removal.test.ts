@@ -36,6 +36,9 @@ function makeDb(seed: {
   assets: Row[]
   occurrences: Row[]
   kit: Row
+  /** Make one write fail, to exercise the half-done paths. */
+  failOn?: { op: 'delete' | 'update'; table: string }
+  failStorage?: boolean
 }) {
   const tables: Record<string, Row[]> = {
     brand_kit_ingest_runs: [...seed.runs],
@@ -52,11 +55,16 @@ function makeDb(seed: {
     const rows = () => tables[table].filter((row) => filters.every((f) => f(row)))
     q.select = () => q
     q.eq = (col: string, val: unknown) => { filters.push((r) => r[col] === val); return q }
+    q.neq = (col: string, val: unknown) => { filters.push((r) => r[col] !== val); return q }
     q.in = (col: string, vals: unknown[]) => { filters.push((r) => vals.includes(r[col])); return q }
     q.is = (col: string, val: unknown) => { filters.push((r) => r[col] === val); return q }
     q.maybeSingle = async () => ({ data: rows()[0] ?? null, error: null })
     const run = () => {
       const matched = rows()
+      if (mode !== 'select' && seed.failOn?.op === mode && seed.failOn.table === table) {
+        writes.push({ op: mode, table, payload, matched: [] })
+        return { data: null, error: { message: `injected ${mode} failure on ${table}` } }
+      }
       if (mode === 'delete') {
         writes.push({ op: 'delete', table, matched: matched.map((r) => String(r.id)) })
         tables[table] = tables[table].filter((r) => !matched.includes(r))
@@ -78,7 +86,10 @@ function makeDb(seed: {
     }),
     storage: {
       from: () => ({
-        remove: async (paths: string[]) => { removedPaths.push(paths); return { error: null } },
+        remove: async (paths: string[]) => {
+          removedPaths.push(paths)
+          return seed.failStorage ? { error: { message: 'injected storage failure' } } : { error: null }
+        },
       }),
     },
   }
@@ -96,8 +107,8 @@ const RUN_IG_1 = 'run-ig-1'
 const RUN_IG_2 = 'run-ig-2'
 const RUN_WEB = 'run-web'
 
-function seed() {
-  return makeDb({
+function seedParts() {
+  return {
     runs: [
       { id: RUN_IG_1, client_workspace_id: WS, source_type: 'instagram', source_ref: '@takaful' },
       { id: RUN_IG_2, client_workspace_id: WS, source_type: 'instagram', source_ref: '@takaful' },
@@ -112,6 +123,13 @@ function seed() {
       { id: 'a-upload', client_workspace_id: WS, storage_path: 'p/upload.jpg', ingest_run_id: null },
       // website-only
       { id: 'a-web', client_workspace_id: WS, storage_path: 'p/web.jpg', ingest_run_id: RUN_WEB },
+      // the Primary Logo: an upload, invisible in every reference group, and not collateral
+      { id: 'a-logo', client_workspace_id: WS, storage_path: 'p/logo.png', ingest_run_id: null, kind: 'logo' },
+      // an upload whose bytes a later scrape matched — SHA-1 dedupe reuses the row, so it still
+      // reads as an upload while a live carousel depends on it
+      { id: 'a-upload-shared', client_workspace_id: WS, storage_path: 'p/upshared.jpg', ingest_run_id: null },
+      // a plain upload: no run, no occurrence anywhere. The only thing "Remove all" may take.
+      { id: 'a-upload-pure', client_workspace_id: WS, storage_path: 'p/pure.jpg', ingest_run_id: null },
     ],
     occurrences: [
       { asset_id: 'a-only', ingest_run_id: RUN_IG_1 },
@@ -120,6 +138,7 @@ function seed() {
       { asset_id: 'a-shared', ingest_run_id: RUN_WEB },
       { asset_id: 'a-upload', ingest_run_id: RUN_IG_1 },
       { asset_id: 'a-web', ingest_run_id: RUN_WEB },
+      { asset_id: 'a-upload-shared', ingest_run_id: RUN_WEB },
     ],
     kit: {
       id: 'kit-1',
@@ -138,7 +157,11 @@ function seed() {
         website_signal: { url: 'https://takaful.example', colors: ['#111111'], fonts: [] },
       },
     },
-  })
+  }
+}
+
+function seed() {
+  return makeDb(seedParts())
 }
 
 beforeEach(() => {
@@ -159,7 +182,7 @@ describe('DELETE { source } — a handle, across every run of it', () => {
 
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toMatchObject({ success: true, removed: 1, kept: 2 })
-    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-shared', 'a-upload', 'a-web'])
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-shared', 'a-upload', 'a-upload-pure', 'a-upload-shared', 'a-web'])
     expect(db.removedPaths.flat()).toEqual(['p/only.jpg'])
   })
 
@@ -219,8 +242,8 @@ describe('DELETE { source } — the website', () => {
 
     const res = await call({ source: { sourceType: 'website', sourceRef: 'https://takaful.example' } })
 
-    await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 1 })
-    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-only', 'a-shared', 'a-upload'])
+    await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2 })
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-shared', 'a-upload', 'a-upload-pure', 'a-upload-shared'])
     const identity = db.tables.brand_kits[0].visual_identity as Record<string, unknown>
     expect(identity).not.toHaveProperty('website_signal')
     // The selection did not name a-web, so it is left exactly as it was.
@@ -234,8 +257,9 @@ describe('DELETE { uploads: true }', () => {
     const db = seed()
     arrange(db)
     const res = await call({ uploads: true })
-    await expect(res.json()).resolves.toMatchObject({ removed: 1 })
-    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-only', 'a-shared', 'a-web'])
+    await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2 })
+    // a-logo is a logo; a-upload and a-upload-shared are load-bearing for a live source. All stay.
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-shared', 'a-upload', 'a-upload-shared', 'a-web'])
   })
 })
 
@@ -265,5 +289,89 @@ describe('DELETE { id } — the per-asset path now prunes too', () => {
     expect(identity).not.toHaveProperty('carousel_style_profile')
     expect(identity).not.toHaveProperty('style_reference_kind')
     expect(db.tables.brand_kit_assets).toEqual([])
+  })
+})
+
+describe('what a bulk removal must never take', () => {
+  it('leaves the Primary Logo alone — it is in no group, so it is not collateral', async () => {
+    const db = seed()
+    arrange(db)
+    await call({ uploads: true })
+    expect(db.tables.brand_kit_assets.some((r) => r.id === 'a-logo')).toBe(true)
+
+    const db2 = seed()
+    arrange(db2)
+    await call({ source: { sourceType: 'website', sourceRef: 'https://takaful.example' } })
+    expect(db2.tables.brand_kit_assets.some((r) => r.id === 'a-logo')).toBe(true)
+  })
+
+  it('keeps an upload a live scrape reused, and counts it as kept', async () => {
+    // SHA-1 dedupe reuses the upload's row rather than inserting a second asset, so an upload can
+    // be the image a live Instagram carousel renders. "Remove all" must not take it.
+    const db = seed()
+    arrange(db)
+    const res = await call({ uploads: true })
+    await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2 })
+    expect(db.tables.brand_kit_assets.some((r) => r.id === 'a-upload-shared')).toBe(true)
+    expect(db.tables.brand_kit_assets.some((r) => r.id === 'a-upload')).toBe(true)
+    expect(db.tables.brand_kit_assets.some((r) => r.id === 'a-upload-pure')).toBe(false)
+  })
+})
+
+describe('dryRun — the number the operator confirms', () => {
+  it('answers what would go and writes NOTHING', async () => {
+    const db = seed()
+    arrange(db)
+    const res = await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' }, dryRun: true })
+    await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2, dryRun: true })
+    expect(db.writes).toEqual([])
+    expect(db.removedPaths).toEqual([])
+    expect(db.tables.brand_kit_assets).toHaveLength(7)
+  })
+
+  it('matches what the real removal then does', async () => {
+    const dry = seed()
+    arrange(dry)
+    const dryBody = (await (await call({ uploads: true, dryRun: true })).json()) as { removed: number }
+    const wet = seed()
+    arrange(wet)
+    const wetBody = (await (await call({ uploads: true })).json()) as { removed: number }
+    expect(dryBody.removed).toBe(wetBody.removed)
+  })
+})
+
+describe('half-done removals are reported, not papered over', () => {
+  it('a failed re-point keeps the run rows rather than relabelling a scraped image an upload', async () => {
+    // `ingest_run_id` is ON DELETE SET NULL and NULL means "uploaded". Dropping the runs after a
+    // failed re-point would hand a-shared a NULL run — and the next "Remove all" would destroy it.
+    const db = makeDb({ ...seedParts(), failOn: { op: 'update', table: 'brand_kit_assets' } })
+    arrange(db)
+
+    const res = await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' } })
+
+    expect(res.status).toBe(500)
+    expect(db.tables.brand_kit_ingest_runs.map((r) => r.id).sort()).toEqual([RUN_IG_1, RUN_IG_2, RUN_WEB].sort())
+    const shared = db.tables.brand_kit_assets.find((r) => r.id === 'a-shared')
+    expect(shared?.ingest_run_id).toBe(RUN_IG_2)
+  })
+
+  it('a failed delete puts the operator’s style declarations back', async () => {
+    const db = makeDb({ ...seedParts(), failOn: { op: 'delete', table: 'brand_kit_assets' } })
+    arrange(db)
+
+    const res = await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' } })
+
+    expect(res.status).toBe(500)
+    const identity = db.tables.brand_kits[0].visual_identity as Record<string, unknown>
+    expect(identity.style_reference_asset_ids).toEqual(['a-only', 'a-shared'])
+    expect(identity).toHaveProperty('carousel_style_profile')
+    expect(identity).toHaveProperty('style_reference_complete')
+  })
+
+  it('reports orphaned files rather than claiming a clean removal', async () => {
+    const db = makeDb({ ...seedParts(), failStorage: true })
+    arrange(db)
+    const res = await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' } })
+    await expect(res.json()).resolves.toMatchObject({ removed: 1, storageFailures: 1 })
   })
 })

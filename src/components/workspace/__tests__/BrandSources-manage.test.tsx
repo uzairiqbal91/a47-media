@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), warning: vi.fn() } }))
 // The upload path's client-side compressor is irrelevant here — keep it out of the test.
 vi.mock('@/lib/ai/image-compress', () => ({
   compressToJpeg: vi.fn(),
@@ -464,7 +464,13 @@ describe('references grouped by source (ENG-481 round 2)', () => {
       const method = init?.method ?? 'GET'
       calls.push({ url: String(url), method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
       if (method === 'DELETE') {
-        return new Response(JSON.stringify({ success: true, removed: 2, kept: 0, storageFailures: 0 }), { status: 200 })
+        const parsed = init?.body ? JSON.parse(String(init.body)) : {}
+        // The dry run and the real removal answer the same numbers — that is the point of asking
+        // the same pass twice.
+        return new Response(
+          JSON.stringify({ success: true, removed: 2, kept: 1, storageFailures: 0, ...(parsed.dryRun ? { dryRun: true } : {}) }),
+          { status: 200 },
+        )
       }
       return new Response(JSON.stringify(GROUPED), { status: 200 })
     }) as unknown as typeof fetch
@@ -494,8 +500,14 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove source' }))
     })
-    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
-    expect(screen.getByText(/Remove @takaful and the 2 images it brought in\?/)).toBeInTheDocument()
+    // Arming asks the server what would go; it must not delete anything yet.
+    const destructive = (c: { method: string; body?: unknown }) =>
+      c.method === 'DELETE' && !(c.body as { dryRun?: boolean } | undefined)?.dryRun
+    expect(calls.some(destructive)).toBe(false)
+    expect(calls.some((c) => c.method === 'DELETE' && (c.body as { dryRun?: boolean }).dryRun)).toBe(true)
+    // The count in the confirm is the SERVER's, not the gallery's.
+    expect(screen.getByText(/Remove @takaful and the 2 images it brought in/)).toBeInTheDocument()
+    expect(screen.getByText(/1 image shared with another source will stay/)).toBeInTheDocument()
     expect(screen.getByText(/past posts keep their images/i)).toBeInTheDocument()
 
     await act(async () => {
@@ -539,6 +551,34 @@ describe('references grouped by source (ENG-481 round 2)', () => {
       fireEvent.click(screen.getByRole('button', { name: /^keep$/i }))
     })
     expect(screen.queryByText(/it brought in/)).toBeNull()
-    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    expect(
+      calls.some((c) => c.method === 'DELETE' && !(c.body as { dryRun?: boolean } | undefined)?.dryRun),
+    ).toBe(false)
+  })
+
+  it('says so when the files could not be deleted, instead of reporting a clean removal', async () => {
+    global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (method === 'DELETE') {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : {}
+        return new Response(
+          JSON.stringify({ success: true, removed: 2, kept: 0, storageFailures: parsed.dryRun ? 0 : 2 }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify(GROUPED), { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('reference-group-instagram:@takaful'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove source' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^remove$/i }))
+    })
+    await waitFor(() =>
+      expect(vi.mocked(toast.warning)).toHaveBeenCalledWith(expect.stringMatching(/2 image files could not be deleted/)),
+    )
   })
 })

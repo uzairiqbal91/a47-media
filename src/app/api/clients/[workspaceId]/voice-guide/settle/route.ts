@@ -124,7 +124,23 @@ export async function POST(req: NextRequest, { params }: Params) {
       actorUserId: user.id,
     })
     if (outcome.status !== 'promoted') {
-      return NextResponse.json({ ok: false, status: outcome.status }, { status: 409 })
+      // The screen renders `error`/`detail`; a body carrying only `status` gave the operator
+      // "Could not apply the draft." with no cause, for three refusals that each want a
+      // different next action.
+      return NextResponse.json(
+        {
+          ok: false,
+          status: outcome.status,
+          error: outcome.status,
+          detail:
+            outcome.status === 'no_am'
+              ? 'Nobody is named as this client\u2019s account manager, so the draft cannot be put in front of the writer. Appoint one, then try again.'
+              : outcome.status === 'stale'
+                ? 'Someone saved another change first. Reload, read the newest draft, and decide again.'
+                : 'That version could not be found. Reload and try again.',
+        },
+        { status: 409 },
+      )
     }
     return NextResponse.json({
       ok: true,

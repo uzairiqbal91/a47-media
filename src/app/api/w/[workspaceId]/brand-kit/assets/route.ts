@@ -530,6 +530,10 @@ export async function DELETE(
     const { client } = actor
 
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
+    // `dryRun` answers "what would this remove?" with the SAME pass that does the removing, so the
+    // number the operator confirms cannot disagree with the number that is deleted. The gallery's
+    // own count comes from the GET's capped 120 assets and would understate a large kit.
+    const dryRun = body.dryRun === true
 
     // ─── ENG-481 round 2: remove a whole SOURCE, or every upload ───
     //
@@ -546,12 +550,12 @@ export async function DELETE(
       if (!sourceType || !sourceRef) {
         return NextResponse.json({ error: 'source.sourceType and source.sourceRef are required' }, { status: 400 })
       }
-      const removed = await removeSource(client, workspaceId, { sourceType, sourceRef })
+      const removed = await removeSource(client, workspaceId, { sourceType, sourceRef }, { dryRun })
       if ('error' in removed) return NextResponse.json({ error: removed.error }, { status: removed.status })
       return NextResponse.json({ success: true, ...removed })
     }
     if (body.uploads === true) {
-      const removed = await removeUploads(client, workspaceId)
+      const removed = await removeUploads(client, workspaceId, { dryRun })
       if ('error' in removed) return NextResponse.json({ error: removed.error }, { status: removed.status })
       return NextResponse.json({ success: true, ...removed })
     }
@@ -574,7 +578,7 @@ export async function DELETE(
     // BEFORE the row goes: a selection naming a deleted id is the dangling-reference bug the
     // carousel renderer trips over (`carousel-style-profile.ts` treats a non-empty list of dead
     // ids as "a selection exists" and skips its default path).
-    await pruneVisualIdentityReferences(client, workspaceId, [id])
+    const priorIdentity = await pruneVisualIdentityReferences(client, workspaceId, [id])
 
     const { error: deleteError } = await client
       .from('brand_kit_assets')
@@ -583,6 +587,7 @@ export async function DELETE(
       .eq('client_workspace_id', workspaceId)
     if (deleteError) {
       console.error('[brand-kit/assets] delete failed:', deleteError.message)
+      await restoreVisualIdentity(client, workspaceId, priorIdentity)
       return NextResponse.json({ error: 'Failed to delete the reference' }, { status: 500 })
     }
 
@@ -603,8 +608,19 @@ export async function DELETE(
 }
 
 type RemovalOutcome =
-  | { removed: number; kept: number; storageFailures: number }
+  | { removed: number; kept: number; storageFailures: number; dryRun?: true }
   | { error: string; status: number }
+
+/**
+ * Assets a bulk removal may touch: never a LOGO.
+ *
+ * The gallery groups exclude `kind = 'logo'` (`BrandSources.tsx` filters it out of
+ * `ungroupedAssets`), so a logo appears in no group's count and in no group's tiles. A bulk delete
+ * that removed it anyway would destroy the Primary Logo — the exact layer carousels and editable
+ * exports use — from a control that showed the operator nothing about it. The logo has its own
+ * "Replace logo" affordance; it is not collateral for "Remove source".
+ */
+const BULK_REMOVABLE_KINDS_FILTER = 'logo'
 
 /**
  * Remove one source — every run of (type, ref) — and what it alone brought in.
@@ -616,6 +632,11 @@ type RemovalOutcome =
  * it belongs to — `brand_kit_assets.ingest_run_id` is ON DELETE SET NULL, and NULL means "a staff
  * member uploaded this", so a cascade would relabel a scraped image as an upload.
  *
+ * `dryRun` answers "what would this remove?" without writing anything. The confirm on the screen
+ * asks for it, so the number the operator agrees to is computed by the SAME pass that does the
+ * deleting — the gallery's own count is capped at the 120 assets the GET returns and would
+ * understate a large kit badly.
+ *
  * Removing the website source also drops `visual_identity.website_signal`. The colours and
  * typefaces already merged from it stay — the blob is one merged document, not per-source — and
  * the confirm copy on the screen says so.
@@ -624,6 +645,7 @@ async function removeSource(
   client: SupabaseClient,
   workspaceId: string,
   source: { sourceType: string; sourceRef: string },
+  options: { dryRun?: boolean } = {},
 ): Promise<RemovalOutcome> {
   const { data: runRows, error: runError } = await client
     .from('brand_kit_ingest_runs')
@@ -641,6 +663,7 @@ async function removeSource(
     .from('brand_kit_assets')
     .select('id, storage_path, ingest_run_id')
     .eq('client_workspace_id', workspaceId)
+    .neq('kind', BULK_REMOVABLE_KINDS_FILTER)
   if (assetError) return { error: 'Failed to read the references', status: 500 }
   const assets = (assetRows ?? []) as Array<{ id: string; storage_path: string; ingest_run_id: string | null }>
   const { data: occurrenceRows, error: occurrenceError } = assets.length
@@ -677,7 +700,11 @@ async function removeSource(
     toDelete.push({ id: asset.id, storage_path: asset.storage_path })
   }
 
-  await pruneVisualIdentityReferences(
+  if (options.dryRun) {
+    return { removed: toDelete.length, kept, storageFailures: 0, dryRun: true }
+  }
+
+  const priorIdentity = await pruneVisualIdentityReferences(
     client,
     workspaceId,
     toDelete.map((a) => a.id),
@@ -690,7 +717,13 @@ async function removeSource(
       .delete()
       .eq('client_workspace_id', workspaceId)
       .in('id', toDelete.map((a) => a.id))
-    if (deleteError) return { error: 'Failed to remove the references', status: 500 }
+    if (deleteError) {
+      // The prune already ran. `style_reference_complete` and `_kind` are operator DECLARATIONS,
+      // not values anything recomputes — losing them silently changes how the reference conditions
+      // generation. Put the selection back before reporting the failure.
+      await restoreVisualIdentity(client, workspaceId, priorIdentity)
+      return { error: 'Failed to remove the references', status: 500 }
+    }
   }
 
   let storageFailures = 0
@@ -703,8 +736,28 @@ async function removeSource(
     }
   }
 
+  // Re-point BEFORE the run rows go, and only delete them if every re-point landed. The FK is
+  // ON DELETE SET NULL and a NULL run reads as "a staff member uploaded this", so a survivor left
+  // pointing at a deleted run would be relabelled an upload — and the next "Remove all" on the
+  // uploads row would destroy it.
+  let repointFailed = false
   for (const { id, runId } of toRepoint) {
-    await client.from('brand_kit_assets').update({ ingest_run_id: runId }).eq('id', id).eq('client_workspace_id', workspaceId)
+    const { error: repointError } = await client
+      .from('brand_kit_assets')
+      .update({ ingest_run_id: runId })
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+    if (repointError) {
+      repointFailed = true
+      console.error('[brand-kit/assets] could not re-point a shared reference:', repointError.message)
+    }
+  }
+
+  if (repointFailed) {
+    // The references are gone, which is what was asked. Keeping the run rows is the safe half of
+    // a half-done job: they render as spent scrape history, where a NULL run would silently
+    // reclassify someone's scraped image as their upload.
+    return { error: 'Removed the references, but the source could not be cleared. Reload and try again.', status: 500 }
   }
 
   const { error: runDeleteError } = await client
@@ -719,27 +772,57 @@ async function removeSource(
   return { removed: toDelete.length, kept, storageFailures }
 }
 
-/** Every reference a staff member uploaded directly (no ingest run, no occurrence row). */
+/**
+ * Every reference a staff member uploaded directly — and ONLY those.
+ *
+ * `ingest_run_id IS NULL` is how an upload is recognised everywhere, but it is not sufficient on
+ * its own: `persistAsset` de-duplicates on SHA-1, so a later scrape that mirrors the same bytes
+ * REUSES the upload's row and adds an occurrence row rather than inserting a second asset. That
+ * image is now load-bearing for a live Instagram carousel while still looking like an upload.
+ * Removing it here would take a slide out of a source nobody asked to touch, so an upload with
+ * any occurrence row is kept and counted, exactly as `removeSource` keeps a shared asset.
+ */
 async function removeUploads(
   client: SupabaseClient,
   workspaceId: string,
+  options: { dryRun?: boolean } = {},
 ): Promise<RemovalOutcome> {
   const { data: rows, error } = await client
     .from('brand_kit_assets')
     .select('id, storage_path')
     .eq('client_workspace_id', workspaceId)
+    .neq('kind', BULK_REMOVABLE_KINDS_FILTER)
     .is('ingest_run_id', null)
   if (error) return { error: 'Failed to read the uploads', status: 500 }
-  const uploads = (rows ?? []) as Array<{ id: string; storage_path: string }>
-  if (uploads.length === 0) return { removed: 0, kept: 0, storageFailures: 0 }
+  const candidates = (rows ?? []) as Array<{ id: string; storage_path: string }>
+  if (candidates.length === 0) return { removed: 0, kept: 0, storageFailures: 0, ...(options.dryRun ? { dryRun: true as const } : {}) }
 
-  await pruneVisualIdentityReferences(client, workspaceId, uploads.map((a) => a.id))
+  const { data: occurrenceRows, error: occurrenceError } = await client
+    .from('brand_kit_asset_sources')
+    .select('asset_id')
+    .in('asset_id', candidates.map((a) => a.id))
+  if (occurrenceError) return { error: 'Failed to read the uploads', status: 500 }
+  const shared = new Set(
+    ((occurrenceRows ?? []) as Array<{ asset_id: string }>).map((row) => row.asset_id),
+  )
+  const uploads = candidates.filter((a) => !shared.has(a.id))
+  const kept = candidates.length - uploads.length
+
+  if (options.dryRun) {
+    return { removed: uploads.length, kept, storageFailures: 0, dryRun: true }
+  }
+  if (uploads.length === 0) return { removed: 0, kept, storageFailures: 0 }
+
+  const priorIdentity = await pruneVisualIdentityReferences(client, workspaceId, uploads.map((a) => a.id))
   const { error: deleteError } = await client
     .from('brand_kit_assets')
     .delete()
     .eq('client_workspace_id', workspaceId)
     .in('id', uploads.map((a) => a.id))
-  if (deleteError) return { error: 'Failed to remove the uploads', status: 500 }
+  if (deleteError) {
+    await restoreVisualIdentity(client, workspaceId, priorIdentity)
+    return { error: 'Failed to remove the uploads', status: 500 }
+  }
 
   let storageFailures = 0
   for (let i = 0; i < uploads.length; i += 100) {
@@ -747,7 +830,23 @@ async function removeUploads(
     const { error: storageError } = await client.storage.from(BRAND_KIT_BUCKET).remove(batch)
     if (storageError) storageFailures += batch.length
   }
-  return { removed: uploads.length, kept: 0, storageFailures }
+  return { removed: uploads.length, kept, storageFailures }
+}
+
+/** Put back the exact `visual_identity` a prune replaced, when the delete it preceded failed. */
+async function restoreVisualIdentity(
+  client: SupabaseClient,
+  workspaceId: string,
+  prior: Record<string, unknown> | null,
+): Promise<void> {
+  if (!prior) return
+  const { error } = await client
+    .from('brand_kits')
+    .update({ visual_identity: prior, updated_at: new Date().toISOString() })
+    .eq('client_workspace_id', workspaceId)
+  if (error) {
+    console.error('[brand-kit/assets] could not restore visual_identity after a failed delete:', error.message)
+  }
 }
 
 /**
@@ -765,15 +864,15 @@ async function pruneVisualIdentityReferences(
   workspaceId: string,
   deletedAssetIds: string[],
   options: { dropWebsiteSignal?: boolean } = {},
-): Promise<void> {
-  if (deletedAssetIds.length === 0 && !options.dropWebsiteSignal) return
+): Promise<Record<string, unknown> | null> {
+  if (deletedAssetIds.length === 0 && !options.dropWebsiteSignal) return null
   const { data: kit } = await client
     .from('brand_kits')
     .select('id, visual_identity')
     .eq('client_workspace_id', workspaceId)
     .maybeSingle()
   const identity = (kit as { id: string; visual_identity?: Record<string, unknown> | null } | null)?.visual_identity
-  if (!kit || !identity || typeof identity !== 'object') return
+  if (!kit || !identity || typeof identity !== 'object') return null
 
   const deleted = new Set(deletedAssetIds)
   const next: Record<string, unknown> = { ...identity }
@@ -807,14 +906,17 @@ async function pruneVisualIdentityReferences(
     changed = true
   }
 
-  if (!changed) return
+  if (!changed) return null
   const { error } = await client
     .from('brand_kits')
     .update({ visual_identity: next, updated_at: new Date().toISOString() })
     .eq('id', (kit as { id: string }).id)
   if (error) {
     console.error('[brand-kit/assets] visual_identity prune failed:', error.message)
+    return null
   }
+  // Returned so a caller whose delete then fails can put the operator's declarations back.
+  return identity as Record<string, unknown>
 }
 
 /**

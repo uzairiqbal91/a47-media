@@ -277,6 +277,21 @@ export async function applyLensReview(
 
   const rewrites = rewritesToApply(run.findings)
 
+  // The version the writer reads NOW, resolved BEFORE either branch acts.
+  //
+  // ENG-481 round 2 hoisted this above the all-rejected branch. That branch used to stamp the run
+  // finished and then promote `run.lensVersionId` without checking it was still current — so a
+  // save landing between the review and the walk-through closed the run forever (`already_finished`
+  // on every retry) while promoting nothing. Both branches now refuse the same way, and neither
+  // writes anything when the document has moved underneath the review.
+  const current = await getCurrentLensVersion(client, {
+    workspaceId: params.workspaceId,
+    lensType: 'master',
+  })
+  if (!current || current.versionId !== run.lensVersionId) {
+    return { status: 'lens_changed', currentVersion: current?.versionNumber ?? null }
+  }
+
   // Record that the walk-through is finished even when nothing changes. An all-rejected review IS a
   // completed review — leaving it open would show the operator an in-progress badge forever for work
   // they finished, which is the same "forever pending" failure the stale reaper exists to prevent.
@@ -293,17 +308,9 @@ export async function applyLensReview(
     return { status: 'nothing_to_apply', applied: 0, promotion }
   }
 
-  // The version the writer reads NOW. Compared against the reviewed one by IDENTITY, not by number:
-  // a regenerate produces a new row, and a number comparison alone would pass if numbering restarted
-  // or if two rows shared a number.
-  const current = await getCurrentLensVersion(client, {
-    workspaceId: params.workspaceId,
-    lensType: 'master',
-  })
-  if (!current || current.versionId !== run.lensVersionId) {
-    return { status: 'lens_changed', currentVersion: current?.versionNumber ?? null }
-  }
-
+  // Compared against the reviewed one by IDENTITY above, not by number: a regenerate produces a
+  // new row, and a number comparison alone would pass if numbering restarted or if two rows
+  // shared a number.
   const markdown = getMasterLensMarkdown({
     lens_type: 'master',
     json_payload: current.jsonPayload,

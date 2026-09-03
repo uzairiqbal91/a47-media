@@ -200,6 +200,9 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [uploadIds, setUploadIds] = useState<string[]>([])
   const [confirmingSourceKey, setConfirmingSourceKey] = useState<string | null>(null)
   const [removingSourceKey, setRemovingSourceKey] = useState<string | null>(null)
+  /** What the SERVER says this removal would take, asked when the confirm is armed. */
+  const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number } | null>(null)
+  const [armingSourceKey, setArmingSourceKey] = useState<string | null>(null)
   const [carousels, setCarousels] = useState<CarouselGroup[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
@@ -685,6 +688,39 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
    * confirms inline (never a browser dialog), names the count, and is disabled while in flight:
    * a double-click would send a second DELETE that 404s and toast a lie.
    */
+  /**
+   * Ask the server what this removal would take, then arm the confirm with ITS number.
+   *
+   * The row's own count comes from the gallery, which the GET caps at 120 assets — on a large kit
+   * it can be a fraction of what a removal would actually delete. The confirm is the last thing
+   * the operator reads before an irreversible act, so the number in it comes from the same pass
+   * that does the deleting.
+   */
+  async function armRemoval(group: SourceGroup | 'uploads') {
+    const key = group === 'uploads' ? 'uploads' : group.key
+    setArmingSourceKey(key)
+    setConfirmCounts(null)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          group === 'uploads'
+            ? { uploads: true, dryRun: true }
+            : { source: { sourceType: group.sourceType, sourceRef: group.sourceRef }, dryRun: true },
+        ),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string; removed?: number; kept?: number }
+      if (!res.ok) throw new Error(data.error || 'Could not read the source')
+      setConfirmCounts({ removed: data.removed ?? 0, kept: data.kept ?? 0 })
+      setConfirmingSourceKey(key)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not read the source')
+    } finally {
+      setArmingSourceKey(null)
+    }
+  }
+
   async function removeSource(group: SourceGroup | 'uploads') {
     const key = group === 'uploads' ? 'uploads' : group.key
     if (removingSourceKey) return
@@ -700,11 +736,24 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             : { source: { sourceType: group.sourceType, sourceRef: group.sourceRef } },
         ),
       })
-      const data = (await res.json().catch(() => ({}))) as { error?: string; removed?: number; kept?: number }
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string
+        removed?: number
+        kept?: number
+        storageFailures?: number
+      }
       if (!res.ok) throw new Error(data.error || 'Could not remove the source')
       const kept = data.kept ? ` ${data.kept} shared with another source stayed.` : ''
       toast.success(`Removed ${data.removed ?? 0} reference${data.removed === 1 ? '' : 's'}.${kept}`)
+      // Rows gone, files left behind. Nothing reconciles that, so saying "removed" alone would be
+      // the comfortable half of the truth.
+      if (data.storageFailures) {
+        toast.warning(
+          `${data.storageFailures} image file${data.storageFailures === 1 ? '' : 's'} could not be deleted from storage. The references are gone from this client's brand kit.`,
+        )
+      }
       setConfirmingSourceKey(null)
+      setConfirmCounts(null)
       await refresh()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not remove the source')
@@ -887,6 +936,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     return groups
   })()
 
+  const groupedAssetCount = referenceGroups.reduce((total, group) => total + group.count, 0)
+
   function renderReferenceGroup(group: ReferenceGroup) {
     const groupCarousels = group.carousels
     const groupSingles = group.singles
@@ -910,21 +961,32 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           {canRemove && !confirming && (
             <button
               type="button"
-              disabled={removingSourceKey !== null}
+              disabled={removingSourceKey !== null || armingSourceKey !== null}
               onClick={(event) => {
                 event.preventDefault()
-                setConfirmingSourceKey(group.key)
+                void armRemoval(group.kind === 'uploads' ? 'uploads' : group.source!)
               }}
               className="font-sans text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
             >
-              {group.kind === 'uploads' ? 'Remove all' : 'Remove source'}
+              {armingSourceKey === group.key
+                ? 'Checking…'
+                : group.kind === 'uploads'
+                  ? 'Remove all'
+                  : 'Remove source'}
             </button>
           )}
         </summary>
         {confirming && (
           <div className="mx-4 mb-3 space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
             <p className="font-sans text-xs text-foreground">
-              Remove {group.kind === 'uploads' ? 'every uploaded reference' : `${group.label} and the ${group.count} image${group.count === 1 ? '' : 's'} it brought in`}? This cannot be undone — past posts keep their images.
+              Remove{' '}
+              {group.kind === 'uploads'
+                ? `${confirmCounts?.removed ?? 0} uploaded reference${confirmCounts?.removed === 1 ? '' : 's'}`
+                : `${group.label} and the ${confirmCounts?.removed ?? 0} image${confirmCounts?.removed === 1 ? '' : 's'} it brought in`}
+              ? This cannot be undone — past posts keep their images.
+              {confirmCounts?.kept
+                ? ` ${confirmCounts.kept} image${confirmCounts.kept === 1 ? '' : 's'} shared with another source will stay.`
+                : ''}
               {group.kind === 'source' && group.source?.sourceType === 'website'
                 ? ' Colours and typefaces already read from it stay until you re-read another source.'
                 : ''}
@@ -946,7 +1008,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                 variant="ghost"
                 size="sm"
                 disabled={removing}
-                onClick={() => setConfirmingSourceKey(null)}
+                onClick={() => {
+                  setConfirmingSourceKey(null)
+                  setConfirmCounts(null)
+                }}
                 className="h-7 px-2 text-xs"
               >
                 Keep
@@ -1314,7 +1379,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       {assets.length > 0 ? (
         <div className="space-y-3">
           <p className="font-sans text-xs text-muted-foreground">
-            {assets.length} image{assets.length === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
+            {/* Counted from the GROUPS, not from `assets`: the logo is an asset and is not a
+                reference, so `assets.length` reads one higher than the rows below it add up to.
+                The number shown has to come from the thing it describes. */}
+            {groupedAssetCount} image{groupedAssetCount === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
             {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
           </p>
           {styleAnalysisState && (
