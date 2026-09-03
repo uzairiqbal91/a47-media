@@ -479,7 +479,13 @@ function adHocStyleReferenceUrls(brand: BrandIdentity): string[] {
  * onto the brand's own reference deck, and anchoring a reference-led render to a deck it is not
  * copying is how one carousel ended up wearing two different brand templates.
  */
-function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): CarouselStyleProfile {
+/**
+ * Exported for ENG-515 (2a): the copy pipeline applies this SAME swap when the run carries
+ * `ad_hoc_references`, so the write stage and the render stage cannot disagree about whether the
+ * selected references govern a run. The rule itself is unchanged — the look yields wholesale, and
+ * only `copyCapacity` (how much text a slide can hold) survives from the brand profile.
+ */
+export function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): CarouselStyleProfile {
   return {
     ...DEFAULT_CAROUSEL_STYLE_PROFILE,
     middle: {

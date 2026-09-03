@@ -160,6 +160,8 @@ import {
 } from '@/lib/content/slop/seam-fields'
 import { resolveCarouselStyleContract } from '@/lib/content/carousel-style-contract'
 import { resolveCarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import { referenceLedStyleProfile } from '@/lib/content/render-html-carousel'
+import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import type { CarouselSlideKind } from '@/lib/content/carousel-render-contract'
 import {
   compileCarouselGenerationCopyContracts,
@@ -1093,7 +1095,26 @@ export async function generateContentForRun(
       mismatchAcknowledged: intent?.carouselStyleMismatchAcknowledged,
     })
     const slideCount = styleContract.slideCount
-    const styleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
+    const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
+    /**
+     * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
+     *
+     * The render stage already applies exactly this swap (`render-html-carousel.ts`: "an
+     * attachment silences the saved LOOK"), but this stage resolved the brand profile directly, so
+     * one run could carry the attachment's visuals over the selected references' word budgets —
+     * measured on prod 2026-09-02 (`087e01ef`): a news-card look with duck-carousel copy, "In 200
+     * Days" and no body on a nine-slide explainer. Same helper, same guard, same workspace-scoped
+     * sanitiser as the renderer, so the two stages read one rule and cannot drift apart again.
+     */
+    const pipelineAdHocReferences = run.client_workspace_id
+      ? sanitizeAdHocReferencePaths(
+          (run.metadata as { ad_hoc_references?: unknown } | null)?.ad_hoc_references,
+          run.client_workspace_id,
+        )
+      : []
+    const styleProfile = pipelineAdHocReferences.length > 0
+      ? referenceLedStyleProfile(brandStyleProfile)
+      : brandStyleProfile
     const generationCopyContracts = compileCarouselGenerationCopyContracts(styleProfile, slideCount)
     const generationCopyContractPrompt = formatCarouselGenerationCopyContracts(
       generationCopyContracts,
