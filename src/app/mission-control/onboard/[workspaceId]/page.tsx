@@ -18,6 +18,10 @@ import { OnboardingInterview } from '@/components/mission-control/OnboardingInte
 import { OnboardingGuidelineScreen } from '@/components/mission-control/OnboardingGuidelineScreen'
 import { OnboardingFirstArticle } from '@/components/mission-control/OnboardingFirstArticle'
 import { deriveFindings } from '@/lib/clients/onboarding-findings'
+import {
+  filledInterviewSections,
+  missingInterviewSections,
+} from '@/lib/clients/interview-sections'
 import { readGuidelinePayload } from '@/lib/clients/guideline-payload'
 import type { EditorialGuidelineVersion } from '@/types/database'
 import { buildLearnedSummary } from '@/lib/clients/learned-summary'
@@ -779,6 +783,24 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   const transcriptBuilding =
     !masterLens && Object.keys((interview?.captured_answers ?? {}) as Record<string, unknown>).length > 0
 
+  /**
+   * ENG-485 — the sections the transcript was read for and did not cover.
+   *
+   * `transcriptBuilding` above is true both while the chain works and after it has refused to, and
+   * only the first reading had a screen. The Q&A step will not build a voice guide from an
+   * interview with any empty section — it parks the run as `needs_input` naming them — so an
+   * extraction that filled some but not all of the six leaves screen 3 spinning on a guide that is
+   * never coming.
+   *
+   * Empty unless the extraction was PARTIAL. An interview with nothing captured has all six
+   * missing, and the right screen for that is the transcript box.
+   */
+  const capturedAnswers = (interview?.captured_answers ?? {}) as Record<string, unknown>
+  const interviewGapSections =
+    !masterLens && filledInterviewSections(capturedAnswers).length > 0
+      ? missingInterviewSections(capturedAnswers)
+      : []
+
   const constraintLines = describeConstraints(applied)
 
   return (
@@ -824,6 +846,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
           hasVoiceGuide={Boolean(masterLens)}
           building={transcriptBuilding}
+          gapSections={interviewGapSections}
         />
       )}
 

@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Loader2 } from 'lucide-react'
+import { GuidedQuestionFlow } from '@/components/workspace/GuidedQuestionFlow'
 import type { AutomationWithRelations } from '@/types/database'
 
 /**
@@ -33,6 +34,21 @@ import type { AutomationWithRelations } from '@/types/database'
  *
  * Pass `automation` to EDIT it in place (PATCH); omit it to CREATE (POST). The form is identical either
  * way; only the pre-fill, the endpoint, and the labels differ.
+ *
+ * ─── ENG-485: creating starts with questions, editing never does ───
+ *
+ * A CREATE opens on {@link GuidedQuestionFlow} — three clickable questions whose answers compose the
+ * instruction — and lands on this same form with that instruction pre-filled and fully editable.
+ * Nothing about an automation changes: the guided flow produces the one string the empty box always
+ * wanted, and the save path below is untouched.
+ *
+ * An EDIT opens straight on the form, as it always did. The instruction already exists and the
+ * common edit is one word; questions there would either throw the existing text away or awkwardly
+ * work around it, and either is worse than the box.
+ *
+ * The guided step is an OFFER, never a gate. `onUnavailable` drops silently to the form, and the
+ * escape link in the footer is present on every question — so an operator can always reach the box,
+ * whether the model is down or they simply know what they want to type.
  */
 
 const MAX_INSTRUCTION_LENGTH = 10000
@@ -86,6 +102,15 @@ export function WorkspaceAutomationCreateDialog({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [instructionError, setInstructionError] = useState<string | null>(null)
+  /**
+   * `guided` while the questions are on screen; `form` once there is an instruction to look at.
+   *
+   * Editing never enters `guided`, and any failure inside the flow leaves it — so `form` is the
+   * state this dialog can always reach, which is what makes the questions safe to put first.
+   */
+  const [mode, setMode] = useState<'guided' | 'form'>('form')
+  /** False once the question-writer has declined. Hides a "Back to questions" that leads nowhere. */
+  const [guidedAvailable, setGuidedAvailable] = useState(true)
 
   const timezoneOptions = Array.from(new Set([detectTimezone(), ...COMMON_TIMEZONES, ...(automation?.timezone ? [automation.timezone] : [])]))
 
@@ -110,6 +135,8 @@ export function WorkspaceAutomationCreateDialog({
     }
     setError(null)
     setInstructionError(null)
+    setMode(automation ? 'form' : 'guided')
+    setGuidedAvailable(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, automation?.id])
 
@@ -188,11 +215,39 @@ export function WorkspaceAutomationCreateDialog({
             {isEdit ? 'Edit automation' : 'New automation'}
           </DialogTitle>
           <DialogDescription className="font-sans text-muted-foreground">
-            The agent runs your instruction on schedule, against this client&apos;s own brand, and drops
-            one draft into the feed for review.
+            {mode === 'guided'
+              ? 'Answer a few questions and we\u2019ll write the instruction. You can edit it before it saves.'
+              : 'The agent runs your instruction on schedule, against this client\u2019s own brand, and drops one draft into the feed for review.'}
           </DialogDescription>
         </DialogHeader>
 
+        {mode === 'guided' ? (
+          <>
+            <GuidedQuestionFlow
+              workspaceId={workspaceId}
+              surface="automation_instruction"
+              onComposed={(text) => { setInstruction(text); setMode('form') }}
+              onUnavailable={() => { setGuidedAvailable(false); setMode('form') }}
+              footer={
+                <button
+                  type="button"
+                  onClick={() => setMode('form')}
+                  className="justify-self-start text-xs text-muted-foreground underline
+                    decoration-border underline-offset-[3px] transition-colors hover:text-primary
+                    hover:decoration-primary"
+                >
+                  I&apos;ll write the instruction myself &rarr;
+                </button>
+              }
+            />
+            <DialogFooter className="gap-2">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+        <>
         <div className="space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor="auto-name">Name</Label>
@@ -299,18 +354,38 @@ export function WorkspaceAutomationCreateDialog({
           {error && <p className="text-sm text-destructive">{error}</p>}
         </div>
 
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
-            Cancel
-          </Button>
-          <Button onClick={handleSubmit} disabled={submitting}>
-            {submitting ? (
-              <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{isEdit ? 'Saving…' : 'Creating…'}</>
-            ) : (
-              isEdit ? 'Save changes' : 'Create automation'
-            )}
-          </Button>
+        <DialogFooter className="gap-2 sm:justify-between">
+          {/* Re-asking writes a NEW set of questions and replaces the instruction, so it sits at the
+              opposite end from Create — the two must not be adjacent 44px targets. */}
+          {!isEdit && guidedAvailable ? (
+            <button
+              type="button"
+              onClick={() => setMode('guided')}
+              disabled={submitting}
+              className="justify-self-start text-xs text-muted-foreground underline
+                decoration-border underline-offset-[3px] transition-colors hover:text-primary
+                hover:decoration-primary disabled:opacity-50"
+            >
+              &larr; Back to the questions
+            </button>
+          ) : (
+            <span />
+          )}
+          <span className="flex gap-2">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+              Cancel
+            </Button>
+            <Button onClick={handleSubmit} disabled={submitting}>
+              {submitting ? (
+                <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{isEdit ? 'Saving…' : 'Creating…'}</>
+              ) : (
+                isEdit ? 'Save changes' : 'Create automation'
+              )}
+            </Button>
+          </span>
         </DialogFooter>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   )

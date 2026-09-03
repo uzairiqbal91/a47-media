@@ -6,8 +6,10 @@ import { Loader2 } from 'lucide-react'
 
 import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQuestionsCard'
 import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
+import { OnboardingInterviewGap } from '@/components/mission-control/OnboardingInterviewGap'
 import { CHAPTER_BODY_CLASS, ChapterHeader } from '@/components/mission-control/journey-chrome'
 import { chapterHref } from '@/lib/clients/onboarding-step-param'
+import type { InterviewSectionKey } from '@/lib/clients/interview-sections'
 import {
   clearTranscriptLatch,
   latchTranscriptSubmitted,
@@ -86,6 +88,14 @@ export interface OnboardingInterviewProps {
    * reading and in progress."* Local state could not do that; it died with the page.
    */
   building: boolean
+  /**
+   * ENG-485 — sections the transcript was read for but did not cover.
+   *
+   * Server-derived and EMPTY unless the extraction was partial: an interview with nothing captured
+   * has all six "missing", and the right screen for that is the transcript box, not a gap notice.
+   * The page decides that, so this component never has to distinguish "not started" from "stuck".
+   */
+  gapSections: InterviewSectionKey[]
 }
 
 export function OnboardingInterview({
@@ -96,6 +106,7 @@ export function OnboardingInterview({
   initialAnswers,
   hasVoiceGuide,
   building,
+  gapSections,
 }: OnboardingInterviewProps) {
   const router = useRouter()
 
@@ -139,6 +150,16 @@ export function OnboardingInterview({
   /** Server truth OR this browser's memory of the click. Either one hides the box. */
   const inFlight = building || (latched && !hasVoiceGuide)
 
+  /**
+   * The chain has stopped and is waiting on a person (ENG-485).
+   *
+   * This is `building`'s honest other half. `building` means "answers exist and no voice guide
+   * does", which is true both while the chain works AND after it has refused to — and until now
+   * only the first reading was ever rendered, so a refused chain wore the working chain's spinner
+   * forever.
+   */
+  const hasGap = !hasVoiceGuide && gapSections.length > 0
+
   const advance = useCallback(() => {
     // Latch BEFORE navigating. The server has the transcript by this point — `onSubmitted` fires
     // after the confirm call succeeds — so this only ever anticipates a render, never a write.
@@ -174,13 +195,17 @@ export function OnboardingInterview({
       if (latched) router.push(chapterHref('voice'))
       return
     }
+    // A gap is not work in progress — nothing is being made and no amount of refreshing will
+    // change that. Polling through it would re-render the screen under an operator who is typing
+    // into it, every eight seconds, forever.
+    if (hasGap) return
     // Poll while ANYTHING this screen renders is still being made — the questions above as well as
     // the guide below. Keying it on `building` alone is what left the questions permanently absent
     // for an operator who had not pasted a transcript yet.
     if (!inFlight && !questionsPending) return
     const id = setInterval(() => router.refresh(), POLL_MS)
     return () => clearInterval(id)
-  }, [hasVoiceGuide, latched, inFlight, questionsPending, router])
+  }, [hasVoiceGuide, latched, inFlight, questionsPending, hasGap, router])
 
   return (
     <div className={CHAPTER_BODY_CLASS}>
@@ -228,6 +253,14 @@ export function OnboardingInterview({
         >
           Their transcript has been read. Taking you to their voice guide…
         </p>
+      ) : hasGap ? (
+        <OnboardingInterviewGap
+          workspaceId={workspaceId}
+          workspaceName={workspaceName}
+          interviewId={interviewId}
+          missingSections={gapSections}
+          onAllFilled={advance}
+        />
       ) : inFlight ? (
         <div className="border-t border-editorial-rule pt-6" data-testid="transcript-building">
           <p

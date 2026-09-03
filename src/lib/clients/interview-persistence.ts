@@ -84,12 +84,28 @@ export async function getOrCreateCurrentInterview(
  * SHALLOWLY with the existing JSONB: we read the current value, spread it,
  * apply the caller's overrides, and write back. One read-then-write is fine
  * for v1 — the in-progress interview row is single-AM at a time.
+ *
+ * ─── `captured_answers` REPLACES; `merge_captured_answers` MERGES (ENG-485) ───
+ *
+ * The two are mutually exclusive and the difference is the whole reason the second exists. A
+ * caller writing the outcome of a whole transcript owns all six sections and replacing is correct.
+ * A caller filling ONE missing section owns one key — and passing that one key through
+ * `captured_answers` silently deletes the other five, because a jsonb column assignment is a whole-
+ * object write, not a patch.
+ *
+ * The merge reads the CURRENT row rather than accepting a caller-supplied copy of the other five,
+ * because a browser that loaded the page before an autosave landed holds stale values, and writing
+ * them back would revert a save the operator already watched succeed. Absence has to mean
+ * "unchanged", and only the server can honour that.
  */
 export async function updateInterview(
   client: SupabaseClient,
   params: {
     interviewId: string
+    /** Replaces the whole jsonb object. For a caller that owns every section. */
     captured_answers?: Record<string, unknown>
+    /** Merges into the existing object. For a caller that owns only the keys it names. */
+    merge_captured_answers?: Record<string, unknown>
     additional_notes?: string
     field_origin_flags?: Record<string, boolean>
     interview_question_set?: Record<string, unknown>
@@ -97,9 +113,36 @@ export async function updateInterview(
     transcript?: string | null
   }
 ): Promise<ClientInterview> {
+  if (params.captured_answers !== undefined && params.merge_captured_answers !== undefined) {
+    throw new Error(
+      'updateInterview: pass captured_answers (replace) or merge_captured_answers (merge), not both',
+    )
+  }
+
   const updates: Record<string, unknown> = {}
 
-  if (params.captured_answers !== undefined) {
+  if (params.merge_captured_answers !== undefined) {
+    const { data: existing, error: readError } = await client
+      .from('client_interviews')
+      .select('captured_answers')
+      .eq('id', params.interviewId)
+      .maybeSingle()
+    if (readError || !existing) {
+      throw new Error(
+        `Failed to read captured_answers for interview ${params.interviewId}: ${
+          readError?.message ?? 'row not found'
+        }`
+      )
+    }
+    const current = (existing.captured_answers ?? {}) as Record<string, unknown>
+    updates.captured_answers = {
+      ...current,
+      ...params.merge_captured_answers,
+      ...(params.additional_notes !== undefined
+        ? { additional_notes: params.additional_notes }
+        : {}),
+    }
+  } else if (params.captured_answers !== undefined) {
     // `additional_notes` lives inside captured_answers (see migration
     // 20260511_create_client_interviews.sql line 42-43). If the caller passed
     // both, the explicit additional_notes wins.
