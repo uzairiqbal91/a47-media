@@ -1179,55 +1179,54 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         </div>
       )}
 
-      {/* Typefaces, logo and colours side by side — three short cards instead of three stacked
-          ones. Each says where its value came from. */}
-      <div className="grid gap-3 lg:grid-cols-3">
-        <BrandFonts workspaceId={workspaceId} />
-        <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
-        <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <ImageIcon className="h-4 w-4 text-muted-foreground" />
-            <div>
-              <Label className="font-sans text-sm text-foreground">Primary logo</Label>
-              <p className="font-sans text-xs text-muted-foreground mt-0.5">
-                Used as the exact logo layer in carousels and editable exports. Template logos are never reused.
-              </p>
-            </div>
+      {/* Typefaces, then the logo, then colours — each at the full column width. These editors
+          were built for it: five colour roles in a row and three font pickers do not fit in a
+          third of the page, and the first cut's three-column grid collapsed them into each other. */}
+      <BrandFonts workspaceId={workspaceId} />
+      <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <ImageIcon className="h-4 w-4 text-muted-foreground" />
+          <div>
+            <Label className="font-sans text-sm text-foreground">Primary logo</Label>
+            <p className="font-sans text-xs text-muted-foreground mt-0.5">
+              Used as the exact logo layer in carousels and editable exports. Template logos are never reused.
+            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="grid h-20 w-28 place-items-center overflow-hidden rounded-md border border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-2">
-              {primaryLogo ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={primaryLogo.url} alt="Primary logo" className="max-h-full max-w-full object-contain" />
-              ) : (
-                <span className="font-sans text-[11px] text-muted-foreground">No logo</span>
-              )}
-            </div>
-            <input
-              ref={logoInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              hidden
-              onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
-            />
-            <div>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={uploadingLogo}
-                onClick={() => logoInputRef.current?.click()}
-                className="text-[13px]"
-              >
-                {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
-                {primaryLogo ? 'Replace logo' : 'Upload logo'}
-              </Button>
-              <p className="font-sans text-[11px] text-muted-foreground mt-1">
-                Transparent PNG or WebP recommended. Original file is preserved.
-              </p>
-            </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="grid h-20 w-28 place-items-center overflow-hidden rounded-md border border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-2">
+            {primaryLogo ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={primaryLogo.url} alt="Primary logo" className="max-h-full max-w-full object-contain" />
+            ) : (
+              <span className="font-sans text-[11px] text-muted-foreground">No logo</span>
+            )}
+          </div>
+          <input
+            ref={logoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            hidden
+            onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
+          />
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={uploadingLogo}
+              onClick={() => logoInputRef.current?.click()}
+              className="text-[13px]"
+            >
+              {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
+              {primaryLogo ? 'Replace logo' : 'Upload logo'}
+            </Button>
+            <p className="font-sans text-[11px] text-muted-foreground mt-1">
+              Transparent PNG or WebP recommended. Original file is preserved.
+            </p>
           </div>
         </div>
       </div>
+      <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
 
       {/* What we learned about their look — the extracted visual identity (Stage 2b) */}
       {identity &&
