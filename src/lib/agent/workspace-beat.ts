@@ -125,11 +125,36 @@ export function beatFromLensPayload(payload: Record<string, unknown> | null | un
   if (!payload) return null
 
   /**
-   * `card_summary` FIRST when it exists: it is an authored one-line description of the masthead,
-   * which is exactly the shape wanted here. It is absent on some real workspaces (Torchlight 10,
-   * AK47-powerhouse both have none), so it is a preference, never the only path.
+   * `card_summary` FIRST — and it comes in TWO shapes, both live.
+   *
+   * On staging it is a plain string. On PRODUCTION it is an object carrying exactly the fields this
+   * function is trying to reconstruct from prose:
+   *
+   *   { topics: ["Geopolitical Risk","Oil Markets","Inflation Transmission","GCC Macro Policy"],
+   *     summary: "An economist walking through a model, in simple language…",
+   *     audience: "UAE and GCC-based traders, brokers and economic advisors" }
+   *
+   * Preferring it is not just tidier. The prose fallback has to guess where a masthead's beat ends
+   * and its REFUSALS begin — berita ks's `topics_covered` says "Three topic categories are
+   * explicitly avoided: religion, racial issues, and royalty-related matters" in running text, with
+   * no heading to stop at. The structured `topics` list cannot contain that hazard at all.
+   *
+   * Still only a preference: Torchlight 10 and AK47-powerhouse have no `card_summary` whatsoever.
    */
-  const summary = typeof payload.card_summary === 'string' ? payload.card_summary.trim() : ''
+  const card = payload.card_summary
+  if (card && typeof card === 'object' && !Array.isArray(card)) {
+    const fields = card as Record<string, unknown>
+    const cardTopics = condense(fields.topics, TOPICS_MAX_CHARS)
+    const cardSummary = condense(fields.summary, TOPICS_MAX_CHARS)
+    const cardAudience = condense(fields.audience, AUDIENCE_MAX_CHARS)
+    // The topic list is the beat; the summary is the fallback when a card carries no topics.
+    const head = cardTopics || cardSummary
+    if (head) {
+      return (cardAudience ? `${head} · Readers: ${cardAudience}` : head).slice(0, BEAT_MAX_CHARS)
+    }
+  }
+
+  const summary = typeof card === 'string' ? card.trim() : ''
   if (summary && summary.length <= TOPICS_MAX_CHARS) {
     const audienceForSummary = condense(payload.target_audience, AUDIENCE_MAX_CHARS)
     const withAudience = audienceForSummary ? `${summary} · Readers: ${audienceForSummary}` : summary

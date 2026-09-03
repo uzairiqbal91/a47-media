@@ -99,6 +99,71 @@ describe('beatFromLensPayload', () => {
     expect(beat).toContain('b')
   })
 
+  /**
+   * ⚠ THE PRODUCTION SHAPE. `card_summary` is a plain string on staging and an OBJECT on production
+   * — a third distinct shape after the topics array and the markdown prose. Verified against
+   * Daman Markets (prod), A47 News (prod), berita ks and A47 News AI Socials, all four of which
+   * carry the object.
+   */
+  describe('card_summary as an object (production)', () => {
+    const DAMAN = {
+      card_summary: {
+        tone: 'Accessible',
+        topics: ['Geopolitical Risk', 'Oil Markets', 'Inflation Transmission', 'GCC Macro Policy'],
+        summary: 'An economist walking through a model, in simple language.',
+        audience: 'UAE and GCC-based traders, brokers, and economic advisors',
+      },
+    }
+
+    it('uses the structured topic list as the beat', () => {
+      expect(beatFromLensPayload(DAMAN)).toBe(
+        'Geopolitical Risk, Oil Markets, Inflation Transmission, GCC Macro Policy'
+        + ' · Readers: UAE and GCC-based traders, brokers, and economic advisors',
+      )
+    })
+
+    /**
+     * The reason to prefer it over the prose, beyond tidiness: `topics_covered` states a masthead's
+     * REFUSALS in running text with no heading to stop at — berita ks says "Three topic categories
+     * are explicitly avoided: religion, racial issues, and royalty-related matters". A structured
+     * topic list cannot carry that hazard, so a scan can never be steered by it.
+     */
+    it('cannot pick up refusals stated in the prose', () => {
+      const beat = beatFromLensPayload({
+        card_summary: {
+          topics: ['Malaysian Government', 'Political Parties'],
+          audience: 'General Malaysian public',
+        },
+        topics_covered:
+          'Covers government operations. Three topic categories are explicitly avoided: religion,'
+          + ' racial issues, and royalty-related matters.',
+      })!
+
+      expect(beat).toContain('Malaysian Government')
+      expect(beat).not.toMatch(/avoided|religion|royalty/i)
+    })
+
+    it('falls back to the card summary when the card carries no topics', () => {
+      expect(beatFromLensPayload({
+        card_summary: { summary: 'A daily brief on Gulf banking.', audience: 'Bankers' },
+      })).toBe('A daily brief on Gulf banking. · Readers: Bankers')
+    })
+
+    it('ignores an empty or useless card and uses the prose instead', () => {
+      expect(beatFromLensPayload({
+        card_summary: { tone: 'Neutral' },
+        topics_covered: ['technology', 'business'],
+      })).toBe('technology, business')
+    })
+
+    it('is not confused by card_summary arriving as an array', () => {
+      expect(beatFromLensPayload({
+        card_summary: ['nonsense'],
+        topics_covered: ['technology', 'business'],
+      })).toBe('technology, business')
+    })
+  })
+
   it('prefers an authored card_summary when the lens has one', () => {
     const beat = beatFromLensPayload({
       card_summary: 'A daily brief on Gulf banking regulation.',
