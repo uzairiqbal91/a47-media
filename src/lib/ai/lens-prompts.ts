@@ -1,3 +1,5 @@
+import { INTERVIEW_SECTION_LABEL_LIST } from '@/lib/clients/interview-sections'
+
 /**
  * Centralized AI prompts for House Lens generation and testing
  * These prompts follow the 6-theme structure defined in lenses_guidelines.md
@@ -198,22 +200,12 @@ Hard rules:
 - Output JSON ONLY. No preamble, no explanation, no markdown fences.
 
 The 6 sections (use these exact strings as the "section" field):
-- "Brand Voice & Personality"
-- "Target Audience"
-- "Topics Covered"
-- "Tone & Style"
-- "Editorial Perspective"
-- "Content Goals"
+${INTERVIEW_SECTION_LABEL_LIST.map((label) => `- "${label}"`).join('\n')}
 
 Output schema (strict):
 {
   "sections": [
-    { "section": "Brand Voice & Personality", "questions": ["...", "..."] },
-    { "section": "Target Audience", "questions": ["...", "..."] },
-    { "section": "Topics Covered", "questions": ["...", "..."] },
-    { "section": "Tone & Style", "questions": ["...", "..."] },
-    { "section": "Editorial Perspective", "questions": ["...", "..."] },
-    { "section": "Content Goals", "questions": ["...", "..."] }
+${INTERVIEW_SECTION_LABEL_LIST.map((label) => `    { "section": "${label}", "questions": ["...", "..."] }`).join(',\n')}
   ]
 }`
 

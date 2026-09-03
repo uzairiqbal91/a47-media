@@ -9,7 +9,7 @@ import { deriveConstraintsFromLens } from '@/lib/lens/writer-constraints'
 import { countableLimitsFromGuideline } from './guideline-countable-limits'
 import { resolveApprovedLensVersion, findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
-import { INTERVIEW_SECTION_KEYS } from './interview-sections'
+import { INTERVIEW_SECTION_KEYS, filledInterviewSections } from './interview-sections'
 
 /**
  * ENG-421 U7 (R18, R20) — what the receipt says A47 knows about a client.
@@ -329,7 +329,6 @@ function interviewAnswerCount(
   interview: { captured_answers?: Record<string, unknown> | null } | null,
 ): number {
   const answers = (interview?.captured_answers ?? {}) as Record<string, unknown>
-  return INTERVIEW_SECTION_KEYS.filter(
-    (key) => typeof answers[key] === 'string' && (answers[key] as string).trim().length > 0,
-  ).length
+  // ENG-485 — the shared predicate, so this count cannot disagree with the board's or the gate's.
+  return filledInterviewSections(answers).length
 }
