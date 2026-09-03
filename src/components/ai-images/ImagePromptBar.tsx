@@ -506,7 +506,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           <Button
             onClick={handleSubmit}
             disabled={!canGenerate}
-            className="w-full rounded-xl lg:rounded-sm"
+            className="min-h-12 w-full rounded-xl text-base font-semibold shadow-sm shadow-primary/20 transition-shadow hover:shadow-md lg:rounded-sm"
           >
             {isGenerating ? (
               <>

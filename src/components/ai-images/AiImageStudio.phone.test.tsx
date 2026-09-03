@@ -11,6 +11,15 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AiImageStudio phone generation', () => {
+  it('aligns the model picker with the image form controls', async () => {
+    const user = userEvent.setup()
+    render(<AiImageStudio initialImages={[]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Create images' }))
+
+    expect(screen.getByRole('button', { name: 'Choose image model' }).parentElement?.parentElement).toHaveClass('px-6')
+  })
+
   it('keeps a refusal visible inside the creation sheet', async () => {
     const user = userEvent.setup()
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({

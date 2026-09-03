@@ -31,10 +31,15 @@ describe('ImagePromptBar model limits', () => {
     expect(screen.getByText('Quality')).toBeInTheDocument()
   })
 
-  it('shows the truthful image count and credit cost in the pinned action', () => {
+  it('makes the pinned generate action prominent enough to lead the form', () => {
     render(<ImagePromptBar {...props} model="gpt-image-2" />)
 
-    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toHaveClass('rounded-xl')
+    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toHaveClass(
+      'min-h-12',
+      'text-base',
+      'font-semibold',
+      'shadow-sm',
+    )
   })
 
   it('does not offer a multi-image batch for GPT Image 2', () => {

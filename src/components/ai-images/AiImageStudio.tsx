@@ -398,7 +398,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
         >
           {(submit) => (
             <div className="space-y-4">
-              {modelSelector}
+              <div className="px-6">{modelSelector}</div>
               {promptBar((opts) => submit(() => handleGenerate(opts)))}
             </div>
           )}
