@@ -3,6 +3,7 @@ export const maxDuration = 120
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound, registerVoiceClone } from '@/lib/ai/dashscope-tts'
 import { registerQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
 import {
@@ -252,6 +253,28 @@ export async function POST(request: Request) {
   if (requestedAdapter === 'qwen_audio' && !['wav', 'mp3', 'm4a'].includes(extension)) {
     return NextResponse.json({ error: 'Unsupported audio format for the current cloning model. Allowed: WAV, MP3, M4A' }, { status: 400 })
   }
+  // ENG-481 PR 2 — an optional OWNER for this clone.
+  //
+  // Cloning used to exist only on the consumer AI Voice page, where "yours" was the whole model.
+  // Brand Setup clones a CLIENT's voice, and the person clicking is whichever staff member is on
+  // the call — so the voice has to belong to the workspace or it leaves with them. The creator
+  // still pays and still owns it personally (`publisher_id`); this is the second owner.
+  //
+  // Authorized here against the workspace, with the same predicate every workspace surface uses.
+  // A caller who may not write to that workspace is refused BEFORE any credit is reserved or any
+  // audio is uploaded — an unauthorized clone must cost nobody anything.
+  const rawWorkspaceId = form.get('client_workspace_id')
+  const clientWorkspaceId = typeof rawWorkspaceId === 'string' && rawWorkspaceId.trim() ? rawWorkspaceId.trim() : null
+  if (clientWorkspaceId) {
+    const actor = await resolveWorkspaceActor(clientWorkspaceId, user.id)
+    if (!actor.ok) {
+      return NextResponse.json(
+        { error: 'You cannot create a voice for that client.' },
+        { status: 403 },
+      )
+    }
+  }
+
   const duration = Number(form.get('sample_duration_seconds'))
   const displayDuration = Number.isFinite(duration) && duration > 0 && duration <= 60 ? duration : null
   const buffer = Buffer.from(await audio.arrayBuffer())
@@ -269,6 +292,7 @@ export async function POST(request: Request) {
     const created = await service.from('cloned_voices').insert({
       id: cloneId,
       publisher_id: user.id,
+      client_workspace_id: clientWorkspaceId,
       name,
       preferred_name: preferredName,
       provider_adapter: requestedAdapter,

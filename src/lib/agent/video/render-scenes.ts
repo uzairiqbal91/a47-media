@@ -7,8 +7,9 @@
  *   keyframe  → `generateStoryImage` (GPT Image 2, best-effort; text→video fallback on failure)
  *   clip      → `routeShot`/`autoModel` + the provider submit via `drainPendingJobs` (charge-once
  *               `ai_video_generations` pending row + refund-on-failure)
- *   narration → the `dashscope-tts` SUBSTRATE (`synthesizeSpeech` + `chunkTextForTTS`/
- *               `concatenateWavBuffers` + `narrationTone`) — NOT `generateEpisodeNarration`.
+ *   narration → the workspace's BRAND VOICE through the provider-agnostic TTS seam
+ *               (`getProvider` + `chunkTextForTTS`/`concatenateWavBuffers`) — NOT
+ *               `generateEpisodeNarration`.
  *
  * SECURITY (R4): {@link renderApprovedScenes} re-reads the `content_outputs` item and REFUSES unless it
  * is `review_status='approved'` (server-side approval re-check — same rule as `publish_content`); a
@@ -16,10 +17,13 @@
  * row-lease advisory lock, and each scene is pre-claimed on `runs.storyboard.sections[i].render_status`
  * BEFORE the paid provider call, so a crash-resume (the cron) never double-charges a scene.
  *
- * NARRATION VOICE (honest boundary): `synthesizeSpeech` is DashScope/Qwen (stock voices, e.g. Vincent).
- * The Brand Kit `voiceSlug` (U1) resolves to an ElevenLabs id (`video_voices` is ElevenLabs-only) and
- * drives the AVATAR path (Phase 1a); a provider-agnostic narration voice is a follow-up. Scene narration
- * here uses a DashScope stock voice.
+ * NARRATION VOICE: the follow-up this docblock used to promise. ENG-481 PR 2 made narration
+ * provider-agnostic, so scene narration is now read in the workspace's BRAND VOICE — a cloned voice
+ * (DashScope) or a stock one (ElevenLabs), whichever the client chose on Brand Setup — resolved by
+ * `resolveWorkspaceBrandVoice` and synthesised through `getProvider`. A workspace that has chosen
+ * nothing still falls back to the default `video_voices` row, which is what every client was hearing
+ * before. Until then this file held an ElevenLabs singleton, which is exactly why a client could
+ * clone their own voice and never hear it over a video.
  *
  * FINAL STITCH IS U7 (DEFERRED): this unit ends at "every approved scene rendered + landed in the feed"
  * (`content_outputs.video_status='rendered'`). The single concatenated/muxed 9:16 MP4 is U7.

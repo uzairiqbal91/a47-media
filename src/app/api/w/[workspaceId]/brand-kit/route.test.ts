@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockGetUser = vi.fn()
 const mockResolveActor = vi.fn()
 const cloneFilters: Array<[string, unknown]> = []
-let ownedClone: Record<string, unknown> | null = { id: 'clone-1' }
+let ownedClone: Record<string, unknown> | null = { id: 'clone-1', publisher_id: 'user-1', client_workspace_id: null }
 /** What the route wrote, so "one brand voice" can be asserted on the ROW, not on intent. */
 let lastUpdate: Record<string, unknown> | null = null
 /** The kit's stored video config before the write — the stock voice a clone must displace. */
@@ -62,7 +62,7 @@ const request = (cloneId: string) => ({ json: async () => ({ cloned_voice_id: cl
 beforeEach(() => {
   vi.clearAllMocks()
   cloneFilters.length = 0
-  ownedClone = { id: 'clone-1' }
+  ownedClone = { id: 'clone-1', publisher_id: 'user-1', client_workspace_id: null }
   lastUpdate = null
   storedVideoConfig = {}
   mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
@@ -70,12 +70,17 @@ beforeEach(() => {
 })
 
 describe('workspace cloned voice link', () => {
-  it('accepts only a ready clone owned by the workspace actor', async () => {
+  it('accepts only a ready clone, fenced by id and lifecycle in the QUERY', async () => {
+    // ENG-481 PR 2 moved the OWNERSHIP arm out of the query and into TypeScript, so a clone can
+    // also be linked when it belongs to this workspace — folding a URL-supplied workspace id into
+    // a PostgREST `.or()` string is the one shape this file avoids. What must stay in the query is
+    // the parameterised fence: this id, and a ready clone. Ownership has its own tests below.
     const response = await POST(request('clone-1'), context)
     expect(response.status).toBe(200)
     expect(cloneFilters).toEqual(expect.arrayContaining([
-      ['id', 'clone-1'], ['publisher_id', 'user-1'], ['status', 'ready'],
+      ['id', 'clone-1'], ['status', 'ready'],
     ]))
+    expect(cloneFilters.map(([column]) => column)).not.toContain('publisher_id')
   })
 
   it('rejects a non-ready clone without writing the brand kit', async () => {
@@ -140,5 +145,38 @@ describe('one brand voice', () => {
     expect(res.status).toBe(200)
     expect(lastUpdate).toMatchObject({ cloned_voice_id: null })
     expect(lastUpdate).not.toHaveProperty('video_config')
+  })
+})
+
+/**
+ * ENG-481 PR 2 — a clone recorded for a client belongs to that client's workspace, so a second
+ * staff member can manage it and it survives the first one leaving.
+ */
+describe('linking a clone the WORKSPACE owns', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('accepts a clone another staff member made for this same client', async () => {
+    ownedClone = { id: 'clone-1', publisher_id: 'someone-else', client_workspace_id: 'workspace-1' }
+
+    const res = await POST(send({ cloned_voice_id: 'clone-1' }), context)
+
+    expect(res.status).toBe(200)
+  })
+
+  it('still refuses a clone belonging to neither the actor nor this client', async () => {
+    ownedClone = { id: 'clone-1', publisher_id: 'someone-else', client_workspace_id: 'another-workspace' }
+
+    const res = await POST(send({ cloned_voice_id: 'clone-1' }), context)
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({ error: expect.stringMatching(/not available to link/i) })
+  })
+
+  it('refuses a clone that is not ready — the query never returns one', async () => {
+    ownedClone = null
+
+    const res = await POST(send({ cloned_voice_id: 'clone-1' }), context)
+
+    expect(res.status).toBe(400)
   })
 })

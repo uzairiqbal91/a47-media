@@ -144,16 +144,26 @@ export async function POST(
         // cloned_voices has no authenticated table grants. Use a service read,
         // fenced explicitly to the actor and selectable (ready) lifecycle state.
         const cloneService = await createServiceClient()
-        const { data: owned } = await cloneService
+        const { data: candidate } = await cloneService
           .from('cloned_voices')
-          .select('id')
+          .select('id, publisher_id, client_workspace_id')
           .eq('id', raw.trim())
-          .eq('publisher_id', user.id)
           .eq('status', 'ready')
           .maybeSingle()
-        if (!owned) {
+        // ENG-481 PR 2 — a clone is linkable when the actor made it OR when it belongs to THIS
+        // client. The second arm is what lets a voice recorded during onboarding by one staff
+        // member be managed by another, and survive that person leaving.
+        //
+        // Checked in TypeScript rather than folded into a PostgREST `.or()`: that would put the
+        // workspace id from the URL into a filter STRING, and the two `.eq()` calls above are the
+        // parameterised shape this file uses everywhere else.
+        const clone = candidate as { id: string; publisher_id: string | null; client_workspace_id: string | null } | null
+        const linkable =
+          clone !== null &&
+          (clone.publisher_id === user.id || clone.client_workspace_id === workspaceId)
+        if (!linkable) {
           return NextResponse.json(
-            { error: 'That voice is not available to link — you can only link a cloned voice you own.' },
+            { error: 'That voice is not available to link — you can only link a cloned voice you own or one that belongs to this client.' },
             { status: 400 },
           )
         }
