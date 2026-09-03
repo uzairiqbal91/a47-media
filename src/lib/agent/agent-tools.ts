@@ -107,7 +107,9 @@ import {
   scanTrending,
   type ScanPlatform,
 } from './scan-trending'
-import { loadWorkspaceBeat } from './workspace-beat'
+// The Node-only half. It must NOT be reachable from `tool-registrations.ts` — see the docblock in
+// `workspace-beat.ts`; the workflow bundle has no Node modules and a static edge there breaks it.
+import { loadWorkspaceBeat } from './workspace-beat-loader'
 import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import {

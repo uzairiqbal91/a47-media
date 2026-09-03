@@ -18,11 +18,25 @@
  * are wrapped by the caller with `wrapUserContent('topics_covered', …)`; that tag is registered in
  * `STRIPPED_TAG_NAMES`, which is the half that stops the client's answer closing its own wrapper.
  * Never interpolate this string into a prompt unwrapped.
+ *
+ * ⚠ ── THIS MODULE MUST STAY IMPORT-FREE. DO NOT MERGE THE LOADER BACK IN. ──
+ * The DB read lives in `workspace-beat-loader.ts`, and the split is not tidiness — it is the only
+ * thing keeping the build green.
+ *
+ * `scan-trending.ts` needs `BEAT_MAX_CHARS`, and it is reached from `tool-registrations.ts`, which
+ * is the WORKFLOW-SAFE registry: the Workflow DevKit bundles it for a runtime with no Node.js
+ * modules (`tool-costs.ts` says as much in its own docblock). When this file imported
+ * `loadBrandIdentity`, that static edge pulled brand-identity → … → `net/safe-fetch` into that
+ * bundle and three consecutive deployments failed with:
+ *
+ *   [workflow-node-module-error] You are attempting to use "undici" which depends on Node.js
+ *   modules … also "node:dns", "node:crypto"
+ *
+ * Importing one CONSTANT was enough; the static graph does not care that only a number was wanted.
+ * Nothing catches this locally — `tsc --noEmit` and the whole vitest suite pass, because the
+ * constraint is the workflow bundler's, not TypeScript's. Same shape as the reason `content-class.ts`
+ * cannot live inside the server-only verifier it shares a list with.
  */
-
-import type { SupabaseClient } from '@supabase/supabase-js'
-
-import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 
 /** Hard cap. A beat is a phrase, not a document; the scan prompt has to stay small. */
 export const BEAT_MAX_CHARS = 400
@@ -139,26 +153,4 @@ export function beatFromLensPayload(payload: Record<string, unknown> | null | un
    */
   const beat = audience ? `${topics} · Readers: ${audience}` : topics
   return beat.slice(0, BEAT_MAX_CHARS)
-}
-
-/**
- * Load this workspace's beat. Never throws: a workspace with no lens simply has no beat, and the
- * scan then behaves exactly as it did before this module existed.
- */
-export async function loadWorkspaceBeat(
-  workspaceId: string,
-  serviceClient: SupabaseClient,
-): Promise<string | null> {
-  try {
-    const brand = await loadBrandIdentity(workspaceId, serviceClient, {
-      withImageBranding: false,
-      // A scan is a READ, not a generation. Without this it would raise "generation ran without the
-      // approved guideline" every time somebody asked what was trending (ENG-316 KTD1).
-      suppressGuidelineApprovalAlert: true,
-    })
-    return beatFromLensPayload(brand.lensPayload)
-  } catch (error) {
-    console.warn('[scan_trending] could not load workspace beat:', (error as Error).message)
-    return null
-  }
 }
