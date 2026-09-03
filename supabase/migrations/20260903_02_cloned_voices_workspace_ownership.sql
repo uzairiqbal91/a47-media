@@ -1,14 +1,16 @@
 -- ENG-481 PR 2 — a client's cloned voice belongs to the CLIENT'S WORKSPACE, not to the staffer
 -- who happened to make it.
 --
--- APPLIED TO STAGING 2026-09-03 (project tizwxetsanhgrwuzldim). PROD STILL PENDING — hand-apply
--- before this merges. Additive and nullable, so the currently deployed code keeps working after it
--- is applied and a revert of the code leaves nothing broken.
+-- APPLIED: staging (tizwxetsanhgrwuzldim) and PRODUCTION (cfsktcwxalknmohpuocg), both 2026-09-03.
+-- Additive and nullable, so the currently deployed code kept working after it was applied and a
+-- revert of the code leaves nothing broken.
 --
--- Staging state after the apply: column uuid NULL, index present, confdeltype = 'n' (SET NULL),
--- 3 existing clones all with client_workspace_id NULL — every prior row untouched. The FK probe
--- below was run and rolled back: the clone SURVIVED the workspace delete with its workspace link
--- released to NULL and publisher_id and credits_charged intact.
+-- Both environments after the apply: column uuid NULL, index present, confdeltype = 'n'
+-- (SET NULL), and every existing row untouched — 3 clones on staging, 8 on production, all with
+-- client_workspace_id NULL and credits_charged intact. The FK probe below was run and rolled back
+-- on EACH: the clone survived the workspace delete with its workspace link released to NULL and
+-- publisher_id and credits_charged intact, and both databases were byte-identical afterwards
+-- (staging 19 workspaces, production 47).
 --
 -- ─── The problem ───
 --
