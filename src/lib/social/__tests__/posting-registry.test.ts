@@ -32,14 +32,18 @@ describe('format-aware social publishing registry', () => {
     expect(platforms).not.toContain('tiktok')
   })
 
-  it('maps generic text to one Post for Me X post rather than a direct-API thread', () => {
+  it('offers generic text on X, Facebook and LinkedIn', () => {
     const options = getPostablePlatforms(
       'text',
       'Social Post',
       output({ content: { content: { body: 'A concise social update.' } } }),
     )
 
-    expect(options).toEqual([{ platform: 'x', postType: 'text', label: 'Post to X' }])
+    expect(options).toEqual([
+      { platform: 'x', postType: 'text', label: 'Post to X' },
+      { platform: 'facebook', postType: 'text', label: 'Post text to Facebook' },
+      { platform: 'linkedin', postType: 'text', label: 'Post text to LinkedIn' },
+    ])
   })
 
   it('offers supported photo destinations for a single graphic', () => {
@@ -49,10 +53,10 @@ describe('format-aware social publishing registry', () => {
       output({ infographic_image: { image_url: 'https://cdn.example/image.png' } }),
     ).map((entry) => entry.platform)
 
-    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'x'])
+    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'x', 'tiktok'])
   })
 
-  it('offers Facebook, Instagram and LinkedIn for a multi-image carousel', () => {
+  it('offers Facebook, Instagram, LinkedIn and TikTok for a multi-image carousel', () => {
     const platforms = getPostablePlatforms(
       'graphic',
       'Carousel 5',
@@ -67,6 +71,7 @@ describe('format-aware social publishing registry', () => {
       }),
     ).map((entry) => entry.platform)
 
-    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin'])
+    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'tiktok'])
+    expect(platforms).not.toContain('x')
   })
 })

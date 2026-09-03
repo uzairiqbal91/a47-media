@@ -31,7 +31,7 @@ vi.mock('@/lib/compliance/publish-guard', async (importOriginal) => {
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
-import { POST } from '@/app/api/content-feed/[id]/publish/route'
+import { DELETE, POST } from '@/app/api/content-feed/[id]/publish/route'
 
 const USER = 'user-1'
 const WS = 'ws-1'
@@ -75,7 +75,12 @@ function serviceDouble(reviewStatus: string, workspaceId: string | null, carouse
       }
       b.update = (payload: unknown) => {
         writes.push({ table, op: 'update', payload })
-        return { eq: () => Promise.resolve({ error: null }) }
+        const updateResult = {
+          eq: () => updateResult,
+          then: (resolve: (value: { error: null }) => unknown) =>
+            Promise.resolve({ error: null }).then(resolve),
+        }
+        return updateResult
       }
       b.insert = (payload: unknown) => {
         writes.push({ table, op: 'insert', payload })
@@ -90,10 +95,10 @@ function serviceDouble(reviewStatus: string, workspaceId: string | null, carouse
   }
 }
 
-function req() {
+function req(method: 'POST' | 'DELETE' = 'POST', body: Record<string, unknown> = {}) {
   return new NextRequest(`http://localhost/api/content-feed/${CO}/publish`, {
-    method: 'POST',
-    body: JSON.stringify({ platforms: ['linkedin'] }),
+    method,
+    body: JSON.stringify({ confirm_internal_only: true, ...body }),
   })
 }
 const params = Promise.resolve({ id: CO })
@@ -113,6 +118,18 @@ beforeEach(() => {
 })
 
 describe('publish dry run', () => {
+  it('requires explicit confirmation that this is an internal-only status change', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS) as never)
+    const res = await POST(
+      new NextRequest(`http://localhost/api/content-feed/${CO}/publish`, { method: 'POST' }),
+      { params },
+    )
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({ code: 'confirmation_required' })
+    expect(writes).toHaveLength(0)
+  })
+
   it('marks an approved piece published and writes NO content_output_posts', async () => {
     vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS) as never)
 
@@ -187,5 +204,55 @@ describe('publish dry run', () => {
     const res = await POST(req(), { params })
     expect(res.status).not.toBe(422)
     expect(writes.length).toBeGreaterThan(0)
+  })
+})
+
+describe('undo internal published mark', () => {
+  it('returns a published item to Approved without touching external post records', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('published', WS) as never)
+
+    const res = await DELETE(req('DELETE'), { params })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ reviewStatus: 'approved', changed: true })
+    expect(writes).toContainEqual(
+      expect.objectContaining({ table: 'content_outputs', op: 'update', payload: { review_status: 'approved' } }),
+    )
+    expect(writes.some((write) => write.table === 'content_output_posts')).toBe(false)
+  })
+
+  it('refuses on a regulated workspace and points at the compliance retraction', async () => {
+    // Un-publishing a regulated piece is a RETRACTION: an audited transition that also attempts the
+    // per-channel deletes. Flipping review_status here would leave compliance saying `published`
+    // while the Workbench says `approved` — a still-live regulated post that looks withdrawn.
+    const regulated = serviceDouble('published', WS)
+    const base = regulated.from.bind(regulated)
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from(table: string) {
+        const builder = base(table) as Record<string, unknown>
+        if (table === 'compliance_workspace_config') {
+          builder.maybeSingle = () => Promise.resolve({ data: { jurisdiction: 'uae' }, error: null })
+        }
+        return builder
+      },
+    } as never)
+
+    const res = await DELETE(req('DELETE'), { params })
+
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toMatchObject({ error: expect.stringContaining('compliance gate') })
+    expect(writes.some((write) => write.op === 'update')).toBe(false)
+  })
+
+  it('requires explicit confirmation that external posts will remain live', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('published', WS) as never)
+    const res = await DELETE(
+      new NextRequest(`http://localhost/api/content-feed/${CO}/publish`, { method: 'DELETE' }),
+      { params },
+    )
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({ code: 'confirmation_required' })
+    expect(writes).toHaveLength(0)
   })
 })

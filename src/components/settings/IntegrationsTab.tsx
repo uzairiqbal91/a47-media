@@ -20,6 +20,7 @@ import {
   Loader2,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { socialConnectionErrorMessage } from '@/lib/social/connection-scope'
 
 interface IntegrationsTabProps {
   user: User
@@ -98,7 +99,7 @@ export function IntegrationsTab({ publisher_id, socialConnections }: Integration
     // Check for error from callback
     const callbackError = searchParams.get('error')
     if (callbackError) {
-      toast.error('Connection failed. Please try again.')
+      toast.error(socialConnectionErrorMessage(callbackError))
       didMatch = true
     }
 

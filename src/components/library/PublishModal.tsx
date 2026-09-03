@@ -68,37 +68,7 @@ export function PublishModal({
 
   const registryEntries = useMemo(() => {
     if (!details) return []
-    const raw = getPostablePlatforms(format, specName ?? '', details)
-
-    // Limit to combinations supported by current modals/routes.
-    return raw.filter((entry) => {
-      switch (entry.platform) {
-        case 'youtube':
-          return entry.postType === 'video'
-        case 'tiktok':
-          return entry.postType === 'video'
-        case 'facebook':
-          return entry.postType === 'video'
-        case 'x':
-          return (
-            entry.postType === 'video_tweet' ||
-            entry.postType === 'text' ||
-            entry.postType === 'image_tweet'
-          )
-        case 'instagram':
-          return entry.postType === 'reel' || entry.postType === 'single_image' || entry.postType === 'carousel'
-        case 'linkedin':
-          return (
-            entry.postType === 'text' ||
-            entry.postType === 'single_image_li' ||
-            entry.postType === 'multi_image_li'
-          )
-        case 'wordpress':
-          return entry.postType === 'blog_post'
-        default:
-          return false
-      }
-    })
+    return getPostablePlatforms(format, specName ?? '', details)
   }, [details, format, specName])
 
   const buttons = useMemo(
