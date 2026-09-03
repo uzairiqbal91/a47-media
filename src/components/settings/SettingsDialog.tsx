@@ -73,7 +73,7 @@ export function SettingsDialog({ user, publisher, closeMode }: SettingsDialogPro
 
   return (
     <Dialog open onOpenChange={(open) => !open && closeSettings()}>
-      <DialogContent className="theme-creator inset-0 flex min-h-dvh max-w-none translate-x-0 translate-y-0 flex-col gap-0 border-0 p-0 pt-[var(--safe-top)] pb-[var(--safe-bottom)] sm:rounded-none lg:inset-auto lg:left-1/2 lg:top-1/2 lg:h-[min(48rem,calc(100dvh-4rem))] lg:min-h-0 lg:w-[min(72rem,calc(100vw-4rem))] lg:max-w-none lg:-translate-x-1/2 lg:-translate-y-1/2 lg:rounded-lg lg:border">
+      <DialogContent className="theme-creator left-1/2 top-1/2 flex h-[min(44rem,calc(100dvh-2rem))] w-[calc(100%-1.5rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-0 overflow-hidden rounded-2xl border p-0 shadow-2xl lg:h-[min(48rem,calc(100dvh-4rem))] lg:w-[min(72rem,calc(100vw-4rem))] lg:max-w-none lg:rounded-lg">
         <header className="flex shrink-0 border-b border-border px-4 py-4 pr-14 lg:px-8 lg:py-5">
           <div>
             <DialogTitle className="font-display text-2xl font-medium text-foreground">Settings</DialogTitle>

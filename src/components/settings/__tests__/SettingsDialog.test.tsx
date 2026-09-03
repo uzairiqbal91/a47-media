@@ -28,12 +28,13 @@ describe('SettingsDialog', () => {
     replace.mockClear()
   })
 
-  it('presents an accessible Settings dialog with a full-screen safe-area shell below lg', () => {
+  it('presents an accessible, inset mobile modal with safe-area clearance', () => {
     render(<SettingsDialog user={user} publisher={null} closeMode="dashboard" />)
 
     const dialog = screen.getByRole('dialog', { name: 'Settings' })
-    expect(dialog).toHaveClass('inset-0', 'min-h-dvh', 'lg:inset-auto')
-    expect(dialog).toHaveClass('pt-[var(--safe-top)]', 'pb-[var(--safe-bottom)]')
+    expect(dialog).toHaveClass('left-1/2', 'top-1/2', 'w-[calc(100%-1.5rem)]', 'max-w-lg')
+    expect(dialog).toHaveClass('h-[min(44rem,calc(100dvh-2rem))]', 'rounded-2xl')
+    expect(dialog).not.toHaveClass('inset-0', 'min-h-dvh')
     expect(dialog).toHaveClass('theme-creator')
     expect(screen.getByRole('button', { name: 'Close' })).toHaveClass(
       'h-11',

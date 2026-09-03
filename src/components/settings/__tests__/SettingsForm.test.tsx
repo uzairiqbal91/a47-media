@@ -29,19 +29,22 @@ describe('SettingsForm', () => {
     replace.mockClear()
   })
 
-  it('defaults to Profile and uses a URL-driven section selector', async () => {
+  it('defaults to Profile and uses a URL-driven mobile tab strip', async () => {
     const userEventInstance = userEvent.setup()
     render(<SettingsForm {...props} />)
 
     expect(screen.getByRole('heading', { name: 'Profile' })).toBeInTheDocument()
     expect(screen.getByText('Profile content')).toBeInTheDocument()
-    await userEventInstance.selectOptions(screen.getByRole('combobox', { name: 'Settings section' }), 'credits')
+    await userEventInstance.click(screen.getByRole('tab', { name: 'Credits' }))
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=credits', { scroll: false })
   })
 
-  it('replaces the desktop section navigation with the selector below lg', () => {
+  it('uses a horizontal, touch-scrollable tab strip below lg and retains the desktop navigation', () => {
     const { container } = render(<SettingsForm {...props} />)
 
+    const mobileTabs = screen.getByRole('tablist', { name: 'Settings sections' })
+    expect(mobileTabs).toHaveClass('lg:hidden', 'overflow-x-auto', 'touch-pan-x')
+    expect(screen.queryByRole('combobox', { name: 'Settings section' })).not.toBeInTheDocument()
     expect(container.querySelector('nav[aria-label="Settings sections"]')).toHaveClass('hidden', 'lg:flex')
   })
 
@@ -74,11 +77,11 @@ describe('SettingsForm', () => {
     expect(screen.getByText('Credits content')).toBeInTheDocument()
   })
 
-  it('opens Usage from the URL-driven section selector', async () => {
+  it('opens Usage from the URL-driven mobile tab strip', async () => {
     const userEventInstance = userEvent.setup()
     render(<SettingsForm {...props} />)
 
-    await userEventInstance.selectOptions(screen.getByRole('combobox', { name: 'Settings section' }), 'usage')
+    await userEventInstance.click(screen.getByRole('tab', { name: 'Usage' }))
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=usage', { scroll: false })
   })
 

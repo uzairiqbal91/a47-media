@@ -67,27 +67,38 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
   return (
     <div className="space-y-6 lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:items-start lg:gap-10 lg:space-y-0">
       <aside className="lg:sticky lg:top-0">
-        <div className="relative lg:hidden">
-          <label className="sr-only" htmlFor="settings-section">
-            Settings section
-          </label>
-          <select
-            id="settings-section"
-            aria-label="Settings section"
-            value={section}
-            onChange={(event) => chooseSection(event.target.value)}
-            className="min-h-14 w-full appearance-none rounded-lg border border-border bg-card px-4 pr-11 text-base font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {SECTIONS.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <active.icon
-            className="pointer-events-none absolute right-4 top-1/2 h-5 w-5 -translate-y-1/2 text-primary"
-            aria-hidden="true"
-          />
+        <div
+          aria-label="Settings sections"
+          className="-mx-4 overflow-x-auto overscroll-x-contain border-b border-border touch-pan-x lg:hidden"
+          role="tablist"
+        >
+          <div className="flex min-w-max gap-1 px-4">
+            {SECTIONS.map((item) => {
+              const Icon = item.icon
+              const selected = item.value === section
+
+              return (
+                <button
+                  key={item.value}
+                  id={`settings-tab-${item.value}`}
+                  type="button"
+                  role="tab"
+                  aria-controls="settings-section-panel"
+                  aria-selected={selected}
+                  onClick={() => chooseSection(item.value)}
+                  className={cn(
+                    'flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                    selected
+                      ? 'border-primary text-foreground'
+                      : 'border-transparent text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
         </div>
 
         <nav aria-label="Settings sections" className="hidden gap-1 lg:flex lg:flex-col">
@@ -116,7 +127,12 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
         </nav>
       </aside>
 
-      <section aria-labelledby="settings-section-heading" className="min-w-0">
+      <section
+        id="settings-section-panel"
+        aria-labelledby={`settings-tab-${section}`}
+        className="min-w-0"
+        role="tabpanel"
+      >
         <header className="mb-7">
           <h2
             id="settings-section-heading"
