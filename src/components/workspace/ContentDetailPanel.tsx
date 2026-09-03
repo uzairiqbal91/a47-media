@@ -15,7 +15,11 @@ import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
-import type { CarouselQaSnapshot, CarouselQaStatus } from '@/lib/content/carousel-qa-snapshot'
+import type {
+  CarouselQaSnapshot,
+  CarouselQaStatus,
+  CarouselQaSummary,
+} from '@/lib/content/carousel-qa-snapshot'
 import {
   deriveFeedRenderState,
   type FeedRenderRunFacts,
@@ -107,7 +111,9 @@ interface ContentDetail {
   rejectionReason: string | null
   content: unknown
   carouselCopy: { slides?: DetailSlide[]; caption?: string; style_contract?: unknown } | null
-  carouselQa: CarouselQaSnapshot | null
+  /** ENG-526: `ai_reference` evidence arrives as the five-field SUMMARY — no `slides`, no
+   *  `paletteStatus`. Anything reading this must narrow before touching either. */
+  carouselQa: CarouselQaSnapshot | CarouselQaSummary | null
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   /** ENG-179: present from the moment the copy lands, so `image_url` — never the object — is what
@@ -827,7 +833,7 @@ function CarouselDetail({
   slides: DetailSlide[]
   fallbackUrls: string[]
   caption?: string
-  qaSnapshot: CarouselQaSnapshot | null
+  qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
   styleContract: CarouselStyleContract | null
   renderVariants: CarouselRenderVariant[]
   renderRun: FeedRenderRunFacts | null
@@ -1071,7 +1077,7 @@ function CarouselDetail({
       }
       if (res.ok && Array.isArray(data.imageUrls)) {
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
-          setQa(data.qaSnapshot as CarouselQaSnapshot)
+          setQa(data.qaSnapshot as CarouselQaSnapshot | CarouselQaSummary)
         }
         toast.success(
           `${data.imageUrls.length} ${method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} slides rendered`)
@@ -1099,7 +1105,7 @@ function CarouselDetail({
       })))
       setItems((prev) => prev.map((it, index) => ({ ...it, image: variant.imageUrls[index] || it.image })))
       if (variant.method === 'html_css' && variant.qaSnapshot) {
-        setQa(variant.qaSnapshot as unknown as CarouselQaSnapshot)
+        setQa(variant.qaSnapshot as unknown as CarouselQaSnapshot | CarouselQaSummary)
       } else if (variant.method === 'ai_reference') {
         setQa(null)
       }
@@ -1131,7 +1137,7 @@ function CarouselDetail({
       if (res.ok && Array.isArray(data.imageUrls)) {
         setItems((prev) => prev.map((it, index) => ({ ...it, image: data.imageUrls[index] || it.image })))
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
-          setQa(data.qaSnapshot as CarouselQaSnapshot)
+          setQa(data.qaSnapshot as CarouselQaSnapshot | CarouselQaSummary)
         }
         setOpenIdx(null)
         setFeedback('')
@@ -2276,11 +2282,17 @@ function CarouselQaDetails({
   retryingSlide,
   onRetrySlide,
 }: {
-  qa: CarouselQaSnapshot | null
+  qa: CarouselQaSnapshot | CarouselQaSummary | null
   slides: DetailSlide[]
   retryingSlide: number | null
   onRetrySlide: (position: number) => void
 }) {
+  // ENG-526 — `qa` is now either shape. `ai_reference` evidence parses only as the five-field
+  // SUMMARY, which carries no `slides` and no `paletteStatus`; reading either off it threw
+  // `Cannot read properties of undefined` and took the whole panel down for the 254 production
+  // carousels that fix unblocked. `slides` is the discriminator because the full schema requires
+  // it and the summary schema has no such key.
+  const measured = qa && 'slides' in qa ? qa : null
   return (
     <details
       className="rounded-xl border border-black/10 bg-card p-3 text-[12px]"
@@ -2312,11 +2324,19 @@ function CarouselQaDetails({
               </p>
             )}
             <p className="mt-1 text-[11px] text-muted-foreground">
-              {qa.renderedCount}/{qa.expectedCount} slides · palette {qa.paletteStatus.replace('_', ' ')} · snapshot v{qa.version}
+              {qa.renderedCount}/{qa.expectedCount} slides
+              {measured
+                ? ` · palette ${measured.paletteStatus.replace('_', ' ')} · snapshot v${measured.version}`
+                : ''}
             </p>
           </div>
 
-          {qa.slides.map((slide) => (
+          {!measured ? (
+            <p className="text-[11px] text-muted-foreground">
+              This render draws each slide whole, so there are no per-slide measurements to show.
+              Compare the slides against the reference and check the wording before approving.
+            </p>
+          ) : measured.slides.map((slide) => (
             <div key={slide.position} className="rounded-lg border border-black/10 p-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="font-medium">Slide {slide.position}</p>

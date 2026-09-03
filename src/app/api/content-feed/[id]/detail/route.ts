@@ -201,6 +201,9 @@ export async function GET(
     fmt?.spec_name ?? '',
     outputDetails,
   )
+  // Parsed ONCE: three call sites each ran the full zod schema and, on an `ai_reference` row,
+  // the summary schema after it — six parses of a snapshot that can hold 30 slides per load.
+  const carouselQa = readCarouselQaFromCarouselCopy(row.carousel_copy)
   let renderVariants = await listCarouselRenderVariants(service, row.id as string).catch((variantError) => {
     console.error('[content-feed detail] render variants query failed:', variantError)
     return [] as CarouselRenderVariant[]
@@ -213,11 +216,11 @@ export async function GET(
       runId: row.run_id as string,
       clientWorkspaceId: row.client_workspace_id as string,
       method: 'html_css',
-      status: readCarouselQaFromCarouselCopy(row.carousel_copy)?.status === 'failed' ? 'failed' : 'needs_review',
+      status: carouselQa?.status === 'failed' ? 'failed' : 'needs_review',
       attemptNumber: 0,
       isSelected: true,
       imageUrls: legacyUrls,
-      qaSnapshot: readCarouselQaFromCarouselCopy(row.carousel_copy) as unknown as Record<string, unknown> | null,
+      qaSnapshot: carouselQa as unknown as Record<string, unknown> | null,
       renderMetadata: { renderer: 'html_css', legacy: true, expected_count: legacyUrls.length },
       model: null,
       promptVersion: null,
@@ -350,7 +353,7 @@ export async function GET(
     rejectionReason: row.rejection_reason ?? null,
     content: row.content ?? null,
     carouselCopy: row.carousel_copy ?? null,
-    carouselQa: readCarouselQaFromCarouselCopy(row.carousel_copy),
+    carouselQa,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
     renderRun,
