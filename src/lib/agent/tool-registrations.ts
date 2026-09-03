@@ -7,9 +7,11 @@ import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
   READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
+  SCAN_TRENDING_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
 import { clarifyingQuestionSetSchema } from '@/lib/agent/clarifying-questions'
 import type {
   AgentToolRegistration,
@@ -310,6 +312,57 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
       operationKeys: ['research', 'persist_article'],
+    }),
+    /**
+     * ENG-482 — read what a platform is TALKING ABOUT, then hand a topic to research_topic.
+     *
+     * `availability: 'gated'` is the staff-first decision, not a technical one: the U0 measurement
+     * covered two beats, and a platform that refuses honestly on a beat still costs a live search
+     * to find that out. A workspace gets this by naming it in `agent_config.enabledTools`.
+     *
+     * `headless: 'forbidden'` — a scan proposes work to a human. An unattended run has nobody to
+     * pick from the list, and ENG-483 (the scheduled morning scan) must revisit this deliberately
+     * rather than inherit it.
+     */
+    register({
+      name: 'scan_trending',
+      label: 'Reading what people are posting',
+      description:
+        'DISCOVERY ONLY — find what a social platform is DISCUSSING right now, to pick a story from. '
+        + 'Use this when the operator asks what is trending, what is blowing up, or what people are '
+        + 'talking about on a platform. Returns ranked TOPIC STRINGS with the chatter behind each. '
+        + 'It returns NO article_id and NO sources, and nothing it returns may be cited or published: '
+        + 'these are leads. To pursue one, call research_topic with that topic string — that is the '
+        + 'only path to verified sources. Never present a scan result as reporting, and never claim a '
+        + 'platform is unreadable from your own knowledge: ask this tool and repeat what it says. '
+        + 'READ `status` BEFORE YOU ANSWER: `nothing_found` means the platform genuinely had nothing, '
+        + 'but `uncorroborated` means topics WERE found and had to be dropped because no post could be '
+        + 'verified behind them — say that plainly and offer to try again, and never report it as the '
+        + 'subject being quiet.',
+      inputSchema: z.object({
+        platform: z.enum(SCAN_PLATFORMS).describe(
+          'Which platform to read. x and reddit return real results; linkedin returns results whose '
+          + 'age cannot be bounded; tiktok and instagram will tell you they cannot be read. Ask for '
+          + 'whichever the operator named — the tool answers honestly for all five.',
+        ),
+        // Same scar as research_topic's `topic`: no date, ever. The server derives the window from
+        // the clock and passes it to the provider, where it can actually be enforced.
+        subject: z.string().trim().min(3).max(200).describe(
+          'What to scan about — normally this workspace\'s beat, e.g. "UAE banking and fintech '
+          + 'regulation". Do NOT put a year, a date, or the word "trending" in here; the tool is '
+          + 'already time-bounded by the server.',
+        ),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'gated',
+      headless: 'forbidden',
+      // `proven_pre_submit_only`, not `bounded_read`: the search is metered before the vendor call,
+      // so a retry that cannot prove the first request never left would charge the operator twice
+      // for one question. Same reasoning as read_image_url and watch_video.
+      maxCredits: SCAN_TRENDING_CREDIT_COST, timeoutMs: 120_000, retry: 'proven_pre_submit_only',
+      // One durable operation, for the same reason the other paid inspections have one: the charge
+      // lands before the vendor call, so a replay that cannot tell whether the search already ran
+      // would bill the operator twice for one question.
+      operationKeys: ['scan_social'],
     }),
     register({
       name: 'search_articles',

@@ -100,6 +100,13 @@ import {
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
 } from './watch-video'
+import { SCAN_TRENDING_CREDIT_COST } from './tool-costs'
+import {
+  SCAN_PLATFORMS,
+  SCAN_PLATFORM_SPECS,
+  scanTrending,
+  type ScanPlatform,
+} from './scan-trending'
 import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import {
@@ -789,6 +796,9 @@ export async function executeAgentTool(
 
       case 'watch_video':
         return await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
+
+      case 'scan_trending':
+        return await executeScanTrending(validatedArgs, scoped, serviceClient, context)
 
       case 'remember_desk_habit':
         return await executeRememberDeskHabit(
@@ -3569,5 +3579,86 @@ export async function executeWatchVideo(
         ? `${e.message} The credits were refunded.`
         : `The video analysis failed (${(e as Error).message}). The credits were refunded.`
     return { success: false, error: message }
+  }
+}
+
+/**
+ * ENG-482 — `scan_trending`. Read what a platform is discussing; return topics, never sources.
+ *
+ * Order matters and mirrors `read_image_url`: answer the KNOWN-UNREADABLE platforms first, from a
+ * table, before any spend — a "TikTok cannot be read" reply must not cost a credit. Only then meter,
+ * then search, then refund if the search itself fails.
+ *
+ * An EMPTY result is charged and is NOT an error. That is deliberate: the measured worst case was a
+ * scan that ran a full live search, correctly found nothing, and cost the most of any call in the
+ * probe. Reporting that as a failure would invite a retry of the identical query, and refunding it
+ * would make "found nothing" free while "found something" was not.
+ */
+export async function executeScanTrending(
+  args: Record<string, unknown>,
+  scoped: Pick<WorkspaceActorSession, 'workspaceId' | 'actorUserId'>,
+  serviceClient: SupabaseClient,
+  /** Effect-ledger idempotency key when invoked by the inspection handler; turn context otherwise. */
+  providerIdempotencyKeyOrContext?: string | AgentToolContext,
+  maybeContext?: AgentToolContext,
+): Promise<ToolExecutionResult> {
+  const { providerIdempotencyKey } = resolveInspectionCall(
+    providerIdempotencyKeyOrContext,
+    maybeContext,
+  )
+
+  const platform = String(args.platform ?? '').trim() as ScanPlatform
+  if (!SCAN_PLATFORMS.includes(platform)) {
+    return { success: false, error: `platform must be one of: ${SCAN_PLATFORMS.join(', ')}.` }
+  }
+  const subject = String(args.subject ?? '').trim().slice(0, 200)
+  if (subject.length < 3) {
+    return {
+      success: false,
+      error: 'subject is required — what to scan about, e.g. this workspace\'s beat.',
+    }
+  }
+
+  // 1. A platform we already know cannot be read is answered from the table. No vendor call, no
+  //    charge — and the refusal is a fact the tool returned rather than something the model guessed.
+  if (SCAN_PLATFORM_SPECS[platform].unreadable) {
+    return { success: true, data: await scanTrending({ platform, subject }) }
+  }
+
+  // 2. Meter BEFORE the vendor call, billed to the acting human. deduct_credits is atomic: an error
+  //    means NO charge landed (no refund needed).
+  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: scoped.actorUserId,
+    p_amount: SCAN_TRENDING_CREDIT_COST,
+    p_description: `Agent trend scan (scan_trending, ${platform})`,
+    p_related_id: null,
+    p_dedupe_id: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+  })
+  if (deductError) {
+    console.error('[agent-credits] deduct_credits failed:', deductError.message)
+    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
+    return {
+      success: false,
+      error: insufficient
+        ? `Not enough credits to scan (${SCAN_TRENDING_CREDIT_COST} credit). Top up and try again.`
+        : 'The credit charge failed — try again.',
+    }
+  }
+
+  try {
+    return { success: true, data: await scanTrending({ platform, subject }) }
+  } catch (e) {
+    const { error: refundError } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: scoped.actorUserId,
+      p_amount: SCAN_TRENDING_CREDIT_COST,
+      p_description: 'scan_trending refund — scan failed',
+      p_related_id: null,
+      p_video_gen_id: null,
+    })
+    if (refundError) console.error('[scan_trending] refund failed:', refundError.message)
+    return {
+      success: false,
+      error: `The ${platform} scan failed (${(e as Error).message}). The credit was refunded.`,
+    }
   }
 }

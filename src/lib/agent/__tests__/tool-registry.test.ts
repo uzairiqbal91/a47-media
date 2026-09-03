@@ -20,6 +20,24 @@ import {
 } from '@/lib/content/carousel-style-contract'
 
 const SAFE_SUCCESS_DATA: Record<string, unknown> = {
+  // ENG-482 — deliberately carries NO article_id and NO source_urls. A scan is discovery: if this
+  // fixture ever grows either field, the round-trip suites below would start proving the opposite of
+  // the property the tool exists to guarantee.
+  scan_trending: {
+    status: 'found',
+    platform: 'x',
+    platform_label: 'X',
+    window_hours: 48,
+    window_enforced: true,
+    topics: [{
+      rank: 1,
+      topic: 'UAE open finance licensing',
+      why_trending: 'CBUAE published new participant rules.',
+      traction: 'low',
+      discussion_links: ['https://x.com/a/status/1'],
+    }],
+    note: 'Leads, not sources.',
+  },
   research_topic: {
     article_id: 'a',
     title: 't',
@@ -268,6 +286,10 @@ describe('production agent tool registry', () => {
     // tool is one a cron's model never sees. The other half is the executor's independent refusal,
     // asserted in tool-policy's own suite, because this strip is a hint and not a boundary.
     expect(HEADLESS_FORBIDDEN_TOOLS).toEqual([
+      // ENG-482 — a scan PROPOSES work to a human. An unattended run has nobody to pick from the
+      // list, so it would spend a live search to produce leads no one reads. ENG-483 (the scheduled
+      // morning scan) must revisit this deliberately rather than inherit it by omission.
+      'scan_trending',
       'publish_content',
       'reframe_as_opinion',
       'remember_desk_habit',
@@ -624,6 +646,11 @@ describe('production agent tool registry', () => {
       },
       read_image_url: {
         analyze_image: { completed: true },
+      },
+      // ENG-482 — the scan is an inspection: nothing is persisted, so the checkpoint records only
+      // that the paid search ran, which is exactly what a replay must not repeat.
+      scan_trending: {
+        scan_social: { completed: true },
       },
       read_attachment: {
         analyze_attachment: { completed: true },

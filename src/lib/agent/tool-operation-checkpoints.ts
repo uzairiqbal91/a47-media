@@ -113,6 +113,15 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       searchFillTarget: z.number().int().min(0).max(50).optional(),
     }).strict(),
   },
+  /**
+   * ENG-482 — an inspection, exactly like `read_image_url` and `watch_video`: a PAID vendor read
+   * that persists nothing. It gets a durable operation anyway, and for their reason rather than for
+   * persistence — the charge is taken before the vendor call, so a replay that could not tell
+   * whether the search already ran would charge the operator twice for one question.
+   */
+  scan_trending: {
+    scan_social: z.object({ completed: z.literal(true) }).strict(),
+  },
   search_articles: {},
   generate_full_pipeline: {
     prepare: pipelineCheckpoint({

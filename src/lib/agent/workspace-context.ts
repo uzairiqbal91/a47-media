@@ -137,8 +137,28 @@ export async function buildAgentSystemPromptWithManifest(
   const enabledTools = resolveEnabledTools(workspace.agent_config)
   const canReview = enabledTools.has('review_content')
   const canPublish = enabledTools.has('publish_content')
+  // ENG-482 — `scan_trending` is GATED, so this line must be conditional for the same reason the
+  // publish lines are: an unconditional capability sentence promises every workspace a tool most of
+  // them do not have, and the agent then offers a scan it cannot run.
+  const canScanTrending = enabledTools.has('scan_trending')
 
   const capabilityLines: string[] = []
+  if (canScanTrending) {
+    capabilityLines.push(
+      '- Read what a social platform is DISCUSSING right now (scan_trending) — X and Reddit work; '
+      + 'LinkedIn returns results whose age cannot be bounded; TikTok and Instagram will tell you '
+      + 'they cannot be read. Its results are LEADS, never sources: they carry no article id and '
+      + 'nothing in them may be cited. To pursue one, pass its topic string to research_topic. '
+      + 'Never claim a platform is unreadable from your own knowledge — call the tool and repeat '
+      + 'what it says. '
+      // OBSERVED 2026-09-03: asked a second time what was trending on X, the agent announced "I'll
+      // search X for trending conversations" and then called research_topic, returning a year-old
+      // article. Saying you searched a platform you did not search is the failure to prevent here.
+      + 'A "what\'s trending" question is a SCAN, not research: answer it with scan_trending, never '
+      + 'with research_topic, and never say you searched a platform unless scan_trending is what you '
+      + 'actually called.'
+    )
+  }
   if (isRegulated) {
     capabilityLines.push(
       '- Generate content into the compliance gate for an independent human approval (you CANNOT approve regulated content yourself)'
