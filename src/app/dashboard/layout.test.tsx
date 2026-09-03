@@ -1,0 +1,95 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const USER_ID = '11111111-1111-4111-8111-111111111111'
+
+let publisher: Record<string, unknown> | null
+
+function publisherQuery() {
+  const builder = {
+    select: vi.fn(() => builder),
+    eq: vi.fn(() => builder),
+    single: vi.fn(async () => publisher
+      ? { data: publisher, error: null }
+      : { data: null, error: { code: 'PGRST116', message: 'The result contains 0 rows' } }),
+  }
+  return builder
+}
+
+function creditsQuery() {
+  const builder = {
+    select: vi.fn(() => builder),
+    eq: vi.fn(() => builder),
+    single: vi.fn(async () => ({ data: { balance: 100 }, error: null })),
+  }
+  return builder
+}
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: vi.fn(async () => ({
+    auth: {
+      getUser: vi.fn(async () => ({
+        data: {
+          user: {
+            id: USER_ID,
+            email: 'creator@example.com',
+            user_metadata: { full_name: 'Creator Name' },
+          },
+        },
+      })),
+    },
+    from: vi.fn((table: string) => table === 'publishers' ? publisherQuery() : creditsQuery()),
+  })),
+  createServiceClient: vi.fn(async () => ({
+    from: vi.fn(() => ({
+      upsert: vi.fn(async (values: Record<string, unknown>) => {
+        publisher = {
+          ...values,
+          full_platform_access: false,
+          is_staff: false,
+          creator_onboarding_completed_at: null,
+          avatar_url: null,
+          name: null,
+          updated_at: null,
+        }
+        return { error: null }
+      }),
+    })),
+  })),
+}))
+
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn((path: string) => {
+    throw new Error(`NEXT_REDIRECT:${path}`)
+  }),
+}))
+
+vi.mock('@/components/shell/AppToaster', () => ({ AppToaster: () => null }))
+vi.mock('@/components/dashboard/DashboardNav', () => ({ DashboardNav: () => null }))
+vi.mock('@/components/dashboard/MobileTabBar', () => ({ MobileTabBar: () => null }))
+vi.mock('@/components/dashboard/DashboardHeader', () => ({ DashboardHeader: () => null }))
+vi.mock('@/components/dashboard/DashboardRouteGuard', () => ({ DashboardRouteGuard: () => null }))
+vi.mock('@/components/credits/CreditBalanceProvider', () => ({
+  CreditBalanceProvider: ({ children }: { children: React.ReactNode }) => children,
+}))
+vi.mock('@/components/credits/CreditBalanceErrorBoundary', () => ({
+  CreditBalanceErrorBoundary: ({ children }: { children: React.ReactNode }) => children,
+}))
+
+import DashboardLayout from './layout'
+
+describe('DashboardLayout publisher recovery', () => {
+  beforeEach(() => {
+    publisher = null
+  })
+
+  it('recreates a missing publisher profile before sending the creator through onboarding', async () => {
+    await expect(DashboardLayout({ children: <div />, modal: <div /> }))
+      .rejects.toThrow('NEXT_REDIRECT:/onboarding')
+
+    expect(publisher).toMatchObject({
+      id: USER_ID,
+      display_name: 'Creator Name',
+      creator_onboarding_completed_at: null,
+    })
+  })
+})
