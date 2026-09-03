@@ -100,6 +100,16 @@ import {
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
 } from './watch-video'
+import { SCAN_TRENDING_CREDIT_COST } from './tool-costs'
+import {
+  SCAN_PLATFORMS,
+  SCAN_PLATFORM_SPECS,
+  scanTrending,
+  type ScanPlatform,
+} from './scan-trending'
+// The Node-only half. It must NOT be reachable from `tool-registrations.ts` — see the docblock in
+// `workspace-beat.ts`; the workflow bundle has no Node modules and a static edge there breaks it.
+import { loadWorkspaceBeat } from './workspace-beat-loader'
 import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import {
@@ -789,6 +799,9 @@ export async function executeAgentTool(
 
       case 'watch_video':
         return await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
+
+      case 'scan_trending':
+        return await executeScanTrending(validatedArgs, scoped, serviceClient, context)
 
       case 'remember_desk_habit':
         return await executeRememberDeskHabit(
@@ -3569,5 +3582,107 @@ export async function executeWatchVideo(
         ? `${e.message} The credits were refunded.`
         : `The video analysis failed (${(e as Error).message}). The credits were refunded.`
     return { success: false, error: message }
+  }
+}
+
+/**
+ * ENG-482 — `scan_trending`. Read what a platform is discussing; return topics, never sources.
+ *
+ * Order matters and mirrors `read_image_url`: answer the KNOWN-UNREADABLE platforms first, from a
+ * table, before any spend — a "TikTok cannot be read" reply must not cost a credit. Only then meter,
+ * then search, then refund if the search itself fails.
+ *
+ * An EMPTY result is charged and is NOT an error. That is deliberate: the measured worst case was a
+ * scan that ran a full live search, correctly found nothing, and cost the most of any call in the
+ * probe. Reporting that as a failure would invite a retry of the identical query, and refunding it
+ * would make "found nothing" free while "found something" was not.
+ */
+export async function executeScanTrending(
+  args: Record<string, unknown>,
+  scoped: Pick<WorkspaceActorSession, 'workspaceId' | 'actorUserId'>,
+  serviceClient: SupabaseClient,
+  /** Effect-ledger idempotency key when invoked by the inspection handler; turn context otherwise. */
+  providerIdempotencyKeyOrContext?: string | AgentToolContext,
+  maybeContext?: AgentToolContext,
+): Promise<ToolExecutionResult> {
+  const { providerIdempotencyKey } = resolveInspectionCall(
+    providerIdempotencyKeyOrContext,
+    maybeContext,
+  )
+
+  const platform = String(args.platform ?? '').trim() as ScanPlatform
+  if (!SCAN_PLATFORMS.includes(platform)) {
+    return { success: false, error: `platform must be one of: ${SCAN_PLATFORMS.join(', ')}.` }
+  }
+  const rawSubject = String(args.subject ?? '').trim().slice(0, 200)
+  // OPTIONAL by design (ENG-482 follow-up). Omitted means "what's trending, generally?", and the
+  // workspace beat then becomes the subject — which is the only reason a finance desk asking for
+  // "today's top trending news" gets finance rather than whatever the world is loudest about.
+  const subject = rawSubject.length >= 3 ? rawSubject : null
+
+  // 1. A platform we already know cannot be read is answered from the table. No vendor call, no
+  //    charge — and the refusal is a fact the tool returned rather than something the model guessed.
+  if (SCAN_PLATFORM_SPECS[platform].unreadable) {
+    return { success: true, data: await scanTrending({ platform, subject }) }
+  }
+
+  /**
+   * The beat is loaded HERE, server-side, and never taken from the model's arguments.
+   *
+   * A beat the model may choose to pass is one it silently stops passing: a workspace whose lens
+   * declared `technology, business` was handed Nepal floods and Iranian strikes for "the top
+   * trending news today", because the lens reached the prompt and nothing obliged its use.
+   * Loading it costs one read and cannot be forgotten.
+   */
+  const beat = await loadWorkspaceBeat(scoped.workspaceId, serviceClient)
+
+  /**
+   * 2. NOTHING TO SEARCH — answered before any charge.
+   *
+   * No operator subject and no declared beat (a workspace that has not onboarded, or a transient
+   * failure inside `loadWorkspaceBeat`, which returns null rather than throwing). Charging first and
+   * discovering this inside `scanTrending` billed a credit for a search that never ran AND reported
+   * it as `nothing_found` — a false claim that the platform was quiet. Both halves fixed here.
+   */
+  if (!subject && !beat) {
+    return { success: true, data: await scanTrending({ platform, subject, beat }) }
+  }
+
+  // 3. Meter BEFORE the vendor call, billed to the acting human. deduct_credits is atomic: an error
+  //    means NO charge landed (no refund needed). Everything that can be answered without a search
+  //    has already returned above, so a charge here always corresponds to a real vendor call.
+  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: scoped.actorUserId,
+    p_amount: SCAN_TRENDING_CREDIT_COST,
+    p_description: `Agent trend scan (scan_trending, ${platform})`,
+    p_related_id: null,
+    p_dedupe_id: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+  })
+  if (deductError) {
+    console.error('[agent-credits] deduct_credits failed:', deductError.message)
+    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
+    return {
+      success: false,
+      error: insufficient
+        ? `Not enough credits to scan (${SCAN_TRENDING_CREDIT_COST} credit). Top up and try again.`
+        : 'The credit charge failed — try again.',
+    }
+  }
+
+  try {
+    return { success: true, data: await scanTrending({ platform, subject, beat }) }
+  } catch (e) {
+    const { error: refundError } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: scoped.actorUserId,
+      p_amount: SCAN_TRENDING_CREDIT_COST,
+      p_description: 'scan_trending refund — scan failed',
+      p_related_id: null,
+      p_video_gen_id: null,
+    })
+    if (refundError) console.error('[scan_trending] refund failed:', refundError.message)
+    return {
+      success: false,
+      error: `The ${platform} scan failed (${(e as Error).message}). The credit was refunded.`,
+    }
   }
 }

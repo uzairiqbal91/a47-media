@@ -1,6 +1,7 @@
 import {
   executeReadAttachment,
   executeReadImageUrl,
+  executeScanTrending,
   executeWatchVideo,
 } from '@/lib/agent/agent-tools'
 import type {
@@ -85,4 +86,25 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
     await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
     return result
   },
-}) satisfies Readonly<Partial<Record<'read_image_url' | 'read_attachment' | 'watch_video', AgentEffectHandler>>>
+  // ENG-482 — a trend scan is an inspection: paid, read-only, persists nothing. Same shape as the
+  // three above, and here for the same reason — the credit is taken before the vendor call.
+  scan_trending: async (context) => {
+    if (context.operationKey !== 'scan_social') {
+      throw new Error(`Unsupported scan_trending operation: ${context.operationKey}`)
+    }
+    const client = requireClient(context)
+    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
+    const result = await runInspection(context, () => executeScanTrending(
+      context.command.args,
+      { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
+      client,
+      context.effect.providerIdempotencyKey,
+      agentToolContextFromTurnState(context.task.id, state),
+    ))
+    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
+    return result
+  },
+}) satisfies Readonly<Partial<Record<
+  'read_image_url' | 'read_attachment' | 'watch_video' | 'scan_trending',
+  AgentEffectHandler
+>>>
