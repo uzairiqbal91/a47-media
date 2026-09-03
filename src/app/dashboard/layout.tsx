@@ -25,7 +25,7 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
-  const [creditsResult, publisherResult] = await Promise.all([
+  const [creditsResult, initialPublisherResult] = await Promise.all([
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
     supabase
       .from('publishers')
@@ -34,9 +34,33 @@ export default async function DashboardLayout({
       .single(),
   ])
 
+  let publisherResult = initialPublisherResult
+  if (publisherResult.error?.code === 'PGRST116') {
+    const serviceClient = await createServiceClient()
+    const displayName = user.user_metadata.display_name
+      || user.user_metadata.full_name
+      || user.email
+      || null
+    const repairResult = await serviceClient
+      .from('publishers')
+      .upsert(
+        { id: user.id, display_name: displayName },
+        { onConflict: 'id', ignoreDuplicates: true }
+      )
+
+    if (!repairResult.error) {
+      publisherResult = await supabase
+        .from('publishers')
+        .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
+        .eq('id', user.id)
+        .single()
+    }
+  }
+
   if (publisherResult.error || !publisherResult.data) {
     console.error('[dashboard] failed to read publisher onboarding state', {
       userId: user.id,
+      code: publisherResult.error?.code,
       error: publisherResult.error?.message,
     })
     throw new Error('Unable to load publisher onboarding state')
