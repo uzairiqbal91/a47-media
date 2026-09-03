@@ -260,12 +260,35 @@ export async function resolveClonedVoiceConfig(
 }
 
 /**
- * The WORKSPACE's linked TTS clone voice, or null. HARD-FENCED to the workspace kit
- * (`client_workspaces.brand_kit_id → brand_kits.cloned_voice_id`) — it NEVER reads a publisher-keyed
- * personal kit, which is the whole point of #343 (a client run must not use the triggerer's clone).
- * Never throws.
+ * THE workspace's brand voice — the one voice every narrated output uses.
+ *
+ * ─── Why this exists ───
+ *
+ * Until ENG-481 PR 2 a workspace had two unrelated voice settings on two unrelated code paths:
+ * `brand_kits.cloned_voice_id` (a DashScope clone) reached AUDIO pieces only, and
+ * `video_config.voiceSlug` (an ElevenLabs stock voice) reached VIDEO narration only. They were
+ * disjoint — neither path ever consulted the other — so a client could hear one voice in a
+ * podcast and a different one in a video, with nothing on any screen explaining why.
+ *
+ * Andre's decision: one brand voice, and whatever is chosen narrates everything. The two columns
+ * survive as STORAGE for the two provider shapes; this resolver is the single answer, and the
+ * brand-kit write keeps them mutually exclusive so there is only ever one to give.
+ *
+ * ─── The clone wins a state the UI cannot produce ───
+ *
+ * Picking a stock voice clears the clone link and vice versa, so at most one is set. If a row
+ * somehow carries both — a hand-edited kit, a partial write — the clone is served, because it is
+ * the client's own voice and the more specific claim. That is a defensive tiebreak, not a
+ * precedence rule anyone should design against.
+ *
+ * ─── What null means ───
+ *
+ * "This workspace has not chosen a brand voice", NOT "be silent". Each caller keeps the fallback
+ * it already documented: video drops to the default `video_voices` row, audio to its stock voice.
+ * A read failure also yields null, so a bad minute at the database costs the house voice rather
+ * than the piece.
  */
-export async function resolveWorkspaceTtsVoice(
+export async function resolveWorkspaceBrandVoice(
   workspaceId: string,
   client: SupabaseClient,
 ): Promise<VoiceConfig | null> {
@@ -277,13 +300,32 @@ export async function resolveWorkspaceTtsVoice(
       .maybeSingle()
     const kitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id
     if (!kitId) return null
+
+    // One read for both shapes: two reads could serve a clone and a slug from different moments.
     const { data: kit } = await client
       .from('brand_kits')
-      .select('cloned_voice_id')
+      .select('cloned_voice_id, video_config')
       .eq('id', kitId)
       .maybeSingle()
-    const clonedVoiceId = (kit as { cloned_voice_id?: string | null } | null)?.cloned_voice_id
-    return clonedVoiceId ? resolveClonedVoiceConfig(clonedVoiceId, client) : null
+    const row = kit as { cloned_voice_id?: string | null; video_config?: unknown } | null
+    if (!row) return null
+
+    if (row.cloned_voice_id) {
+      const clone = await resolveClonedVoiceConfig(row.cloned_voice_id, client)
+      // A clone that is not READY yet is not a voice. Fall through rather than fail the piece.
+      if (clone) return clone
+    }
+
+    const slug = resolveVideoConfig(row.video_config).voiceSlug
+    if (!slug) return null
+    const { data: voice } = await client
+      .from('video_voices')
+      .select('elevenlabs_voice_id')
+      .eq('slug', slug)
+      .eq('status', 'active')
+      .maybeSingle()
+    const voiceId = (voice as { elevenlabs_voice_id?: string | null } | null)?.elevenlabs_voice_id
+    return voiceId ? { type: 'elevenlabs', voiceId } : null
   } catch {
     return null
   }

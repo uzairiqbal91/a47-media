@@ -1,4 +1,24 @@
-export const VOICE_CLONE_COST = 2
+/**
+ * What one voice clone costs, in credits.
+ *
+ * ─── This must equal what the DATABASE deducts ───
+ *
+ * The charge is not parameterised: `reserve_voice_clone_credits`
+ * (`supabase/migrations/20260818000600_voice_clone_billing_ledger.sql`) refuses below 5, deducts
+ * exactly 5, and the ledger's own CHECK pins `amount = 5`. This constant is display and gating
+ * ONLY — nothing passes it to the RPC — so when the two disagree the app is simply lying, and it
+ * did: the button read "New voice clone — 2 credits", the insufficient-credits message said "You
+ * need 2 credits", and the gate `availableCredits < VOICE_CLONE_COST` ENABLED the button for
+ * anyone holding 2, 3 or 4 credits, whose click then failed with "Insufficient credits" from a
+ * balance the screen had just told them was enough.
+ *
+ * Refunds were never affected: `refundCloneCredits` reads `credits_charged` off the stored clone
+ * row, so a failed clone always returned the 5 that were taken.
+ *
+ * `voice-clone-cost-matches-the-charge.test.ts` reads the migration and fails if these drift
+ * again — the number shown has to come from the thing that decides it.
+ */
+export const VOICE_CLONE_COST = 5
 export const VOICE_CLONE_MIN_SECONDS = 10
 export const VOICE_CLONE_MAX_SECONDS = 60
 export const VOICE_CLONE_MAX_BYTES = 10 * 1024 * 1024

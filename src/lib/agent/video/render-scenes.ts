@@ -34,8 +34,8 @@ import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate
 import { bridgeImage } from '@/lib/story-studio/bucket-bridge'
 import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
 import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
-import { ElevenLabsProvider } from '@/lib/ai/elevenlabs-tts'
-import { resolveVideoConfig } from '@/lib/brand/video-config'
+import { getProvider, getVoiceIdFromConfig, type VoiceConfig } from '@/lib/ai/tts-provider'
+import { resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { triggerStitch, patchAgentVideoMeta, MAX_STITCH_REDISPATCHES, STITCH_FAILED_RETRYABLE_STAGE, type AgentVideoMeta } from './stitch'
 import { AGENT_VIDEO_SOURCE } from './submit-single-scene'
@@ -44,11 +44,19 @@ import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 
 /** Narration WAVs live in the same public bucket the clips reupload to. */
 const NARRATION_BUCKET = 'ai_videos'
-/** Narration voiceover = the Brand Kit ElevenLabs voice (R2 — "narrated in the Brand Kit voice"), with
- *  the workspace default `video_voices` row as the fallback. ElevenLabs handles much longer text than
- *  DashScope, so narration is usually a single chunk. */
-const TTS_CHUNK_SIZE = 2000
-const elevenLabs = new ElevenLabsProvider()
+/**
+ * Narration voiceover = the workspace's BRAND VOICE (ENG-481 PR 2), with the default
+ * `video_voices` row as the fallback when a client has not chosen one.
+ *
+ * It used to be an ElevenLabs id and an ElevenLabs singleton, which is why a client could clone
+ * their own voice and still hear a stock reader over every video: the clone lives with a different
+ * provider and this file never asked for it. The voice now arrives as a `VoiceConfig` and the
+ * provider comes from `getProvider`, so a clone and a stock voice travel the same path.
+ *
+ * Chunk size comes from the PROVIDER, not from a constant here: ElevenLabs takes 2000 characters a
+ * call and DashScope 500, so a hardcoded 2000 would have made every cloned narration fail at the
+ * provider the moment this bridge opened.
+ */
 /** Scenes rendered per call — bounds request latency (keyframe gen is synchronous). The cron
  *  drains the rest across ticks, so a large storyboard still completes. */
 export const SCENES_PER_RENDER_CALL = 2
@@ -246,7 +254,7 @@ export async function renderApprovedScenes(params: {
       // resolution is now WORKSPACE-deterministic — no actor arm — so every triggerer (owner, or any
       // staff retrying) resolves the SAME configured voice; a video can no longer mix voices by who
       // pressed render.
-      const narrationVoiceId = await resolveNarrationVoiceId(serviceClient, workspaceId)
+      const narrationVoice = await resolveNarrationVoice(serviceClient, workspaceId)
 
       let submitted = 0
       let failed = 0
@@ -275,7 +283,7 @@ export async function renderApprovedScenes(params: {
           section: sections[i],
           aspectRatio,
           visualStyle,
-          narrationVoiceId,
+          narrationVoice,
           // Persist the generation-id link (with a timestamp) the instant the id is minted — BEFORE the
           // charge and the insert (KTD2). needsSubmit() then returns false immediately, so a concurrent
           // cron tick / crash-resume can never re-submit this scene and double-charge. A crash after this
@@ -343,7 +351,8 @@ async function submitScene(params: {
   aspectRatio: StoryAspectRatio
   visualStyle: VisualStyle | null
   /** The resolved ElevenLabs voice id for narration (null → silent scene). */
-  narrationVoiceId: string | null
+  /** The workspace's brand voice, or the house default. Null → the scene renders silent. */
+  narrationVoice: VoiceConfig | null
   /** Persists the section↔generation link; resolves false when the persist FAILED (do not charge). */
   onGenerationLinked: (generationId: string) => Promise<boolean>
 }): Promise<SubmitSceneOutcome> {
@@ -484,7 +493,7 @@ async function submitScene(params: {
     contentOutputId,
     sceneIndex,
     text: section.narration,
-    voiceId: params.narrationVoiceId,
+    voice: params.narrationVoice,
   }).catch((e) => {
     console.error('[render-scenes] narration failed:', e instanceof Error ? e.message : e)
     return null
@@ -504,15 +513,19 @@ async function synthesizeSceneNarration(params: {
   contentOutputId: string
   sceneIndex: number
   text: string
-  voiceId: string | null
+  voice: VoiceConfig | null
 }): Promise<string | null> {
   const text = params.text?.trim()
-  if (!text || !params.voiceId) return null
+  if (!text || !params.voice) return null
 
-  const chunks = chunkTextForTTS(elevenLabs.prepareText(text), TTS_CHUNK_SIZE)
+  // Every chunk of one scene comes from one provider, so `concatenateWavBuffers`' format-match
+  // check (which hard-fails on a sample-rate mismatch) can never see two shapes here.
+  const provider = getProvider(params.voice)
+  const voiceId = getVoiceIdFromConfig(params.voice)
+  const chunks = chunkTextForTTS(provider.prepareText(text), provider.defaultChunkSize)
   const parts: ArrayBuffer[] = []
   for (const chunk of chunks) {
-    parts.push(await elevenLabs.synthesize(chunk, params.voiceId))
+    parts.push(await provider.synthesize(chunk, voiceId))
   }
   const wav = parts.length > 1 ? concatenateWavBuffers(parts) : parts[0]
 
@@ -525,53 +538,39 @@ async function synthesizeSceneNarration(params: {
 }
 
 /**
- * Resolve the narration voice: the Brand Kit video config's `voiceSlug` → its active `video_voices`
- * ElevenLabs id, falling back to the workspace's default active voice. Returns null when there is no
- * usable voice (scenes then render silent). Voice-id security: the raw `elevenlabs_voice_id` is only
- * read server-side here, never surfaced to the client.
+ * Resolve the narration voice for this workspace: the BRAND VOICE, falling back to the workspace
+ * default `video_voices` row. Returns null only when there is no usable voice at all (scenes then
+ * render silent).
  *
- * #343 (KTD3 — config-time validation, render-time trust): the configured-slug lookup has NO
- * `created_by` arm. Ownership was checked when the operator WROTE `voiceSlug` into the config, and
- * slugs are immutable by DB trigger, so a validated slug cannot be re-pointed. Resolution is therefore
- * WORKSPACE-deterministic — identical for every triggerer — instead of picking a different voice (or
- * silently dropping to the default) depending on who happened to own the row. System voices
- * (`created_by IS NULL`) were already available to all.
+ * Voice-id security: a raw `elevenlabs_voice_id` and a raw dashscope clone id are both read
+ * server-side only, and leave here inside a `VoiceConfig` consumed by the TTS provider — never
+ * surfaced to a client.
+ *
+ * #343 (KTD3 — config-time validation, render-time trust): the configured-slug lookup inside
+ * `resolveWorkspaceBrandVoice` has NO `created_by` arm. Ownership was checked when the operator
+ * WROTE the voice into the config, and slugs are immutable by DB trigger, so a validated slug
+ * cannot be re-pointed. Resolution is therefore WORKSPACE-deterministic — identical for every
+ * triggerer — instead of picking a different voice depending on who happened to own the row.
  */
-async function resolveNarrationVoiceId(
+async function resolveNarrationVoice(
   serviceClient: SupabaseClient,
   workspaceId: string,
-): Promise<string | null> {
-  const { data: ws } = await serviceClient
-    .from('client_workspaces')
-    .select('brand_kit_id')
-    .eq('id', workspaceId)
-    .maybeSingle()
-  const brandKitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null
+): Promise<VoiceConfig | null> {
+  // ENG-481 PR 2 — one question, asked of the brand: what voice does this client speak in? It
+  // answers a clone or a stock voice, and this path no longer cares which.
+  const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, serviceClient)
+  if (brandVoice) return brandVoice
 
-  let voiceSlug: string | null = null
-  if (brandKitId) {
-    const { data: bk } = await serviceClient.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
-    voiceSlug = resolveVideoConfig((bk as { video_config?: unknown } | null)?.video_config).voiceSlug
-  }
-
-  if (voiceSlug) {
-    const { data: v } = await serviceClient
-      .from('video_voices')
-      .select('elevenlabs_voice_id')
-      .eq('slug', voiceSlug)
-      .eq('status', 'active')
-      .maybeSingle()
-    const id = (v as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id
-    if (id) return id
-  }
-
+  // No brand voice chosen: the house default, exactly as before. Returning null here instead
+  // would render every existing client's video silent — the state most of them are in.
   const { data: def } = await serviceClient
     .from('video_voices')
     .select('elevenlabs_voice_id')
     .eq('status', 'active')
     .eq('is_default', true)
     .maybeSingle()
-  return (def as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id ?? null
+  const id = (def as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id
+  return id ? { type: 'elevenlabs', voiceId: id } : null
 }
 
 // ─── Reconcile (drain cron) ───

@@ -4,6 +4,10 @@ const mockGetUser = vi.fn()
 const mockResolveActor = vi.fn()
 const cloneFilters: Array<[string, unknown]> = []
 let ownedClone: Record<string, unknown> | null = { id: 'clone-1' }
+/** What the route wrote, so "one brand voice" can be asserted on the ROW, not on intent. */
+let lastUpdate: Record<string, unknown> | null = null
+/** The kit's stored video config before the write — the stock voice a clone must displace. */
+let storedVideoConfig: Record<string, unknown> = {}
 
 function makeQuery(table: string) {
   const q: Record<string, unknown> = {}
@@ -13,13 +17,22 @@ function makeQuery(table: string) {
     return q
   }
   q.or = () => q
-  q.maybeSingle = async () => ({ data: table === 'cloned_voices' ? ownedClone : null, error: null })
+  q.maybeSingle = async () => {
+    if (table === 'cloned_voices') return { data: ownedClone, error: null }
+    // A system stock voice: `created_by IS NULL`, so any actor may configure it.
+    if (table === 'video_voices') return { data: { slug: 'liam' }, error: null }
+    if (table === 'brand_kits') return { data: { video_config: storedVideoConfig }, error: null }
+    return { data: null, error: null }
+  }
   q.single = async () => {
     if (table === 'client_workspaces') return { data: { brand_kit_id: 'kit-1' }, error: null }
     if (table === 'brand_kits') return { data: { id: 'kit-1', colors: {}, templates: [], cloned_voice_id: 'clone-1' }, error: null }
     return { data: null, error: null }
   }
-  q.update = () => q
+  q.update = (payload: Record<string, unknown>) => {
+    lastUpdate = payload
+    return q
+  }
   q.insert = () => q
   return q
 }
@@ -50,6 +63,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   cloneFilters.length = 0
   ownedClone = { id: 'clone-1' }
+  lastUpdate = null
+  storedVideoConfig = {}
   mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
   mockResolveActor.mockResolvedValue({ ok: true, client: actorClient, actorUserId: 'user-1', workspaceId: 'workspace-1', via: 'owner' })
 })
@@ -68,5 +83,62 @@ describe('workspace cloned voice link', () => {
     const response = await POST(request('clone-1'), context)
     expect(response.status).toBe(400)
     expect(cloneFilters).toContainEqual(['status', 'ready'])
+  })
+})
+
+/**
+ * ENG-481 PR 2 — the two columns are storage for two provider shapes, not two settings. Andre
+ * asked for one brand voice with no precedence rule, so the WRITE is what makes "one" true: a
+ * screen rule the API does not hold is a rule the next screen breaks.
+ */
+describe('one brand voice', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('linking a clone clears the stock voice it replaces, keeping the other video defaults', async () => {
+    storedVideoConfig = { voiceSlug: 'liam', aspectRatio: '16:9', visualStyle: 'cinematic' }
+
+    const res = await POST(send({ cloned_voice_id: 'clone-1' }), context)
+
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ cloned_voice_id: 'clone-1' })
+    const written = (lastUpdate as { video_config?: Record<string, unknown> }).video_config
+    expect(written).toBeDefined()
+    expect(written).not.toHaveProperty('voiceSlug')
+    // The voice is the only thing displaced.
+    expect(written).toMatchObject({ aspectRatio: '16:9', visualStyle: 'cinematic' })
+  })
+
+  it('choosing a stock voice unlinks the clone it replaces', async () => {
+    const res = await POST(send({ video_config: { voiceSlug: 'liam' } }), context)
+
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ cloned_voice_id: null })
+  })
+
+  it('refuses a single save that tries to set both', async () => {
+    const res = await POST(
+      send({ cloned_voice_id: 'clone-1', video_config: { voiceSlug: 'liam' } }),
+      context,
+    )
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({ error: expect.stringMatching(/one brand voice/i) })
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('leaves the clone alone when a video save does not touch the voice', async () => {
+    // Changing the aspect ratio is not a voice decision and must not unlink anything.
+    const res = await POST(send({ video_config: { aspectRatio: '16:9' } }), context)
+
+    expect(res.status).toBe(200)
+    expect(lastUpdate).not.toHaveProperty('cloned_voice_id')
+  })
+
+  it('clearing the clone does not invent a stock voice', async () => {
+    const res = await POST(send({ cloned_voice_id: null }), context)
+
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ cloned_voice_id: null })
+    expect(lastUpdate).not.toHaveProperty('video_config')
   })
 })

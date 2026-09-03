@@ -10,7 +10,10 @@ import {
 } from '../voice-clones'
 
 describe('voice clone contract', () => {
-  it('charges two credits', () => expect(VOICE_CLONE_COST).toBe(2))
+  // The price is NOT asserted as a literal here any more. It used to read `toBe(2)` while
+  // `reserve_voice_clone_credits` refused below 5 and deducted 5 — the test pinned the lie, so the
+  // quoted price and the charged price could drift with the suite green. The single authority is
+  // `voice-clone-cost-matches-the-charge.test.ts`, which reads the migration.
 
   it('derives a legal stable provider name from at least 60 bits of clone identity', () => {
     const name = deriveCloneProviderName('123e4567-e89b-12d3-a456-426614174000')
@@ -122,6 +125,6 @@ describe('voice clone contract', () => {
     }, null)
 
     expect(mapped.errorCode).toBe('insufficient_credits')
-    expect(mapped.errorMessage).toBe('You need 2 credits to create a voice.')
+    expect(mapped.errorMessage).toBe(`You need ${VOICE_CLONE_COST} credits to create a voice.`)
   })
 })

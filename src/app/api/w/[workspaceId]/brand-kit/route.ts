@@ -94,9 +94,9 @@ export async function POST(
     // Video config (agent-native video defaults). Canonicalize through resolve→serialize so a
     // malformed field is dropped to its native default rather than persisted (and no raw voice id
     // is ever stored — the picker sends a slug). `undefined` body means "leave unchanged".
-    const videoConfigProvided = body.video_config !== undefined
+    let videoConfigProvided = body.video_config !== undefined
     const resolvedVideoConfig = videoConfigProvided ? resolveVideoConfig(body.video_config) : undefined
-    const videoConfigStored = resolvedVideoConfig ? serializeVideoConfig(resolvedVideoConfig) : undefined
+    let videoConfigStored = resolvedVideoConfig ? serializeVideoConfig(resolvedVideoConfig) : undefined
 
     // Source-image watermark ("Show watermark on source images"). Canonicalized so malformed
     // hex/opacity fields drop to their defaults rather than being persisted. `undefined` = unchanged.
@@ -134,7 +134,7 @@ export async function POST(
     // per KTD3 (config-time ownership): an operator may link ONLY a voice they own
     // (`cloned_voices.publisher_id = actor`); `null` clears it; an absent field leaves it unchanged.
     // The raw dashscope id is never stored here — only the `cloned_voices` FK.
-    const clonedVoiceIdProvided = 'cloned_voice_id' in (body as Record<string, unknown>)
+    let clonedVoiceIdProvided = 'cloned_voice_id' in (body as Record<string, unknown>)
     let clonedVoiceIdStored: string | null | undefined = undefined
     if (clonedVoiceIdProvided) {
       const raw = (body as { cloned_voice_id?: unknown }).cloned_voice_id
@@ -161,6 +161,43 @@ export async function POST(
       } else {
         return NextResponse.json({ error: 'cloned_voice_id must be a voice id string or null' }, { status: 400 })
       }
+    }
+
+    // ─── ENG-481 PR 2: ONE brand voice ───
+    //
+    // The two columns are storage for two provider shapes, not two settings. Andre's decision was
+    // a single brand voice with no precedence rule: choosing a stock voice REPLACES a linked clone
+    // and choosing a clone replaces the stock voice, so the operator never has to reason about
+    // which of two live settings a piece will use. Enforced here, at the write, because a screen
+    // rule that the API does not hold is a rule that a second screen can break.
+    //
+    // The resolver still has a defensive tiebreak for a row carrying both — a hand-edited kit —
+    // but this is what keeps that state unreachable through the product.
+    const linkingClone = clonedVoiceIdStored != null
+    const choosingStockVoice = Boolean(resolvedVideoConfig?.voiceSlug)
+    if (linkingClone && choosingStockVoice) {
+      return NextResponse.json(
+        { error: 'Choose one brand voice: a cloned voice or a stock voice, not both in one save.' },
+        { status: 400 },
+      )
+    }
+    if (linkingClone && !videoConfigProvided) {
+      // Clear the stock voice that the clone replaces, carrying every other video default across.
+      const { data: currentKit } = await client
+        .from('brand_kits')
+        .select('video_config')
+        .eq('client_workspace_id', workspaceId)
+        .maybeSingle()
+      const current = resolveVideoConfig((currentKit as { video_config?: unknown } | null)?.video_config)
+      if (current.voiceSlug) {
+        videoConfigProvided = true
+        videoConfigStored = serializeVideoConfig({ ...current, voiceSlug: null })
+      }
+    }
+    if (choosingStockVoice && !clonedVoiceIdProvided) {
+      // Unlink the clone the stock voice replaces.
+      clonedVoiceIdProvided = true
+      clonedVoiceIdStored = null
     }
 
     if (body.colors) {
