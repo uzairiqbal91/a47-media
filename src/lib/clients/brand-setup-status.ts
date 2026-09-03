@@ -217,28 +217,29 @@ function soundStatus(sound: BrandSoundSummary | null): BrandSectionStatus {
   }
   const narration = sound.narrationVoice
   const clone = sound.clonedVoice
-  if (narration && clone) {
+
+  // ENG-481 PR 2 — ONE brand voice reads everything. This card used to describe two settings
+  // ("X narrates videos, Y narrates audio"), which is now false in both directions: a clone is no
+  // longer audio-only, and a catalogue voice is no longer video-only.
+  //
+  // A clone wins when both columns are somehow set, matching `resolveWorkspaceBrandVoice`'s own
+  // tiebreak — the card must never name a voice the renderer will not use.
+  if (clone) {
     return {
       id: 'sound',
       state: 'set',
-      headline: `${narration.name} narrates videos · ${clone.name} narrates audio.`,
-      detail: '',
+      headline: `${clone.name} reads every video and every audio piece.`,
+      detail: clone.status === 'ready'
+        ? ''
+        : 'This cloned voice is not ready yet, so pieces use the stock narrator until it is.',
     }
   }
   if (narration) {
     return {
       id: 'sound',
       state: 'set',
-      headline: `${narration.name} narrates videos.`,
-      detail: 'Audio pieces use the stock voice until a cloned voice is linked.',
-    }
-  }
-  if (clone) {
-    return {
-      id: 'sound',
-      state: 'set',
-      headline: `${clone.name} narrates audio.`,
-      detail: 'Videos use the stock narrator until a narration voice is chosen.',
+      headline: `${narration.name} reads every video and every audio piece.`,
+      detail: '',
     }
   }
   return {

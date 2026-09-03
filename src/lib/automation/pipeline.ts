@@ -120,7 +120,7 @@ import { clampAssembledLensHead } from '@/lib/lens/lens-brief'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
-import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
+import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
 import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
@@ -3087,16 +3087,19 @@ export async function resolveAutomationVoice(
   client: SupabaseClient
 ): Promise<VoiceConfig> {
   if (workspaceId) {
-    const tts = await resolveWorkspaceTtsVoice(workspaceId, client)
-    return tts ?? { type: 'stock', voiceId: DEFAULT_VOICE }
+    // ENG-481 PR 2 — the BRAND voice, which is now a clone or a stock voice rather than only a
+    // clone. `synthesizeAudio` already routes through `getProvider`, so an ElevenLabs brand voice
+    // needs nothing further here; the resolver was the only thing that could not name one.
+    const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, client)
+    return brandVoice ?? { type: 'stock', voiceId: DEFAULT_VOICE }
   }
 
   // PERSONAL arm — #344: the per-user brand_kits population is being retired, so resolve the user's
   // PERSONAL WORKSPACE voice first, with a legacy publisher-kit fallback while both populations exist.
   const personalWsId = await findPersonalWorkspaceId(client, publisherId)
   if (personalWsId) {
-    const tts = await resolveWorkspaceTtsVoice(personalWsId, client)
-    if (tts) return tts
+    const brandVoice = await resolveWorkspaceBrandVoice(personalWsId, client)
+    if (brandVoice) return brandVoice
   }
 
   try {

@@ -177,28 +177,44 @@ describe('Sound — two settings today, reported as two', () => {
     expect(s.detail).toMatch(/stock narrator/)
   })
 
-  it('a narration voice alone is set, and says audio still uses stock', () => {
+  it('a catalogue voice reads EVERYTHING, not just video', () => {
+    // ENG-481 PR 2 — the card used to split the two settings. One voice now reads every narrated
+    // output, so promising that "audio still uses stock" would be telling the operator the
+    // opposite of what will happen.
     const s = section(
       deriveBrandSetupStatus(input({ sound: { ...SOUND_EMPTY, narrationVoice: { slug: 'liam', name: 'Liam' } } })),
       'sound',
     )
     expect(s.state).toBe('set')
-    expect(s.headline).toBe('Liam narrates videos.')
-    expect(s.detail).toMatch(/Audio pieces use the stock voice/)
+    expect(s.headline).toBe('Liam reads every video and every audio piece.')
+    expect(s.detail).not.toMatch(/stock/)
   })
 
-  it('a clone alone is set, and says video still uses stock', () => {
+  it('a clone reads EVERYTHING too', () => {
     const s = section(
       deriveBrandSetupStatus(
         input({ sound: { ...SOUND_EMPTY, clonedVoice: { id: 'c1', name: 'Amna', status: 'ready' } } }),
       ),
       'sound',
     )
-    expect(s.headline).toBe('Amna narrates audio.')
-    expect(s.detail).toMatch(/Videos use the stock narrator/)
+    expect(s.state).toBe('set')
+    expect(s.headline).toBe('Amna reads every video and every audio piece.')
+    expect(s.detail).not.toMatch(/stock/)
   })
 
-  it('both voices names both', () => {
+  it('says a clone that is not ready yet is not the voice being used', () => {
+    const s = section(
+      deriveBrandSetupStatus(
+        input({ sound: { ...SOUND_EMPTY, clonedVoice: { id: 'c1', name: 'Amna', status: 'registering' } } }),
+      ),
+      'sound',
+    )
+    expect(s.detail).toMatch(/not ready yet/)
+  })
+
+  it('names the CLONE when both columns are set, matching what the renderer picks', () => {
+    // The resolver prefers the clone. A card naming the other one would describe a voice no piece
+    // will ever be read in.
     const s = section(
       deriveBrandSetupStatus(
         input({
@@ -211,7 +227,8 @@ describe('Sound — two settings today, reported as two', () => {
       ),
       'sound',
     )
-    expect(s.headline).toBe('Liam narrates videos · Amna narrates audio.')
+    expect(s.headline).toBe('Amna reads every video and every audio piece.')
+    expect(s.headline).not.toMatch(/Liam/)
   })
 })
 

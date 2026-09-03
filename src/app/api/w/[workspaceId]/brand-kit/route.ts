@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 import { resolveVideoConfig, serializeVideoConfig } from '@/lib/brand/video-config'
+import { RESOLVABLE_VOICE_PROVIDERS } from '@/lib/brand/brand-identity'
 import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 
@@ -81,6 +82,16 @@ export async function POST(
     if (!actor.ok) return workspaceActorErrorResponse(actor)
     const { client } = actor
     const body: BrandKitUpdateRequest = await request.json()
+
+    // The kit this workspace actually writes to, resolved ONCE and reused. The voice logic below
+    // has to READ the stored kit, and reading it by a different key than the UPDATE uses (which is
+    // `brand_kits.id = client_workspaces.brand_kit_id`) can select a different row — or none.
+    const { data: workspace } = await client
+      .from('client_workspaces')
+      .select('brand_kit_id')
+      .eq('id', workspaceId)
+      .single()
+    const brandKitId = (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null
     const colorOverridesProvided = Object.prototype.hasOwnProperty.call(body, 'color_overrides')
     let colorOverridesStored: ReturnType<typeof parseBrandColorOverrides> | undefined
     if (colorOverridesProvided) {
@@ -94,9 +105,9 @@ export async function POST(
     // Video config (agent-native video defaults). Canonicalize through resolve→serialize so a
     // malformed field is dropped to its native default rather than persisted (and no raw voice id
     // is ever stored — the picker sends a slug). `undefined` body means "leave unchanged".
-    const videoConfigProvided = body.video_config !== undefined
+    let videoConfigProvided = body.video_config !== undefined
     const resolvedVideoConfig = videoConfigProvided ? resolveVideoConfig(body.video_config) : undefined
-    const videoConfigStored = resolvedVideoConfig ? serializeVideoConfig(resolvedVideoConfig) : undefined
+    let videoConfigStored = resolvedVideoConfig ? serializeVideoConfig(resolvedVideoConfig) : undefined
 
     // Source-image watermark ("Show watermark on source images"). Canonicalized so malformed
     // hex/opacity fields drop to their defaults rather than being persisted. `undefined` = unchanged.
@@ -114,15 +125,39 @@ export async function POST(
     // avatars rendered in that victim's voice. Admit ONLY a system voice (`created_by IS NULL`) or one
     // the actor owns — mirroring the sibling `cloned_voice_id` check and the read-path filter
     // (`status = 'active'`). The slug goes through the parameterized `.eq`, never the raw `.or()`.
+    //
+    // ENG-481 PR 2 round 2 — the gate now covers TWO catalogues, and checks the one the choice
+    // NAMES rather than searching both. `voice_samples` is the studio catalogue the Brand Setup
+    // picker offers; it has no per-user rows, so its whole contents are system voices and the
+    // ownership arm has nothing to add. `video_voices` keeps the arm exactly as it was, because
+    // that is the list that can hold a private registration.
     if (resolvedVideoConfig?.voiceSlug) {
-      const { data: ownedVoice } = await client
-        .from('video_voices')
-        .select('slug')
-        .eq('slug', resolvedVideoConfig.voiceSlug)
-        .eq('status', 'active')
-        .or(`created_by.is.null,created_by.eq.${user.id}`)
-        .maybeSingle()
-      if (!ownedVoice) {
+      const admitted =
+        resolvedVideoConfig.voiceSource === 'voice_samples'
+          ? await client
+              .from('voice_samples')
+              .select('slug')
+              .eq('slug', resolvedVideoConfig.voiceSlug)
+              // A CLOSED set, matching exactly what `resolveStudioCatalogueVoice` can turn into a
+              // VoiceConfig. Excluding only ILMU would admit any provider added later: the slug
+              // would store, the screen would show it in use, and every piece would silently fall
+              // back to the house narrator because the resolver returns null for it.
+              .in('provider', RESOLVABLE_VOICE_PROVIDERS)
+              .maybeSingle()
+          : await client
+              .from('video_voices')
+              .select('slug')
+              .eq('slug', resolvedVideoConfig.voiceSlug)
+              .eq('status', 'active')
+              .or(`created_by.is.null,created_by.eq.${user.id}`)
+              .maybeSingle()
+      if (admitted.error) {
+        // A database failure is not "that voice is unavailable" — saying so would send the
+        // operator hunting for a voice problem that does not exist.
+        console.error('[brand-kit] narration voice lookup failed:', admitted.error)
+        return NextResponse.json({ error: 'Could not check that narration voice' }, { status: 500 })
+      }
+      if (!admitted.data) {
         return NextResponse.json(
           { error: 'That narration voice is not available — you can only configure a system voice or one you own.' },
           { status: 400 },
@@ -134,7 +169,7 @@ export async function POST(
     // per KTD3 (config-time ownership): an operator may link ONLY a voice they own
     // (`cloned_voices.publisher_id = actor`); `null` clears it; an absent field leaves it unchanged.
     // The raw dashscope id is never stored here — only the `cloned_voices` FK.
-    const clonedVoiceIdProvided = 'cloned_voice_id' in (body as Record<string, unknown>)
+    let clonedVoiceIdProvided = 'cloned_voice_id' in (body as Record<string, unknown>)
     let clonedVoiceIdStored: string | null | undefined = undefined
     if (clonedVoiceIdProvided) {
       const raw = (body as { cloned_voice_id?: unknown }).cloned_voice_id
@@ -144,22 +179,96 @@ export async function POST(
         // cloned_voices has no authenticated table grants. Use a service read,
         // fenced explicitly to the actor and selectable (ready) lifecycle state.
         const cloneService = await createServiceClient()
-        const { data: owned } = await cloneService
+        const { data: candidate } = await cloneService
           .from('cloned_voices')
-          .select('id')
+          .select('id, publisher_id, client_workspace_id')
           .eq('id', raw.trim())
-          .eq('publisher_id', user.id)
           .eq('status', 'ready')
           .maybeSingle()
-        if (!owned) {
+        // ENG-481 PR 2 — a clone is linkable when the actor made it OR when it belongs to THIS
+        // client. The second arm is what lets a voice recorded during onboarding by one staff
+        // member be managed by another, and survive that person leaving.
+        //
+        // Checked in TypeScript rather than folded into a PostgREST `.or()`: that would put the
+        // workspace id from the URL into a filter STRING, and the two `.eq()` calls above are the
+        // parameterised shape this file uses everywhere else.
+        const clone = candidate as { id: string; publisher_id: string | null; client_workspace_id: string | null } | null
+        const linkable =
+          clone !== null &&
+          (clone.publisher_id === user.id || clone.client_workspace_id === workspaceId)
+        if (!linkable) {
           return NextResponse.json(
-            { error: 'That voice is not available to link — you can only link a cloned voice you own.' },
+            { error: 'That voice is not available to link — you can only link a cloned voice you own or one that belongs to this client.' },
             { status: 400 },
           )
         }
         clonedVoiceIdStored = raw.trim()
       } else {
         return NextResponse.json({ error: 'cloned_voice_id must be a voice id string or null' }, { status: 400 })
+      }
+    }
+
+    // ─── ENG-481 PR 2: ONE brand voice ───
+    //
+    // The two columns are storage for two provider shapes, not two settings. Andre's decision was
+    // a single brand voice with no precedence rule: choosing a stock voice REPLACES a linked clone
+    // and choosing a clone replaces the stock voice, so the operator never has to reason about
+    // which of two live settings a piece will use. Enforced here, at the write, because a screen
+    // rule that the API does not hold is a rule that a second screen can break.
+    //
+    // The resolver still has a defensive tiebreak for a row carrying both — a hand-edited kit —
+    // but this is what keeps that state unreachable through the product.
+    const linkingClone = clonedVoiceIdStored != null
+    const choosingStockVoice = Boolean(resolvedVideoConfig?.voiceSlug)
+    if (linkingClone && choosingStockVoice) {
+      return NextResponse.json(
+        { error: 'Choose one brand voice: a cloned voice or a stock voice, not both in one save.' },
+        { status: 400 },
+      )
+    }
+    if (linkingClone && !videoConfigProvided) {
+      // Clear the stock voice that the clone replaces, carrying every other video default across.
+      const { data: currentKit } = brandKitId
+        ? await client.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
+        : { data: null }
+      const current = resolveVideoConfig((currentKit as { video_config?: unknown } | null)?.video_config)
+      if (current.voiceSlug) {
+        videoConfigProvided = true
+        videoConfigStored = serializeVideoConfig({ ...current, voiceSlug: null })
+      }
+    }
+    if (choosingStockVoice && !clonedVoiceIdProvided) {
+      // Unlink the clone the stock voice replaces.
+      clonedVoiceIdProvided = true
+      clonedVoiceIdStored = null
+    }
+
+    /**
+     * A `video_config` write that names no voice LEAVES THE VOICE ALONE.
+     *
+     * `video_config` is written wholesale, and it is written by two different controls: the brand
+     * voice picker, and the video-settings panel (aspect ratio, visual style, model). Both sit on
+     * the same screen, each holding its own copy loaded when it mounted. So the panel's copy goes
+     * stale the moment someone picks a voice, and saving an aspect ratio would re-post that stale
+     * copy — reinstating a replaced stock voice and, through the rule directly above, unlinking
+     * the clone that replaced it. The client's voice would silently revert, with the operator
+     * having touched nothing but the aspect ratio.
+     *
+     * Absence therefore means "unchanged", never "clear it". The only thing that clears the stock
+     * voice is linking a clone, which is handled above and excluded here; the only thing that sets
+     * one is a request that actually carries a slug.
+     */
+    if (videoConfigProvided && !choosingStockVoice && !linkingClone) {
+      const { data: storedKit } = brandKitId
+        ? await client.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
+        : { data: null }
+      const stored = resolveVideoConfig((storedKit as { video_config?: unknown } | null)?.video_config)
+      if (stored.voiceSlug) {
+        videoConfigStored = serializeVideoConfig({
+          ...resolveVideoConfig(videoConfigStored),
+          voiceSlug: stored.voiceSlug,
+          voiceSource: stored.voiceSource,
+        })
       }
     }
 
@@ -191,14 +300,8 @@ export async function POST(
       return NextResponse.json({ error: `Guidelines must be under ${MAX_GUIDELINES_LENGTH} characters` }, { status: 400 })
     }
 
-    const { data: workspace } = await client
-      .from('client_workspaces')
-      .select('brand_kit_id')
-      .eq('id', workspaceId)
-      .single()
-
     let result
-    if (workspace?.brand_kit_id) {
+    if (brandKitId) {
       const { data, error } = await client
         .from('brand_kits')
         .update({
@@ -212,7 +315,7 @@ export async function POST(
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           updated_at: new Date().toISOString(),
         })
-        .eq('id', workspace.brand_kit_id)
+        .eq('id', brandKitId)
         .select()
         .single()
 

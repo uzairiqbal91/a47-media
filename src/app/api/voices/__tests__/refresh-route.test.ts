@@ -131,6 +131,10 @@ const serviceClient = {
   },
 }
 
+const mockResolveWorkspaceActor = vi.fn()
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: (...args: unknown[]) => mockResolveWorkspaceActor(...args),
+}))
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: mockGetUser } }),
   createServiceClient: async () => serviceClient,
@@ -185,15 +189,18 @@ describe('POST /api/voices/[id]/refresh', () => {
     expect(mockQueryProvider).not.toHaveBeenCalled()
   })
 
-  it("cannot refresh another publisher's clone", async () => {
-    row = cloneRow({ publisher_id: '22222222-2222-2222-2222-222222222222' })
+  it("cannot refresh another publisher's personal clone", async () => {
+    // ENG-481 PR 2 moved the OWNERSHIP arm out of the query so a CLIENT's clone can be advanced by
+    // any teammate; the query now fences on id alone. A clone with no workspace is still personal,
+    // and this must stay refused.
+    row = cloneRow({ publisher_id: '22222222-2222-2222-2222-222222222222', client_workspace_id: null })
 
     const response = await refresh()
 
     expect(response.status).toBe(404)
     expect(mockQueryProvider).not.toHaveBeenCalled()
     expect(queryLog[0].filters).toEqual(expect.arrayContaining([
-      ['id', CLONE_ID], ['publisher_id', USER_ID],
+      ['id', CLONE_ID],
     ]))
   })
 
@@ -324,5 +331,36 @@ describe('POST /api/voices/[id]/refresh', () => {
     expect(mockQueryProvider).not.toHaveBeenCalled()
     expect(mockCommit).not.toHaveBeenCalled()
     expect(mockRelease).not.toHaveBeenCalled()
+  })
+})
+
+
+/**
+ * ENG-481 PR 2 — a `qwen_audio` clone only leaves `registering` when this route is asked, and a
+ * CLIENT's voice is recorded by whichever staff member was on the call. If only they could ask,
+ * everyone else would watch it spin.
+ */
+describe('POST /api/voices/[id]/refresh — a clone owned by a client workspace', () => {
+  const WORKSPACE = '33333333-3333-3333-3333-333333333333'
+  const COLLEAGUE = '22222222-2222-2222-2222-222222222222'
+
+  it('lets a teammate advance it, authorized against the workspace', async () => {
+    row = cloneRow({ publisher_id: COLLEAGUE, client_workspace_id: WORKSPACE })
+    mockResolveWorkspaceActor.mockResolvedValue({ ok: true })
+
+    const response = await refresh()
+
+    expect(response.status).not.toBe(404)
+    expect(mockResolveWorkspaceActor).toHaveBeenCalledWith(WORKSPACE, USER_ID)
+  })
+
+  it('refuses someone who cannot reach that workspace', async () => {
+    row = cloneRow({ publisher_id: COLLEAGUE, client_workspace_id: WORKSPACE })
+    mockResolveWorkspaceActor.mockResolvedValue({ ok: false, status: 403, error: 'Forbidden' })
+
+    const response = await refresh()
+
+    expect(response.status).toBe(404)
+    expect(mockQueryProvider).not.toHaveBeenCalled()
   })
 })

@@ -81,6 +81,12 @@ function updateClient(captured: { update?: Record<string, unknown> }, voiceRow: 
       if (table === 'video_voices') return voiceVoicesBranch(voiceRow)
       // brand_kits
       return {
+        // ENG-481 PR 2 round 2 — the write READS the stored kit to decide whether a
+        // `video_config` save that names no voice should carry the existing brand voice across.
+        // Nothing stored here, so the assertion below still measures the empty case.
+        select: () => ({
+          eq: () => ({ maybeSingle: () => Promise.resolve({ data: { video_config: {} }, error: null }) }),
+        }),
         update(payload: Record<string, unknown>) {
           captured.update = payload
           return {
@@ -240,5 +246,34 @@ describe('POST workspace brand-kit', () => {
     expect(res.status).toBe(200)
     // aspectRatio 9:16 is the native default → serialized to an empty object (all fields unset).
     expect(captured.update!.video_config).toEqual({})
+  })
+
+  it('carries a stored brand voice through a save that names no voice', async () => {
+    // The other half of the same rule: this write is how the video-settings panel saves, and its
+    // copy of `video_config` goes stale the moment someone picks a voice on the same screen.
+    const captured: { update?: Record<string, unknown> } = {}
+    const client = updateClient(captured)
+    const originalFrom = client.from.bind(client)
+    client.from = (table: string) => {
+      if (table !== 'brand_kits') return originalFrom(table)
+      const branch = originalFrom(table) as Record<string, unknown>
+      branch.select = () => ({
+        eq: () => ({
+          maybeSingle: () => Promise.resolve({
+            data: { video_config: { voiceSlug: 'cherry', voiceSource: 'voice_samples' } },
+            error: null,
+          }),
+        }),
+      })
+      return branch
+    }
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client } as never)
+
+    const res = await POST(req({ video_config: { aspectRatio: '16:9' } }), { params })
+
+    expect(res.status).toBe(200)
+    expect(captured.update!.video_config).toEqual({
+      aspectRatio: '16:9', voiceSlug: 'cherry', voiceSource: 'voice_samples',
+    })
   })
 })

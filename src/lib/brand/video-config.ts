@@ -26,7 +26,33 @@ import {
 export const VIDEO_QUALITY_TIERS = ['720p', '1080p'] as const
 export type VideoQualityTier = (typeof VIDEO_QUALITY_TIERS)[number]
 
+/**
+ * Which catalogue {@link VideoConfig.voiceSlug} names.
+ *
+ * There are two, they are maintained by different code, and their slugs are independent:
+ * `video_voices` is the ElevenLabs narration list the video pipeline was built on;
+ * `voice_samples` is the much larger studio catalogue (DashScope + ElevenLabs + ILMU), and it is
+ * the one the Brand Setup voice picker offers because every row in it has a playable preview.
+ *
+ * They do not collide TODAY, which is exactly why storing a bare slug is a trap: the day someone
+ * adds a `voice_samples` row named `liam`, every workspace reading a bare `liam` would silently
+ * change voice. Storing the catalogue makes resolution a lookup rather than a search.
+ */
+export const VOICE_SOURCES = ['video_voices', 'voice_samples'] as const
+export type VoiceSource = (typeof VOICE_SOURCES)[number]
+
+/**
+ * What an absent `voiceSource` means. Every row written before ENG-481 PR 2 stored a
+ * `video_voices` slug, so absence is that catalogue and NOT "unknown" — a stored voice must keep
+ * resolving after this ships.
+ */
+export const LEGACY_VOICE_SOURCE: VoiceSource = 'video_voices'
+
 export interface VideoConfig {
+  /** Which catalogue {@link voiceSlug} belongs to. Always resolved when `voiceSlug` is set,
+   *  defaulting to {@link LEGACY_VOICE_SOURCE} for rows written before the catalogue was
+   *  recorded. Meaningless — and omitted — when `voiceSlug` is null. */
+  voiceSource: VoiceSource
   /** The narration voice SLUG (a `video_voices.slug`) — NOT a resolved VoiceConfig. The raw
    *  `elevenlabs_voice_id`/dashscope id is server-only (voice-id security rule); the agent resolves
    *  the slug → VoiceConfig at render time. `null` → native TTS default. This is the
@@ -45,6 +71,7 @@ export interface VideoConfig {
 /** The native-default video config: vertical, with everything else native. */
 export function defaultVideoConfig(): VideoConfig {
   return {
+    voiceSource: LEGACY_VOICE_SOURCE,
     voiceSlug: null,
     visualStyle: null,
     aspectRatio: DEFAULT_ASPECT_RATIO,
@@ -73,6 +100,13 @@ export function resolveVideoConfig(raw: unknown): VideoConfig {
     const r = nonEmptyString.safeParse(obj.voiceSlug)
     if (r.success) resolved.voiceSlug = r.data
     else drop('voiceSlug', r.error)
+  }
+  // Read only beside a slug: a source without one names nothing, and letting it through would put
+  // a value in the field that the serializer then drops, so a round trip would not be stable.
+  if (resolved.voiceSlug && obj.voiceSource != null) {
+    const r = z.enum(VOICE_SOURCES).safeParse(obj.voiceSource)
+    if (r.success) resolved.voiceSource = r.data
+    else drop('voiceSource', r.error)
   }
 
   if (obj.visualStyle != null) {
@@ -109,7 +143,14 @@ export function resolveVideoConfig(raw: unknown): VideoConfig {
  */
 export function serializeVideoConfig(config: Partial<VideoConfig>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  if (config.voiceSlug) out.voiceSlug = config.voiceSlug
+  if (config.voiceSlug) {
+    out.voiceSlug = config.voiceSlug
+    // Only meaningful beside a slug, and only worth storing when it is not the legacy default —
+    // so an untouched row keeps serializing byte-identically.
+    if (config.voiceSource && config.voiceSource !== LEGACY_VOICE_SOURCE) {
+      out.voiceSource = config.voiceSource
+    }
+  }
   if (config.visualStyle) out.visualStyle = config.visualStyle
   // aspectRatio is stored only when it diverges from the vertical default.
   if (config.aspectRatio && config.aspectRatio !== DEFAULT_ASPECT_RATIO) out.aspectRatio = config.aspectRatio

@@ -8,7 +8,7 @@ import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGu
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
-import { WorkspaceClonedVoices } from '@/components/workspace/brand/WorkspaceClonedVoices'
+import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
 import { VoiceScreen } from '@/components/workspace/brand/VoiceScreen'
 import { UsedByChips } from '@/components/workspace/brand/BrandSetupOverview'
 import { brandSetupHref, type BrandScreen as BrandScreenId } from '@/lib/clients/brand-screen-param'
@@ -207,12 +207,12 @@ function LookScreen({ data }: { data: BrandBookData }) {
 
 function SoundScreen({ data }: { data: BrandBookData }) {
   return (
-    <div className="mx-auto w-full max-w-[960px] space-y-6">
+    <div className="mx-auto w-full max-w-[960px] space-y-8">
       {/* KTD10 — stated, not implied. Saying so here is cheaper than an operator discovering it
           from a piece that ignored these settings. */}
       <p className="font-sans text-xs text-muted-foreground">{SOUND_NOT_READ_BY_WRITER}</p>
+      <BrandVoiceSection workspaceId={data.workspaceId} />
       <VideoConfigSection workspaceId={data.workspaceId} />
-      <WorkspaceClonedVoices workspaceId={data.workspaceId} />
     </div>
   )
 }

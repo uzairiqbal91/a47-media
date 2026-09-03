@@ -26,8 +26,11 @@ import {
 } from '@/lib/brand/video-config'
 
 /**
- * Brand Setup · Sound — the operator sets the agent's native-video defaults: narration voice,
- * visual style, aspect ratio. Persisted to `brand_kits.video_config` via the workspace brand-kit
+ * Brand Setup · Sound — how video LOOKS: visual style and aspect ratio.
+ *
+ * The narration voice picker that used to live here is gone (ENG-481 PR 2). It wrote the same
+ * `video_config.voiceSlug` the brand voice now owns, so leaving it would have been two controls
+ * for one setting, on one screen, disagreeing. Persisted to `brand_kits.video_config` via the workspace brand-kit
  * route; read by the agent through `loadBrandIdentity().video`. Any field left "native default"
  * resolves to the tooling default at read time (U1).
  *
@@ -44,16 +47,10 @@ import {
  * rule).
  */
 
-interface VoiceOption {
-  slug: string
-  name: string
-}
-
 const NONE = '__none__'
 
 export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
   const [config, setConfig] = useState<VideoConfig>(defaultVideoConfig())
-  const [voices, setVoices] = useState<VoiceOption[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
@@ -62,17 +59,14 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
     let cancelled = false
     async function load() {
       try {
-        const [kitRes, voicesRes] = await Promise.all([
-          fetch(`/api/w/${workspaceId}/brand-kit`),
-          fetch(`/api/video-voices`),
-        ])
+        const kitRes = await fetch(`/api/w/${workspaceId}/brand-kit`)
         if (!cancelled && kitRes.ok) {
           const data = await kitRes.json()
+          // The voice is NOT this panel's to hold. It lives on the brand voice picker, which can
+          // change it after this component mounted, leaving the copy here stale. The write treats
+          // a `video_config` that names no voice as leaving the voice unchanged, so whatever this
+          // sends cannot move it — see the preservation rule in `brand-kit/route.ts`.
           setConfig(resolveVideoConfig(data?.brandKit?.video_config))
-        }
-        if (!cancelled && voicesRes.ok) {
-          const data = await voicesRes.json()
-          setVoices(Array.isArray(data?.voices) ? data.voices : [])
         }
       } catch (err) {
         console.error('[VideoConfigSection] load error:', err)
@@ -123,39 +117,17 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
     <section className="space-y-4" aria-label="Video config">
       <div className="flex items-center gap-2">
         <Clapperboard className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-display text-base font-semibold text-foreground">Video</h3>
+        <h3 className="font-display text-base font-semibold text-foreground">How video looks</h3>
       </div>
       <p className="font-sans text-sm text-muted-foreground">
-        Defaults the agent uses when it makes a video in this workspace. Anything left on
-        &ldquo;Native default&rdquo; falls back to the tooling default.
+        How video looks. The voice that narrates it is the brand voice above.
       </p>
       <p className="font-sans text-xs text-muted-foreground">
-        Voice and aspect ratio apply to every video. Visual style steers the multi-scene
-        pipeline; quick single-scene clips use the default engine for now.
+        Aspect ratio applies to every video. Visual style steers the multi-scene pipeline; quick
+        single-scene clips use the default engine for now.
       </p>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {/* Voice */}
-        <div className="space-y-1.5">
-          <Label htmlFor="vc-voice">Narration voice</Label>
-          <Select
-            value={config.voiceSlug ?? NONE}
-            onValueChange={(v) => update('voiceSlug', v === NONE ? null : v)}
-          >
-            <SelectTrigger id="vc-voice">
-              <SelectValue placeholder="Native default" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>Native default</SelectItem>
-              {voices.map((v) => (
-                <SelectItem key={v.slug} value={v.slug}>
-                  {v.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
         {/* Visual style */}
         <div className="space-y-1.5">
           <Label htmlFor="vc-style">Visual style</Label>
