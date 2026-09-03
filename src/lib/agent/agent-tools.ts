@@ -3636,8 +3636,21 @@ export async function executeScanTrending(
    */
   const beat = await loadWorkspaceBeat(scoped.workspaceId, serviceClient)
 
-  // 2. Meter BEFORE the vendor call, billed to the acting human. deduct_credits is atomic: an error
-  //    means NO charge landed (no refund needed).
+  /**
+   * 2. NOTHING TO SEARCH — answered before any charge.
+   *
+   * No operator subject and no declared beat (a workspace that has not onboarded, or a transient
+   * failure inside `loadWorkspaceBeat`, which returns null rather than throwing). Charging first and
+   * discovering this inside `scanTrending` billed a credit for a search that never ran AND reported
+   * it as `nothing_found` — a false claim that the platform was quiet. Both halves fixed here.
+   */
+  if (!subject && !beat) {
+    return { success: true, data: await scanTrending({ platform, subject, beat }) }
+  }
+
+  // 3. Meter BEFORE the vendor call, billed to the acting human. deduct_credits is atomic: an error
+  //    means NO charge landed (no refund needed). Everything that can be answered without a search
+  //    has already returned above, so a charge here always corresponds to a real vendor call.
   const { error: deductError } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: scoped.actorUserId,
     p_amount: SCAN_TRENDING_CREDIT_COST,

@@ -10,11 +10,17 @@
  * The handoff is also the only thing that can make a social finding publishable, and that is
  * enforced mechanically rather than by policy: `lib/net/social-hosts.ts` makes `verify-sources.ts`
  * reject a search-supplied candidate on a social host, and `content-class.ts` refuses to publish
- * content whose only sources are social. THIS FILE MUST NEVER EDIT THAT LIST. It is a trust-class
- * instrument — removing an entry to "enable" a platform re-opens the ENG-90 redirect hole. Widen by
- * adding an adapter here, never a host there. The platform host table below is exactly that
- * adapter: it is used to CHECK that a link is on the platform the operator asked about, and never
- * to grant a link any standing as a source.
+ * content whose only sources are social.
+ *
+ * ⚠ THAT GUARANTEE ONLY HOLDS FOR HOSTS ACTUALLY ON THAT LIST, and it did not hold for Reddit —
+ * the second platform this tool ships. `reddit.com` was absent, so a thread surfaced here could be
+ * re-fetched, verified and cited as fact. `reddit.com` and `linkedin.com` were ADDED, which is the
+ * safe direction: an entry makes a host LESS trusted. NEVER REMOVE one to "enable" a platform —
+ * that re-opens the ENG-90 redirect hole. A new scannable platform needs BOTH an adapter here and
+ * its host there, and `scan-trending.test.ts` fails if the two disagree.
+ *
+ * The platform host table below is the adapter half: it CHECKS that a link is on the platform the
+ * operator asked about, and never grants a link any standing as a source.
  *
  * Accordingly the result carries no `article_id` and no `source_urls` — not as a naming convention
  * but so that no downstream caller can mistake a scan for research. `discussion_links` is the only
@@ -49,7 +55,7 @@ import {
   callOpenRouterLiveSearch,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
-import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import { sanitizeForPrompt, wrapUserContent } from '@/lib/ai/prompt-safety'
 import { BEAT_MAX_CHARS } from '@/lib/agent/workspace-beat'
 
 /** The window every scan asks about. Hours, derived from the clock — never from the model. */
@@ -155,7 +161,20 @@ const PLATFORMS: Readonly<Record<ScanPlatform, PlatformSpec>> = {
  * `uncorroborated` means it found something it could not evidence, and the agent must say that
  * instead of claiming the sector is quiet.
  */
-export type ScanStatus = 'found' | 'nothing_found' | 'uncorroborated' | 'platform_unreadable'
+export type ScanStatus =
+  | 'found'
+  | 'nothing_found'
+  | 'uncorroborated'
+  /**
+   * Nothing to scan: the operator named no subject AND this workspace has not said what it covers.
+   *
+   * It is NOT `nothing_found`, and the difference is the whole point of this enum. `nothing_found`
+   * asserts something about the world — that the platform was quiet — and here no search was ever
+   * run, so asserting it would be the silent empty this tool exists to prevent, with a credit
+   * charged for it. Returned before any spend.
+   */
+  | 'no_subject'
+  | 'platform_unreadable'
 
 export interface ScanTopic {
   rank: number
@@ -206,14 +225,24 @@ const LEADS_NOTE =
   + 'string; that runs real research against non-social sources and is the only thing that can '
   + 'produce something publishable.'
 
-/** Host-suffix test, scoped to ONE platform. Never consulted about trust — only about which site. */
+/**
+ * Host-suffix test, scoped to ONE platform. Never consulted about trust — only about which site.
+ *
+ * ⚠ THE SCHEME CHECK IS NOT DECORATION. A URL's authority is not its protocol:
+ * `javascript://x.com/i/status/2095035623539343789%0Aalert(1)` parses with hostname `x.com` and a
+ * pathname that yields a REAL post identity, so without this it cleared both the host test and
+ * corroboration — and `discussion_links` is rendered as a clickable `href` in chat. The model writes
+ * these strings, so they are untrusted input on a path that ends in the DOM.
+ */
 function isOnPlatform(url: string, spec: PlatformSpec): boolean {
-  let host: string
+  let parsed: URL
   try {
-    host = new URL(url).hostname.toLowerCase()
+    parsed = new URL(url)
   } catch {
     return false
   }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+  const host = parsed.hostname.toLowerCase()
   return spec.hosts.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
 }
 
@@ -237,6 +266,9 @@ export function postIdentity(url: string): string | null {
   } catch {
     return null
   }
+  // Same reason as `isOnPlatform`: an authority is not a scheme, and a `javascript:` URL carrying a
+  // real post id would otherwise resolve to that post's identity and pass corroboration.
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
   const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
   const path = parsed.pathname.replace(/\/+$/, '')
 
@@ -466,10 +498,10 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
     return { ...base, status: 'platform_unreadable', topics: [], unreadable_reason: spec.unreadable }
   }
 
-  // Nothing to search: no operator subject AND no declared beat. Refusing here is honest and free —
-  // scanning "everything" would hand back exactly the generic world news this resolution removes.
+  // Nothing to search: no operator subject AND no declared beat. Its own status, never
+  // `nothing_found` — see the ScanStatus docblock. The executor checks this BEFORE charging.
   if (!subjectScanned) {
-    return { ...base, status: 'nothing_found', topics: [] }
+    return { ...base, status: 'no_subject', topics: [] }
   }
 
   const now = new Date()
@@ -478,14 +510,34 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
   const runOnce = async () => {
     const completion = await callOpenRouterLiveSearch(
       buildScanSystemPrompt(spec, beat, subjectSource === 'operator'),
-      `What is being discussed on ${spec.label} right now about: ${subjectScanned}`,
+      /**
+       * SANITISED, not interpolated raw. On a generic ask this string IS the beat, derived from
+       * `topics_covered` / `target_audience` / `card_summary` — text staff type or paste. Wrapping
+       * it in the system prompt while sending an unwrapped copy in the user turn would defeat the
+       * `STRIPPED_TAG_NAMES` defence with the second copy. `sanitizeForPrompt` strips the same
+       * wrapper and role tags, so an instruction-shaped beat cannot escape into the instructions.
+       */
+      `What is being discussed on ${spec.label} right now about: `
+      + sanitizeForPrompt(subjectScanned, BEAT_MAX_CHARS),
       {
         model: GROK_SEARCH_MODEL,
         temperature: 0.2,
         // Grok 4.3 is a reasoning model and spends 750–950 tokens thinking before it writes, all
         // billed against this budget. Sized so a full answer cannot be truncated into silence.
         maxTokens: 3_000,
-        timeout: 90_000,
+        /**
+         * 45s × 1 attempt, and the numbers are chosen against the REGISTERED budget rather than
+         * picked. `callOpenRouterBaseDetailed` defaults to `MAX_RETRIES = 3`, and `scanTrending` can
+         * call this twice (the no-links retry) — 3 × 90s × 2 = 540s of vendor work against a
+         * declared `timeoutMs: 120_000` and ONE credit. If an outer deadline then kills the turn,
+         * the executor's catch never runs and the charge is never refunded.
+         *
+         * So: one attempt each, and a timeout that leaves room for the retry inside the tool's own
+         * declared ceiling. Measured latency is 1.5–25s, so 45s is generous for a real call while
+         * making a hung one fail inside the budget instead of outliving it.
+         */
+        timeout: 45_000,
+        maxRetries: 1,
         // Enforceable only on X. Sent only there so the other platforms' results are not labelled
         // with a bound that did not apply to them.
         ...(spec.windowEnforced

@@ -434,9 +434,15 @@ function hasRenderedResult(step: ToolGroupStep): boolean {
   return researchData(step) !== undefined || scanData(step) !== undefined
 }
 
+/**
+ * `?? undefined` so an explicit `data: null` is treated as "nothing to render" by BOTH
+ * {@link renderedResult} and {@link hasRenderedResult}. They used different truthiness tests on this
+ * value, so a null result counted as rendered — suppressing the fallback provenance chips — while
+ * rendering nothing, leaving a bare step row with no result view at all.
+ */
 function scanData(step: ToolGroupStep): ScanResultData | undefined {
   if (step.toolName !== 'scan_trending') return undefined
-  return (step.result as { data?: ScanResultData } | undefined)?.data
+  return (step.result as { data?: ScanResultData | null } | undefined)?.data ?? undefined
 }
 
 function researchData(step: ToolGroupStep): ResearchResultData | undefined {
@@ -525,7 +531,7 @@ interface ScanTopic {
 }
 
 interface ScanResultData {
-  status?: 'found' | 'nothing_found' | 'uncorroborated' | 'platform_unreadable'
+  status?: 'found' | 'nothing_found' | 'uncorroborated' | 'no_subject' | 'platform_unreadable'
   platform_label?: string
   window_hours?: number
   window_enforced?: boolean
@@ -568,6 +574,11 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
           data.discarded_uncorroborated === 1 ? 'topic' : 'topics'
         } on ${platform}, but could not verify a real post behind any of them, so none are shown. `
         + 'That is not the same as nothing being discussed — worth asking again.'
+    : data.status === 'no_subject'
+      // NOT "nothing was discussed" — no search ran. Saying otherwise asserts something false about
+      // the world, which is the failure this whole tool is built around.
+      ? 'No subject to scan: this workspace has not said what it covers, so there was nothing to '
+        + 'look for. Name a topic, or complete the brand setup.'
     : data.status === 'nothing_found'
       ? `Nothing was being discussed about this on ${platform} in the last ${data.window_hours ?? 48} hours.`
       : null
@@ -633,7 +644,11 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
         </ul>
       )}
 
-      {(data.subject_source === 'workspace_beat' || data.off_beat) && (
+      {/* `subject_scanned` is guarded, not assumed: `subject_source` is 'workspace_beat' whenever the
+          operator named nothing — including the platform-unreadable and no-subject paths, where the
+          subject is '' and there was no beat. Without the check this printed "Scanned this brand’s
+          own beat:" with nothing after the colon, claiming a scan that never happened. */}
+      {(data.off_beat || (data.subject_source === 'workspace_beat' && data.subject_scanned)) && (
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           {data.off_beat
             ? 'Outside this brand’s usual beat — you asked for it specifically.'

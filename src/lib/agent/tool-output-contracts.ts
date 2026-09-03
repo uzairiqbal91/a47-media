@@ -304,7 +304,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
    * mistaken for the source list every other tool calls `source_urls`.
    */
   scan_trending: outputSchema(z.object({
-    status: z.enum(['found', 'nothing_found', 'uncorroborated', 'platform_unreadable']),
+    status: z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable']),
     platform: z.enum(SCAN_PLATFORMS),
     platform_label: z.string(),
     window_hours: z.number(),
@@ -812,7 +812,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   })),
   /** ENG-482 — the strict twin of the loose shape above. Both layers or the model sees neither. */
   scan_trending: safeOutputContract(safeObject({
-    status: safeValue(z.enum(['found', 'nothing_found', 'uncorroborated', 'platform_unreadable'])),
+    status: safeValue(z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable'])),
     platform: safeValue(z.enum(SCAN_PLATFORMS)),
     platform_label: safeString(40),
     window_hours: safeCount,
@@ -826,7 +826,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     }), MAX_SCAN_TOPICS),
     unreadable_reason: safeOptional(safeText),
     discarded_uncorroborated: safeOptional(safeCount),
-    subject_scanned: safeString(200),
+    // 400, not 200: on a generic ask this field carries the BEAT, capped at BEAT_MAX_CHARS = 400.
+    // `safeString(200)` silently `slice`d it mid-word, so the model was shown a fragment of the
+    // subject it searched while the adjacent `beat` field showed the full string — two contradictory
+    // values in one result, with nothing raising an error.
+    subject_scanned: safeString(400),
     subject_source: safeValue(z.enum(['operator', 'workspace_beat'])),
     beat: safeNullable(safeString(400)),
     off_beat: safeBoolean,

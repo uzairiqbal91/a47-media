@@ -50,9 +50,17 @@ export const BEAT_MAX_CHARS = 400
  *
  * Joining them and slicing the total to 400 therefore produced a fragment of TOPICS cut mid-word,
  * and the audience never appeared at all for any real workspace. Two budgets so both survive.
+ *
+ * ⚠ THEY MUST SUM, WITH THE JOINER, TO NO MORE THAN `BEAT_MAX_CHARS`. `condense` can return
+ * `maxChars + 1` (the ellipsis is appended after the word-boundary cut) and the joiner is 12 chars,
+ * so the first pair — 280 + 110 — totalled 404 and the final `slice(0, 400)` chopped four characters
+ * back off: mid-word again, often removing the very '…' that signalled truncation. Both measured
+ * payloads truncate to their caps, so that was the normal case, not an edge one.
+ * 270 + 1 + 12 + 105 + 1 = 389 leaves headroom.
  */
-const TOPICS_MAX_CHARS = 280
-const AUDIENCE_MAX_CHARS = 110
+const TOPICS_MAX_CHARS = 270
+const AUDIENCE_MAX_CHARS = 105
+const BEAT_JOINER = ' · Readers: '
 
 /** A heading that describes what NOT to cover. Everything under it is the opposite of a beat. */
 const NEGATIVE_HEADING = /avoid|exclude|never|do not|don't|off[- ]limits|uncertaint/i
@@ -150,14 +158,14 @@ export function beatFromLensPayload(payload: Record<string, unknown> | null | un
     // The topic list is the beat; the summary is the fallback when a card carries no topics.
     const head = cardTopics || cardSummary
     if (head) {
-      return (cardAudience ? `${head} · Readers: ${cardAudience}` : head).slice(0, BEAT_MAX_CHARS)
+      return (cardAudience ? `${head}${BEAT_JOINER}${cardAudience}` : head).slice(0, BEAT_MAX_CHARS)
     }
   }
 
   const summary = typeof card === 'string' ? card.trim() : ''
   if (summary && summary.length <= TOPICS_MAX_CHARS) {
     const audienceForSummary = condense(payload.target_audience, AUDIENCE_MAX_CHARS)
-    const withAudience = audienceForSummary ? `${summary} · Readers: ${audienceForSummary}` : summary
+    const withAudience = audienceForSummary ? `${summary}${BEAT_JOINER}${audienceForSummary}` : summary
     return withAudience.slice(0, BEAT_MAX_CHARS)
   }
 
@@ -176,6 +184,6 @@ export function beatFromLensPayload(payload: Record<string, unknown> | null | un
    * familiarity…" is broken English in the middle of a prompt. A labelled join is correct whatever
    * the field turns out to contain.
    */
-  const beat = audience ? `${topics} · Readers: ${audience}` : topics
+  const beat = audience ? `${topics}${BEAT_JOINER}${audience}` : topics
   return beat.slice(0, BEAT_MAX_CHARS)
 }

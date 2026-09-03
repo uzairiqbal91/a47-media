@@ -21,6 +21,7 @@ import {
 } from '../scan-trending'
 import { EXPECTED_AGENT_TOOLS } from '../tool-registry-types'
 import { getAgentToolRegistration } from '../tool-registry'
+import { isSocialHost } from '@/lib/net/social-hosts'
 import { GATED_TOOLS, resolveEnabledTools } from '../tool-policy'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '../tool-output-contracts'
 import {
@@ -166,6 +167,43 @@ describe('selectScanTopics — the search envelope is not the answer', () => {
       .toEqual([])
   })
 
+  /**
+   * ⚠ AN AUTHORITY IS NOT A SCHEME, and `discussion_links` ends up in an `href`.
+   *
+   * `new URL('javascript://x.com/i/status/<id>%0Aalert(1)')` reports hostname `x.com` and a pathname
+   * that yields identity `x:<id>`. With a real post id that identity MATCHES one search genuinely
+   * returned, so the corroboration allow-list passes it, and the panel renders the model's own
+   * string as a clickable link. The model writes these, so they are untrusted input into the DOM.
+   */
+  it('refuses a javascript: URL that borrows a real post identity', () => {
+    const realPost = 'https://x.com/i/status/2095035623539343789'
+    const evil = 'javascript://x.com/i/status/2095035623539343789%0Aalert(document.cookie)'
+
+    // The identity really would collide — that is why the scheme check has to exist.
+    expect(postIdentity(realPost)).toBe('x:2095035623539343789')
+    expect(postIdentity(evil)).toBeNull()
+
+    expect(selectScanTopics(
+      { topics: [topic({ discussion_links: [evil] })] },
+      [realPost, evil],
+      xSpec,
+    )).toEqual([])
+  })
+
+  it('refuses other non-http schemes carrying a platform authority', () => {
+    for (const evil of [
+      'data://x.com/i/status/2095035623539343789',
+      'file://x.com/i/status/2095035623539343789',
+      'vbscript://x.com/i/status/2095035623539343789',
+    ]) {
+      expect(postIdentity(evil), evil).toBeNull()
+    }
+  })
+
+  it('still accepts plain http as well as https', () => {
+    expect(postIdentity('http://x.com/i/status/2095035623539343789')).toBe('x:2095035623539343789')
+  })
+
   it('caps links per topic and topics per scan', () => {
     const urls = Array.from({ length: 12 }, (_, i) => `https://x.com/a/status/${1000 + i}`)
     const many = Array.from({ length: MAX_SCAN_TOPICS + 4 }, (_, i) =>
@@ -206,6 +244,38 @@ describe('selectScanTopics — the search envelope is not the answer', () => {
     expect(selectScanTopics({ topics: [topic({ discussion_links: 'no' })] }, [url], xSpec)).toEqual([])
     expect(selectScanTopics({ topics: [topic({ discussion_links: ['not a url'] })] }, ['not a url'], xSpec))
       .toEqual([])
+  })
+})
+
+/**
+ * ⚠ THE GUARANTEE THIS WHOLE FEATURE RESTS ON, checked against the list that actually enforces it.
+ *
+ * The design claims scan results are MECHANICALLY incapable of becoming sources: `verify-sources.ts`
+ * rejects a search-supplied candidate on a social host, and `content-class.ts` refuses to publish
+ * content sourced only from them. That was true for X and false for Reddit — `reddit.com` was simply
+ * not on the list — so a Reddit thread this tool surfaced could be re-fetched, verified, and cited
+ * as fact. The claim has to be true for every platform the scan actually returns links from.
+ */
+describe('every scannable platform is a social host, so its links can never be cited', () => {
+  it('covers the platforms the scan returns links from', () => {
+    for (const p of SCAN_PLATFORMS) {
+      const spec = SCAN_PLATFORM_SPECS[p]
+      if (spec.unreadable) continue
+      for (const host of spec.hosts) {
+        expect(isSocialHost(`https://${host}/some/post/123`), `${p}: ${host}`).toBe(true)
+        expect(isSocialHost(`https://www.${host}/some/post/123`), `${p}: www.${host}`).toBe(true)
+      }
+    }
+  })
+
+  it('treats a real Reddit thread as social', () => {
+    expect(isSocialHost('https://www.reddit.com/r/CryptoCurrency/comments/1vyrmtf/revolut/')).toBe(true)
+  })
+
+  /** The negative control the list's own docblock names — a news host must never be caught. */
+  it('does not over-block a legitimate news host', () => {
+    expect(isSocialHost('https://www.reuters.com/world/some-story')).toBe(false)
+    expect(isSocialHost('https://gulfnews.com/uae/story')).toBe(false)
   })
 })
 

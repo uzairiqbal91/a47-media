@@ -99,6 +99,7 @@ export function scanStatusFromToolResult(result: unknown): string | undefined {
   const r = result as { status?: unknown; data?: { status?: unknown; topics?: unknown } } | undefined
   const status = r?.data?.status ?? r?.status
   if (status === 'platform_unreadable') return 'cannot be read'
+  if (status === 'no_subject') return 'nothing to scan'
   if (status === 'nothing_found') return 'nothing found'
   // Distinct from "nothing found" on purpose: topics existed, none could be evidenced.
   if (status === 'uncorroborated') return 'found, but unverifiable'

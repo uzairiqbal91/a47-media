@@ -28,8 +28,19 @@ import { describe, expect, it } from 'vitest'
 const SRC = path.resolve(__dirname, '../../..')
 const ENTRY = path.resolve(__dirname, '../tool-registrations.ts')
 
-/** Bare specifiers that drag Node into a bundle, and the builtin namespace itself. */
-const FORBIDDEN = [/^node:/, /^undici$/, /^fs$/, /^path$/, /^crypto$/, /^dns$/, /^net$/, /^http$/, /^https$/]
+/**
+ * Bare specifiers that drag Node into a bundle, and the builtin namespace itself.
+ *
+ * `undici` is the one that actually broke the build; the rest are the packages this repo is most
+ * likely to pull in next. A bare specifier NOT listed here is invisible to this walk, so the list is
+ * deliberately wider than "what has failed so far".
+ */
+const FORBIDDEN = [
+  /^node:/,
+  /^undici$/, /^node-fetch$/, /^pg$/, /^sharp$/, /^ioredis$/, /^nodemailer$/, /^puppeteer/,
+  /^fs$/, /^path$/, /^crypto$/, /^dns$/, /^net$/, /^tls$/, /^http$/, /^https$/,
+  /^os$/, /^child_process$/, /^worker_threads$/, /^stream$/, /^zlib$/,
+]
 
 /** Resolve an import specifier to a file on disk, or null if it is a package / unresolvable. */
 function resolveSpecifier(specifier: string, fromFile: string): string | null {
@@ -62,7 +73,9 @@ function staticImports(source: string): string[] {
     .replace(/^\s*\/\/.*$/gm, '')
 
   const found: string[] = []
-  const re = /(?:^|\n)\s*import\s+([\s\S]*?)from\s*['"]([^'"]+)['"]/g
+  // `[^'"]*?` and not `[\s\S]*?`: a side-effect `import 'x'` has no `from`, so a clause allowed to
+  // contain quotes ran on to the NEXT statement's `from` and attributed its specifier to this line.
+  const re = /(?:^|\n)\s*import\s+([^'"]*?)from\s*['"]([^'"]+)['"]/g
   let m: RegExpExecArray | null
   while ((m = re.exec(withoutComments)) !== null) {
     const clause = m[1]
@@ -72,6 +85,19 @@ function staticImports(source: string): string[] {
   // `import 'side-effect'` carries no clause but still bundles.
   const bare = /(?:^|\n)\s*import\s*['"]([^'"]+)['"]/g
   while ((m = bare.exec(withoutComments)) !== null) found.push(m[1])
+
+  /**
+   * ⚠ RE-EXPORTS ARE STATIC VALUE EDGES TOO. `export * from './x'` and `export { y } from './x'`
+   * are followed by the bundler exactly like an import, and this walk ignored them — so a
+   * Node-reaching module pulled in behind a barrel re-export would pass the guard and fail the
+   * Vercel build, which is the identical three-deployment failure the guard exists to prevent.
+   * `export type { … } from` is erased and is skipped like its import twin.
+   */
+  const reExport = /(?:^|\n)\s*export\s+([^'"]*?)from\s*['"]([^'"]+)['"]/g
+  while ((m = reExport.exec(withoutComments)) !== null) {
+    if (/^\s*type\s/.test(m[1])) continue
+    found.push(m[2])
+  }
   return found
 }
 
@@ -121,6 +147,23 @@ describe('the workflow-safe tool registry', () => {
     expect(resolveSpecifier('./scan-trending', ENTRY)).not.toBeNull()
     // And it must see through a real edge that exists today.
     expect(resolveSpecifier('@/lib/agent/workspace-beat', ENTRY)).not.toBeNull()
+  })
+
+  /** The parser itself, since a walk that cannot see an edge reports zero violations for free. */
+  it('sees imports, side-effect imports and re-exports, but not type-only ones', () => {
+    const source = [
+      "import { a } from './value'",
+      "import type { B } from './erased'",
+      "import './side-effect'",
+      "export { c } from './re-exported'",
+      "export * from './star-re-exported'",
+      "export type { D } from './type-re-exported'",
+      "// import { e } from './commented-out'",
+    ].join('\n')
+
+    expect(staticImports(source).sort()).toEqual([
+      './re-exported', './side-effect', './star-re-exported', './value',
+    ])
   })
 
   /** The exact regression: the pure beat module must not grow a Node-reaching import again. */

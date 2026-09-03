@@ -86,6 +86,42 @@ describe('the scan panel says what it is', () => {
     expect(screen.getByText(/not the same as nothing being discussed/i)).toBeInTheDocument()
   })
 
+  /**
+   * `subject_source` is 'workspace_beat' whenever the operator named nothing — INCLUDING the
+   * platform-unreadable and no-subject paths, where there is no subject and often no beat at all.
+   * Unguarded, the panel printed "Scanned this brand's own beat:" with nothing after the colon,
+   * claiming a scan that never happened.
+   */
+  it('never claims a beat scan when there was no subject', () => {
+    render(<ChatMessage message={toolGroup({
+      status: 'platform_unreadable',
+      platform_label: 'TikTok',
+      topics: [],
+      unreadable_reason: 'TikTok cannot be read for story discovery.',
+      subject_scanned: '',
+      subject_source: 'workspace_beat',
+      beat: null,
+      off_beat: false,
+    })} />)
+
+    expect(screen.queryByText(/Scanned this brand’s own beat/i)).not.toBeInTheDocument()
+  })
+
+  /** No search ran, so the panel must not say the platform was quiet. */
+  it('distinguishes "nothing to scan" from "nothing was discussed"', () => {
+    render(<ChatMessage message={toolGroup({
+      status: 'no_subject',
+      platform_label: 'X',
+      topics: [],
+      subject_scanned: '',
+      subject_source: 'workspace_beat',
+      beat: null,
+    })} />)
+
+    expect(screen.getByText(/has not said what it covers/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing was being discussed/i)).not.toBeInTheDocument()
+  })
+
   it('shows a platform refusal with its reason, and no leads banner', () => {
     render(<ChatMessage message={toolGroup({
       status: 'platform_unreadable',
