@@ -1087,7 +1087,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         onOpenChange={(open) => !open && setPublishingId(null)}
         contentOutputId={publishingId}
         workspaceId={workspace.id}
-        onPublished={() => {
+        onPublished={(nextStatus = 'published') => {
           // Through `applyReviewResult`, so this bumps the review epoch like every other local
           // decision. It was the ONE call site that wrote `reviewStatus` directly, which left an
           // in-flight image-status snapshot able to revert a just-published card to `approved`
@@ -1096,7 +1096,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // Reachable: `carouselRequiresQaEvidence` is false while `render_metadata.renderer` is
           // unset, which is exactly an imageless carousel, so one CAN be approved and published
           // before its pictures land.
-          if (publishingId) applyReviewResult(publishingId, 'published', undefined, { stampsReviewedAt: false })
+          if (publishingId) applyReviewResult(publishingId, nextStatus, undefined, { stampsReviewedAt: false })
           setPublishingId(null)
         }}
       />

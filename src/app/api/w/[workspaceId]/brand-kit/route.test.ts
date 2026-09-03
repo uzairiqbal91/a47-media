@@ -3,11 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockGetUser = vi.fn()
 const mockResolveActor = vi.fn()
 const cloneFilters: Array<[string, unknown]> = []
+/** Which catalogues the voice gate consulted — empty proves it never ran. */
+const voiceLookups: string[] = []
 let ownedClone: Record<string, unknown> | null = { id: 'clone-1', publisher_id: 'user-1', client_workspace_id: null }
 /** What the route wrote, so "one brand voice" can be asserted on the ROW, not on intent. */
 let lastUpdate: Record<string, unknown> | null = null
 /** The kit's stored video config before the write — the stock voice a clone must displace. */
 let storedVideoConfig: Record<string, unknown> = {}
+/** Injects a failure into the stored-kit read the preservation rule depends on. */
+let storedReadError: { message: string } | null = null
 
 function makeQuery(table: string) {
   const q: Record<string, unknown> = {}
@@ -22,9 +26,9 @@ function makeQuery(table: string) {
   q.maybeSingle = async () => {
     if (table === 'cloned_voices') return { data: ownedClone, error: null }
     // A system stock voice: `created_by IS NULL`, so any actor may configure it.
-    if (table === 'video_voices') return { data: { slug: 'liam' }, error: null }
-    if (table === 'voice_samples') return { data: { slug: 'liam' }, error: null }
-    if (table === 'brand_kits') return { data: { video_config: storedVideoConfig }, error: null }
+    if (table === 'video_voices') { voiceLookups.push(table); return { data: { slug: 'liam' }, error: null } }
+    if (table === 'voice_samples') { voiceLookups.push(table); return { data: { slug: 'liam' }, error: null } }
+    if (table === 'brand_kits') return { data: storedReadError ? null : { video_config: storedVideoConfig }, error: storedReadError }
     return { data: null, error: null }
   }
   q.single = async () => {
@@ -65,9 +69,11 @@ const request = (cloneId: string) => ({ json: async () => ({ cloned_voice_id: cl
 beforeEach(() => {
   vi.clearAllMocks()
   cloneFilters.length = 0
+  voiceLookups.length = 0
   ownedClone = { id: 'clone-1', publisher_id: 'user-1', client_workspace_id: null }
   lastUpdate = null
   storedVideoConfig = {}
+  storedReadError = null
   mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
   mockResolveActor.mockResolvedValue({ ok: true, client: actorClient, actorUserId: 'user-1', workspaceId: 'workspace-1', via: 'owner' })
 })
@@ -117,7 +123,9 @@ describe('one brand voice', () => {
   })
 
   it('choosing a stock voice unlinks the clone it replaces', async () => {
-    const res = await POST(send({ video_config: { voiceSlug: 'liam' } }), context)
+    // The voice moves through `narration_voice`, never through video_config — see the residual-case
+    // describe at the end of this file for why a slug riding in video_config is now ignored.
+    const res = await POST(send({ narration_voice: { slug: 'liam', source: 'voice_samples' } }), context)
 
     expect(res.status).toBe(200)
     expect(lastUpdate).toMatchObject({ cloned_voice_id: null })
@@ -125,7 +133,7 @@ describe('one brand voice', () => {
 
   it('refuses a single save that tries to set both', async () => {
     const res = await POST(
-      send({ cloned_voice_id: 'clone-1', video_config: { voiceSlug: 'liam' } }),
+      send({ cloned_voice_id: 'clone-1', narration_voice: { slug: 'liam', source: 'voice_samples' } }),
       context,
     )
 
@@ -219,7 +227,7 @@ describe('a video-settings save cannot change the brand voice', () => {
   it('still lets the voice picker set a voice', async () => {
     storedVideoConfig = {}
     const request = { json: async () => ({
-      video_config: { voiceSlug: 'liam', voiceSource: 'voice_samples', aspectRatio: '9:16' },
+      narration_voice: { slug: 'liam', source: 'voice_samples' },
     }) } as never
 
     const response = await POST(request, context)
@@ -228,5 +236,93 @@ describe('a video-settings save cannot change the brand voice', () => {
     expect(lastUpdate?.video_config).toMatchObject({ voiceSlug: 'liam', voiceSource: 'voice_samples' })
     // …and choosing a stock voice still unlinks the clone it replaces.
     expect(lastUpdate?.cloned_voice_id).toBeNull()
+  })
+
+  it('clears the voice when the picker sends null', async () => {
+    storedVideoConfig = { voiceSlug: 'cherry', voiceSource: 'voice_samples' }
+    const request = { json: async () => ({ narration_voice: null }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    expect(lastUpdate?.video_config).not.toHaveProperty('voiceSlug')
+  })
+})
+
+describe('a stale panel copy that carries an OLD voice', () => {
+  it('must not unlink the clone that replaced it', async () => {
+    // Sequence: a stock voice is stored; the video panel mounts and caches it; the operator then
+    // links a clone (server clears voiceSlug); the operator saves an aspect ratio. The panel posts
+    // the voice it cached — a slug the workspace no longer uses — and the one-voice rule reads it
+    // as "choosing a stock voice" and unlinks the clone.
+    storedVideoConfig = {}
+    const request = { json: async () => ({
+      video_config: { voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '16:9' },
+    }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    // Assert the SHAPE, not a nullish read: `lastUpdate?.cloned_voice_id` is undefined — and so
+    // passes `.not.toBeNull()` — even if the route wrote nothing at all.
+    expect(lastUpdate).not.toBeNull()
+    expect(lastUpdate).not.toHaveProperty('cloned_voice_id')
+  })
+
+  it('discards the stale slug rather than reinstating it', async () => {
+    storedVideoConfig = {}
+    const request = { json: async () => ({
+      video_config: { voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '16:9' },
+    }) } as never
+
+    const response = await POST(request, context)
+
+    // The aspect ratio it DID own is saved; the voice it does not own is not.
+    expect(lastUpdate?.video_config).toMatchObject({ aspectRatio: '16:9' })
+    expect(lastUpdate?.video_config).not.toHaveProperty('voiceSlug')
+  })
+
+  it('does not consult the catalogue for a slug riding in video_config', async () => {
+    // A slug the panel merely echoed is not a choice, so validating it could 400 an aspect-ratio
+    // save over a voice the operator never touched.
+    storedVideoConfig = {}
+    voiceLookups.length = 0
+    await POST({ json: async () => ({ video_config: { voiceSlug: 'gone-from-catalogue' } }) } as never, context)
+    expect(voiceLookups).toEqual([])
+  })
+})
+
+describe('the preservation rule under failure and clearing', () => {
+  it('refuses rather than erasing the voice when the stored read fails', async () => {
+    // The read IS the rule. Treating its failure as "no stored voice" would erase the field this
+    // branch exists to protect — the exact data loss, arriving through the fix for it.
+    storedReadError = { message: 'statement timeout' }
+    const request = { json: async () => ({ video_config: { aspectRatio: '16:9' } }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(500)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('unlinks the clone when the voice is cleared, not only when one replaces it', async () => {
+    // `narration_voice: null` is documented as "clear". Keying the unlink on "a stock voice was
+    // named" would report success while the clone stayed the effective voice.
+    const request = { json: async () => ({ narration_voice: null }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    expect(lastUpdate?.cloned_voice_id).toBeNull()
+  })
+
+  it('refuses an unknown catalogue instead of quietly checking the wrong one', async () => {
+    const request = { json: async () => ({ narration_voice: { slug: 'cherry', source: 'voice-samples' } }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ error: expect.stringMatching(/source must be one of/) })
+    expect(lastUpdate).toBeNull()
   })
 })
