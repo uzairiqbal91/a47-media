@@ -198,16 +198,18 @@ export const RULES_REVIEW_UNKNOWN =
  * verified 2026-09-03 (see the ENG-481 scope comment) and changes only when a generation path
  * changes — which is when this list must change with it, or the page lies.
  *
- *  - Voice: the House Lens reaches the article writer, the chat assistant's system prompt, and
- *    the video storyboard's brand-voice slot.
- *  - Rules: the editorial guideline reaches the article writer and the chat assistant.
+ *  - Voice: the House Lens reaches every prompt that writes words — the article writer, the
+ *    carousel and graphic copy passes (and the captions they produce), the audio-script prompts,
+ *    the video storyboard, and the chat assistant's system prompt.
+ *  - Rules: the editorial guideline reaches the same set. Round 2 of ENG-481 wired the three that
+ *    lacked it (the video storyboard, the standalone podcast path, the carousel text-fit rewriter).
  *  - Look: visual identity, colour overrides, fonts and the logo reach carousels and single
  *    graphics; the visual brief and watermark reach article hero and body images.
  *  - Sound: the narration voice reaches video voiceovers; the cloned voice reaches audio pieces.
  */
 export const BRAND_SECTION_USED_BY: Record<'voice' | 'rules' | 'look' | 'sound', readonly string[]> = {
-  voice: ['Articles', 'Chat', 'Video scripts'],
-  rules: ['Articles', 'Chat'],
+  voice: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Chat assistant'],
+  rules: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Chat assistant'],
   look: ['Carousels', 'Graphics', 'Article images'],
   sound: ['Video voiceovers', 'Audio'],
 }
@@ -222,8 +224,8 @@ export const SOUND_NOT_READ_BY_WRITER =
 
 /** The four sections' names and one-line ledes, shared by the overview cards and the screens. */
 export const BRAND_SECTION_META: Record<'voice' | 'rules' | 'look' | 'sound', { title: string; lede: string }> = {
-  voice: { title: 'Voice', lede: 'How this client writes. Everything the writer produces is written in it.' },
-  rules: { title: 'Rules', lede: 'What the writer must and must not do, and the limits it works inside.' },
-  look: { title: 'Look', lede: 'Their colours, typefaces, logo and watermark — and where we read them from.' },
+  voice: { title: 'Voice', lede: 'How this client writes.' },
+  rules: { title: 'Rules', lede: 'What the writer must and must not do.' },
+  look: { title: 'Look', lede: 'Colours, typefaces, logo, watermark.' },
   sound: { title: 'Sound', lede: 'The voice that narrates, and how video looks.' },
 }

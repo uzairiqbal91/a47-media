@@ -57,6 +57,11 @@ export interface BrandBookData {
     versionNumber: number
     markdown: string
     isDefinitive: boolean
+    /**
+     * ENG-481 round 2 — the version the WRITER reads, which on a live workspace can be older than
+     * the current one (a held draft). Null when nothing is promoted or the read failed.
+     */
+    definitiveVersionNumber: number | null
   } | null
   /** Rules chapter (R15, R16, R20). */
   guidelineVersion: EditorialGuidelineVersion | null
@@ -113,7 +118,8 @@ export async function loadBrandBook(
   ])
 
   const visualIdentity = (brandIdentity?.visualIdentity ?? null) as VisualIdentity | null
-  const definitiveVersionId = await resolveDefinitiveVersionId(client, workspaceId)
+  const definitive = await resolveDefinitiveVersion(client, workspaceId)
+  const definitiveVersionId = definitive?.id ?? null
 
   return {
     workspaceId,
@@ -144,6 +150,7 @@ export async function loadBrandBook(
             // badge never rendered in the Book even for a promoted, live client. The promoted
             // version is what the resolver answers, which is the same fact the onboard page uses.
             isDefinitive: definitiveVersionId !== null && definitiveVersionId === masterVersion.versionId,
+            definitiveVersionNumber: definitive?.versionNumber ?? null,
           }
         : null,
     guidelineVersion: (guidelineVersion as EditorialGuidelineVersion | null) ?? null,
@@ -253,17 +260,23 @@ async function resolveApplied(
  * Which Master Lens version is promoted, or null when none is (or the read failed).
  *
  * Never throws and never guesses: `null` renders no Definitive badge, which is the safe direction —
- * claiming a draft is the live voice is worse than omitting a badge.
+ * claiming a draft is the live voice is worse than omitting a badge. The version number rides
+ * along so a held draft can say which version the writer is still on.
  */
-async function resolveDefinitiveVersionId(
+async function resolveDefinitiveVersion(
   client: SupabaseClient,
   workspaceId: string,
-): Promise<string | null> {
+): Promise<{ id: string; versionNumber: number | null } | null> {
   try {
     const lensRef = await findWorkspaceMasterLensId(client, workspaceId)
     if (!lensRef.ok || !lensRef.lensId) return null
     const resolution = await resolveApprovedLensVersion(client, lensRef.lensId)
-    return resolution.outcome === 'definitive' ? (resolution.version.id ?? null) : null
+    if (resolution.outcome !== 'definitive' || !resolution.version.id) return null
+    return {
+      id: resolution.version.id,
+      versionNumber:
+        typeof resolution.version.version_number === 'number' ? resolution.version.version_number : null,
+    }
   } catch {
     return null
   }

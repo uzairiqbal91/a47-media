@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
@@ -114,6 +115,35 @@ export async function GET(
     if (!latestSourceByAsset.has(source.asset_id)) latestSourceByAsset.set(source.asset_id, source)
   }
 
+  // ENG-481 round 2 — the runs these assets came from, by id. The recent-runs list above is the
+  // status feed (last 10); an asset from an older run would otherwise have no source to be grouped
+  // under. Fetched by the ids actually seen rather than by raising the limit.
+  const runIdsSeen = Array.from(
+    new Set([
+      ...assets.map((a) => a.ingest_run_id).filter((id): id is string => typeof id === 'string'),
+      ...sources.map((source) => source.ingest_run_id),
+    ]),
+  )
+  const { data: seenRunRows } =
+    runIdsSeen.length === 0
+      ? { data: [] }
+      : await client
+          .from('brand_kit_ingest_runs')
+          .select('id, source_type, source_ref, status, created_at, updated_at')
+          .eq('client_workspace_id', workspaceId)
+          .in('id', runIdsSeen)
+  const runsById = new Map<string, { id: string; source_type: string; source_ref: string; status: string; created_at: string; updated_at?: string }>()
+  for (const run of [...(runRows ?? []), ...(seenRunRows ?? [])] as Array<{
+    id: string
+    source_type: string
+    source_ref: string
+    status: string
+    created_at: string
+    updated_at?: string
+  }>) {
+    runsById.set(run.id, run)
+  }
+
   // Sign every path in one batch (up to 40) rather than N round-trips. `createSignedUrls` returns
   // one entry per input path; a path that fails to sign is dropped rather than shown broken.
   let signed: Array<{
@@ -177,6 +207,9 @@ export async function GET(
         url: urlByPath.get(a.storage_path) ?? '',
         kind: a.kind,
         sourceUrl: a.source_url,
+        // ENG-481 round 2 — the run that first mirrored these bytes, so a legacy row with no
+        // `brand_kit_asset_sources` occurrence can still be grouped under its source.
+        ingestRunId: a.ingest_run_id ?? null,
         // No ingest run ⇒ a staff member uploaded this directly (vs. the Instagram/YouTube scrape).
         uploaded: a.ingest_run_id === null,
         // NULL fails OPEN (unscored/legacy = usable), exactly as loadClientImageBranding reads it.
@@ -243,7 +276,66 @@ export async function GET(
   const visualIdentity =
     (kitRow as { visual_identity?: unknown } | null)?.visual_identity ?? null
 
-  return NextResponse.json({ assets: signed, carousels, runs: runRows ?? [], visualIdentity })
+  // ENG-481 round 2 — references grouped by SOURCE: one group per (source_type, source_ref),
+  // spanning every run of that source (a re-scrape is a second run of the same handle). A SHA-1
+  // shared asset appears under every source that brought it in, as it does in the carousels.
+  // Grouped here, not in the client, because only the server sees every occurrence row.
+  const sourceGroups = new Map<
+    string,
+    {
+      key: string
+      sourceType: string
+      sourceRef: string
+      runIds: Set<string>
+      assetIds: Set<string>
+      latestRunAt: string
+      latestStatus: string
+    }
+  >()
+  const noteOccurrence = (runId: string, assetId: string) => {
+    const run = runsById.get(runId)
+    if (!run || !signedById.has(assetId)) return
+    const key = `${run.source_type}:${run.source_ref}`
+    const group = sourceGroups.get(key) ?? {
+      key,
+      sourceType: run.source_type,
+      sourceRef: run.source_ref,
+      runIds: new Set<string>(),
+      assetIds: new Set<string>(),
+      latestRunAt: run.created_at,
+      latestStatus: run.status,
+    }
+    group.runIds.add(run.id)
+    group.assetIds.add(assetId)
+    if (run.created_at > group.latestRunAt) {
+      group.latestRunAt = run.created_at
+      group.latestStatus = run.status
+    }
+    sourceGroups.set(key, group)
+  }
+  for (const source of sources) noteOccurrence(source.ingest_run_id, source.asset_id)
+  for (const a of assets) if (a.ingest_run_id) noteOccurrence(a.ingest_run_id, a.id)
+  const sourceList = Array.from(sourceGroups.values())
+    .map((group) => ({
+      key: group.key,
+      sourceType: group.sourceType,
+      sourceRef: group.sourceRef,
+      runIds: Array.from(group.runIds),
+      assetIds: Array.from(group.assetIds),
+      latestRunAt: group.latestRunAt,
+      latestStatus: group.latestStatus,
+    }))
+    .sort((a, b) => b.latestRunAt.localeCompare(a.latestRunAt))
+  const uploads = { assetIds: signed.filter((a) => a.uploaded).map((a) => a.id) }
+
+  return NextResponse.json({
+    assets: signed,
+    carousels,
+    runs: runRows ?? [],
+    visualIdentity,
+    sources: sourceList,
+    uploads,
+  })
 }
 
 const EXT_BY_TYPE: Record<string, string> = {
@@ -437,7 +529,33 @@ export async function DELETE(
     if (!actor.ok) return workspaceActorErrorResponse(actor)
     const { client } = actor
 
-    const body = await request.json().catch(() => ({}))
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
+
+    // ─── ENG-481 round 2: remove a whole SOURCE, or every upload ───
+    //
+    // Andre, after seeing the gallery grow with every scrape: "there's no way for you to delete
+    // any of these brand references". A source is (type, ref) across all of its runs; what it
+    // brought in is every asset with an occurrence row for those runs. An asset ALSO brought in by
+    // a surviving source (SHA-1 shared) is kept, and so is an upload that later matched a scraped
+    // image — deleting under one source what another still relies on would be the silent removal
+    // this route exists to avoid.
+    const source = body.source as { sourceType?: unknown; sourceRef?: unknown } | undefined
+    if (source && typeof source === 'object') {
+      const sourceType = typeof source.sourceType === 'string' ? source.sourceType : ''
+      const sourceRef = typeof source.sourceRef === 'string' ? source.sourceRef : ''
+      if (!sourceType || !sourceRef) {
+        return NextResponse.json({ error: 'source.sourceType and source.sourceRef are required' }, { status: 400 })
+      }
+      const removed = await removeSource(client, workspaceId, { sourceType, sourceRef })
+      if ('error' in removed) return NextResponse.json({ error: removed.error }, { status: removed.status })
+      return NextResponse.json({ success: true, ...removed })
+    }
+    if (body.uploads === true) {
+      const removed = await removeUploads(client, workspaceId)
+      if ('error' in removed) return NextResponse.json({ error: removed.error }, { status: removed.status })
+      return NextResponse.json({ success: true, ...removed })
+    }
+
     const id = typeof body?.id === 'string' ? body.id : ''
     if (!id) return NextResponse.json({ error: 'id is required' }, { status: 400 })
 
@@ -452,6 +570,11 @@ export async function DELETE(
     if (!asset) {
       return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
     }
+
+    // BEFORE the row goes: a selection naming a deleted id is the dangling-reference bug the
+    // carousel renderer trips over (`carousel-style-profile.ts` treats a non-empty list of dead
+    // ids as "a selection exists" and skips its default path).
+    await pruneVisualIdentityReferences(client, workspaceId, [id])
 
     const { error: deleteError } = await client
       .from('brand_kit_assets')
@@ -476,6 +599,221 @@ export async function DELETE(
   } catch (error) {
     console.error('Error in DELETE /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+type RemovalOutcome =
+  | { removed: number; kept: number; storageFailures: number }
+  | { error: string; status: number }
+
+/**
+ * Remove one source — every run of (type, ref) — and what it alone brought in.
+ *
+ * Order matters, and it is the reverse of what reads well: prune the selection FIRST (a failure
+ * after a row delete would leave dead ids in `visual_identity`), then the rows (the tiles go), then
+ * the objects (best effort, counted), then re-point survivors and drop the run rows. The run rows
+ * are deleted LAST and only after every surviving shared asset has been re-pointed to another run
+ * it belongs to — `brand_kit_assets.ingest_run_id` is ON DELETE SET NULL, and NULL means "a staff
+ * member uploaded this", so a cascade would relabel a scraped image as an upload.
+ *
+ * Removing the website source also drops `visual_identity.website_signal`. The colours and
+ * typefaces already merged from it stay — the blob is one merged document, not per-source — and
+ * the confirm copy on the screen says so.
+ */
+async function removeSource(
+  client: SupabaseClient,
+  workspaceId: string,
+  source: { sourceType: string; sourceRef: string },
+): Promise<RemovalOutcome> {
+  const { data: runRows, error: runError } = await client
+    .from('brand_kit_ingest_runs')
+    .select('id')
+    .eq('client_workspace_id', workspaceId)
+    .eq('source_type', source.sourceType)
+    .eq('source_ref', source.sourceRef)
+  if (runError) return { error: 'Failed to read the source', status: 500 }
+  const removedRunIds = new Set((runRows ?? []).map((row) => (row as { id: string }).id))
+  if (removedRunIds.size === 0) return { error: 'Source not found', status: 404 }
+
+  // Every occurrence row for this workspace's assets, so "brought in by a surviving source" can
+  // be answered per asset.
+  const { data: assetRows, error: assetError } = await client
+    .from('brand_kit_assets')
+    .select('id, storage_path, ingest_run_id')
+    .eq('client_workspace_id', workspaceId)
+  if (assetError) return { error: 'Failed to read the references', status: 500 }
+  const assets = (assetRows ?? []) as Array<{ id: string; storage_path: string; ingest_run_id: string | null }>
+  const { data: occurrenceRows, error: occurrenceError } = assets.length
+    ? await client
+        .from('brand_kit_asset_sources')
+        .select('asset_id, ingest_run_id')
+        .in('asset_id', assets.map((a) => a.id))
+    : { data: [], error: null }
+  if (occurrenceError) return { error: 'Failed to read the references', status: 500 }
+  const occurrencesByAsset = new Map<string, Set<string>>()
+  for (const row of (occurrenceRows ?? []) as Array<{ asset_id: string; ingest_run_id: string }>) {
+    const set = occurrencesByAsset.get(row.asset_id) ?? new Set<string>()
+    set.add(row.ingest_run_id)
+    occurrencesByAsset.set(row.asset_id, set)
+  }
+
+  const toDelete: Array<{ id: string; storage_path: string }> = []
+  const toRepoint: Array<{ id: string; runId: string }> = []
+  let kept = 0
+  for (const asset of assets) {
+    const runs = occurrencesByAsset.get(asset.id) ?? new Set<string>()
+    if (asset.ingest_run_id) runs.add(asset.ingest_run_id)
+    const fromThisSource = Array.from(runs).some((runId) => removedRunIds.has(runId))
+    if (!fromThisSource) continue
+    const surviving = Array.from(runs).filter((runId) => !removedRunIds.has(runId))
+    // An upload that later matched a scraped image carries a NULL run of its own: keep it.
+    if (surviving.length > 0 || asset.ingest_run_id === null) {
+      kept += 1
+      if (asset.ingest_run_id && removedRunIds.has(asset.ingest_run_id) && surviving[0]) {
+        toRepoint.push({ id: asset.id, runId: surviving[0] })
+      }
+      continue
+    }
+    toDelete.push({ id: asset.id, storage_path: asset.storage_path })
+  }
+
+  await pruneVisualIdentityReferences(
+    client,
+    workspaceId,
+    toDelete.map((a) => a.id),
+    { dropWebsiteSignal: source.sourceType === 'website' },
+  )
+
+  if (toDelete.length > 0) {
+    const { error: deleteError } = await client
+      .from('brand_kit_assets')
+      .delete()
+      .eq('client_workspace_id', workspaceId)
+      .in('id', toDelete.map((a) => a.id))
+    if (deleteError) return { error: 'Failed to remove the references', status: 500 }
+  }
+
+  let storageFailures = 0
+  for (let i = 0; i < toDelete.length; i += 100) {
+    const batch = toDelete.slice(i, i + 100).map((a) => a.storage_path)
+    const { error: storageError } = await client.storage.from(BRAND_KIT_BUCKET).remove(batch)
+    if (storageError) {
+      storageFailures += batch.length
+      console.error('[brand-kit/assets] source object remove failed (rows already deleted):', storageError.message)
+    }
+  }
+
+  for (const { id, runId } of toRepoint) {
+    await client.from('brand_kit_assets').update({ ingest_run_id: runId }).eq('id', id).eq('client_workspace_id', workspaceId)
+  }
+
+  const { error: runDeleteError } = await client
+    .from('brand_kit_ingest_runs')
+    .delete()
+    .eq('client_workspace_id', workspaceId)
+    .in('id', Array.from(removedRunIds))
+  if (runDeleteError) {
+    console.error('[brand-kit/assets] run rows could not be removed (references already gone):', runDeleteError.message)
+  }
+
+  return { removed: toDelete.length, kept, storageFailures }
+}
+
+/** Every reference a staff member uploaded directly (no ingest run, no occurrence row). */
+async function removeUploads(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<RemovalOutcome> {
+  const { data: rows, error } = await client
+    .from('brand_kit_assets')
+    .select('id, storage_path')
+    .eq('client_workspace_id', workspaceId)
+    .is('ingest_run_id', null)
+  if (error) return { error: 'Failed to read the uploads', status: 500 }
+  const uploads = (rows ?? []) as Array<{ id: string; storage_path: string }>
+  if (uploads.length === 0) return { removed: 0, kept: 0, storageFailures: 0 }
+
+  await pruneVisualIdentityReferences(client, workspaceId, uploads.map((a) => a.id))
+  const { error: deleteError } = await client
+    .from('brand_kit_assets')
+    .delete()
+    .eq('client_workspace_id', workspaceId)
+    .in('id', uploads.map((a) => a.id))
+  if (deleteError) return { error: 'Failed to remove the uploads', status: 500 }
+
+  let storageFailures = 0
+  for (let i = 0; i < uploads.length; i += 100) {
+    const batch = uploads.slice(i, i + 100).map((a) => a.storage_path)
+    const { error: storageError } = await client.storage.from(BRAND_KIT_BUCKET).remove(batch)
+    if (storageError) storageFailures += batch.length
+  }
+  return { removed: uploads.length, kept: 0, storageFailures }
+}
+
+/**
+ * Strip deleted asset ids out of the brand kit's style selection, and drop everything that was
+ * derived from that selection. Keys are DELETED, not nulled: `store-visual-identity.ts` keys its
+ * carry-forward on `Array.isArray(style_reference_asset_ids)` and its website carry on
+ * `website_signal !== undefined`, so a null would survive every future re-ingest.
+ *
+ * This is the piece neither delete path had: a per-asset delete left the id in
+ * `style_reference_asset_ids`, and `carousel-style-profile.ts` reads a non-empty list of dead ids
+ * as "a selection exists" and skips its default path. Ids are pruned BEFORE the rows go.
+ */
+async function pruneVisualIdentityReferences(
+  client: SupabaseClient,
+  workspaceId: string,
+  deletedAssetIds: string[],
+  options: { dropWebsiteSignal?: boolean } = {},
+): Promise<void> {
+  if (deletedAssetIds.length === 0 && !options.dropWebsiteSignal) return
+  const { data: kit } = await client
+    .from('brand_kits')
+    .select('id, visual_identity')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  const identity = (kit as { id: string; visual_identity?: Record<string, unknown> | null } | null)?.visual_identity
+  if (!kit || !identity || typeof identity !== 'object') return
+
+  const deleted = new Set(deletedAssetIds)
+  const next: Record<string, unknown> = { ...identity }
+  let changed = false
+
+  const selected = Array.isArray(identity.style_reference_asset_ids)
+    ? (identity.style_reference_asset_ids as unknown[]).filter((id): id is string => typeof id === 'string')
+    : null
+  if (selected && selected.some((id) => deleted.has(id))) {
+    const remaining = selected.filter((id) => !deleted.has(id))
+    changed = true
+    // The profile, the slide count and the completeness all describe the selection that was;
+    // a shrunken selection needs a fresh analysis, and an empty one needs the default path.
+    delete next.carousel_style_profile
+    delete next.style_reference_slide_count
+    delete next.style_reference_complete
+    delete next.style_reference_kind
+    if (remaining.length === 0) delete next.style_reference_asset_ids
+    else next.style_reference_asset_ids = remaining
+    const assignments = Array.isArray(identity.style_reference_assignments)
+      ? (identity.style_reference_assignments as Array<{ asset_id?: unknown }>).filter(
+          (a) => typeof a?.asset_id === 'string' && !deleted.has(a.asset_id),
+        )
+      : null
+    if (assignments && assignments.length > 0) next.style_reference_assignments = assignments
+    else delete next.style_reference_assignments
+  }
+
+  if (options.dropWebsiteSignal && 'website_signal' in next) {
+    delete next.website_signal
+    changed = true
+  }
+
+  if (!changed) return
+  const { error } = await client
+    .from('brand_kits')
+    .update({ visual_identity: next, updated_at: new Date().toISOString() })
+    .eq('id', (kit as { id: string }).id)
+  if (error) {
+    console.error('[brand-kit/assets] visual_identity prune failed:', error.message)
   }
 }
 

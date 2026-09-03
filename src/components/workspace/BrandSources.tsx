@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
-import { Loader2, Images, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon } from 'lucide-react'
+import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon, ChevronRight } from 'lucide-react'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import { BrandFonts } from './BrandFonts'
 import { BrandColors } from './BrandColors'
@@ -34,6 +34,8 @@ interface Asset {
   url: string
   kind: string
   sourceUrl: string | null
+  /** The run that first mirrored these bytes; null for a direct upload. */
+  ingestRunId?: string | null
   /** True when a staff member uploaded this directly, false when it came from the scrape. */
   uploaded: boolean
   /** False = excluded from generation (`is_usable = false`); the row + object stay. */
@@ -59,6 +61,17 @@ interface CarouselGroup {
   caption: string | null
   slideCount: number
   slides: Asset[]
+}
+
+/** ENG-481 round 2 — one source (a handle, a site), across every run of it. Server-grouped. */
+interface SourceGroup {
+  key: string
+  sourceType: string
+  sourceRef: string
+  runIds: string[]
+  assetIds: string[]
+  latestRunAt: string
+  latestStatus: string
 }
 
 interface IngestRun {
@@ -183,6 +196,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [uploading, setUploading] = useState(false)
   const [uploadingLogo, setUploadingLogo] = useState(false)
   const [assets, setAssets] = useState<Asset[]>([])
+  const [sources, setSources] = useState<SourceGroup[]>([])
+  const [uploadIds, setUploadIds] = useState<string[]>([])
+  const [confirmingSourceKey, setConfirmingSourceKey] = useState<string | null>(null)
+  const [removingSourceKey, setRemovingSourceKey] = useState<string | null>(null)
   const [carousels, setCarousels] = useState<CarouselGroup[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
@@ -214,9 +231,13 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         carousels?: CarouselGroup[]
         runs: IngestRun[]
         visualIdentity: VisualIdentity | null
+        sources?: SourceGroup[]
+        uploads?: { assetIds: string[] }
       } = await res.json()
       setRuns(data.runs ?? [])
       setIdentity(data.visualIdentity ?? null)
+      setSources(data.sources ?? [])
+      setUploadIds(data.uploads?.assetIds ?? [])
       // Only sync assets if no optimistic toggle/delete happened while this fetch was in flight —
       // otherwise a stale snapshot would revert a toggle or resurrect a deleted tile. The next
       // (non-overlapping) refresh applies the authoritative set.
@@ -659,6 +680,39 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  /**
+   * ENG-481 round 2 — remove a whole source and what it alone brought in. Irreversible, so it
+   * confirms inline (never a browser dialog), names the count, and is disabled while in flight:
+   * a double-click would send a second DELETE that 404s and toast a lie.
+   */
+  async function removeSource(group: SourceGroup | 'uploads') {
+    const key = group === 'uploads' ? 'uploads' : group.key
+    if (removingSourceKey) return
+    setRemovingSourceKey(key)
+    mutationSeqRef.current += 1
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          group === 'uploads'
+            ? { uploads: true }
+            : { source: { sourceType: group.sourceType, sourceRef: group.sourceRef } },
+        ),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string; removed?: number; kept?: number }
+      if (!res.ok) throw new Error(data.error || 'Could not remove the source')
+      const kept = data.kept ? ` ${data.kept} shared with another source stayed.` : ''
+      toast.success(`Removed ${data.removed ?? 0} reference${data.removed === 1 ? '' : 's'}.${kept}`)
+      setConfirmingSourceKey(null)
+      await refresh()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not remove the source')
+    } finally {
+      setRemovingSourceKey(null)
+    }
+  }
+
   const carouselAssetIds = new Set(carousels.flatMap((group) => group.slides.map((slide) => slide.id)))
   // Logos have their own explicit role and must never become a style/layout reference.
   const ungroupedAssets = assets.filter(
@@ -709,8 +763,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           </span>
         )}
 
+        {/* ENG-481 round 2 — visible, not hover-only. Andre: "there's no way for you to delete
+            any of these brand references" — there was, on hover, and nobody found it. */}
         {confirmingDeleteId !== asset.id && (
-          <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="absolute top-1 right-1 flex gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
             <button
               type="button"
               disabled={busyIds.has(asset.id)}
@@ -769,265 +825,137 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     )
   }
 
-  const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
+  /**
+   * The groups the gallery renders: every server-grouped source, then "Uploaded by you", then a
+   * catch-all for anything the server could not place (a legacy row with no run). Each group
+   * carries its own carousels and single images so the tiles are never rendered twice.
+   */
+  interface ReferenceGroup {
+    key: string
+    label: string
+    detail: string
+    kind: 'source' | 'uploads' | 'other'
+    source: SourceGroup | null
+    carousels: CarouselGroup[]
+    singles: Asset[]
+    count: number
+  }
+  const referenceGroups: ReferenceGroup[] = (() => {
+    const placed = new Set<string>()
+    const groups: ReferenceGroup[] = []
+    const build = (
+      key: string,
+      label: string,
+      detail: string,
+      kind: ReferenceGroup['kind'],
+      source: SourceGroup | null,
+      memberIds: Set<string>,
+      runIds: Set<string>,
+    ): ReferenceGroup | null => {
+      const groupCarousels = carousels.filter((c) => runIds.has(c.ingestRunId))
+      const inCarousels = new Set(groupCarousels.flatMap((c) => c.slides.map((slide) => slide.id)))
+      const singles = ungroupedAssets.filter((a) => memberIds.has(a.id) && !inCarousels.has(a.id) && !placed.has(a.id))
+      const count = singles.length + groupCarousels.reduce((n, c) => n + c.slides.length, 0)
+      if (count === 0) return null
+      singles.forEach((a) => placed.add(a.id))
+      inCarousels.forEach((id) => placed.add(id))
+      return { key, label, detail, kind, source, carousels: groupCarousels, singles, count }
+    }
+    for (const source of sources) {
+      const when = new Date(source.latestRunAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+      const label = source.sourceType === 'instagram'
+        ? `@${source.sourceRef.replace(/^@/, '').replace(/^.*instagram\.com\//, '').replace(/\/$/, '')}`
+        : source.sourceRef.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/$/, '')
+      const g = build(
+        source.key,
+        label,
+        `${source.sourceType === 'instagram' ? 'Instagram' : source.sourceType === 'website' ? 'website' : source.sourceType} · read ${when}`,
+        'source',
+        source,
+        new Set(source.assetIds),
+        new Set(source.runIds),
+      )
+      if (g) groups.push(g)
+    }
+    const uploadSet = new Set(uploadIds.length > 0 ? uploadIds : assets.filter((a) => a.uploaded).map((a) => a.id))
+    const uploads = build('uploads', 'Uploaded by you', 'added by hand', 'uploads', null, uploadSet, new Set())
+    if (uploads) groups.push(uploads)
+    const rest = new Set(assets.filter((a) => a.kind !== 'logo' && !placed.has(a.id)).map((a) => a.id))
+    const restRuns = new Set(carousels.map((c) => c.ingestRunId).filter((id) => !groups.some((g) => g.carousels.some((c) => c.ingestRunId === id))))
+    const other = build('other', 'Other references', 'from earlier reads', 'other', null, rest, restRuns)
+    if (other) groups.push(other)
+    return groups
+  })()
 
-  return (
-    <section className="space-y-4">
-      <div className="flex items-center gap-2">
-        <Images className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-display text-base font-semibold text-foreground">Brand Sources</h3>
-      </div>
-      <p className="font-sans text-sm text-muted-foreground">
-        Pull in a client&apos;s real imagery from Instagram or read the colours and typefaces declared
-        by their website. Instagram posts are mirrored into private storage.
-      </p>
-
-      <BrandFonts workspaceId={workspaceId} />
-      <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
-
-      <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <ImageIcon className="h-4 w-4 text-muted-foreground" />
-          <div>
-            <Label className="font-sans text-sm text-foreground">Primary logo</Label>
-            <p className="font-sans text-xs text-muted-foreground mt-0.5">
-              Used as the exact logo layer in carousels and editable exports. Template logos are never reused.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="grid h-20 w-28 place-items-center overflow-hidden rounded-md border border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-2">
-            {primaryLogo ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={primaryLogo.url} alt="Primary logo" className="max-h-full max-w-full object-contain" />
-            ) : (
-              <span className="font-sans text-[11px] text-muted-foreground">No logo</span>
-            )}
-          </div>
-          <input
-            ref={logoInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            hidden
-            onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
-          />
-          <div>
-            <Button
+  function renderReferenceGroup(group: ReferenceGroup) {
+    const groupCarousels = group.carousels
+    const groupSingles = group.singles
+    const removing = removingSourceKey === group.key
+    const confirming = confirmingSourceKey === group.key
+    const canRemove = group.kind !== 'other'
+    return (
+      <details
+        key={group.key}
+        className="group/source rounded-lg border border-border bg-card"
+        data-testid={`reference-group-${group.key}`}
+      >
+        <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open/source:rotate-90" aria-hidden="true" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate font-sans text-sm font-medium text-foreground">{group.label}</span>
+            <span className="font-sans text-[11px] text-muted-foreground">
+              {group.count} image{group.count === 1 ? '' : 's'} · {group.detail}
+            </span>
+          </span>
+          {canRemove && !confirming && (
+            <button
               type="button"
-              variant="outline"
-              disabled={uploadingLogo}
-              onClick={() => logoInputRef.current?.click()}
-              className="text-[13px]"
+              disabled={removingSourceKey !== null}
+              onClick={(event) => {
+                event.preventDefault()
+                setConfirmingSourceKey(group.key)
+              }}
+              className="font-sans text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
             >
-              {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
-              {primaryLogo ? 'Replace logo' : 'Upload logo'}
-            </Button>
-            <p className="font-sans text-[11px] text-muted-foreground mt-1">
-              Transparent PNG or WebP recommended. Original file is preserved.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* ENG-481 — the scraper controls sit behind one action. What they PRODUCE (fonts, colours,
-          logo, website signal, the gallery) stays in view; the inputs that start a read are opened
-          when someone has a source to add. */}
-      <details className="rounded-lg border border-border bg-card p-4">
-        <summary className="cursor-pointer font-sans text-sm font-medium text-foreground">
-          Add a source
+              {group.kind === 'uploads' ? 'Remove all' : 'Remove source'}
+            </button>
+          )}
         </summary>
-        <div className="space-y-4 pt-4">
-          {/* Source type + input */}
-          <div className="space-y-2">
-            <Label className="font-sans text-sm text-foreground">Add a source</Label>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex rounded-md border border-border overflow-hidden">
-                {SOURCES.map(({ id, label, Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setSourceType(id)}
-                    className={`flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium transition-colors ${
-                      sourceType === id
-                        ? 'bg-primary/5 text-primary'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <Input
-                value={sourceRef}
-                onChange={(e) => setSourceRef(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !triggering) addSource()
-                }}
-                placeholder={active.placeholder}
-                className="font-sans text-sm h-10 flex-1 min-w-[200px]"
-              />
-              <Button onClick={addSource} disabled={triggering || !sourceRef.trim()} className="text-[13px]">
-                {triggering && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
-                Add source
+        {confirming && (
+          <div className="mx-4 mb-3 space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+            <p className="font-sans text-xs text-foreground">
+              Remove {group.kind === 'uploads' ? 'every uploaded reference' : `${group.label} and the ${group.count} image${group.count === 1 ? '' : 's'} it brought in`}? This cannot be undone — past posts keep their images.
+              {group.kind === 'source' && group.source?.sourceType === 'website'
+                ? ' Colours and typefaces already read from it stay until you re-read another source.'
+                : ''}
+            </p>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={removing}
+                onClick={() => void removeSource(group.kind === 'uploads' ? 'uploads' : group.source!)}
+                className="h-7 px-2 text-xs"
+              >
+                {removing && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                Remove
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={removing}
+                onClick={() => setConfirmingSourceKey(null)}
+                className="h-7 px-2 text-xs"
+              >
+                Keep
               </Button>
             </div>
           </div>
-
-          {/* Or upload your own references — for images the scrape can't reach */}
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              hidden
-              onChange={(e) => uploadFiles(e.target.files)}
-            />
-            <Button
-              variant="outline"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading}
-              className="text-[13px]"
-            >
-              {uploading ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
-              ) : (
-                <Upload className="h-3.5 w-3.5 mr-1.5" />
-              )}
-              Upload references
-            </Button>
-            <span className="font-sans text-xs text-muted-foreground">
-              Add your own brand images the scrape can&apos;t reach.
-            </span>
-          </div>
-        </div>
-      </details>
-
-      {/* Recent scrape status */}
-      {runs.length > 0 && (
-        <div className="space-y-1.5">
-          {runs.slice(0, 4).map((r) => {
-            const { text, tone } = runLabel(r)
-            return (
-              <div key={r.id} className="flex items-center gap-2 font-sans text-[13px]">
-                {tone === 'busy' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />
-                ) : (
-                  <span
-                    className={`h-2 w-2 rounded-full shrink-0 ${
-                      tone === 'ok' ? 'bg-emerald-500' : 'bg-destructive'
-                    }`}
-                  />
-                )}
-                <span className={tone === 'bad' ? 'text-destructive' : 'text-muted-foreground'}>
-                  {text}
-                </span>
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {identity?.website_signal && (
-        <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-          <div>
-            <p className="font-display text-sm font-semibold text-foreground">Website signal</p>
-            <p className="font-sans text-xs text-muted-foreground">
-              Read directly from the site&apos;s HTML and stylesheets. Kept separate from image-derived colours.
-            </p>
-          </div>
-          {identity.website_signal.colors.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {identity.website_signal.colors.map((color) => (
-                <span key={color} className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                  <span
-                    className="h-5 w-5 rounded border border-border"
-                    style={{ backgroundColor: color }}
-                    aria-label={`Website colour ${color}`}
-                  />
-                  {color}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="font-sans text-sm text-muted-foreground">No static website colours were found.</p>
-          )}
-        </div>
-      )}
-
-      {/* What we learned about their look — the extracted visual identity (Stage 2b) */}
-      {identity &&
-      (identity.palette?.length || identity.mood || identity.photography_style || identity.composition) ? (
-        <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-2.5">
-          <p className="font-display text-sm font-semibold text-foreground">
-            What we learned about their look
-          </p>
-          {identity.palette && identity.palette.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Palette</span>
-              <div className="flex gap-1.5">
-                {identity.palette
-                  .filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
-                  .slice(0, 8)
-                  .map((c) => (
-                    <span
-                      key={c}
-                      className="h-5 w-5 rounded border border-black/10"
-                      style={{ backgroundColor: c }}
-                      title={c}
-                    />
-                  ))}
-              </div>
-            </div>
-          )}
-          {(
-            [
-              ['Mood', identity.mood],
-              ['Photography', identity.photography_style],
-              ['Composition', identity.composition],
-              ['Typography', identity.typography],
-            ] as const
-          ).map(([label, val]) =>
-            val ? (
-              <div key={label} className="flex gap-2">
-                <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">{label}</span>
-                <span className="font-sans text-[13px] text-foreground">{val}</span>
-              </div>
-            ) : null,
-          )}
-          {identity.subjects && identity.subjects.length > 0 && (
-            <div className="flex gap-2">
-              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Subjects</span>
-              <span className="font-sans text-[13px] text-foreground">
-                {identity.subjects.slice(0, 8).join(', ')}
-              </span>
-            </div>
-          )}
-        </div>
-      ) : null}
-
-      {/* Mirrored gallery — carousel membership is visible without duplicating tiles. */}
-      {assets.length > 0 ? (
-        <div className="space-y-4">
-          <p className="font-sans text-xs text-muted-foreground">
-            {assets.length} image{assets.length === 1 ? '' : 's'} in this client&apos;s brand kit
-            {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
-          </p>
-          {styleAnalysisState && (
-            <div
-              role="status"
-              className={`flex items-center gap-2 rounded-md border px-3 py-2 font-sans text-xs ${
-                styleAnalysisState.status === 'failed'
-                  ? 'border-destructive/30 text-destructive'
-                  : 'border-border text-muted-foreground'
-              }`}
-            >
-              {styleAnalysisState.status === 'analysing' && <Loader2 className="h-3 w-3 animate-spin" />}
-              {styleAnalysisState.message}
-            </div>
-          )}
-          {carousels.map((carousel) => (
+        )}
+        <div className="space-y-3 border-t border-border px-4 py-3">
+          {groupCarousels.map((carousel) => (
             <div key={`${carousel.ingestRunId}:${carousel.postKey}`} className="space-y-2 rounded-md border border-border p-3">
               <div className="flex items-center justify-between gap-3">
                 <p className="font-sans text-xs font-medium text-foreground">
@@ -1074,7 +1002,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
               </div>
             </div>
           ))}
-          {ungroupedAssets.length > 0 && (
+          {groupSingles.length > 0 && (
             <div className="space-y-2 rounded-md border border-border p-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -1102,7 +1030,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                 )}
               </div>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-                {ungroupedAssets.map((asset) => (
+                {groupSingles.map((asset) => (
                   <div key={asset.id} className="space-y-1.5">
                     {renderAssetTile(asset)}
                     {asset.kind === 'image' ? (
@@ -1159,11 +1087,257 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             </div>
           )}
         </div>
+      </details>
+    )
+  }
+
+  const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
+
+  return (
+    <section className="space-y-4">
+      {/* ENG-481 round 2 — Add a source leads, always visible: everything below is read from the
+          sources, so the control that adds one is the first thing on the screen, not something
+          folded away. One row: type, reference, Add, and the upload link for images a scrape
+          cannot reach. */}
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
+        <Label className="w-28 shrink-0 font-sans text-sm font-semibold text-foreground">Add a source</Label>
+        <div className="flex rounded-md border border-border overflow-hidden">
+          {SOURCES.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSourceType(id)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium transition-colors ${
+                sourceType === id
+                  ? 'bg-primary/5 text-primary'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+        <Input
+          value={sourceRef}
+          onChange={(e) => setSourceRef(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !triggering) addSource()
+          }}
+          placeholder={active.placeholder}
+          className="font-sans text-sm h-10 flex-1 min-w-[200px]"
+        />
+        <Button onClick={addSource} disabled={triggering || !sourceRef.trim()} className="text-[13px]">
+          {triggering && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
+          Add source
+        </Button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          onChange={(e) => uploadFiles(e.target.files)}
+        />
+        <Button
+          variant="link"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={uploading}
+          className="h-auto px-1 text-[13px]"
+        >
+          {uploading ? (
+            <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
+          ) : (
+            <Upload className="h-3.5 w-3.5 mr-1.5" />
+          )}
+          Upload references
+        </Button>
+      </div>
+
+      {/* Recent scrape status */}
+      {runs.length > 0 && (
+        <div className="space-y-1.5">
+          {runs.slice(0, 4).map((r) => {
+            const { text, tone } = runLabel(r)
+            return (
+              <div key={r.id} className="flex items-center gap-2 font-sans text-[13px]">
+                {tone === 'busy' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />
+                ) : (
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      tone === 'ok' ? 'bg-emerald-500' : 'bg-destructive'
+                    }`}
+                  />
+                )}
+                <span className={tone === 'bad' ? 'text-destructive' : 'text-muted-foreground'}>
+                  {text}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Typefaces, logo and colours side by side — three short cards instead of three stacked
+          ones. Each says where its value came from. */}
+      <div className="grid gap-3 lg:grid-cols-3">
+        <BrandFonts workspaceId={workspaceId} />
+        <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
+        <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="h-4 w-4 text-muted-foreground" />
+            <div>
+              <Label className="font-sans text-sm text-foreground">Primary logo</Label>
+              <p className="font-sans text-xs text-muted-foreground mt-0.5">
+                Used as the exact logo layer in carousels and editable exports. Template logos are never reused.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="grid h-20 w-28 place-items-center overflow-hidden rounded-md border border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-2">
+              {primaryLogo ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={primaryLogo.url} alt="Primary logo" className="max-h-full max-w-full object-contain" />
+              ) : (
+                <span className="font-sans text-[11px] text-muted-foreground">No logo</span>
+              )}
+            </div>
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              hidden
+              onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
+            />
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={uploadingLogo}
+                onClick={() => logoInputRef.current?.click()}
+                className="text-[13px]"
+              >
+                {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
+                {primaryLogo ? 'Replace logo' : 'Upload logo'}
+              </Button>
+              <p className="font-sans text-[11px] text-muted-foreground mt-1">
+                Transparent PNG or WebP recommended. Original file is preserved.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* What we learned about their look — the extracted visual identity (Stage 2b) */}
+      {identity &&
+      (identity.palette?.length || identity.mood || identity.photography_style || identity.composition) ? (
+        <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-2.5">
+          <p className="font-display text-sm font-semibold text-foreground">
+            What we learned about their look
+          </p>
+          {identity.palette && identity.palette.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Palette</span>
+              <div className="flex gap-1.5">
+                {identity.palette
+                  .filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+                  .slice(0, 8)
+                  .map((c) => (
+                    <span
+                      key={c}
+                      className="h-5 w-5 rounded border border-black/10"
+                      style={{ backgroundColor: c }}
+                      title={c}
+                    />
+                  ))}
+              </div>
+            </div>
+          )}
+          {(
+            [
+              ['Mood', identity.mood],
+              ['Photography', identity.photography_style],
+              ['Composition', identity.composition],
+              ['Typography', identity.typography],
+            ] as const
+          ).map(([label, val]) =>
+            val ? (
+              <div key={label} className="flex gap-2">
+                <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">{label}</span>
+                <span className="font-sans text-[13px] text-foreground">{val}</span>
+              </div>
+            ) : null,
+          )}
+          {identity.subjects && identity.subjects.length > 0 && (
+            <div className="flex gap-2">
+              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Subjects</span>
+              <span className="font-sans text-[13px] text-foreground">
+                {identity.subjects.slice(0, 8).join(', ')}
+              </span>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {identity?.website_signal && (
+        <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+          <div>
+            <p className="font-display text-sm font-semibold text-foreground">Website signal</p>
+            <p className="font-sans text-xs text-muted-foreground">
+              Read directly from the site&apos;s HTML and stylesheets. Kept separate from image-derived colours.
+            </p>
+          </div>
+          {identity.website_signal.colors.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {identity.website_signal.colors.map((color) => (
+                <span key={color} className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                  <span
+                    className="h-5 w-5 rounded border border-border"
+                    style={{ backgroundColor: color }}
+                    aria-label={`Website colour ${color}`}
+                  />
+                  {color}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="font-sans text-sm text-muted-foreground">No static website colours were found.</p>
+          )}
+        </div>
+      )}
+
+      {/* ENG-481 round 2 — references grouped by SOURCE, one collapsed row each.
+          Andre: "if you have ten different references, then it goes on ten different rows … the
+          more you add, the more it becomes." Each source (a handle, a site, "Uploaded by you")
+          is a row with a summary and a Remove; expand it to see what it brought in. Carousel
+          membership is still visible inside a group without duplicating tiles. */}
+      {assets.length > 0 ? (
+        <div className="space-y-3">
+          <p className="font-sans text-xs text-muted-foreground">
+            {assets.length} image{assets.length === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
+            {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
+          </p>
+          {styleAnalysisState && (
+            <div
+              role="status"
+              className={`flex items-center gap-2 rounded-md border px-3 py-2 font-sans text-xs ${
+                styleAnalysisState.status === 'failed'
+                  ? 'border-destructive/30 text-destructive'
+                  : 'border-border text-muted-foreground'
+              }`}
+            >
+              {styleAnalysisState.status === 'analysing' && <Loader2 className="h-3 w-3 animate-spin" />}
+              {styleAnalysisState.message}
+            </div>
+          )}
+          {referenceGroups.map((group) => renderReferenceGroup(group))}
+        </div>
       ) : (
         // U6 empty state — the management surface reads as intended even with nothing to manage.
         <div className="rounded-lg border border-dashed border-border bg-muted/20 p-4 text-center">
           <p className="font-sans text-xs text-muted-foreground">
-            No references yet. Scrape a source above or upload your own — the agent uses these to
+            No references yet. Add a source above or upload your own — the agent uses these to
             match the client&apos;s look.
           </p>
         </div>

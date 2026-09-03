@@ -29,7 +29,8 @@ const SOUND_EMPTY: BrandSoundSummary = {
 
 function input(overrides: Partial<BrandSetupStatusInput> = {}): BrandSetupStatusInput {
   return {
-    masterLens: { versionNumber: 4, isDefinitive: true },
+    live: true,
+    masterLens: { versionNumber: 4, isDefinitive: true, definitiveVersionNumber: 4 },
     rulesReview: CHECKED,
     visualIdentity: null,
     logoUrl: null,
@@ -76,12 +77,14 @@ describe('Voice', () => {
 
   it('does not claim the writer uses a version that is not promoted', () => {
     const s = section(
-      deriveBrandSetupStatus(input({ masterLens: { versionNumber: 5, isDefinitive: false } })),
+      deriveBrandSetupStatus(
+        input({ live: false, masterLens: { versionNumber: 5, isDefinitive: false, definitiveVersionNumber: null } }),
+      ),
       'voice',
     )
     expect(s.state).toBe('set')
     expect(s.headline).toBe('Version 5 · saved.')
-    expect(s.detail).toMatch(/earlier version, or this client is not live yet/)
+    expect(s.detail).toMatch(/Nothing reaches the writer until this client goes live/)
   })
 })
 
@@ -209,5 +212,30 @@ describe('Sound — two settings today, reported as two', () => {
       'sound',
     )
     expect(s.headline).toBe('Liam narrates videos · Amna narrates audio.')
+  })
+})
+
+describe('Voice — a held draft on a live workspace (ENG-481 round 2)', () => {
+  it('needs a check, and says which version the writer keeps', () => {
+    const s = section(
+      deriveBrandSetupStatus(
+        input({ live: true, masterLens: { versionNumber: 5, isDefinitive: false, definitiveVersionNumber: 4 } }),
+      ),
+      'voice',
+    )
+    expect(s.state).toBe('attention')
+    expect(s.headline).toBe('Version 5 · draft awaiting review.')
+    expect(s.detail).toBe('The writer keeps version 4 until the review is applied.')
+  })
+
+  it('is NOT a draft before go-live — an unpromoted version there is the normal state', () => {
+    const s = section(
+      deriveBrandSetupStatus(
+        input({ live: false, masterLens: { versionNumber: 2, isDefinitive: false, definitiveVersionNumber: null } }),
+      ),
+      'voice',
+    )
+    expect(s.state).toBe('set')
+    expect(s.detail).toMatch(/Nothing reaches the writer until this client goes live/)
   })
 })

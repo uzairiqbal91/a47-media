@@ -9,6 +9,7 @@ import type { NewsArticle } from '@/types/database'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { resolveApprovedLensVersion, type ApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { lensPromptWithoutConstraints } from '@/lib/lens/writer-constraints'
+import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
 import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
@@ -229,6 +230,7 @@ export async function POST(request: NextRequest) {
       articles,
       topic,
       lensVersion,
+      typeof lensId === 'string' ? lensId : null,
       serviceClient
     ).catch(err => {
       console.error('[Podcast] Background generation failed:', err)
@@ -255,6 +257,8 @@ async function generatePodcastBackground(
   articles: NewsArticle[],
   topic: string,
   lensVersion: ApprovedLensVersion | null,
+  /** ENG-481 round 2 — the lens the caller chose, so the workspace it speaks for can lend its rules. */
+  lensId: string | null,
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>
 ) {
   try {
@@ -303,12 +307,18 @@ async function generatePodcastBackground(
       ? `## Creator Lens (Brand Voice)\n${lensPromptWithoutConstraints(lensMarkdown)}`
       : '(No creator lens — use neutral professional news tone)'
 
+    // ENG-481 round 2 — the rules reach this script too. This surface is publisher-personal, so
+    // the guideline is the one belonging to the WORKSPACE this lens speaks for, when there is
+    // one; a lens with no workspace has no rulebook, and the block is simply absent.
+    const guidelineBlock = lensVersion ? await guidelineBlockForLens(serviceClient, lensId) : ''
+
     const userPrompt = `## Topic: ${topic}
 
 ## Articles to Cover (${articles.length} stories)
 ${JSON.stringify(articleSummaries, null, 2)}
 
 ${lensBlock}
+${guidelineBlock}
 
 Generate a 3–5 minute news roundup podcast script covering all ${articles.length} stories above. Each story should get roughly equal coverage (30–60 seconds each).`
 
@@ -474,5 +484,35 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
         error_message: errorMessage,
       })
       .eq('id', episodeId)
+  }
+}
+
+/**
+ * The editorial guideline of the workspace whose voice this lens is, rendered as a prompt block —
+ * or '' when the lens belongs to no workspace, no guideline exists, or the read failed. Never
+ * throws: a podcast must not fail over a rulebook lookup.
+ */
+async function guidelineBlockForLens(
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+  lensId: string | null,
+): Promise<string> {
+  if (!lensId) return ''
+  try {
+    const { data } = await serviceClient
+      .from('client_workspaces')
+      .select('id')
+      .eq('lens_id', lensId)
+      .is('archived_at', null)
+      .limit(1)
+      .maybeSingle()
+    const workspaceId = (data as { id?: string } | null)?.id
+    if (!workspaceId) return ''
+    const loaded = await loadApprovedEditorialGuideline(workspaceId, serviceClient, {
+      alertNeverApproved: false,
+    })
+    const markdown = loaded.guideline?.markdown?.trim()
+    return markdown ? `\n## Editorial Guideline (the client's rules)\n${markdown}\n` : ''
+  } catch {
+    return ''
   }
 }

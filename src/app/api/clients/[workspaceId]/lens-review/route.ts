@@ -86,18 +86,21 @@ export async function POST(_req: NextRequest, { params }: Params) {
    * reading something else, and reviewing the draft under a label saying otherwise would be the
    * original defect. That case still refuses.
    */
-  const reviewingDraft = resolution.outcome === 'awaiting_promotion'
-  if (reviewingDraft && isWorkspaceUnlocked(workspaceStatusOf(auth.session.workspace))) {
-    return NextResponse.json(
-      {
-        error: 'awaiting_promotion',
-        detail:
-          'This Master Lens has never been promoted, so the writer is not reading it yet. '
-          + 'Mark it Definitive first, then review it.',
-      },
-      { status: 409 },
-    )
-  }
+  /**
+   * ENG-481 round 2 — on a LIVE workspace a saved edit is held as a draft: the current version is
+   * not the definitive one until the review is applied (or a staffer applies without one). The
+   * review must therefore target the CURRENT version — the one the operator edited — never the
+   * definitive row, which is the OLD voice. Reviewing the old row would produce a run whose apply
+   * step compares against the current version and answers `lens_changed` forever.
+   *
+   * The former refusal ("mark it Definitive first, then review it") is gone with the model that
+   * needed it: an unpromoted current version is now the normal state after any live edit.
+   */
+  const current = await getCurrentLensVersion(auth.session.client, { workspaceId, lensType: 'master' })
+    .catch(() => null)
+  const reviewingDraft =
+    resolution.outcome === 'awaiting_promotion'
+    || (resolution.outcome === 'definitive' && current !== null && current.versionId !== resolution.version.id)
   if (
     !reviewingDraft
     && resolution.outcome !== 'definitive'
@@ -131,10 +134,10 @@ export async function POST(_req: NextRequest, { params }: Params) {
    * draft path resolves the current one itself rather than reading a field the type says is empty.
    * (A cast here would compile and then throw on the exact path this change exists to open.)
    */
-  const target = resolution.version
-    ?? (await getCurrentLensVersion(auth.session.client, { workspaceId, lensType: 'master' })
-      .then((v) => (v ? { id: v.versionId, version_number: v.versionNumber } : null))
-      .catch(() => null))
+  const target = reviewingDraft && current
+    ? { id: current.versionId, version_number: current.versionNumber }
+    : resolution.version
+      ?? (current ? { id: current.versionId, version_number: current.versionNumber } : null)
 
   if (!target) {
     return NextResponse.json(

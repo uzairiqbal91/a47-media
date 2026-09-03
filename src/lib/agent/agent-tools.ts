@@ -79,7 +79,7 @@ import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
-import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { loadBrandIdentity, loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import {
   resolveWorkspaceReference,
@@ -3071,6 +3071,12 @@ async function executeGenerateVideo(
         // every production workspace, so the block was omitted on every run and multi-scene video
         // was directed with no knowledge of the client).
         brandContext: identity.lensVoiceBrief,
+        // ENG-481 round 2 — the rules reach the video script, as they reach every other format's
+        // words. Same loader the writer uses; `alertNeverApproved: false` because a chat-origin
+        // video is not the surface that owns that alarm.
+        guidelineContext: (
+          await loadApprovedEditorialGuideline(workspaceId, serviceClient, { alertNeverApproved: false })
+        ).guideline?.markdown ?? null,
         // ENG-126 U8 — server-owned, never a request field. Omitting these is what left the
         // agent-video seam inert while every structural test reported it wired.
         clientWorkspaceId: workspaceId,

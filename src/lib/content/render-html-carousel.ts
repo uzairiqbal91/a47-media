@@ -131,6 +131,8 @@ export interface HtmlCarouselContext {
   carouselCopy: StoredCarouselCopy
   articleTitle: string
   articleSummary: string
+  /** ENG-481 round 2 — the brand's voice brief, handed to the copy-fit rewriter. */
+  brandVoiceBrief: string | null
   researchSourceCount: number
   resolvedRealImageCount: number
   requestedImageCount: number
@@ -958,6 +960,7 @@ export async function loadHtmlCarouselContext(
       carouselCopy,
       articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
       articleSummary: text(news.summary),
+      brandVoiceBrief: brand.lensVoiceBrief ?? null,
       researchSourceCount: verifiedSources.length,
       resolvedRealImageCount: verifiedRealImageRows.length,
       requestedImageCount: storedSlides.length,
@@ -1190,6 +1193,8 @@ export async function loadHtmlCarouselContext(
     carouselCopy,
     articleTitle,
     articleSummary: text(news.summary),
+    // The export path rebuilds a context without re-fitting copy, so no rewrite reads this.
+    brandVoiceBrief: null,
     researchSourceCount: verifiedSources.length,
     resolvedRealImageCount,
     requestedImageCount: storedSlides.length,
@@ -1525,6 +1530,9 @@ export async function renderHtmlCarouselForRun(
           articleSummary: context.articleSummary,
           reasons: verdict.reasons,
           siblingSlides,
+          // ENG-481 round 2 — the fit pass keeps the brand's voice (the brief loaded with the
+          // rest of this render's identity), instead of flattening what the copy pass wrote.
+          brandVoiceBrief: context.brandVoiceBrief,
         })
         if (!rewritten) continue
         Object.assign(slide, rewritten)

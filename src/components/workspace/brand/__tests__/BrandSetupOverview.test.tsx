@@ -35,6 +35,7 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
       versionNumber: 4,
       markdown: '# Voice\n\nWarm and direct.',
       isDefinitive: true,
+      definitiveVersionNumber: 4,
     },
     guidelineVersion: null,
     rulesReview: {
@@ -50,8 +51,13 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
 
 function renderOverview(data = makeData(), canEdit = true) {
   const status = deriveBrandSetupStatus({
+    live: data.live,
     masterLens: data.masterLens
-      ? { versionNumber: data.masterLens.versionNumber, isDefinitive: data.masterLens.isDefinitive }
+      ? {
+          versionNumber: data.masterLens.versionNumber,
+          isDefinitive: data.masterLens.isDefinitive,
+          definitiveVersionNumber: data.masterLens.definitiveVersionNumber,
+        }
       : null,
     rulesReview: data.rulesReview,
     visualIdentity: data.visualIdentity,

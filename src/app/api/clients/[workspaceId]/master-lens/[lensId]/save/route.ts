@@ -242,6 +242,10 @@ export async function POST(request: NextRequest, { params }: Params) {
     expectedVersion,
     masterLensMd: finalMd,
     changedByUserId: user.id,
+    // ENG-481 round 2 — on a live workspace the edit is a held draft: it does not inherit
+    // `is_definitive`, so the writer keeps the previous version until the review is applied or a
+    // staffer applies without one. Onboarding keeps carrying it (the go-live receipt promotes).
+    carryDefinitive: !savedFromLiveWorkspace,
   })
 
   if (result.status === 'not_found') {
@@ -306,13 +310,20 @@ export async function POST(request: NextRequest, { params }: Params) {
   // Enqueue only, and it never throws. Regeneration is a 60-90 second model call and the review is
   // minutes on Opus 5; running either inline would turn a saved section into a request that times
   // out, and the operator would lose an edit over follow-on work that is allowed to be slow.
-  await enqueueGuidelineRegen({
-    workspaceId,
-    lensId,
-    versionId: result.versionId,
-    savedByUserId: user.id,
-    savedFromLiveWorkspace,
-  })
+  //
+  // ENG-481 round 2 — NOT on a live workspace. There the save is a held draft: the writer keeps
+  // the previous voice and the rules stay as they are until the review is applied or a staffer
+  // applies without one, and THAT is what enqueues the rebuild (`lens-draft-promotion.ts`).
+  // Rebuilding here would hand the writer rules for a voice it does not read.
+  if (!savedFromLiveWorkspace) {
+    await enqueueGuidelineRegen({
+      workspaceId,
+      lensId,
+      versionId: result.versionId,
+      savedByUserId: user.id,
+      savedFromLiveWorkspace,
+    })
+  }
 
   return NextResponse.json({
     version_id: result.versionId,

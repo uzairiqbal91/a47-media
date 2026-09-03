@@ -1,6 +1,7 @@
 import Link from 'next/link'
+import { ChevronLeft } from 'lucide-react'
 
-import { ChapterHeader } from '@/components/mission-control/journey-chrome'
+import { Button } from '@/components/ui/button'
 import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCard'
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
@@ -13,6 +14,7 @@ import { UsedByChips } from '@/components/workspace/brand/BrandSetupOverview'
 import { brandSetupHref, type BrandScreen as BrandScreenId } from '@/lib/clients/brand-screen-param'
 import { BRAND_SECTION_META, SOUND_NOT_READ_BY_WRITER } from '@/lib/clients/brand-setup-copy'
 import type { BrandBookData } from '@/lib/clients/brand-book'
+import type { LensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import type { EditorialGuidelineVersion } from '@/types/database'
 
 /**
@@ -25,6 +27,13 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  * Now the overview (`BrandSetupOverview`) says what is set, and this renders ONE section with
  * only its own editors. Which one is in the URL (`brand-screen-param.ts`).
  *
+ * ─── The shape, from round 2 of Andre's review ───
+ *
+ * A back button you cannot miss; the title, one line of help and the used-by chips on one row;
+ * then a rail on the left and a 720px reading column. The first cut let every card stretch to the
+ * window's width and the whole screen read as a wall of words. Voice and Rules share this shape
+ * (`ScreenFrame`); Look is one centred column because its cards are short.
+ *
  * ─── The editors are the same components onboarding mounts ───
  *
  * R22 still holds: `MasterLensCards`, `LensReviewCard`, `WorkspaceBrandGuideline`,
@@ -34,8 +43,7 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  * ─── What left this page ───
  *
  * Lens version history, learned rules and the "what the writer is reading" panel are staff
- * tools, not facts about the brand. They live on Agent Config now. The Brand Sources scraper
- * controls stay on Look but sit behind "Add a source".
+ * tools, not facts about the brand. They live on Agent Config now.
  */
 
 export interface BrandScreenProps {
@@ -44,25 +52,27 @@ export interface BrandScreenProps {
   /** Staff see editors; a non-staff owner sees the same document, read-only. */
   canEdit: boolean
   currentUserDisplayName: string
+  /** Where the lens review stands; read only for the Voice screen. */
+  reviewGate: LensReviewGateState | null
 }
 
-export function BrandScreen({ screen, data, canEdit, currentUserDisplayName }: BrandScreenProps) {
+export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, reviewGate }: BrandScreenProps) {
   const meta = BRAND_SECTION_META[screen]
   return (
-    <div className="flex-1 space-y-6 p-6" data-testid={`brand-screen-${screen}`}>
-      <nav aria-label="Breadcrumb" className="font-sans text-xs text-muted-foreground">
-        <Link href={brandSetupHref(data.workspaceId)} className="text-primary hover:text-primary/80">
-          Brand Setup
-        </Link>
-        <span aria-hidden="true"> · </span>
-        <span>{meta.title}</span>
-      </nav>
-
-      <ChapterHeader
-        title={meta.title}
-        lede={meta.lede}
-        actions={<UsedByChips section={screen} />}
-      />
+    <div className="flex-1 space-y-5 p-6" data-testid={`brand-screen-${screen}`}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Button asChild variant="outline" className="gap-1.5">
+          <Link href={brandSetupHref(data.workspaceId)} data-testid="brand-screen-back">
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            Brand Setup
+          </Link>
+        </Button>
+        <h1 className="font-display text-2xl font-semibold text-foreground">{meta.title}</h1>
+        <p className="font-sans text-sm text-muted-foreground">{meta.lede}</p>
+        <div className="ml-auto">
+          <UsedByChips section={screen} />
+        </div>
+      </div>
 
       {screen === 'voice' && (
         <VoiceScreen
@@ -70,6 +80,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName }: B
           live={data.live}
           canEdit={canEdit}
           masterLens={data.masterLens}
+          reviewGate={reviewGate}
         />
       )}
       {screen === 'rules' && (
@@ -78,6 +89,45 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName }: B
       {screen === 'look' && <LookScreen data={data} />}
       {screen === 'sound' && <SoundScreen data={data} />}
     </div>
+  )
+}
+
+/**
+ * The rail-and-column frame Voice and Rules share: a 220px rail on the left (a section list, a
+ * status block), a 720px reading column beside it. Nothing stretches to the window.
+ */
+export function ScreenFrame({ rail, children }: { rail: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="grid gap-7 lg:grid-cols-[220px_minmax(0,720px)]">
+      <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">{rail}</aside>
+      <div className="min-w-0 space-y-4">{children}</div>
+    </div>
+  )
+}
+
+/** A list of anchors in the rail. */
+export function RailList({
+  heading,
+  items,
+}: {
+  heading: string
+  items: ReadonlyArray<{ href: string; label: string }>
+}) {
+  return (
+    <nav aria-label={heading} className="space-y-1">
+      <p className="px-3 pb-1 font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+        {heading}
+      </p>
+      {items.map((item) => (
+        <a
+          key={item.href}
+          href={item.href}
+          className="block rounded-md px-3 py-1.5 font-sans text-[13px] text-foreground/80 hover:bg-accent hover:text-foreground"
+        >
+          {item.label}
+        </a>
+      ))}
+    </nav>
   )
 }
 
@@ -91,22 +141,39 @@ function RulesScreen({
   currentUserDisplayName: string
 }) {
   return (
-    <div className="space-y-6">
-      <RulesReviewNotice state={data.rulesReview} />
-
+    <ScreenFrame
+      rail={
+        <>
+          <RailList
+            heading="On this screen"
+            items={[
+              { href: '#rulebook', label: 'Rulebook' },
+              { href: '#writer-constraints', label: 'Writing limits' },
+            ]}
+          />
+          <RulesReviewNotice state={data.rulesReview} className="text-xs" />
+          {data.live && data.masterLens && !data.masterLens.isDefinitive && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 font-sans text-xs text-amber-900">
+              A voice draft is waiting for its review. These rules stay as they are, and limits
+              agreed now go live with the draft.
+            </p>
+          )}
+        </>
+      }
+    >
       {/* `WorkspaceBrandGuideline` mounts its own Refresh control (staff only), in the empty state
           and above the editor. The Book mounted a second copy above it, so the same control
           rendered twice on one page. */}
-      <WorkspaceBrandGuideline
-        workspaceId={data.workspaceId}
-        currentGuidelineVersion={data.guidelineVersion as EditorialGuidelineVersion | null}
-        canApprove={canEdit}
-        currentUserDisplayName={currentUserDisplayName}
-        onboardingStatus={data.live ? 'onboarded' : 'onboarding'}
-      />
+      <div id="rulebook" className="scroll-mt-24">
+        <WorkspaceBrandGuideline
+          workspaceId={data.workspaceId}
+          currentGuidelineVersion={data.guidelineVersion as EditorialGuidelineVersion | null}
+          canApprove={canEdit}
+          currentUserDisplayName={currentUserDisplayName}
+          onboardingStatus={data.live ? 'onboarded' : 'onboarding'}
+        />
+      </div>
 
-      {/* The anchor is kept for a future deep link — `?screen=rules#writer-constraints`. Nothing
-          links to it today. */}
       <div id="writer-constraints" className="scroll-mt-24">
         <WriterConstraintsCard
           workspaceId={data.workspaceId}
@@ -117,88 +184,35 @@ function RulesScreen({
           applied={data.appliedConstraints}
         />
       </div>
-    </div>
+    </ScreenFrame>
   )
 }
 
+/**
+ * Look, in the order Andre asked for: add a source first, because everything below is read from
+ * the sources; typefaces, logo and colours; what we learned; the references, grouped by source;
+ * the watermark last. `BrandSources` owns everything but the watermark.
+ *
+ * The Book used to render a second "what we learned" block above Brand Sources from the same
+ * `visual_identity`; one is enough, and the one inside Brand Sources sits where the sources are.
+ */
 function LookScreen({ data }: { data: BrandBookData }) {
   return (
-    <div className="space-y-6">
-      <LookFacts data={data} />
-      <WatermarkSection workspaceId={data.workspaceId} />
+    <div className="mx-auto w-full max-w-[960px] space-y-4">
       <BrandSources workspaceId={data.workspaceId} />
+      <WatermarkSection workspaceId={data.workspaceId} />
     </div>
   )
 }
 
 function SoundScreen({ data }: { data: BrandBookData }) {
   return (
-    <div className="space-y-6">
+    <div className="mx-auto w-full max-w-[960px] space-y-6">
       {/* KTD10 — stated, not implied. Saying so here is cheaper than an operator discovering it
           from a piece that ignored these settings. */}
       <p className="font-sans text-xs text-muted-foreground">{SOUND_NOT_READ_BY_WRITER}</p>
       <VideoConfigSection workspaceId={data.workspaceId} />
       <WorkspaceClonedVoices workspaceId={data.workspaceId} />
-    </div>
-  )
-}
-
-/** What the website and Instagram reads found. Read-only; the editors sit in Brand Sources. */
-function LookFacts({ data }: { data: BrandBookData }) {
-  const visual = data.visualIdentity
-  const hasAnything =
-    Boolean(data.logoUrl) ||
-    Boolean(
-      visual &&
-        (visual.palette?.length ||
-          visual.typography ||
-          visual.mood ||
-          visual.composition ||
-          visual.photography_style ||
-          visual.subjects?.length ||
-          visual.website_signal?.fonts?.length),
-    )
-
-  if (!hasAnything) {
-    return (
-      <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center font-sans text-sm text-muted-foreground">
-        Nothing read yet. Add their website or Instagram under Brand Sources below and we will read it.
-      </p>
-    )
-  }
-
-  return (
-    <div className="space-y-4 rounded-lg border border-border bg-card p-4">
-      {visual?.palette && visual.palette.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          {visual.palette.map((hex) => (
-            <div key={hex} className="flex items-center gap-1.5">
-              <span className="h-6 w-6 rounded border border-border" style={{ backgroundColor: hex }} />
-              <span className="font-mono text-xs text-muted-foreground">{hex}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      <dl className="grid gap-4 sm:grid-cols-2">
-        <Fact label="Typefaces" value={visual?.website_signal?.fonts?.join(', ') ?? ''} />
-        <Fact label="Type character" value={visual?.typography ?? ''} />
-        <Fact label="Mood" value={visual?.mood ?? ''} />
-        <Fact label="Composition" value={visual?.composition ?? ''} />
-        <Fact label="Photography" value={visual?.photography_style ?? ''} />
-        <Fact label="Recurring subjects" value={(visual?.subjects ?? []).join(', ')} />
-      </dl>
-    </div>
-  )
-}
-
-function Fact({ label, value }: { label: string; value: string }) {
-  if (!value.trim()) return null
-  return (
-    <div className="space-y-0.5">
-      <dt className="font-sans text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {label}
-      </dt>
-      <dd className="font-sans text-sm text-foreground">{value}</dd>
     </div>
   )
 }

@@ -51,7 +51,9 @@ export interface BrandSetupStatus {
 }
 
 export interface BrandSetupStatusInput {
-  masterLens: { versionNumber: number; isDefinitive: boolean } | null
+  /** `isWorkspaceUnlocked` — a held draft is only a draft on a LIVE workspace. */
+  live: boolean
+  masterLens: { versionNumber: number; isDefinitive: boolean; definitiveVersionNumber: number | null } | null
   rulesReview: RulesReviewState
   visualIdentity: VisualIdentity | null
   /** The logo the website read persisted. */
@@ -63,7 +65,7 @@ export interface BrandSetupStatusInput {
 
 export function deriveBrandSetupStatus(input: BrandSetupStatusInput): BrandSetupStatus {
   const sections: BrandSetupStatus['sections'] = [
-    voiceStatus(input.masterLens),
+    voiceStatus(input.masterLens, input.live),
     rulesStatus(input.rulesReview),
     lookStatus(input.visualIdentity, input.logoUrl, input.websiteUrl),
     soundStatus(input.sound),
@@ -75,7 +77,7 @@ export function deriveBrandSetupStatus(input: BrandSetupStatusInput): BrandSetup
   }
 }
 
-function voiceStatus(lens: BrandSetupStatusInput['masterLens']): BrandSectionStatus {
+function voiceStatus(lens: BrandSetupStatusInput['masterLens'], live: boolean): BrandSectionStatus {
   if (!lens) {
     return {
       id: 'voice',
@@ -84,19 +86,33 @@ function voiceStatus(lens: BrandSetupStatusInput['masterLens']): BrandSectionSta
       detail: 'It is built from the interview during onboarding.',
     }
   }
-  return lens.isDefinitive
-    ? {
-        id: 'voice',
-        state: 'set',
-        headline: `Version ${lens.versionNumber} · the writer uses this.`,
-        detail: '',
-      }
-    : {
-        id: 'voice',
-        state: 'set',
-        headline: `Version ${lens.versionNumber} · saved.`,
-        detail: 'The writer is on an earlier version, or this client is not live yet.',
-      }
+  if (lens.isDefinitive) {
+    return {
+      id: 'voice',
+      state: 'set',
+      headline: `Version ${lens.versionNumber} · the writer uses this.`,
+      detail: '',
+    }
+  }
+  // ENG-481 round 2 — on a live workspace an unpromoted current version is a draft held for the
+  // lens review. It needs a person: run the review, or apply without one.
+  if (live) {
+    return {
+      id: 'voice',
+      state: 'attention',
+      headline: `Version ${lens.versionNumber} · draft awaiting review.`,
+      detail:
+        lens.definitiveVersionNumber !== null
+          ? `The writer keeps version ${lens.definitiveVersionNumber} until the review is applied.`
+          : 'The writer keeps the previous version until the review is applied.',
+    }
+  }
+  return {
+    id: 'voice',
+    state: 'set',
+    headline: `Version ${lens.versionNumber} · saved.`,
+    detail: 'Nothing reaches the writer until this client goes live.',
+  }
 }
 
 function rulesStatus(review: RulesReviewState): BrandSectionStatus {

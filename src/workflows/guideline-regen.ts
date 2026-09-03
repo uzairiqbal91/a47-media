@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { createServiceClient } from '@/lib/supabase/service'
 import { getCurrentLensVersion, getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { regenerateEditorialGuideline } from '@/lib/clients/guideline-regeneration'
 import { closeRegenRunAndClaimRerun, startRegenRun } from '@/lib/clients/guideline-regen-runs'
 import {
@@ -179,11 +180,20 @@ async function regenerateOnce(
 
   let versionId = input.versionId
   if (options.fromCurrentVersion) {
-    const current = await getCurrentLensVersion(client, {
-      workspaceId: input.workspaceId,
-      lensType: 'master',
-    })
-    if (current) versionId = current.versionId
+    if (input.savedFromLiveWorkspace) {
+      // ENG-481 round 2 — on a live workspace the current version may be a draft held for review.
+      // The trailing pass exists to pick up edits that landed mid-run, but a held draft is not
+      // in force: rebuilding the rules from it would hand the writer rules for a voice it does
+      // not read. Rebuild from the promoted version instead.
+      const approved = await resolveApprovedLensVersion(client, input.lensId).catch(() => null)
+      if (approved && approved.outcome === 'definitive') versionId = approved.version.id
+    } else {
+      const current = await getCurrentLensVersion(client, {
+        workspaceId: input.workspaceId,
+        lensType: 'master',
+      })
+      if (current) versionId = current.versionId
+    }
   }
 
   const started = await startRegenRun(client, {

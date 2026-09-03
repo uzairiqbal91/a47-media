@@ -7,6 +7,7 @@ import { loadBrandSoundSummary } from '@/lib/clients/brand-setup-summary'
 import { deriveBrandSetupStatus } from '@/lib/clients/brand-setup-status'
 import { BRAND_SCREEN_PARAM, parseBrandScreen } from '@/lib/clients/brand-screen-param'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
+import { lensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import { BrandSetupOverview } from '@/components/workspace/brand/BrandSetupOverview'
 import { BrandScreen } from '@/components/workspace/brand/BrandScreen'
 import { DesktopOnly } from '@/components/workspace/DesktopOnly'
@@ -90,8 +91,13 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
 
   if (!screen) {
     const status = deriveBrandSetupStatus({
+      live,
       masterLens: data.masterLens
-        ? { versionNumber: data.masterLens.versionNumber, isDefinitive: data.masterLens.isDefinitive }
+        ? {
+            versionNumber: data.masterLens.versionNumber,
+            isDefinitive: data.masterLens.isDefinitive,
+            definitiveVersionNumber: data.masterLens.definitiveVersionNumber,
+          }
         : null,
       rulesReview: data.rulesReview,
       visualIdentity: data.visualIdentity,
@@ -101,6 +107,17 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
     })
     return <BrandSetupOverview data={data} status={status} canEdit={isStaff} />
   }
+
+  // ENG-481 round 2 — the Voice screen's rail says where the lens review stands (clear, needs
+  // one, running, undecided). Read here, on the server, so the draft block never paints a state
+  // the review card disagrees with.
+  const reviewGate =
+    screen === 'voice' && data.masterLens
+      ? await lensReviewGateState(service, workspaceId, {
+          versionId: data.masterLens.versionId,
+          versionNumber: data.masterLens.versionNumber,
+        })
+      : null
 
   return (
     <DesktopOnly
@@ -113,6 +130,7 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
         data={data}
         canEdit={isStaff}
         currentUserDisplayName={currentUserDisplayName ?? 'Staff'}
+        reviewGate={reviewGate}
       />
     </DesktopOnly>
   )

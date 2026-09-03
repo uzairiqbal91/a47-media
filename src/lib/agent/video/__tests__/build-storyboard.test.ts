@@ -218,3 +218,36 @@ describe('the agent-video seam actually runs when a client is supplied', () => {
     expect(out.slopFilterMetadata).toBeNull()
   })
 })
+
+/**
+ * ENG-481 round 2 — the client's rules reach the video script, as they reach every other format's
+ * words. Same bound and boundary-aware clamp as the brand brief; absent when there are none.
+ */
+describe('the <EDITORIAL_RULES> slot carries the guideline', () => {
+  const ONE_SCENE = JSON.stringify({ scenes: [{ title: 'S', imagePrompt: 'P', narration: 'N', durationSec: 5 }] })
+
+  function userPrompt(): string {
+    const [, user] = callOpenRouterMock.mock.calls[0] as [string, string, unknown]
+    return user
+  }
+
+  it('passes the guideline through inside its own tag, after the brand voice', async () => {
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({
+      ...baseInput,
+      brandContext: 'Tone: urgent and factual.',
+      guidelineContext: '## Never\n- promise a payout amount',
+    })
+    const user = userPrompt()
+    const m = /<EDITORIAL_RULES>\n([\s\S]*?)\n<\/EDITORIAL_RULES>/.exec(user)
+    expect(m).not.toBeNull()
+    expect(m![1]).toContain('promise a payout amount')
+    expect(user.indexOf('<BRAND_VOICE>')).toBeLessThan(user.indexOf('<EDITORIAL_RULES>'))
+  })
+
+  it('omits the block when there is no guideline', async () => {
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({ ...baseInput, guidelineContext: null })
+    expect(userPrompt()).not.toContain('<EDITORIAL_RULES>')
+  })
+})
