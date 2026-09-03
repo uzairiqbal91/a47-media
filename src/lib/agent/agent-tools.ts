@@ -107,6 +107,7 @@ import {
   scanTrending,
   type ScanPlatform,
 } from './scan-trending'
+import { loadWorkspaceBeat } from './workspace-beat'
 import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import {
@@ -3611,19 +3612,27 @@ export async function executeScanTrending(
   if (!SCAN_PLATFORMS.includes(platform)) {
     return { success: false, error: `platform must be one of: ${SCAN_PLATFORMS.join(', ')}.` }
   }
-  const subject = String(args.subject ?? '').trim().slice(0, 200)
-  if (subject.length < 3) {
-    return {
-      success: false,
-      error: 'subject is required — what to scan about, e.g. this workspace\'s beat.',
-    }
-  }
+  const rawSubject = String(args.subject ?? '').trim().slice(0, 200)
+  // OPTIONAL by design (ENG-482 follow-up). Omitted means "what's trending, generally?", and the
+  // workspace beat then becomes the subject — which is the only reason a finance desk asking for
+  // "today's top trending news" gets finance rather than whatever the world is loudest about.
+  const subject = rawSubject.length >= 3 ? rawSubject : null
 
   // 1. A platform we already know cannot be read is answered from the table. No vendor call, no
   //    charge — and the refusal is a fact the tool returned rather than something the model guessed.
   if (SCAN_PLATFORM_SPECS[platform].unreadable) {
     return { success: true, data: await scanTrending({ platform, subject }) }
   }
+
+  /**
+   * The beat is loaded HERE, server-side, and never taken from the model's arguments.
+   *
+   * A beat the model may choose to pass is one it silently stops passing: a workspace whose lens
+   * declared `technology, business` was handed Nepal floods and Iranian strikes for "the top
+   * trending news today", because the lens reached the prompt and nothing obliged its use.
+   * Loading it costs one read and cannot be forgotten.
+   */
+  const beat = await loadWorkspaceBeat(scoped.workspaceId, serviceClient)
 
   // 2. Meter BEFORE the vendor call, billed to the acting human. deduct_credits is atomic: an error
   //    means NO charge landed (no refund needed).
@@ -3646,7 +3655,7 @@ export async function executeScanTrending(
   }
 
   try {
-    return { success: true, data: await scanTrending({ platform, subject }) }
+    return { success: true, data: await scanTrending({ platform, subject, beat }) }
   } catch (e) {
     const { error: refundError } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: scoped.actorUserId,

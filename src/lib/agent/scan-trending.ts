@@ -49,6 +49,8 @@ import {
   callOpenRouterLiveSearch,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
+import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import { BEAT_MAX_CHARS } from '@/lib/agent/workspace-beat'
 
 /** The window every scan asks about. Hours, derived from the clock — never from the model. */
 export const SCAN_WINDOW_HOURS = 48
@@ -158,6 +160,18 @@ export interface ScanTrendingResult {
   topics: ScanTopic[]
   /** Present only when `status` is `platform_unreadable`. */
   unreadable_reason?: string
+  /** What was actually searched, after the beat filled in for a generic ask. */
+  subject_scanned: string
+  /** Where that subject came from. Server-set, so "did the beat apply?" is never a guess. */
+  subject_source: 'operator' | 'workspace_beat'
+  /** This workspace's declared beat, or null when it has not said what it covers. */
+  beat: string | null
+  /**
+   * True when the operator's own subject sits outside the declared beat. The operator's request
+   * still WINS — they asked for it — but a finance masthead scanning celebrity gossip should be
+   * told that is what it is doing, rather than quietly handed off-brand leads.
+   */
+  off_beat: boolean
   /**
    * How many topics the model produced that had to be discarded for want of a corroborated post.
    * Non-zero only on `uncorroborated`; it is what stops the agent reporting a quiet sector when the
@@ -231,7 +245,43 @@ function isoDay(d: Date): string {
   return d.toISOString().slice(0, 10)
 }
 
-export function buildScanSystemPrompt(spec: PlatformSpec): string {
+/**
+ * The beat block, wrapped so a client's own words cannot escape into the instructions.
+ *
+ * `topics_covered` is a REGISTERED tag in `STRIPPED_TAG_NAMES` — that registration is the half that
+ * stops the client's answer closing its own wrapper, exactly as `first-topics.ts` relies on. The
+ * wrap alone is not the guard.
+ */
+function beatBlock(beat: string | null, operatorNamedSubject: boolean): string[] {
+  if (!beat) return []
+  const lines = [
+    '',
+    'This publication covers:',
+    wrapUserContent('topics_covered', beat, BEAT_MAX_CHARS),
+    '',
+  ]
+  if (operatorNamedSubject) {
+    // The operator's own request WINS — they asked for it. We only want to know whether it sits
+    // outside the beat, so the agent can say so.
+    lines.push(
+      'The operator asked about a specific subject. Report on THAT subject, even if it has nothing',
+      'to do with the beat above — an editor is allowed to look outside their patch.',
+      'Add a top-level "off_beat": true when the subject sits outside that beat, otherwise false.',
+    )
+  } else {
+    lines.push(
+      'Rank topics by how useful they are to THIS publication. Prefer what its readers would care',
+      'about. Do not return generic world news that this masthead would never run.',
+    )
+  }
+  return lines
+}
+
+export function buildScanSystemPrompt(
+  spec: PlatformSpec,
+  beat: string | null = null,
+  operatorNamedSubject = false,
+): string {
   return [
     `You scan ${spec.label} to report what is being DISCUSSED there right now. Search ${spec.searchHint}.`,
     `Only report discussion from the last ${SCAN_WINDOW_HOURS} hours.`,
@@ -258,6 +308,7 @@ export function buildScanSystemPrompt(spec: PlatformSpec): string {
     `If ${spec.label} search returned nothing usable on this subject, return {"topics":[]}.`,
     'An empty list is a correct and expected answer. Never pad the list, never substitute results',
     'from a different platform, and never fall back to general news to fill it.',
+    ...beatBlock(beat, operatorNamedSubject),
   ].join('\n')
 }
 
@@ -345,8 +396,18 @@ export function selectScanTopics(
 
 export interface ScanTrendingInput {
   platform: ScanPlatform
-  /** What to scan about. The workspace beat when the operator named no subject. */
-  subject: string
+  /**
+   * What the OPERATOR asked about. Omitted for a generic "what's trending?" — the beat is then the
+   * subject, which is the whole point: a finance desk asking for "today's top trending news" wants
+   * finance, not whatever the world is loudest about.
+   */
+  subject?: string | null
+  /**
+   * This workspace's beat, loaded SERVER-SIDE from the House Lens. Never model-written — a beat the
+   * model may choose to apply is one that silently stops being applied, which is exactly how a
+   * technology/business masthead was handed Nepal floods and Iranian strikes.
+   */
+  beat?: string | null
 }
 
 /**
@@ -356,11 +417,30 @@ export interface ScanTrendingInput {
 export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendingResult> {
   const spec = PLATFORMS[input.platform]
 
+  const beat = input.beat?.trim() ? input.beat.trim().slice(0, BEAT_MAX_CHARS) : null
+  const named = input.subject?.trim() ? input.subject.trim().slice(0, 200) : null
+
+  /**
+   * THE RESOLUTION, and the whole answer to "does the House Lens shape this?".
+   *
+   * The operator's own words win whenever they gave any — a desk is allowed to look outside its
+   * patch, and this codebase already settles that a chat request supersedes brand defaults. But a
+   * GENERIC ask now searches the beat instead of the world, which is the behaviour that was missing:
+   * a technology/business masthead asking for "the top trending news today" should not be handed
+   * Nepal floods.
+   */
+  const subjectScanned = named ?? beat
+  const subjectSource: 'operator' | 'workspace_beat' = named ? 'operator' : 'workspace_beat'
+
   const base = {
     platform: input.platform,
     platform_label: spec.label,
     window_hours: SCAN_WINDOW_HOURS,
     window_enforced: spec.windowEnforced,
+    subject_scanned: subjectScanned ?? '',
+    subject_source: subjectSource,
+    beat,
+    off_beat: false,
     note: LEADS_NOTE,
   }
 
@@ -369,13 +449,19 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
     return { ...base, status: 'platform_unreadable', topics: [], unreadable_reason: spec.unreadable }
   }
 
+  // Nothing to search: no operator subject AND no declared beat. Refusing here is honest and free —
+  // scanning "everything" would hand back exactly the generic world news this resolution removes.
+  if (!subjectScanned) {
+    return { ...base, status: 'nothing_found', topics: [] }
+  }
+
   const now = new Date()
   const from = new Date(now.getTime() - SCAN_WINDOW_HOURS * 60 * 60 * 1000)
 
   const runOnce = async () => {
     const completion = await callOpenRouterLiveSearch(
-      buildScanSystemPrompt(spec),
-      `What is being discussed on ${spec.label} right now about: ${input.subject}`,
+      buildScanSystemPrompt(spec, beat, subjectSource === 'operator'),
+      `What is being discussed on ${spec.label} right now about: ${subjectScanned}`,
       {
         model: GROK_SEARCH_MODEL,
         temperature: 0.2,
@@ -405,7 +491,8 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
       throw new Error('the search reply was cut off before it finished')
     }
 
-    const parsed = parseAIResponse(completion.content) as { topics?: unknown } | null
+    const parsed = parseAIResponse(completion.content) as
+      { topics?: unknown; off_beat?: unknown } | null
 
     /**
      * An answer we could not READ is not an answer of "nothing". This used to fall through to
@@ -419,6 +506,10 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
     return {
       modelTopicCount: parsed.topics.length,
       topics: selectScanTopics(parsed, completion.annotationUrls ?? [], spec),
+      // Only meaningful when there IS a beat and the operator named their own subject; the prompt
+      // asks for it in exactly that case. Anything non-boolean means "not told", which is `false` —
+      // an unasked-for warning is worse than none.
+      offBeat: beat !== null && subjectSource === 'operator' && parsed.off_beat === true,
     }
   }
 
@@ -437,7 +528,7 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
   }
 
   if (attempt.topics.length > 0) {
-    return { ...base, status: 'found', topics: attempt.topics }
+    return { ...base, status: 'found', topics: attempt.topics, off_beat: attempt.offBeat }
   }
 
   // Still nothing corroborated. Say WHICH kind of nothing this is.

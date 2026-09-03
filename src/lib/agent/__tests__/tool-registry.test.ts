@@ -36,6 +36,10 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       traction: 'low',
       discussion_links: ['https://x.com/a/status/1'],
     }],
+    subject_scanned: 'UAE banking and fintech regulation',
+    subject_source: 'operator',
+    beat: 'banking, fintech — for GCC finance professionals',
+    off_beat: false,
     note: 'Leads, not sources.',
   },
   research_topic: {

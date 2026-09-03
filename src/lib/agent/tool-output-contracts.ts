@@ -318,6 +318,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     })),
     unreadable_reason: z.string().optional(),
     discarded_uncorroborated: z.number().optional(),
+    // ENG-482 follow-up — the beat block. Declared in BOTH layers or the model never sees it.
+    subject_scanned: z.string(),
+    subject_source: z.enum(['operator', 'workspace_beat']),
+    beat: z.string().nullable(),
+    off_beat: z.boolean(),
     note: z.string(),
   })),
   remember_desk_habit: outputSchema(z.object({
@@ -821,6 +826,10 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     }), MAX_SCAN_TOPICS),
     unreadable_reason: safeOptional(safeText),
     discarded_uncorroborated: safeOptional(safeCount),
+    subject_scanned: safeString(200),
+    subject_source: safeValue(z.enum(['operator', 'workspace_beat'])),
+    beat: safeNullable(safeString(400)),
+    off_beat: safeBoolean,
     note: safeText,
   })),
   remember_desk_habit: safeOutputContract(safeObject({

@@ -338,7 +338,10 @@ export function createAgentToolRegistry(
         + 'READ `status` BEFORE YOU ANSWER: `nothing_found` means the platform genuinely had nothing, '
         + 'but `uncorroborated` means topics WERE found and had to be dropped because no post could be '
         + 'verified behind them — say that plainly and offer to try again, and never report it as the '
-        + 'subject being quiet.',
+        + 'subject being quiet. '
+        + 'The result also says what was searched: `subject_source` is `workspace_beat` when the scan '
+        + 'used this brand\'s own beat, and `off_beat` is true when the operator asked about something '
+        + 'outside it — when it is true, say so in one short line before the list.',
       inputSchema: z.object({
         platform: z.enum(SCAN_PLATFORMS).describe(
           'Which platform to read. x and reddit return real results; linkedin returns results whose '
@@ -347,10 +350,13 @@ export function createAgentToolRegistry(
         ),
         // Same scar as research_topic's `topic`: no date, ever. The server derives the window from
         // the clock and passes it to the provider, where it can actually be enforced.
-        subject: z.string().trim().min(3).max(200).describe(
-          'What to scan about — normally this workspace\'s beat, e.g. "UAE banking and fintech '
-          + 'regulation". Do NOT put a year, a date, or the word "trending" in here; the tool is '
-          + 'already time-bounded by the server.',
+        subject: z.string().trim().min(3).max(200).optional().describe(
+          'ONLY the subject the operator actually named, e.g. "UAE banking and fintech regulation" '
+          + 'or "celebrity gossip in Malaysia". OMIT IT ENTIRELY for a general ask like "what\'s '
+          + 'trending?" or "top trending news today" — the server then scans THIS WORKSPACE\'S OWN '
+          + 'BEAT, which is what makes a finance desk get finance and a gossip desk get gossip. '
+          + 'Never invent a subject to fill this in, and never put a year, a date, or the word '
+          + '"trending" in it; the tool is already time-bounded by the server.',
         ),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'gated',
