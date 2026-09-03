@@ -455,7 +455,12 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
   })
 }
 
-export function summarizeCarouselQa(snapshot: CarouselQaSnapshot): CarouselQaSummary {
+// Takes either shape: it reads only the five fields `carouselQaSummarySchema` requires, which
+// every renderer writes. ENG-526 widened the parameter so an `ai_reference` snapshot — which
+// satisfies the summary but not the layered per-slide schema — can be summarized too.
+export function summarizeCarouselQa(
+  snapshot: CarouselQaSnapshot | CarouselQaSummary,
+): CarouselQaSummary {
   return carouselQaSummarySchema.parse({
     status: snapshot.status,
     renderedCount: snapshot.renderedCount,
@@ -470,10 +475,35 @@ export function readCarouselQaSnapshot(value: unknown): CarouselQaSnapshot | nul
   return parsed.success ? parsed.data : null
 }
 
-export function readCarouselQaFromCarouselCopy(value: unknown): CarouselQaSnapshot | null {
+/**
+ * ENG-526 — read the evidence, whichever renderer wrote it.
+ *
+ * `carouselQaSnapshotSchema` describes what `html_css` can measure: it lays the slide out itself,
+ * so every slide carries `style`, `asset`, `fonts` and `copyFit`. `ai_reference` asks the model to
+ * draw the whole slide — there is no text object to measure — so it writes none of those four and
+ * its snapshot never satisfied the full schema. The reader returned null, the gate read null as
+ * "not rendered yet", and 247 of 270 gated carousels on production could be neither approved nor
+ * published. Re-rendering, the remedy the gate's own comment recommends, reproduced it exactly.
+ *
+ * So fall back to the SUMMARY schema, which is the part every renderer does write. This is not a
+ * relaxation: `carouselQaHasHardBlocker` reads only `status` and `reasonCodes`, both required by
+ * `carouselQaSummarySchema`, and is already typed to accept a summary. A failed render still
+ * carries `status: 'failed'` and `missing_rendered_slide`, and is still refused. Evidence that is
+ * genuinely absent — or too thin to satisfy even the summary — still returns null and still
+ * blocks, which is what keeps the ENG-197 gate a gate.
+ *
+ * The agent path at `handlers/content.ts` already parsed its checkpoint QA this way. The HTTP
+ * routes disagreeing with it is the divergence `carouselRequiresQaEvidence` exists to prevent.
+ */
+export function readCarouselQaFromCarouselCopy(
+  value: unknown,
+): CarouselQaSnapshot | CarouselQaSummary | null {
   const copy = record(value)
   const metadata = record(copy.render_metadata)
-  return readCarouselQaSnapshot(metadata.qa_snapshot)
+  const full = readCarouselQaSnapshot(metadata.qa_snapshot)
+  if (full) return full
+  const summary = carouselQaSummarySchema.safeParse(metadata.qa_snapshot)
+  return summary.success ? summary.data : null
 }
 
 /**
