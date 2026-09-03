@@ -1004,6 +1004,13 @@ Two things soften the rule, and mistaking either for "functions are fine here" i
 
 The boundary is easy to miss because nothing local announces it: it is invisible to the type system, and a suite that substitutes the runtime never exercises it. A value that cannot cross also fails invisibly — the step never starts, the turn retries the identical payload on a lengthening backoff, and no trace of the attempt reaches the database, so the failure presents as a turn that is merely slow.
 
+### Bundle boundary
+The build-time edge between the code compiled into the durable runtime — which has no Node.js built-ins available, nor any package depending on them — and the code that runtime reaches only while executing.
+
+Not to be confused with the **Step boundary**, despite both dividing the same runtime: that one governs what may *cross* at execution time when a turn suspends, this one governs what may be *compiled in* at all. The unit the compiler follows is the module-level import edge, not the symbol, so importing a single constant admits everything its module imports, transitively — a value's own purity buys nothing if its home is impure. A static import crosses the boundary; a dynamic one does not, which makes dynamic import the sanctioned way for the durable runtime to reach privileged work rather than a stylistic preference. The consequence for where code lives: a value shared across the boundary belongs in a module importable from the *most constrained* side, with the privileged half given its own file — placing it where it logically belongs instead is what drags the impure graph across.
+
+A violation is invisible to every local signal except one. The import is legal to the type system, which has no notion of compilation targets, and it is legal to a test suite, which runs where those modules resolve normally — so type checking and a full green suite both pass on a tree that cannot be built. Only a production build reproduces it, and it does so as a hard failure naming the offending package rather than the edge that admitted it, leaving the chain to be traced by hand.
+
 ### Turn stream
 The ordered, replayable record of what a turn emitted for an operator to watch, distinct from the durable record of what the turn actually did. A turn outliving a single request is ordinary rather than exceptional, so the panel watching it reattaches and resumes from a position in the stream instead of holding one connection open for the turn's whole life.
 
