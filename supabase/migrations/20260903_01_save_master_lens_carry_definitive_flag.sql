@@ -1,10 +1,12 @@
 -- ENG-481 round 2 — a voice edit on a LIVE workspace is a held draft until the lens review is done.
 --
--- APPLIED TO STAGING 2026-09-03 (hand-run by Andre): one pg_proc row, six-argument signature,
--- grants authenticated=f, anon=f, service_role=t, body md5 0e9a32e9c2d778b42a3227b6dd7f2548.
--- PROD: apply the same way BEFORE the code that passes the sixth argument deploys (previews read
--- staging). The body below is the 2026-08-25 body (md5 cfa9963129057f404585e4460a04e702) plus
--- one flag; do not reformat inside $function$ without re-hashing.
+-- APPLIED TO STAGING AND PROD 2026-09-03 (hand-run by Andre, verified after each): one pg_proc
+-- row, six-argument signature, grants authenticated=f, anon=f, service_role=t, body md5
+-- 0e9a32e9c2d778b42a3227b6dd7f2548 on both. A rolled-back probe on each confirmed: carry=false
+-- leaves the previous definitive row in force and inserts the new row current-but-not-definitive
+-- with the attestation carried; the five-argument call still carries definitive as before. The
+-- body below is the 2026-08-25 body (md5 cfa9963129057f404585e4460a04e702) plus one flag; do not
+-- reformat inside $function$ without re-hashing.
 --
 -- ─── Why the function, and not the workflow ───
 --
