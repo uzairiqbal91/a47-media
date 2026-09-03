@@ -96,11 +96,28 @@ const PLATFORMS: Readonly<Record<ScanPlatform, PlatformSpec>> = {
     searchHint: 'Reddit threads and subreddit discussions',
     windowEnforced: false,
   },
+  /**
+   * DROPPED as a searchable platform by Andre, 2026-09-03: trending scans are X and Reddit only.
+   *
+   * It is kept in the enum rather than deleted, for the same reason TikTok and Instagram are: remove
+   * it and the model answers "can you check LinkedIn?" from its own memory, which is a guess. This
+   * way the refusal is a fact the tool returned, and it costs no search.
+   *
+   * The evidence behind the decision: LinkedIn returned five topics with real /pulse and /posts URLs
+   * in the first U0 pass, then refused outright on retest — and its results carried months-old
+   * content presented as current discussion, with no way to bound the window (`x_search_filter` is
+   * X-only). Inconsistent AND unbounded is not a platform a newsroom should be pointed at.
+   */
   linkedin: {
     label: 'LinkedIn',
     hosts: ['linkedin.com'],
     searchHint: 'LinkedIn posts and articles',
     windowEnforced: false,
+    unreadable:
+      'LinkedIn is not used for trending scans. It answered inconsistently when measured — five '
+      + 'topics one day, nothing the next — and its results could not be held to a recent window, so '
+      + 'months-old posts came back looking like current conversation. Trending scans run on X and '
+      + 'Reddit only. A specific LinkedIn post can still be read if the operator pastes its link.',
   },
   tiktok: {
     label: 'TikTok',

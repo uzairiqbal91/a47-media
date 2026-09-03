@@ -210,20 +210,36 @@ describe('selectScanTopics — the search envelope is not the answer', () => {
 })
 
 describe('platform table — kill-or-keep recorded, not guessed', () => {
-  it('marks exactly the two platforms the probe could not read', () => {
-    const unreadable = SCAN_PLATFORMS.filter((p) => Boolean(SCAN_PLATFORM_SPECS[p].unreadable))
-    expect(unreadable).toEqual(['tiktok', 'instagram'])
+  /**
+   * X and Reddit only — Andre's call, 2026-09-03. TikTok and Instagram cannot be read at all;
+   * LinkedIn measurably could, but answered inconsistently (five topics one day, nothing the next)
+   * and could not be held to a recent window, so months-old posts read as current conversation.
+   */
+  it('scans X and Reddit, and nothing else', () => {
+    const scannable = SCAN_PLATFORMS.filter((p) => !SCAN_PLATFORM_SPECS[p].unreadable)
+    expect(scannable).toEqual(['x', 'reddit'])
+  })
+
+  it('refuses the other three by name, each with its own reason', () => {
+    const refused = SCAN_PLATFORMS.filter((p) => Boolean(SCAN_PLATFORM_SPECS[p].unreadable))
+    expect(refused).toEqual(['linkedin', 'tiktok', 'instagram'])
   })
 
   /**
    * TikTok and Instagram stay in the enum on purpose. Removing them would leave the model to answer
    * "can you check TikTok?" from memory — a guess — instead of from a fact the tool returned.
    */
-  it('still offers the unreadable platforms, with a reason', () => {
-    for (const p of ['tiktok', 'instagram'] as const) {
+  it('still offers every refused platform, each carrying its own reason', () => {
+    for (const p of ['linkedin', 'tiktok', 'instagram'] as const) {
       expect(SCAN_PLATFORMS).toContain(p)
-      expect(SCAN_PLATFORM_SPECS[p].unreadable).toMatch(/cannot be read/i)
+      expect(SCAN_PLATFORM_SPECS[p].unreadable!.length).toBeGreaterThan(40)
     }
+    // The two refusals are NOT the same claim: TikTok genuinely cannot be read, LinkedIn can be
+    // read and is declined on evidence. Collapsing them would make the agent tell a client
+    // something false about a platform we simply chose not to trust.
+    expect(SCAN_PLATFORM_SPECS.tiktok.unreadable).toMatch(/cannot be read/i)
+    expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).toMatch(/inconsistent/i)
+    expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).not.toMatch(/cannot be read/i)
   })
 
   /**

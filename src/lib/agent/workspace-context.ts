@@ -11,6 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
+import { beatFromLensPayload } from './workspace-beat'
 import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
@@ -54,6 +55,59 @@ function contentSnippet(content: unknown): string {
 
 /** ENG-335 KTD8 — injectable clock default for tests (prompt date must not be a compile-time constant). */
 const systemClock = (): Date => new Date()
+
+/**
+ * ENG-482 follow-up — what this desk covers, and what to do when the operator names no subject.
+ *
+ * ── The two failures this answers ──
+ * "Give me the top trending news today", asked twice on two workspaces, went two different wrong
+ * ways. A `technology, business` masthead got Nepal floods and Iranian strikes from the SCAN. A
+ * Southeast-Asian-infrastructure masthead got "NYC AI education ban" from RESEARCH. One request
+ * shape, two paths, the same root: with no subject named, both invented a global one.
+ *
+ * ── Why the routing rule lives HERE and not in `search_articles`' description ──
+ * `search_articles` says "FOR A TIMELY / CURRENT-NEWS REQUEST, CALL THIS FIRST", and that rule is
+ * correct for a request that NAMES a story. Rewording it to accommodate trending questions would
+ * loosen it for every request it currently governs — the exact move this codebase has been burned by
+ * before (a permissive clause on one rule loosens every rule). So the carve-out is additive, narrow,
+ * and stated only where it applies.
+ *
+ * ── And why it is conditional on the tool ──
+ * The social-first half appears ONLY when `scan_trending` is actually enabled. A workspace without
+ * the tool keeps today's behaviour byte-for-byte, so this cannot misroute a desk that has no scanner
+ * to route to — the same self-cancelling pattern the `ask_operator` rule below uses.
+ */
+function beatDirective(beat: string | null, canScanTrending: boolean): string {
+  if (!beat) return ''
+
+  const lines = [
+    '',
+    `## What this desk covers`,
+    beat,
+    '',
+    'WHEN THE OPERATOR NAMES NO SUBJECT — "what should we cover?", "give me the top trending news',
+    'today", "anything good?" — that beat IS the subject. Do not answer with global headlines this',
+    'masthead would never run. When they DO name a subject, cover what they asked for, even if it',
+    'sits outside the beat; you may note that it does, but never substitute the beat for their',
+    'request.',
+  ]
+
+  if (canScanTrending) {
+    lines.push(
+      '',
+      'A "what\'s trending / what\'s hot / what are people talking about" question is a SCAN, and',
+      'social is where those stories start: call scan_trending (x, then reddit) FIRST for it, and do',
+      'not reach for search_articles or research_topic to answer it. Present the leads, then offer to',
+      'research one — research runs only once the operator picks. A request naming a specific story is',
+      'still ordinary research and is unaffected by this.',
+    )
+  }
+
+  return lines.join('\n')
+}
+
+/** Test seam. The directive is pure, so its wording can be pinned without building a whole prompt. */
+export const __beatDirectiveForTests = beatDirective
 
 /**
  * The agent system prompt, as a string.
@@ -142,12 +196,28 @@ export async function buildAgentSystemPromptWithManifest(
   // them do not have, and the agent then offers a scan it cannot run.
   const canScanTrending = enabledTools.has('scan_trending')
 
+  /**
+   * ENG-482 follow-up — the beat, as ONE unmissable line.
+   *
+   * The House Lens is already in this prompt in full, and that turned out not to be enough twice
+   * over. A workspace covering `technology, business` was handed Nepal floods by the SCAN, and a
+   * workspace covering Southeast Asian infrastructure was handed "NYC AI education ban" by
+   * RESEARCH — both on the same shape of request, "give me the top trending news today".
+   *
+   * The lens was never absent; it is several hundred lines of markdown, and a rule buried in a
+   * document is a rule that gets skimmed. This is the same facts as a short declarative sentence,
+   * placed high, next to the instruction that uses it. It costs a handful of tokens and it is the
+   * only thing standing between a vague request and generic world news on BOTH paths.
+   */
+  const workspaceBeat = beatFromLensPayload(brand.lensPayload)
+
   const capabilityLines: string[] = []
   if (canScanTrending) {
     capabilityLines.push(
-      '- Read what a social platform is DISCUSSING right now (scan_trending) — X and Reddit work; '
-      + 'LinkedIn returns results whose age cannot be bounded; TikTok and Instagram will tell you '
-      + 'they cannot be read. Its results are LEADS, never sources: they carry no article id and '
+      '- Read what a social platform is DISCUSSING right now (scan_trending) — ANSWER EVERY '
+      + '"what\'s trending" QUESTION WITH THIS, NOT with research. X and Reddit ONLY; '
+      + 'LinkedIn, TikTok and Instagram will each tell you they are not scanned and why. '
+      + 'Its results are LEADS, never sources: they carry no article id and '
       + 'nothing in them may be cited. To pursue one, pass its topic string to research_topic. '
       + 'Never claim a platform is unreadable from your own knowledge — call the tool and repeat '
       + 'what it says. '
@@ -213,6 +283,7 @@ export async function buildAgentSystemPromptWithManifest(
 Today's date is ${todayInWorkspace} (${workspaceTimezone}). Use it whenever recency matters — never guess the year, and never put a year or a date into a research query.
 
 You are a content production assistant for the client "${workspace.name}". You help the operator produce, review, and manage content at scale.
+${beatDirective(workspaceBeat, canScanTrending)}
 
 ## Your capabilities:
 - Research any topic with live web search (research_topic) — your PRIMARY way to gather verified evidence for either current news or an evergreen subject

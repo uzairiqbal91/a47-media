@@ -291,8 +291,9 @@ describe('production agent tool registry', () => {
     // asserted in tool-policy's own suite, because this strip is a hint and not a boundary.
     expect(HEADLESS_FORBIDDEN_TOOLS).toEqual([
       // ENG-482 — a scan PROPOSES work to a human. An unattended run has nobody to pick from the
-      // list, so it would spend a live search to produce leads no one reads. ENG-483 (the scheduled
-      // morning scan) must revisit this deliberately rather than inherit it by omission.
+      // list, so it would spend a live search to produce leads no one reads. ENG-529 (the daily
+      // editorial routine, which superseded ENG-483) must revisit this deliberately rather than
+      // inherit it by omission.
       'scan_trending',
       'publish_content',
       'reframe_as_opinion',

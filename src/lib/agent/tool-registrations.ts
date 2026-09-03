@@ -321,8 +321,10 @@ export function createAgentToolRegistry(
      * to find that out. A workspace gets this by naming it in `agent_config.enabledTools`.
      *
      * `headless: 'forbidden'` — a scan proposes work to a human. An unattended run has nobody to
-     * pick from the list, and ENG-483 (the scheduled morning scan) must revisit this deliberately
-     * rather than inherit it.
+     * pick from the list. ENG-529 (the daily editorial routine, which SUPERSEDED ENG-483's morning
+     * brief) must revisit this deliberately rather than inherit it — and note its architecture does
+     * NOT want a paused agent: the plan row is the contract, so a headless scan there would feed a
+     * row, not park a turn.
      */
     register({
       name: 'scan_trending',
@@ -344,9 +346,10 @@ export function createAgentToolRegistry(
         + 'outside it — when it is true, say so in one short line before the list.',
       inputSchema: z.object({
         platform: z.enum(SCAN_PLATFORMS).describe(
-          'Which platform to read. x and reddit return real results; linkedin returns results whose '
-          + 'age cannot be bounded; tiktok and instagram will tell you they cannot be read. Ask for '
-          + 'whichever the operator named — the tool answers honestly for all five.',
+          'Which platform to read. Trending scans run on x and reddit ONLY — those are the two that '
+          + 'measurably work. linkedin, tiktok and instagram will each tell you they are not scanned '
+          + 'and why. Ask for whichever the operator named — the tool answers honestly for all five, '
+          + 'and you must never decide from your own knowledge that a platform cannot be read.',
         ),
         // Same scar as research_topic's `topic`: no date, ever. The server derives the window from
         // the clock and passes it to the provider, where it can actually be enforced.
