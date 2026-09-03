@@ -121,20 +121,39 @@ export async function updateInterview(
 
   const updates: Record<string, unknown> = {}
 
-  if (params.merge_captured_answers !== undefined) {
+  /**
+   * The two mergeable jsonb columns, read together and at most once.
+   *
+   * Both merge paths used to issue their own SELECT on the same row by the same id, so a caller
+   * doing both — which the gap-fill does on every save — paid three round trips before the UPDATE
+   * and held two independent read-then-write windows open instead of one.
+   */
+  const needsCurrent =
+    params.merge_captured_answers !== undefined
+    || params.field_origin_flags !== undefined
+    || (params.additional_notes !== undefined && params.captured_answers === undefined)
+
+  let currentAnswers: Record<string, unknown> = {}
+  let currentFlags: Record<string, boolean> = {}
+  if (needsCurrent) {
     const { data: existing, error: readError } = await client
       .from('client_interviews')
-      .select('captured_answers')
+      .select('captured_answers, field_origin_flags')
       .eq('id', params.interviewId)
       .maybeSingle()
     if (readError || !existing) {
       throw new Error(
-        `Failed to read captured_answers for interview ${params.interviewId}: ${
+        `Failed to read interview ${params.interviewId}: ${
           readError?.message ?? 'row not found'
         }`
       )
     }
-    const current = (existing.captured_answers ?? {}) as Record<string, unknown>
+    currentAnswers = (existing.captured_answers ?? {}) as Record<string, unknown>
+    currentFlags = (existing.field_origin_flags ?? {}) as Record<string, boolean>
+  }
+
+  if (params.merge_captured_answers !== undefined) {
+    const current = currentAnswers
     updates.captured_answers = {
       ...current,
       ...params.merge_captured_answers,
@@ -157,21 +176,8 @@ export async function updateInterview(
   } else if (params.additional_notes !== undefined) {
     // additional_notes-only update: merge with the existing captured_answers
     // so we don't blow the other fields away.
-    const { data: existing, error: readError } = await client
-      .from('client_interviews')
-      .select('captured_answers')
-      .eq('id', params.interviewId)
-      .maybeSingle()
-    if (readError || !existing) {
-      throw new Error(
-        `Failed to read captured_answers for interview ${params.interviewId}: ${
-          readError?.message ?? 'row not found'
-        }`
-      )
-    }
-    const current = (existing.captured_answers ?? {}) as Record<string, unknown>
     updates.captured_answers = {
-      ...current,
+      ...currentAnswers,
       additional_notes: params.additional_notes,
     }
   }
@@ -189,27 +195,11 @@ export async function updateInterview(
   }
 
   if (params.field_origin_flags !== undefined) {
-    // Merge shallowly with existing JSONB. One read-then-write; the
-    // in-progress interview row is single-AM at a time, so the race window
-    // is irrelevant in practice.
-    const { data: existing, error: readError } = await client
-      .from('client_interviews')
-      .select('field_origin_flags')
-      .eq('id', params.interviewId)
-      .maybeSingle()
-    if (readError || !existing) {
-      throw new Error(
-        `Failed to read field_origin_flags for interview ${params.interviewId}: ${
-          readError?.message ?? 'row not found'
-        }`
-      )
-    }
-    const current = (existing.field_origin_flags ?? {}) as Record<
-      string,
-      boolean
-    >
+    // Merge shallowly with existing JSONB, from the single read above. The
+    // in-progress interview row is single-AM at a time, so the read-then-write
+    // window is irrelevant in practice.
     updates.field_origin_flags = {
-      ...current,
+      ...currentFlags,
       ...params.field_origin_flags,
     }
   }

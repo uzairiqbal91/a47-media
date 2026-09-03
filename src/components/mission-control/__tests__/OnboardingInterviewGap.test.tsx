@@ -21,11 +21,29 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: routerMocks.refresh, push: routerMocks.push }),
 }))
 
-/** The guided half is exercised in its own file; here it always declines, which is the U3 path. */
+/**
+ * A stand-in whose two outcomes a test can drive.
+ *
+ * By default it DECLINES on mount, which is the no-model path — the bug fix that has to work with
+ * no AI behind it. `flowMocks.compose` lets a test drive the other outcome instead.
+ */
+const flowMocks = vi.hoisted(() => ({
+  compose: null as null | ((text: string) => void),
+  autoDecline: true,
+}))
 vi.mock('@/components/workspace/GuidedQuestionFlow', () => ({
-  GuidedQuestionFlow: ({ onUnavailable }: { onUnavailable: () => void }) => {
-    onUnavailable()
-    return null
+  GuidedQuestionFlow: ({
+    onUnavailable,
+    onComposed,
+    footer,
+  }: {
+    onUnavailable: () => void
+    onComposed: (text: string) => void
+    footer?: React.ReactNode
+  }) => {
+    flowMocks.compose = onComposed
+    if (flowMocks.autoDecline) onUnavailable()
+    return <div data-testid="flow-stub">{footer}</div>
   },
 }))
 
@@ -33,6 +51,8 @@ const fetchMock = vi.fn()
 
 beforeEach(() => {
   vi.clearAllMocks()
+  flowMocks.compose = null
+  flowMocks.autoDecline = true
   vi.stubGlobal('fetch', fetchMock)
 })
 
@@ -195,5 +215,112 @@ describe('when saving fails', () => {
 
     expect(fetchMock).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+  })
+})
+
+
+describe('what the questions produce is READ before it is saved', () => {
+  beforeEach(() => { flowMocks.autoDecline = false })
+
+  it('puts the composed text in the editable box and saves nothing yet', async () => {
+    // The composed paragraph is written by a model asked to infer what the client "plausibly would
+    // have given", and `fill-gap` records it as the OPERATOR'S words — an input to the voice guide
+    // that defines the client's brand. Saving prose nobody read, under a human's name, is the
+    // provenance flag being wrong, not rounding safely.
+    renderGap()
+    fireEvent.click(screen.getByText(/Answer a few questions/))
+
+    await act(async () => {
+      flowMocks.compose?.('Warm and plain-spoken, never stiff.')
+    })
+
+    const box = screen.getByLabelText('Tone & Style') as HTMLTextAreaElement
+    expect(box.value).toBe('Warm and plain-spoken, never stiff.')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.getByText(/This is what your answers say/)).toBeTruthy()
+  })
+
+  it('keeps the composed text when the save then fails', async () => {
+    // The old path saved straight through, so a failed save dropped the operator into an EMPTY
+    // textarea with a disabled button: three answered questions and the paragraph, gone.
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({ error: 'nope' }) })
+    renderGap()
+    fireEvent.click(screen.getByText(/Answer a few questions/))
+    await act(async () => { flowMocks.compose?.('Warm and plain-spoken.') })
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save and build their voice guide'))
+    })
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+    expect((screen.getByLabelText('Tone & Style') as HTMLTextAreaElement).value)
+      .toBe('Warm and plain-spoken.')
+  })
+
+  it('falls to an empty box, not a save, when every question was skipped', async () => {
+    renderGap()
+    fireEvent.click(screen.getByText(/Answer a few questions/))
+    await act(async () => { flowMocks.compose?.('   ') })
+
+    expect((screen.getByLabelText('Tone & Style') as HTMLTextAreaElement).value).toBe('')
+    expect(fetchMock).not.toHaveBeenCalled()
+    // No "here is what your answers say" over an empty box.
+    expect(screen.queryByText(/This is what your answers say/)).toBeNull()
+  })
+})
+
+describe('when the voice-guide chain does not start', () => {
+  it('offers a restart instead of handing off to a screen that will bounce back', async () => {
+    // `enqueueOnboardingChain` never throws — it reports `started: false`. Navigating anyway put
+    // the operator on the voice screen, which bounces back here, where `building` is now
+    // permanently true and no gap remains: the eternal spinner, rebuilt one layer up.
+    fetchMock.mockResolvedValue(ok({ missing_sections: [], chain_started: false }))
+    const { onAllFilled } = renderGap()
+
+    fireEvent.click(screen.getByText('Type it in myself'))
+    fireEvent.change(screen.getByLabelText('Tone & Style'), { target: { value: 'Warm.' } })
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save and build their voice guide'))
+    })
+
+    await waitFor(() => expect(screen.getByTestId('interview-gap-chain-failed')).toBeTruthy())
+    expect(onAllFilled).not.toHaveBeenCalled()
+    expect(screen.getByText(/answers are saved/)).toBeTruthy()
+  })
+
+  it('retries through the existing retry route, then hands off', async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok({ missing_sections: [], chain_started: false }))
+      .mockResolvedValueOnce(ok({ ok: true, started: true }))
+    const { onAllFilled } = renderGap()
+
+    fireEvent.click(screen.getByText('Type it in myself'))
+    fireEvent.change(screen.getByLabelText('Tone & Style'), { target: { value: 'Warm.' } })
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save and build their voice guide'))
+    })
+    await waitFor(() => expect(screen.getByTestId('interview-gap-chain-failed')).toBeTruthy())
+
+    await act(async () => {
+      fireEvent.click(screen.getByText(/Build Torchlight AI/))
+    })
+
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/clients/w1/onboarding/retry')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({ row: 'master_lens' })
+    await waitFor(() => expect(onAllFilled).toHaveBeenCalled())
+  })
+
+  it('still hands off normally when the chain DID start', async () => {
+    fetchMock.mockResolvedValue(ok({ missing_sections: [], chain_started: true }))
+    const { onAllFilled } = renderGap()
+
+    fireEvent.click(screen.getByText('Type it in myself'))
+    fireEvent.change(screen.getByLabelText('Tone & Style'), { target: { value: 'Warm.' } })
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save and build their voice guide'))
+    })
+
+    await waitFor(() => expect(onAllFilled).toHaveBeenCalled())
+    expect(screen.queryByTestId('interview-gap-chain-failed')).toBeNull()
   })
 })

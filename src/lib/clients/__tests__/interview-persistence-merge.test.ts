@@ -46,8 +46,13 @@ function interviewTable(stored: Record<string, unknown>): {
     return chain
   })
   chain.maybeSingle = vi.fn(async () => {
-    const key = selected.trim()
-    return { data: { [key]: stored[key] ?? null }, error: null }
+    // `select()` takes a comma-separated column list — ENG-485 reads both mergeable jsonb columns
+    // in ONE round trip, so the fake has to answer the same way the client does.
+    const row: Record<string, unknown> = {}
+    for (const column of selected.split(',').map((c) => c.trim()).filter(Boolean)) {
+      row[column] = stored[column] ?? null
+    }
+    return { data: row, error: null }
   })
   chain.single = vi.fn(async () => ({
     data: { id: 'i1', ...stored, ...(recorded.update ?? {}) },
@@ -136,6 +141,56 @@ describe('merge_captured_answers', () => {
         merge_captured_answers: { tone_style: 'Warm.' },
       }),
     ).rejects.toThrow(/not both/)
+  })
+})
+
+describe('how many round trips it costs', () => {
+  it('reads both mergeable columns in ONE select, not one each', async () => {
+    // Both merge paths used to issue their own SELECT on the same row by the same id, so a caller
+    // doing both — which every gap-fill save does — paid three round trips before the UPDATE and
+    // held two independent read-then-write windows instead of one.
+    const { client } = interviewTable({
+      captured_answers: FIVE_OF_SIX,
+      field_origin_flags: { brand_voice: true },
+    })
+
+    await updateInterview(client, {
+      interviewId: 'i1',
+      merge_captured_answers: { tone_style: 'Warm.' },
+      field_origin_flags: { tone_style: false },
+    })
+
+    const chain = (client.from as unknown as ReturnType<typeof vi.fn>).mock.results[0]
+      .value as Record<string, ReturnType<typeof vi.fn>>
+    expect(chain.maybeSingle).toHaveBeenCalledTimes(1)
+  })
+
+  it('merges the origin flags from that same read', async () => {
+    const { client, recorded } = interviewTable({
+      captured_answers: FIVE_OF_SIX,
+      field_origin_flags: { brand_voice: true },
+    })
+
+    await updateInterview(client, {
+      interviewId: 'i1',
+      merge_captured_answers: { tone_style: 'Warm.' },
+      field_origin_flags: { tone_style: false },
+    })
+
+    expect(recorded.update?.field_origin_flags).toEqual({
+      brand_voice: true,
+      tone_style: false,
+    })
+  })
+
+  it('reads nothing at all when no merge is involved', async () => {
+    const { client } = interviewTable({ captured_answers: FIVE_OF_SIX })
+
+    await updateInterview(client, { interviewId: 'i1', transcript: 'a transcript' })
+
+    const chain = (client.from as unknown as ReturnType<typeof vi.fn>).mock.results[0]
+      .value as Record<string, ReturnType<typeof vi.fn>>
+    expect(chain.maybeSingle).not.toHaveBeenCalled()
   })
 })
 

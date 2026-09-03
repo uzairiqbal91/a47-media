@@ -70,6 +70,8 @@ export function OnboardingInterviewGap({
   const [phase, setPhase] = useState<Phase>('idle')
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
+  /** True once the questions have produced the text now sitting in `draft`. Changes the copy only. */
+  const [fromQuestions, setFromQuestions] = useState(false)
 
   /**
    * Sections closed during THIS mount.
@@ -80,6 +82,17 @@ export function OnboardingInterviewGap({
    * and the disagreement would show up as the screen asking again for a section already answered.
    */
   const [closed, setClosed] = useState<Set<string>>(() => new Set())
+
+  /**
+   * Every section is filled, and the voice-guide chain did NOT start.
+   *
+   * `enqueueOnboardingChain` never throws — it reports `started: false` and leaves the answers
+   * saved. Reading only `missing_sections` and navigating anyway put the operator on the voice
+   * screen, which bounces back here, where `building` is now permanently true and no gap remains:
+   * the eternal spinner this component exists to abolish, rebuilt one layer up. So the failure is
+   * held HERE, where there is something to press.
+   */
+  const [chainFailed, setChainFailed] = useState(false)
 
   const remaining = useMemo(
     () => missingSections.filter((key) => !closed.has(key)),
@@ -117,6 +130,7 @@ export function OnboardingInterviewGap({
         const data = (await res.json().catch(() => ({}))) as {
           error?: string
           missing_sections?: string[]
+          chain_started?: boolean
         }
         if (!res.ok) {
           throw new Error(data.error || 'That did not save. Try again.')
@@ -124,8 +138,16 @@ export function OnboardingInterviewGap({
 
         setClosed((previous) => new Set(previous).add(sectionKey))
         setDraft('')
+        setFromQuestions(false)
 
         if ((data.missing_sections?.length ?? 0) === 0) {
+          // `chain_started` is only meaningful once nothing is missing — the route deliberately
+          // does not enqueue while a gap remains, because that run could only park again.
+          if (data.chain_started === false) {
+            setChainFailed(true)
+            setPhase('idle')
+            return
+          }
           onAllFilled()
           return
         }
@@ -139,6 +161,18 @@ export function OnboardingInterviewGap({
     },
     [interviewId, onAllFilled, router, workspaceId],
   )
+
+  if (chainFailed) {
+    return (
+      <VoiceGuideRetry
+        workspaceId={workspaceId}
+        workspaceName={workspaceName}
+        lede={`Their answers are saved — nothing is lost. Building ${workspaceName}'s voice guide did not start, though.`}
+        onStarted={onAllFilled}
+        testId="interview-gap-chain-failed"
+      />
+    )
+  }
 
   if (!current) return null
 
@@ -206,7 +240,7 @@ export function OnboardingInterviewGap({
           <div className="flex flex-wrap items-center gap-4">
             <button
               type="button"
-              onClick={() => { setError(null); setPhase('guided') }}
+              onClick={() => { setError(null); setDraft(''); setFromQuestions(false); setPhase('guided') }}
               className="rounded-md bg-primary px-4 py-2 font-sans text-sm font-medium text-white
                 transition-colors hover:bg-primary/90"
             >
@@ -234,14 +268,30 @@ export function OnboardingInterviewGap({
                 These are the questions we prepared for {currentLabel} before the call.
               </p>
             }
+            /**
+             * Read before it is saved — the same contract the automation dialog honours.
+             *
+             * This used to save straight through. Two things were wrong with that, and the second
+             * is the serious one:
+             *
+             * 1. A failed save dropped the operator into an EMPTY textarea, because `draft` had
+             *    never been seeded — three answered questions and the composed paragraph, gone.
+             * 2. The paragraph is written by a model that was asked to infer "the answers this
+             *    client plausibly would have given". `fill-gap` records it as the OPERATOR'S
+             *    words, and it becomes an input to the voice guide that defines the client's
+             *    brand. Persisting prose nobody read, under a human's name, is not a provenance
+             *    flag rounding in the safe direction — it is the flag being wrong.
+             *
+             * Landing it in the box makes the claim true: what gets saved is what a person looked
+             * at and let stand.
+             */
             onComposed={(text) => {
-              if (text.trim().length === 0) {
-                // Every question was skipped. There is nothing to save, and saving an empty
-                // section would report the gap closed while leaving it exactly as it was.
-                setPhase('typing')
-                return
-              }
-              void save(current, text)
+              const composed = text.trim()
+              // Every question was skipped. Nothing to review, and saving an empty section would
+              // report the gap closed while leaving it exactly as it was.
+              setFromQuestions(composed.length > 0)
+              setDraft(composed)
+              setPhase('typing')
             }}
             onUnavailable={() => setPhase('typing')}
             footer={
@@ -266,6 +316,12 @@ export function OnboardingInterviewGap({
             >
               {currentLabel}
             </label>
+            {fromQuestions && (
+              <p className="font-sans text-[13px] text-editorial-muted">
+                This is what your answers say. Read it, change anything that is not right, then save
+                it — it goes into {workspaceName}&apos;s voice guide as their own words.
+              </p>
+            )}
             <textarea
               id="gap-answer"
               value={draft}
@@ -312,6 +368,77 @@ export function OnboardingInterviewGap({
           {error}
         </p>
       )}
+    </div>
+  )
+}
+
+
+/**
+ * "The voice guide never started — press this." One implementation, two mounts.
+ *
+ * The gap screen shows it when `fill-gap` reports the chain did not enqueue. Screen 3 shows it when
+ * an operator comes back to a complete interview that still has no voice guide and no run in
+ * flight — the durable version of the same fact, and the one that catches a chain which died for a
+ * reason nobody was watching for. Both are the same stall, so both get the same control.
+ *
+ * It reuses `POST /onboarding/retry` with `row: 'master_lens'` rather than adding an endpoint. That
+ * route already maps the row to `enqueueOnboardingChain({ stage: 'master_lens' })` and is
+ * idempotent by construction — the chain's run rows no-op a step that already completed.
+ */
+export function VoiceGuideRetry({
+  workspaceId,
+  workspaceName,
+  lede,
+  onStarted,
+  testId,
+}: {
+  workspaceId: string
+  workspaceName: string
+  lede: string
+  onStarted: () => void
+  testId: string
+}) {
+  const [retrying, setRetrying] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const retry = useCallback(async () => {
+    setRetrying(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/clients/${workspaceId}/onboarding/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ row: 'master_lens' }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { started?: boolean; error?: string }
+      if (!res.ok || data.started === false) {
+        throw new Error('It still could not be started. Try again in a moment.')
+      }
+      onStarted()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'It still could not be started.')
+    } finally {
+      setRetrying(false)
+    }
+  }, [onStarted, workspaceId])
+
+  return (
+    <div className="border-t border-editorial-rule pt-6" data-testid={testId}>
+      <p className="flex items-start gap-2.5 font-sans text-sm text-editorial-ink">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+        <span>{lede}</span>
+      </p>
+      <button
+        type="button"
+        onClick={() => void retry()}
+        disabled={retrying}
+        className="mt-4 inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 font-sans
+          text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:opacity-50"
+      >
+        {retrying && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+        Build {workspaceName}&apos;s voice guide
+      </button>
+      {error && <p className="mt-3 font-sans text-[13px] text-destructive" role="alert">{error}</p>}
     </div>
   )
 }

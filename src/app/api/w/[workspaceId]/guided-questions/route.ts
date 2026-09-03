@@ -22,6 +22,7 @@ import {
   INTERVIEW_SECTION_KEYS,
   type InterviewSectionKey,
 } from '@/lib/clients/interview-sections'
+import { checkRateLimit } from '@/lib/api/rate-limit'
 
 /**
  * POST /api/w/[workspaceId]/guided-questions — ENG-485.
@@ -60,6 +61,7 @@ import {
  * 400 → unknown surface/action, or a malformed question/answer set on `compose`
  * 401 → not authenticated
  * 403 → not the workspace's creator and not staff
+ * 429 → over the per-user cap, on `compose` only (`questions` degrades to `available: false`)
  *
  * PRIVACY: nothing here logs a question, an option, an answer, or any client document.
  */
@@ -70,6 +72,20 @@ type Params = { params: Promise<{ workspaceId: string }> }
 
 /** Long enough to be unique per dialog opening, short enough that a bad one is obvious. */
 const MAX_FLOW_ID_CHARS = 64
+
+/**
+ * The cap on an unmetered LLM front door.
+ *
+ * Every allowed call is an OpenRouter completion plus three or four Supabase reads, and nothing
+ * downstream charges a credit for it. A remount loop or an idle hand on a keyboard would otherwise
+ * bill unbounded spend with only a count in the logs to notice it. `rate-limit.ts` exists for
+ * exactly this case — its docstring says so — and `/api/search/topic` already uses it.
+ *
+ * A whole guided flow is two calls (`questions` then `compose`), so this allows roughly six flows a
+ * minute per person: far above any real use, far below a loop.
+ */
+const GUIDED_MAX_PER_WINDOW = 12
+const GUIDED_WINDOW_MS = 60_000
 
 export async function POST(req: NextRequest, { params }: Params) {
   const { workspaceId } = await params
@@ -108,6 +124,30 @@ export async function POST(req: NextRequest, { params }: Params) {
     typeof body.flow_id === 'string' && body.flow_id.length > 0
       ? body.flow_id.slice(0, MAX_FLOW_ID_CHARS)
       : 'unknown'
+
+  /**
+   * Over the cap degrades the way every other failure here does, per action.
+   *
+   * `questions` reports `available: false`, so the operator simply gets the plain form — a 429 they
+   * could see would be an error about a feature they never asked for. `compose` returns the 429,
+   * because the dialog composes the answers itself when this call fails and nothing is lost by
+   * saying so.
+   */
+  const limit = checkRateLimit(
+    `guided-questions:${user.id}`,
+    GUIDED_MAX_PER_WINDOW,
+    GUIDED_WINDOW_MS,
+  )
+  if (!limit.allowed) {
+    if (body.action === 'questions') {
+      recordGuidedQuestionsUnavailable({ surface, reason: 'rate limited' })
+      return NextResponse.json({ available: false })
+    }
+    return NextResponse.json(
+      { error: 'Too many requests — try again in a moment.' },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec) } },
+    )
+  }
 
   if (body.action === 'questions') {
     const result = await generateGuidedQuestions(actor.client, {

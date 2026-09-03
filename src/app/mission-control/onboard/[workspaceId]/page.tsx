@@ -19,6 +19,7 @@ import { OnboardingGuidelineScreen } from '@/components/mission-control/Onboardi
 import { OnboardingFirstArticle } from '@/components/mission-control/OnboardingFirstArticle'
 import { deriveFindings } from '@/lib/clients/onboarding-findings'
 import {
+  INTERVIEW_SECTION_KEYS,
   filledInterviewSections,
   missingInterviewSections,
 } from '@/lib/clients/interview-sections'
@@ -780,8 +781,18 @@ export default async function OnboardClientPage({ params, searchParams }: Params
    * nothing happens"* — so a reload lost the fact that anything was in flight, and the screen
    * offered the transcript box again.
    */
-  const transcriptBuilding =
-    !masterLens && Object.keys((interview?.captured_answers ?? {}) as Record<string, unknown>).length > 0
+  const capturedAnswers = (interview?.captured_answers ?? {}) as Record<string, unknown>
+  /**
+   * ENG-485 — keyed on the SIX SECTIONS, not on "any key at all".
+   *
+   * `Object.keys(...).length > 0` was true for a `captured_answers` holding only `additional_notes`
+   * — which the interview PATCH path writes into this same jsonb column. That gave `building: true`
+   * with no filled section, so the gap derivation below (which counts sections) stayed empty and
+   * screen 3 showed the forever-spinner with nothing able to displace it: the bug this ticket
+   * exists to remove, reachable through the one state its own fix did not cover. Both readings now
+   * come from the same predicate, so they cannot disagree.
+   */
+  const transcriptBuilding = !masterLens && filledInterviewSections(capturedAnswers).length > 0
 
   /**
    * ENG-485 — the sections the transcript was read for and did not cover.
@@ -795,11 +806,27 @@ export default async function OnboardClientPage({ params, searchParams }: Params
    * Empty unless the extraction was PARTIAL. An interview with nothing captured has all six
    * missing, and the right screen for that is the transcript box.
    */
-  const capturedAnswers = (interview?.captured_answers ?? {}) as Record<string, unknown>
   const interviewGapSections =
     !masterLens && filledInterviewSections(capturedAnswers).length > 0
       ? missingInterviewSections(capturedAnswers)
       : []
+
+  /**
+   * The interview is complete, there is no voice guide, and nothing is building one.
+   *
+   * Read off the board's own `master_lens` row, which already folds the qa_lens and master_lens
+   * runs into one answer: `working` means a run is in flight, `unknown` means we could not read the
+   * runs at all. Anything else — queued (never enqueued), failed, or needs_input (a run that lost
+   * its slot to a concurrent one and parked) — means no one is coming, and the operator needs a
+   * button rather than a spinner. `unknown` deliberately does NOT count: claiming a stall we could
+   * not verify would put a restart in front of work that is actually running.
+   */
+  const masterLensRowState = board?.rows.find((r) => r.id === 'master_lens')?.state ?? 'unknown'
+  const voiceGuideStalled =
+    !masterLens
+    && filledInterviewSections(capturedAnswers).length === INTERVIEW_SECTION_KEYS.length
+    && masterLensRowState !== 'working'
+    && masterLensRowState !== 'unknown'
 
   const constraintLines = describeConstraints(applied)
 
@@ -847,6 +874,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
           hasVoiceGuide={Boolean(masterLens)}
           building={transcriptBuilding}
           gapSections={interviewGapSections}
+          voiceGuideStalled={voiceGuideStalled}
         />
       )}
 

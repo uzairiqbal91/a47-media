@@ -10,8 +10,9 @@
  *     sharp edge: the operator has answered, and returning nothing would lose work at the one
  *     moment the friction had already been spent.
  */
+import * as React from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 
 import { GuidedQuestionFlow } from '../GuidedQuestionFlow'
 
@@ -208,5 +209,59 @@ describe('the escape hatch', () => {
     renderFlow({ footer: <button type="button">I&apos;ll write it myself</button> })
 
     expect(await screen.findByText("I'll write it myself")).toBeTruthy()
+  })
+})
+
+
+describe('the spinner cannot become permanent', () => {
+  it('survives a parent re-render while the request is in flight', async () => {
+    // Both call sites pass inline arrows, so `onUnavailable` changed identity on every parent
+    // render. With it in the effect's dependency list the effect re-ran, its cleanup aborted the
+    // request still in flight, and a `started` ref then blocked the retry — leaving "Writing a few
+    // questions…" on screen forever, with no error and no fall-through to the plain form.
+    let resolveFetch: ((value: unknown) => void) | null = null
+    fetchMock.mockImplementation(
+      () => new Promise((resolve) => { resolveFetch = resolve }),
+    )
+
+    function Parent() {
+      const [, setTick] = React.useState(0)
+      return (
+        <>
+          <button type="button" onClick={() => setTick((t) => t + 1)}>re-render</button>
+          <GuidedQuestionFlow
+            workspaceId="w1"
+            surface="automation_instruction"
+            // Inline arrows, exactly as the real call sites pass them.
+            onComposed={() => {}}
+            onUnavailable={() => {}}
+          />
+        </>
+      )
+    }
+
+    render(<Parent />)
+    // Re-render the parent a few times mid-flight.
+    fireEvent.click(screen.getByText('re-render'))
+    fireEvent.click(screen.getByText('re-render'))
+
+    await act(async () => {
+      resolveFetch?.({ ok: true, json: async () => ({ available: true, questions: QUESTIONS }) })
+    })
+
+    expect(await screen.findByText('What should this write about?')).toBeTruthy()
+    // One question set asked for, not one per render.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the escape hatch WHILE the questions are being written', async () => {
+    // It used to render only once questions had arrived, which put the escape behind the wait it
+    // exists to escape from. On the onboarding gap that is the whole screen — no Cancel beside it.
+    fetchMock.mockImplementation(() => new Promise(() => {}))
+
+    renderFlow({ footer: <button type="button">I&apos;ll write it myself</button> })
+
+    expect(screen.getByText('Writing a few questions…')).toBeTruthy()
+    expect(screen.getByText("I'll write it myself")).toBeTruthy()
   })
 })

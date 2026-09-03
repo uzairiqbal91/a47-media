@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react'
 
 import { ClarifyingQuestions } from '@/components/workspace/ClarifyingQuestions'
 import type { ClarifyingAnswer, ClarifyingQuestion } from '@/lib/agent/clarifying-questions'
+import type { GuidedQuestionSurface } from '@/lib/clients/guided-questions'
 
 /**
  * ENG-485 — the guided walk-through, on a surface with no agent behind it.
@@ -34,7 +35,7 @@ import type { ClarifyingAnswer, ClarifyingQuestion } from '@/lib/agent/clarifyin
  * split in half.
  */
 
-export type GuidedQuestionSurface = 'automation_instruction' | 'interview_section'
+export type { GuidedQuestionSurface }
 
 export interface GuidedQuestionFlowProps {
   workspaceId: string
@@ -72,34 +73,44 @@ export function GuidedQuestionFlow({
   /**
    * One flow id per mount, so the server's `offered` and `answered` log lines join.
    *
-   * `useRef` and not `useState`: it must be stable across renders but nothing renders it, and it
-   * must be the SAME id for the two requests — a regenerated id would make every completed flow
-   * look like an abandoned one plus an orphaned answer.
+   * Assigned lazily rather than as `useRef(crypto.randomUUID())`: a ref's initial argument is
+   * evaluated on EVERY render and all but the first result thrown away, so the eager form minted a
+   * fresh UUID per keystroke-driven re-render for nothing.
    */
-  const flowId = useRef<string>(
-    typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  )
+  const flowId = useRef<string | null>(null)
+  if (flowId.current === null) {
+    flowId.current =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  }
 
   /**
-   * StrictMode mounts effects twice in development. Without this the dialog asks the model for two
-   * question sets, logs two `offered` lines for one opening, and shows whichever landed second.
+   * The callbacks live in refs so they are NOT effect dependencies.
+   *
+   * Both call sites pass inline arrows, so every parent render gave `onUnavailable` a new identity.
+   * With it in the dependency list the fetch effect re-ran on each of those renders, and its
+   * cleanup aborted the request that was still in flight — leaving "Writing a few questions…" on
+   * screen permanently, with no error and no fall-through to the plain form. That is the exact
+   * failure this component exists to prevent, produced by the component itself.
+   *
+   * With the deps below reduced to the three real inputs, a cleanup can now only mean unmount or a
+   * genuinely different question set, and aborting is the right thing to do in both.
    */
-  const started = useRef(false)
+  const onUnavailableRef = useRef(onUnavailable)
+  const onComposedRef = useRef(onComposed)
+  useEffect(() => { onUnavailableRef.current = onUnavailable }, [onUnavailable])
+  useEffect(() => { onComposedRef.current = onComposed }, [onComposed])
 
   /** The parent must hear "unavailable" exactly once, whatever order the failures arrive in. */
   const gaveUp = useRef(false)
   const giveUp = useCallback(() => {
     if (gaveUp.current) return
     gaveUp.current = true
-    onUnavailable()
-  }, [onUnavailable])
+    onUnavailableRef.current()
+  }, [])
 
   useEffect(() => {
-    if (started.current) return
-    started.current = true
-
     let cancelled = false
     const controller = new AbortController()
 
@@ -142,6 +153,8 @@ export function GuidedQuestionFlow({
       controller.abort()
     }
   }, [giveUp, sectionKey, surface, workspaceId])
+  // `giveUp` is stable (no deps). The three below are the real inputs: a change to any of them is
+  // a different question set and SHOULD refetch.
 
   const submit = useCallback(
     async (answers: ClarifyingAnswer[]) => {
@@ -161,23 +174,33 @@ export function GuidedQuestionFlow({
         })
         const data = res.ok ? ((await res.json()) as { text?: unknown }) : null
         const text = typeof data?.text === 'string' ? data.text.trim() : ''
-        onComposed(text.length > 0 ? text : joinAnswers(answers))
+        onComposedRef.current(text.length > 0 ? text : joinAnswers(answers))
       } catch {
-        onComposed(joinAnswers(answers))
+        onComposedRef.current(joinAnswers(answers))
       }
     },
-    [onComposed, questions, sectionKey, surface, workspaceId],
+    [questions, sectionKey, surface, workspaceId],
   )
 
+  /**
+   * The escape is rendered in EVERY phase, including this one.
+   *
+   * It used to appear only once questions had arrived, which put the escape behind the wait it
+   * exists to escape from. On the onboarding gap this is the whole screen — there is no Cancel
+   * beside it — so a slow model left the operator with a spinner and no way out at all.
+   */
   if (phase === 'loading') {
     return (
-      <p
-        className="flex items-center gap-2.5 py-2 text-sm text-muted-foreground"
-        aria-live="polite"
-      >
-        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-        <span>Writing a few questions…</span>
-      </p>
+      <div className="grid gap-2">
+        <p
+          className="flex items-center gap-2.5 py-2 text-sm text-muted-foreground"
+          aria-live="polite"
+        >
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>Writing a few questions…</span>
+        </p>
+        {footer}
+      </div>
     )
   }
 

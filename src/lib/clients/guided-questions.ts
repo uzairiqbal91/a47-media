@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouter, parseAIResponse, wrapUserContent } from '@/lib/ai'
+import { callOpenRouter, parseAIResponse, wrapDocumentContent, wrapUserContent } from '@/lib/ai'
 import {
   GUIDED_COMPOSE_SYSTEM_PROMPT,
   GUIDED_QUESTIONS_SYSTEM_PROMPT,
@@ -74,6 +74,16 @@ const COMPOSE_MAX_TOKENS = 1_024
 const COMPOSE_TEMPERATURE = 0.4
 
 /**
+ * Below the route's `maxDuration = 60`, deliberately.
+ *
+ * `callOpenRouter` defaults to 180s. A slow model would therefore have been killed by the platform
+ * at 60s instead of returning — which turns a recoverable "no questions this time, here is the
+ * plain form" into a dead request the browser waits out. Timing out on our own terms is what lets
+ * the fallback actually run.
+ */
+const MODEL_TIMEOUT_MS = 30_000
+
+/**
  * How much of the client's brand documents the model is shown.
  *
  * Deliberately a slice, not the whole thing. The voice guide runs to thousands of words and the
@@ -131,6 +141,7 @@ export async function generateGuidedQuestions(
     aiOutput = await callOpenRouter(GUIDED_QUESTIONS_SYSTEM_PROMPT, userPrompt, {
       maxTokens: QUESTION_MAX_TOKENS,
       temperature: QUESTION_TEMPERATURE,
+      timeout: MODEL_TIMEOUT_MS,
     })
   } catch (err) {
     return { status: 'unavailable', reason: `ai error: ${(err as Error).message}` }
@@ -214,6 +225,7 @@ export async function composeGuidedAnswer(
     const aiOutput = await callOpenRouter(GUIDED_COMPOSE_SYSTEM_PROMPT, userPrompt, {
       maxTokens: COMPOSE_MAX_TOKENS,
       temperature: COMPOSE_TEMPERATURE,
+      timeout: MODEL_TIMEOUT_MS,
     })
     const parsed = parseAIResponse<{ text?: unknown }>(aiOutput)
     const text = typeof parsed?.text === 'string' ? parsed.text.trim() : ''
@@ -304,8 +316,21 @@ async function buildSurfaceContext(
 
   const blocks = [wrapUserContent('client', facts.join('\n'), WRAPPED_MAX_CHARS)]
 
-  const voice = await readVoiceGuideOpening(client, params.workspaceId)
-  if (voice) blocks.push(wrapUserContent('their_voice_guide', voice, WRAPPED_MAX_CHARS))
+  /**
+   * The voice guide is read for the automation surface ONLY.
+   *
+   * On `interview_section` it is a query whose answer is knowable in advance: the gap screen renders
+   * only when no master lens exists, so this could return nothing but null — a round trip per flow,
+   * twice per flow once compose runs, bought for a guaranteed miss.
+   */
+  if (params.surface === 'automation_instruction') {
+    const voice = await readVoiceGuideOpening(client, params.workspaceId)
+    // `wrapDocumentContent`, not `wrapUserContent`: this is a markdown document, and
+    // `sanitizeForPrompt` collapses the runs of whitespace that carry its headings, lists and
+    // paragraph breaks — flattening the register the model is being shown it for. prompt-safety.ts
+    // says so in as many words, and `master_lens` is already a registered document tag.
+    if (voice) blocks.push(wrapDocumentContent('master_lens', voice, BRAND_CONTEXT_MAX_CHARS + 512))
+  }
 
   if (params.surface === 'interview_section') {
     if (!params.sectionKey) return { ok: false, reason: 'interview_section needs a sectionKey' }

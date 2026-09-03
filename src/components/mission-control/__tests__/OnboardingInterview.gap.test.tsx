@@ -21,6 +21,9 @@ vi.mock('@/components/mission-control/OnboardingInterviewGap', () => ({
   OnboardingInterviewGap: ({ missingSections }: { missingSections: string[] }) => (
     <div data-testid="gap-stub">{missingSections.join(',')}</div>
   ),
+  VoiceGuideRetry: ({ testId, lede }: { testId: string; lede: string }) => (
+    <div data-testid={testId}>{lede}</div>
+  ),
 }))
 vi.mock('@/components/mission-control/OnboardingTranscriptStep', () => ({
   OnboardingTranscriptStep: () => <div data-testid="transcript-stub" />,
@@ -41,6 +44,7 @@ function renderScreen(
       hasVoiceGuide={false}
       building={false}
       gapSections={[]}
+      voiceGuideStalled={false}
       {...overrides}
     />,
   )
@@ -109,5 +113,37 @@ describe('the poll', () => {
 
     vi.advanceTimersByTime(24_000)
     expect(routerMocks.refresh).toHaveBeenCalled()
+  })
+})
+
+
+describe('the third reading of `building`: stalled', () => {
+  it('offers a restart when the interview is complete and nothing is building', () => {
+    // `building` is true for BOTH "the chain is working" and "the chain died", and only the first
+    // had a screen. A chain that failed to enqueue, lost its run slot to a concurrent one, or died
+    // unwatched leaves exactly this — and the spinner claimed it was fine, forever.
+    renderScreen({ building: true, gapSections: [], voiceGuideStalled: true })
+
+    expect(screen.getByTestId('voice-guide-stalled')).toBeTruthy()
+    expect(screen.queryByTestId('transcript-building')).toBeNull()
+  })
+
+  it('prefers the GAP over the stall — a named missing section is the more useful truth', () => {
+    renderScreen({ building: true, gapSections: ['tone_style'], voiceGuideStalled: true })
+
+    expect(screen.getByTestId('gap-stub')).toBeTruthy()
+    expect(screen.queryByTestId('voice-guide-stalled')).toBeNull()
+  })
+
+  it('never claims a stall once a voice guide exists', () => {
+    renderScreen({ hasVoiceGuide: true, building: true, voiceGuideStalled: true })
+    expect(screen.queryByTestId('voice-guide-stalled')).toBeNull()
+  })
+
+  it('stops polling while stalled — nothing is running to wait for', () => {
+    renderScreen({ building: true, gapSections: [], voiceGuideStalled: true })
+
+    vi.advanceTimersByTime(60_000)
+    expect(routerMocks.refresh).not.toHaveBeenCalled()
   })
 })
