@@ -145,7 +145,26 @@ The house style, from the Figma Brand Book and confirmed by a slide-by-slide aud
 
 - **Colours in the book**: red #D35152, charcoal #242424, white; secondary cream #FDEED8, yellow #FFE8A3, blue-charcoal #37505C, rust #973126. **Colours in practice**: red, a near-black charcoal, white, and cream on accent slides. Yellow never appears; blue-charcoal appeared only in June.
 - **Type**: Fraunces (serif) for headlines and sub-heads, Inter (sans) for sublines, body, labels and buttons. Italics only for captions and quotes. Sentence case and title case both occur; ALL CAPS only inside reel bands.
-- **Logo**: the "A47 / news ai" lockup, white, top-left at about a 6% inset on every carousel slide including the end card; top-right on produced-video reels; a black-and-red variant over pale footage.
+- **Logo, in practice**: the "A47 / news ai" lockup, white, top-left at about a 6% inset on every carousel slide including the end card; top-right on produced-video reels; a black-and-red variant over pale footage.
+
+**Logo, as the Brand Book specifies it.** Read from the Figma Brand Book on 2026-09-04. These are the rules the audit could not see from the posts alone, and three of them the posts break.
+
+- **The mark.** The icon is the letter A merged with the hands of a clock at 9 PM, "the moment when news traditionally commands the highest attention". It is built to stay recognisable at favicon, app-icon and broadcast sizes.
+- **Two lockups.** Horizontal (icon and wordmark side by side) and vertical (wordmark stacked under the icon). Both are described as "the A47 icon and the wordmark in a single, balanced composition", so neither is the default; pick by the space available.
+- **Clear space, both lockups.** A margin of 1x on all four sides, where 1x is half the height of the "M" in "Media". Nothing may enter it: no text, no graphics, no other visual element.
+- **Minimum size.** Horizontal lockup: never below 30 px on screen (0.1 inch in print). Vertical lockup: never below 50 px on screen (0.17 inch in print).
+- **Mark clear space.** For the icon on its own, the reference unit is the circular element where the A meets the needle. That distance is the minimum clear space on every side.
+- **Primary colour use.** The two-tone logo (red A47, charcoal Media) is for **white backgrounds only**, and specifically for corporate branding. On any primary-colour background the logo must go monotone, white or charcoal, for contrast.
+- **Secondary colour use.** On complex or solid coloured backgrounds, including photography, use monotone white or charcoal, chosen by whichever gives the most contrast. The Brand Book shows it working on cream, yellow, blue-charcoal, a photograph and a rust pattern.
+- **Profile and app icon.** A rounded square in coral red or charcoal carrying the stacked vertical lockup in white.
+
+**Where the posts break the Brand Book.** Worth deciding whether to fix the posts or amend the book, because the agent will inherit whichever is written down:
+
+1. **Clear space is routinely violated.** Headlines, red bands and photo subjects sit hard against the lockup on many covers. The 1x rule is the most-broken rule in the book.
+2. **Two-tone on non-white backgrounds.** The book restricts the red-and-charcoal lockup to white; the audit found it over photographs and coloured grounds, where the book requires monotone.
+3. **Legibility below the intent of the minimum-size rule.** The white lockup disappearing into pale images is a contrast failure rather than a size one, but it is the same rule's purpose.
+
+**A defect in the Brand Book itself.** The vertical lockup's minimum-size paragraph reads "the horizontal logo lockup should never be reproduced smaller than 0.17 inches or 50 pixels". The number is the vertical one; the word "horizontal" is a copy-paste error from the panel next to it. Worth correcting at source before anything is built from it.
 - **Carousel covers, T1 photo-headline card** (4:5): full-bleed photo, dark gradient over the lower 35 to 45%, white bold serif headline of 2 to 4 lines starting around 70% of the height, a thin red rule about 75% wide, one line of white sans subline. About half the covers drop the rule or the subline. Variants: a red kicker label ("BREAKING NEWS", "WEATHER UPDATE") above the headline in place of the rule; a data card with stat lines and an italic "Via Gulf News | date" footer.
 - **Inner slides, T2 photo-detail**: photo, serif sub-head of 2 to 6 words (often a question: "What changed?", "Why now?", "What's next?"), 2 to 5 lines of sans body, logo top-left. A location line is rare.
 - **Dark accent slides** (from late June, standard by mid August): the **curved-photo slide** (charcoal ground, photo clipped top-right by a curve with a thick red edge, sub-head and body below) followed by the **quote-glyph text slide** (charcoal, a large red closing-quote glyph, red rule, sub-head, body; the glyph is decorative, no quotation). Earlier accent slides: a red-to-rust gradient list card with cream serif title, a blue-charcoal diagonal split, a red chevron slide for features and obituaries.
@@ -319,7 +338,7 @@ If no answer arrives by 10:30, do not publish; post a reminder and hold. Never l
 
 **Carousel (5 to 7 slides, 4:5):**
 
-- Cover (T1): a real, relevant photo of the actual subject and place (not generic skyline b-roll, not a sunny file photo for a fire); dark gradient over the lower third; logo top-left; white serif headline of at most nine words in sentence case; thin red rule; one-line sans subline that adds the second fact. Use the red kicker label only for genuinely breaking or time-critical items.
+- Cover (T1): a real, relevant photo of the actual subject and place (not generic skyline b-roll, not a sunny file photo for a fire); dark gradient over the lower third; logo top-left with its 1x clear space kept empty; white serif headline of at most nine words in sentence case; thin red rule; one-line sans subline that adds the second fact. Use the red kicker label only for genuinely breaking or time-critical items.
 - Slides 2 to n-1: follow the 5-slide rhythm for explainers: a T2 photo slide ("What happened"), the curved-photo slide ("Who is affected" or "Why now"), the quote-glyph text slide ("What it means" or "What's next"). One idea per slide; serif sub-head of 2 to 6 words; at most 45 words of sans body; the logo visible on every slide (add a dark backing if the photo is pale).
 - Last slide: the house end card, with the question that the caption also asks and the website link.
 - Number list items when the cover promises a count, and make the count match. Listicles use T2 photo slides only, 8 to 10 slides.
@@ -343,12 +362,13 @@ Reject and rebuild if any of these fail:
 2. Every number on the cover appears in the caption, and both match the source; no hedge ("could", "expected") on the cover that the caption asserts, or the reverse.
 3. Photo or clip is of the actual subject and place; if a file photo is used, it says "File photo"; no AI-generated image unless labelled "Illustration" and free of gibberish text; no stock watermark; no reused image from the last week.
 4. No identifiable minors; faces obscured where the sensitivity rule applies; third-party frames carry a credit and no broadcaster scoreboard or burned-in subtitles.
-5. Logo legible on every slide; nothing important inside the outer 8% of the frame; the reel band does not cut across faces or the subject.
-6. Headline states a fact, not a pun on the bucket name; "reportedly" requires a named source in the caption; standing law is not framed as "new".
-7. Source credit present; company tags present; bucket hashtag matches the bucket in the sheet.
-8. The brand-safety gate re-run on the finished copy and on any tweets shown: nothing reads as criticism of authorities, nothing political, nothing celebratory about a contested occasion, no hate speech reproduced.
-9. The piece does not repeat the last three days.
-10. Slide count between 2 and 10; reel between 10 and 30 s for a 70/30; one case convention and one bullet style throughout.
+5. Logo legible on every slide, and the Brand Book's logo rules hold: clear space of 1x on all four sides (1x = half the height of the "M" in "Media") with nothing inside it; at least 30 px for the horizontal lockup and 50 px for the vertical; two-tone red-and-charcoal only on white, monotone white or charcoal on every colour, photograph or pattern.
+6. Nothing important inside the outer 8% of the frame; the reel band does not cut across faces or the subject.
+7. Headline states a fact, not a pun on the bucket name; "reportedly" requires a named source in the caption; standing law is not framed as "new".
+8. Source credit present; company tags present; bucket hashtag matches the bucket in the sheet.
+9. The brand-safety gate re-run on the finished copy and on any tweets shown: nothing reads as criticism of authorities, nothing political, nothing celebratory about a contested occasion, no hate speech reproduced.
+10. The piece does not repeat the last three days.
+11. Slide count between 2 and 10; reel between 10 and 30 s for a 70/30; one case convention and one bullet style throughout.
 
 ## 2.8 Publish and log
 
