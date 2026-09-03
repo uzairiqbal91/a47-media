@@ -291,7 +291,7 @@ Three behavioural rules travel with it. It is **recomputed at publish, never tru
 ### Brand kit
 The per-workspace record of how a client's content should look and sound in production — its Visual identity, reference imagery, watermark, video and voice configuration. One per workspace, and the artifact every generated image and video is branded from.
 
-It is the counterpart to the Master Lens rather than a part of it: the lens says how the client writes, the brand kit says how the client's output looks. Unlike the lens and the Editorial guideline, it carries no approval step and no confirmation marker, so a value corrected by hand has nothing recording that a human chose it — the next ingest overwrites the whole record with what it observes.
+It is the counterpart to the Master Lens rather than a part of it: the lens says how the client writes, the brand kit says how the client's output looks. Unlike the lens and the Editorial guideline, it carries no approval step and no confirmation marker, so a value corrected by hand has nothing recording that a human chose it — re-running the ingest overwrites the fields it derives with what it observes, and cannot tell a human's correction from a stale inference.
 
 ### Visual identity
 The description of a client's visual style — palette, typography, composition, photography style, mood, recurring subjects — derived by a vision pass over the client's own published imagery and held on the Brand kit.
@@ -564,6 +564,11 @@ The cheapest-sufficient production class of a Cut: a plain typographic card, a s
 The final assembly step shared by every Reel format: rather than rendering on a server, the generator emits a local recipe the user runs to stitch the clips, stills, cards, and voiceover into the finished video.
 
 ## Database
+
+### Wholesale write
+A write that replaces an entire JSON column with the object the caller sent, rather than merging the fields it named into what is already stored.
+
+It is a reasonable default — it keeps stored objects minimal and avoids explicit nulls every reader would have to special-case — but it makes the *sender* responsible for every field in the column, including ones it does not display and cannot edit. That responsibility is unenforceable the moment two surfaces write the same column: each holds a copy from the moment it loaded, and neither is told when the other saves. A copy that has gone stale is then written back faithfully, which silently reverts whatever the other surface just set. The protection is not asking every sender to carry the whole object correctly, but denying them the chance: the server keeps the fields a caller does not own, and a field with more than one interested writer gets its own dedicated way to be changed, so an omitted or stale value can fail to update something but never overwrite it.
 
 ### Schema baseline
 A verified snapshot of the production database's schema, restored to stand up a real Postgres for testing. It is deliberately **not** a migration: it already contains everything the historical migration deltas did, so replaying those deltas on top of it fails. New migrations stack on top of it by date; the historical ones become archival.
