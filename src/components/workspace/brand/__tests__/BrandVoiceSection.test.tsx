@@ -115,9 +115,10 @@ describe('choosing a voice', () => {
     expect(posts[0]).toEqual({ cloned_voice_id: 'clone-1' })
   })
 
-  it('sends the WHOLE video config with a stock voice, so the other settings survive', async () => {
-    // The brand-kit write replaces `video_config` wholesale: sending the slug alone would reset
-    // the aspect ratio and visual style the operator chose.
+  it('sends the voice on its OWN field, carrying no other video settings', async () => {
+    // The earlier version posted the whole `video_config` so the aspect ratio would survive the
+    // wholesale write. That is exactly what made a stale copy dangerous: any client holding the
+    // blob could move the voice. The voice now travels alone and the server keeps the rest.
     const { posts } = mockFetch({})
     render(<BrandVoiceSection workspaceId={WS} />)
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
@@ -125,14 +126,8 @@ describe('choosing a voice', () => {
     fireEvent.click(within(screen.getByTestId('voice-row-Liam')).getByRole('button', { name: 'Use' }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]).toEqual({
-      video_config: expect.objectContaining({
-        voiceSlug: 'elevenlabs-liam',
-        voiceSource: 'voice_samples',
-        visualStyle: 'cinematic',
-        aspectRatio: '9:16',
-      }),
-    })
+    expect(posts[0]).toEqual({ brand_voice: { slug: 'elevenlabs-liam', source: 'voice_samples' } })
+    expect(posts[0]).not.toHaveProperty('video_config')
   })
 
   it('offers no Use button on the voice already in use', async () => {

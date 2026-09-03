@@ -180,16 +180,11 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
       const body =
         choice.kind === 'clone'
           ? { cloned_voice_id: choice.id }
-          : {
-              // The whole config, because the write REPLACES it wholesale: sending the slug alone
-              // would silently reset the aspect ratio and visual style. The source travels with
-              // the slug so the server validates against the catalogue it actually came from.
-              video_config: {
-                ...(state?.videoConfig ?? {}),
-                voiceSlug: choice.slug,
-                voiceSource: 'voice_samples' satisfies VoiceSource,
-              },
-            }
+          // `brand_voice` is the ONLY way to move the voice. It deliberately carries no other
+          // video settings: the server keeps those as stored, so this save cannot reset an aspect
+          // ratio, and a save from the video panel cannot move the voice. Sending the whole config
+          // is what let a stale copy revert a voice someone had just chosen.
+          : { brand_voice: { slug: choice.slug, source: 'voice_samples' satisfies VoiceSource } }
       const res = await fetch(`/api/w/${workspaceId}/brand-kit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

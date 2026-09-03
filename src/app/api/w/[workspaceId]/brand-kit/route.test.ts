@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockGetUser = vi.fn()
 const mockResolveActor = vi.fn()
 const cloneFilters: Array<[string, unknown]> = []
+/** Which catalogues the voice gate consulted — empty proves it never ran. */
+const voiceLookups: string[] = []
 let ownedClone: Record<string, unknown> | null = { id: 'clone-1', publisher_id: 'user-1', client_workspace_id: null }
 /** What the route wrote, so "one brand voice" can be asserted on the ROW, not on intent. */
 let lastUpdate: Record<string, unknown> | null = null
@@ -22,8 +24,8 @@ function makeQuery(table: string) {
   q.maybeSingle = async () => {
     if (table === 'cloned_voices') return { data: ownedClone, error: null }
     // A system stock voice: `created_by IS NULL`, so any actor may configure it.
-    if (table === 'video_voices') return { data: { slug: 'liam' }, error: null }
-    if (table === 'voice_samples') return { data: { slug: 'liam' }, error: null }
+    if (table === 'video_voices') { voiceLookups.push(table); return { data: { slug: 'liam' }, error: null } }
+    if (table === 'voice_samples') { voiceLookups.push(table); return { data: { slug: 'liam' }, error: null } }
     if (table === 'brand_kits') return { data: { video_config: storedVideoConfig }, error: null }
     return { data: null, error: null }
   }
@@ -65,6 +67,7 @@ const request = (cloneId: string) => ({ json: async () => ({ cloned_voice_id: cl
 beforeEach(() => {
   vi.clearAllMocks()
   cloneFilters.length = 0
+  voiceLookups.length = 0
   ownedClone = { id: 'clone-1', publisher_id: 'user-1', client_workspace_id: null }
   lastUpdate = null
   storedVideoConfig = {}
@@ -117,7 +120,9 @@ describe('one brand voice', () => {
   })
 
   it('choosing a stock voice unlinks the clone it replaces', async () => {
-    const res = await POST(send({ video_config: { voiceSlug: 'liam' } }), context)
+    // The voice moves through `brand_voice`, never through video_config — see the residual-case
+    // describe at the end of this file for why a slug riding in video_config is now ignored.
+    const res = await POST(send({ brand_voice: { slug: 'liam', source: 'voice_samples' } }), context)
 
     expect(res.status).toBe(200)
     expect(lastUpdate).toMatchObject({ cloned_voice_id: null })
@@ -125,7 +130,7 @@ describe('one brand voice', () => {
 
   it('refuses a single save that tries to set both', async () => {
     const res = await POST(
-      send({ cloned_voice_id: 'clone-1', video_config: { voiceSlug: 'liam' } }),
+      send({ cloned_voice_id: 'clone-1', brand_voice: { slug: 'liam', source: 'voice_samples' } }),
       context,
     )
 
@@ -219,7 +224,7 @@ describe('a video-settings save cannot change the brand voice', () => {
   it('still lets the voice picker set a voice', async () => {
     storedVideoConfig = {}
     const request = { json: async () => ({
-      video_config: { voiceSlug: 'liam', voiceSource: 'voice_samples', aspectRatio: '9:16' },
+      brand_voice: { slug: 'liam', source: 'voice_samples' },
     }) } as never
 
     const response = await POST(request, context)
@@ -228,5 +233,55 @@ describe('a video-settings save cannot change the brand voice', () => {
     expect(lastUpdate?.video_config).toMatchObject({ voiceSlug: 'liam', voiceSource: 'voice_samples' })
     // …and choosing a stock voice still unlinks the clone it replaces.
     expect(lastUpdate?.cloned_voice_id).toBeNull()
+  })
+
+  it('clears the voice when the picker sends null', async () => {
+    storedVideoConfig = { voiceSlug: 'cherry', voiceSource: 'voice_samples' }
+    const request = { json: async () => ({ brand_voice: null }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    expect(lastUpdate?.video_config).not.toHaveProperty('voiceSlug')
+  })
+})
+
+describe('a stale panel copy that carries an OLD voice', () => {
+  it('must not unlink the clone that replaced it', async () => {
+    // Sequence: a stock voice is stored; the video panel mounts and caches it; the operator then
+    // links a clone (server clears voiceSlug); the operator saves an aspect ratio. The panel posts
+    // the voice it cached — a slug the workspace no longer uses — and the one-voice rule reads it
+    // as "choosing a stock voice" and unlinks the clone.
+    storedVideoConfig = {}
+    const request = { json: async () => ({
+      video_config: { voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '16:9' },
+    }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    expect(lastUpdate?.cloned_voice_id).not.toBeNull()
+  })
+
+  it('discards the stale slug rather than reinstating it', async () => {
+    storedVideoConfig = {}
+    const request = { json: async () => ({
+      video_config: { voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '16:9' },
+    }) } as never
+
+    const response = await POST(request, context)
+
+    // The aspect ratio it DID own is saved; the voice it does not own is not.
+    expect(lastUpdate?.video_config).toMatchObject({ aspectRatio: '16:9' })
+    expect(lastUpdate?.video_config).not.toHaveProperty('voiceSlug')
+  })
+
+  it('does not consult the catalogue for a slug riding in video_config', async () => {
+    // A slug the panel merely echoed is not a choice, so validating it could 400 an aspect-ratio
+    // save over a voice the operator never touched.
+    storedVideoConfig = {}
+    voiceLookups.length = 0
+    await POST({ json: async () => ({ video_config: { voiceSlug: 'gone-from-catalogue' } }) } as never, context)
+    expect(voiceLookups).toEqual([])
   })
 })

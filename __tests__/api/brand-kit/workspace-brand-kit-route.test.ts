@@ -197,26 +197,46 @@ describe('POST workspace brand-kit', () => {
 
     expect(captured.update).toBeDefined()
     expect(captured.update!.video_config).toEqual({
-      voiceSlug: 'ali',
       visualStyle: 'anime',
       preferredModel: 'vaporware-9000',
       // aspectRatio (vertical default) and qualityTier (bad enum) are both absent.
+      // voiceSlug is absent too, and NOT because it was malformed: the voice is no longer part of
+      // video_config's writable surface. It is stored there but changed only through
+      // `brand_voice`, because a slug riding in this blob cannot be told apart from a stale
+      // client copy replaying the voice it cached at mount.
     })
   })
 
-  it('rejects a voiceSlug the operator does not own (system/owned only) — #343 KTD3', async () => {
+  it('rejects a brand voice the operator does not own (system/owned only) — #343 KTD3', async () => {
     const captured: { update?: Record<string, unknown> } = {}
     // video_voices lookup returns no row → the slug is neither a system voice nor operator-owned.
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured, null) } as never)
 
+    // The gate moved with the field: the voice is now set through `brand_voice`, so that is where
+    // ownership is enforced. The guarantee is unchanged.
     const res = await POST(
-      req({ video_config: { voiceSlug: 'someone-elses-private-voice' } }),
+      req({ brand_voice: { slug: 'someone-elses-private-voice', source: 'video_voices' } }),
       { params },
     )
     // The narration read paths dropped their read-time ownership arm on the premise this write gate
     // exists; without it an operator could point client narration at another user's private voice.
     expect(res.status).toBe(400)
     expect(captured.update).toBeUndefined()
+  })
+
+  it('does not let an unowned voice in through video_config instead — #343 KTD3', async () => {
+    // The gate moved to `brand_voice`; this proves the old door is shut rather than unguarded.
+    const captured: { update?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured, null) } as never)
+
+    const res = await POST(
+      req({ video_config: { voiceSlug: 'someone-elses-private-voice', visualStyle: 'anime' } }),
+      { params },
+    )
+
+    // Not a 400 — there is nothing to refuse, because the slug is discarded rather than stored.
+    expect(res.status).toBe(200)
+    expect(captured.update!.video_config).not.toHaveProperty('voiceSlug')
   })
 
   it('stores video_config on CREATE when the workspace has no kit yet', async () => {
