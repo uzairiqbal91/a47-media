@@ -39,6 +39,128 @@ function strongest(
   )
 }
 
+/**
+ * ENG-515 — a title set on two lines is ONE headline, not two.
+ *
+ * Measured on prod 2026-09-02 (Daman Markets). The reference carries "The Illusion of / being
+ * busy" — five words on two staggered lines. The vision pass read both lines correctly and named
+ * them `headline_part_1` / `headline_part_2`, but `compileLayout` asks `strongest()` for a SINGLE
+ * headline component. Part 1 won on a confidence tie, part 2 was discarded, and every content
+ * slide compiled a 3-word, one-line headline with no body. The writer produced "Fed Probability"
+ * and the whole-slide model drew two words at hero scale.
+ *
+ * The analyser already has a line-merging rule (`mergeAdjacentOcrParagraphs`) and it could not
+ * have helped twice over: it runs only on Tesseract OCR paragraphs, and its thresholds (0.018
+ * vertical gap, 0.55 horizontal overlap) reject a STAGGERED title — this one gaps 0.040 and
+ * overlaps 0.52. So the join happens here instead, on whatever the analyser produced.
+ *
+ * Two ways in, deliberately different in strictness:
+ *   - The analyser SAID they are parts of one block (`<prefix>_part_N`). That is the strongest
+ *     evidence available, so geometry only has to be sane — three line-heights.
+ *   - No such claim: geometry alone has to carry it, so the gap is one and a half line-heights and
+ *     the two parts must be set at a comparable size. A title and a small kicker two-thirds down
+ *     the slide are two blocks, and merging them would invent a headline the reference never had.
+ */
+const STACKABLE_TEXT_ROLES: ReadonlySet<AnalysedComponent['role']> = new Set(['headline', 'body'])
+
+/** `headline_part_2` → `headline`; undefined for an id that is not a numbered part. */
+function stackedPartPrefix(componentId: string | undefined): string | undefined {
+  return /^([a-z][a-z0-9_]*?)_part_\d+$/.exec(componentId ?? '')?.[1]
+}
+
+function unionBox(
+  a: AnalysedComponent['box'],
+  b: AnalysedComponent['box'],
+): AnalysedComponent['box'] {
+  const x = Math.min(a.x, b.x)
+  const y = Math.min(a.y, b.y)
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  }
+}
+
+function horizontalOverlap(a: AnalysedComponent['box'], b: AnalysedComponent['box']): number {
+  return Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x))
+}
+
+function continuesTextBlock(previous: AnalysedComponent, next: AnalysedComponent): boolean {
+  if (previous.role !== next.role) return false
+  if (!STACKABLE_TEXT_ROLES.has(previous.role)) return false
+  if (horizontalOverlap(previous.box, next.box) <= 0) return false
+
+  const prefix = stackedPartPrefix(previous.componentId)
+  const declaredSameBlock = prefix != null && prefix === stackedPartPrefix(next.componentId)
+
+  // One line of the block we are extending, used as the unit for "how far apart is too far".
+  const lineHeight = previous.box.height / Math.max(1, previous.lineCount ?? 1)
+  const gap = next.box.y - (previous.box.y + previous.box.height)
+  if (gap > lineHeight * (declaredSameBlock ? 3 : 1.5)) return false
+  if (declaredSameBlock) return true
+
+  const previousSize = previous.typography?.sizePx
+  const nextSize = next.typography?.sizePx
+  if (previousSize != null && nextSize != null) {
+    const larger = Math.max(previousSize, nextSize)
+    if (Math.abs(previousSize - nextSize) > larger * 0.25) return false
+  }
+  return true
+}
+
+/**
+ * Fold stacked parts of one text block into a single component, top to bottom.
+ *
+ * Returns copies — the caller's analysis is never mutated — and the number of joins made, so the
+ * slide can record what happened rather than silently reporting different geometry than it read.
+ */
+function mergeStackedTextComponents(
+  components: AnalysedComponent[],
+): { components: AnalysedComponent[]; merges: number } {
+  const ordered = [...components].sort((left, right) => left.box.y - right.box.y || left.box.x - right.box.x)
+  const merged: AnalysedComponent[] = []
+  let merges = 0
+  for (const component of ordered) {
+    const previous = merged.at(-1)
+    if (!previous || !continuesTextBlock(previous, component)) {
+      merged.push({ ...component })
+      continue
+    }
+    merges += 1
+    previous.box = unionBox(previous.box, component.box)
+    previous.lineCount = (previous.lineCount ?? 1) + (component.lineCount ?? 1)
+    previous.wordCount = (previous.wordCount ?? 0) + (component.wordCount ?? 0)
+    const text = [previous.text, component.text].filter(Boolean).join(' ').trim()
+    if (text) previous.text = text.slice(0, 500)
+    // The join is only as trustworthy as its weaker half.
+    previous.evidence = {
+      ...previous.evidence,
+      confidence: Math.min(previous.evidence.confidence, component.evidence.confidence),
+    }
+    const prefix = stackedPartPrefix(previous.componentId)
+    if (prefix) previous.componentId = prefix
+  }
+  return { components: merged, merges }
+}
+
+/** Apply {@link mergeStackedTextComponents} to every analysed slide, recording each join. */
+function withStackedTextMerged(analysis: ReferenceCarouselAnalysis): ReferenceCarouselAnalysis {
+  return {
+    ...analysis,
+    slides: analysis.slides.map((slide) => {
+      if (slide.status !== 'analysed') return slide
+      const { components, merges } = mergeStackedTextComponents(slide.components)
+      if (merges === 0) return slide
+      return {
+        ...slide,
+        components,
+        warnings: [...slide.warnings, `stacked_text_parts_merged:${merges}`],
+      }
+    }),
+  }
+}
+
 function preferredRoleForSlideClass(
   slide: ReferenceCarouselAnalysis['slides'][number],
 ): CarouselSlideArchetype['role'] {
@@ -399,8 +521,11 @@ function compileSemanticStyleSystem(
 
 export function compileCarouselReferenceLayouts(
   profile: CarouselStyleProfile,
-  analysis: ReferenceCarouselAnalysis,
+  rawAnalysis: ReferenceCarouselAnalysis,
 ): CarouselStyleProfile {
+  // ENG-515 — join stacked title lines ONCE, here, so the compiled layout, the semantic style
+  // system and the stored `referenceAnalysis` cannot disagree about how many headlines a slide has.
+  const analysis = withStackedTextMerged(rawAnalysis)
   const referenceSequence = profile.referenceSequence.map((entry) => {
     const slide = analysis.slides.find((candidate) => candidate.position === entry.position)
     let archetype = profile.slideArchetypes.find(
