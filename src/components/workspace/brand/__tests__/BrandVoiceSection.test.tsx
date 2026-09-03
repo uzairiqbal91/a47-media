@@ -126,7 +126,7 @@ describe('choosing a voice', () => {
     fireEvent.click(within(screen.getByTestId('voice-row-Liam')).getByRole('button', { name: 'Use' }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]).toEqual({ brand_voice: { slug: 'elevenlabs-liam', source: 'voice_samples' } })
+    expect(posts[0]).toEqual({ narration_voice: { slug: 'elevenlabs-liam', source: 'voice_samples' } })
     expect(posts[0]).not.toHaveProperty('video_config')
   })
 

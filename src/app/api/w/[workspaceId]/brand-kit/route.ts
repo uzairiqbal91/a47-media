@@ -117,7 +117,7 @@ export async function POST(
     let videoConfigStored = resolvedVideoConfig ? serializeVideoConfig(resolvedVideoConfig) : undefined
 
     /**
-     * ─── The brand voice is NOT part of `video_config`'s writable surface ───
+     * ─── The narration voice is NOT part of `video_config`'s writable surface ───
      *
      * It is STORED there (`voiceSlug`/`voiceSource`), but it is CHANGED only through this
      * dedicated field. The two are deliberately different things.
@@ -131,26 +131,35 @@ export async function POST(
      *
      * So the ambiguity is removed rather than adjudicated. A `video_config` write never carries
      * voice intent — whatever slug it contains is discarded and the stored voice is spliced back —
-     * and `brand_voice` is the only way to move it: `{slug, source}` to set one, `null` to clear.
+     * and `narration_voice` is the only way to move it: `{slug, source}` to set one, `null` to clear.
      * A stale copy can then fail to update the voice, which is harmless, but never revert it.
      */
-    const brandVoiceProvided = Object.prototype.hasOwnProperty.call(body, 'brand_voice')
-    let brandVoice: { slug: string; source: VoiceSource } | null = null
-    if (brandVoiceProvided) {
-      const raw = (body as { brand_voice?: unknown }).brand_voice
+    const narrationVoiceProvided = Object.prototype.hasOwnProperty.call(body, 'narration_voice')
+    let narrationVoice: { slug: string; source: VoiceSource } | null = null
+    if (narrationVoiceProvided) {
+      const raw = (body as { narration_voice?: unknown }).narration_voice
       if (raw !== null) {
         const candidate = raw as { slug?: unknown; source?: unknown }
         const slug = typeof candidate?.slug === 'string' ? candidate.slug.trim() : ''
         if (!slug) {
           return NextResponse.json(
-            { error: 'brand_voice must be { slug, source } or null' },
+            { error: 'narration_voice must be { slug, source } or null' },
             { status: 400 },
           )
         }
-        const source = VOICE_SOURCES.includes(candidate?.source as VoiceSource)
-          ? (candidate.source as VoiceSource)
-          : LEGACY_VOICE_SOURCE
-        brandVoice = { slug, source }
+        // An unknown catalogue is refused rather than coerced. Defaulting it would send the
+        // ownership gate to the wrong list and answer "that voice is not available" for a voice
+        // that exists — and on the day the two catalogues share a slug, would store the wrong one.
+        // `LEGACY_VOICE_SOURCE` means "written before the catalogue was recorded"; it is not a
+        // fallback for a bad value on a fresh write.
+        if (candidate?.source !== undefined && !VOICE_SOURCES.includes(candidate.source as VoiceSource)) {
+          return NextResponse.json(
+            { error: `narration_voice.source must be one of: ${VOICE_SOURCES.join(', ')}` },
+            { status: 400 },
+          )
+        }
+        const source = (candidate?.source as VoiceSource | undefined) ?? LEGACY_VOICE_SOURCE
+        narrationVoice = { slug, source }
       }
     }
 
@@ -176,13 +185,13 @@ export async function POST(
     // picker offers; it has no per-user rows, so its whole contents are system voices and the
     // ownership arm has nothing to add. `video_voices` keeps the arm exactly as it was, because
     // that is the list that can hold a private registration.
-    if (brandVoice) {
+    if (narrationVoice) {
       const admitted =
-        brandVoice.source === 'voice_samples'
+        narrationVoice.source === 'voice_samples'
           ? await client
               .from('voice_samples')
               .select('slug')
-              .eq('slug', brandVoice.slug)
+              .eq('slug', narrationVoice.slug)
               // A CLOSED set, matching exactly what `resolveStudioCatalogueVoice` can turn into a
               // VoiceConfig. Excluding only ILMU would admit any provider added later: the slug
               // would store, the screen would show it in use, and every piece would silently fall
@@ -192,7 +201,7 @@ export async function POST(
           : await client
               .from('video_voices')
               .select('slug')
-              .eq('slug', brandVoice.slug)
+              .eq('slug', narrationVoice.slug)
               .eq('status', 'active')
               .or(`created_by.is.null,created_by.eq.${user.id}`)
               .maybeSingle()
@@ -264,16 +273,19 @@ export async function POST(
     // The resolver still has a defensive tiebreak for a row carrying both — a hand-edited kit —
     // but this is what keeps that state unreachable through the product.
     const linkingClone = clonedVoiceIdStored != null
-    const choosingStockVoice = brandVoice !== null
+    const choosingStockVoice = narrationVoice !== null
     if (linkingClone && choosingStockVoice) {
       return NextResponse.json(
         { error: 'Choose one brand voice: a cloned voice or a stock voice, not both in one save.' },
         { status: 400 },
       )
     }
-    if (choosingStockVoice && !clonedVoiceIdProvided) {
-      // Unlink the clone the stock voice replaces. Reachable only from an explicit `brand_voice`,
-      // so a stale panel echo can no longer trip it.
+    if (narrationVoiceProvided && !clonedVoiceIdProvided) {
+      // Unlink the clone, whether a stock voice REPLACES it or the caller is clearing the voice
+      // outright. Keying this on "a stock voice was named" would let `narration_voice: null`
+      // report success while the clone stayed the effective voice — a documented clear that
+      // silently does nothing. Reachable only from an explicit `narration_voice`, so a stale
+      // panel echo still cannot trip it.
       clonedVoiceIdProvided = true
       clonedVoiceIdStored = null
     }
@@ -282,37 +294,53 @@ export async function POST(
      * ─── The voice on the row is decided HERE, for every write, from intent only ───
      *
      * Three inputs, in order: linking a clone clears the stock voice it replaces; an explicit
-     * `brand_voice` sets or clears it; anything else leaves it exactly as stored. The incoming
-     * `video_config.voiceSlug` is never consulted — see the note where `brand_voice` is parsed.
+     * `narration_voice` sets or clears it; anything else leaves it exactly as stored. The incoming
+     * `video_config.voiceSlug` is never consulted — see the note where `narration_voice` is parsed.
      *
      * This runs even when the request carried no `video_config`, because linking a clone or
      * clearing the voice has to be persisted somewhere, and that somewhere is this column.
      */
-    const needsVoiceWrite = videoConfigProvided || linkingClone || brandVoiceProvided
+    const needsVoiceWrite = videoConfigProvided || linkingClone || narrationVoiceProvided
     if (needsVoiceWrite) {
-      const { data: storedKit } = brandKitId
+      const storedRead = brandKitId
         ? await client.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
-        : { data: null }
-      const stored = resolveVideoConfig((storedKit as { video_config?: unknown } | null)?.video_config)
+        : { data: null, error: null }
+      if (storedRead.error) {
+        // This read IS the preservation rule. Swallowing its error would make a transient failure
+        // read as "no stored voice", and the write below would then erase the very field this
+        // whole branch exists to protect — the exact data loss, arriving through the fix for it.
+        console.error('[brand-kit] stored video_config read failed:', storedRead.error)
+        return NextResponse.json({ error: 'Could not read the current brand settings' }, { status: 500 })
+      }
+      const stored = resolveVideoConfig((storedRead.data as { video_config?: unknown } | null)?.video_config)
 
       // The non-voice fields come from the request when it sent them, otherwise from storage —
       // this write must not reset an aspect ratio it was never asked about.
-      const base = videoConfigProvided ? resolveVideoConfig(videoConfigStored) : stored
+      const base = resolvedVideoConfig ?? stored
+
+      // A caller that sent a voice inside `video_config` gets it discarded. Say so: every other
+      // dropped field in this column logs (`resolveVideoConfig` warns on a malformed one), and an
+      // integration following the pre-ENG-481 contract would otherwise debug a silent no-op.
+      if (resolvedVideoConfig?.voiceSlug && resolvedVideoConfig.voiceSlug !== stored.voiceSlug) {
+        console.warn(
+          `[brand-kit] ignoring video_config.voiceSlug="${resolvedVideoConfig.voiceSlug}" — the voice `
+          + 'moves only through `narration_voice`; the stored voice is preserved.',
+        )
+      }
 
       const voice: Pick<VideoConfig, 'voiceSlug' | 'voiceSource'> =
         linkingClone ? { voiceSlug: null, voiceSource: LEGACY_VOICE_SOURCE }
-        : brandVoiceProvided
-          ? brandVoice
-            ? { voiceSlug: brandVoice.slug, voiceSource: brandVoice.source }
+        : narrationVoiceProvided
+          ? narrationVoice
+            ? { voiceSlug: narrationVoice.slug, voiceSource: narrationVoice.source }
             : { voiceSlug: null, voiceSource: LEGACY_VOICE_SOURCE }
           : { voiceSlug: stored.voiceSlug, voiceSource: stored.voiceSource }
 
       const next = serializeVideoConfig({ ...base, ...voice })
-      // Only claim a write when something actually differs, so an unrelated save does not churn
-      // the column or its updated_at for no reason.
-      if (!videoConfigProvided && JSON.stringify(next) === JSON.stringify(serializeVideoConfig(stored))) {
-        // nothing to do
-      } else {
+      // Include the column only when the request sent one or the value actually differs. This does
+      // not save an `updated_at` write — that is set on every UPDATE regardless — it just avoids
+      // rewriting a column with a byte-identical value.
+      if (videoConfigProvided || JSON.stringify(next) !== JSON.stringify(serializeVideoConfig(stored))) {
         videoConfigProvided = true
         videoConfigStored = next
       }

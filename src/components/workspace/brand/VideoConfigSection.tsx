@@ -66,7 +66,7 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
           // change it after this component mounted, leaving the copy here stale. The write
           // DISCARDS any voice riding in `video_config` and keeps the stored one, whether or not
           // this happens to name one, so nothing sent from here can move the voice — see the
-          // `brand_voice` note in `brand-kit/route.ts`.
+          // `narration_voice` note in `brand-kit/route.ts`.
           setConfig(resolveVideoConfig(data?.brandKit?.video_config))
         }
       } catch (err) {

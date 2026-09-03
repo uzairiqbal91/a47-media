@@ -134,9 +134,10 @@ export async function GET(_request: Request, { params }: Params) {
         // this list will not contain — the screen says so rather than showing nothing selected.
         ? { kind: 'stock' as const, slug: videoConfig.voiceSlug, source: videoConfig.voiceSource }
         : null,
-    // The whole video config, because the brand-kit write REPLACES `video_config` wholesale: a
-    // client choosing a stock voice must send the aspect ratio and visual style back with it or
-    // silently reset them.
+    // The current video settings, for display. NOT for echoing back on a voice change: since
+    // ENG-481 the voice moves only through `narration_voice`, and the write keeps every other
+    // field as stored. A client that re-posts this blob to change a voice is the bug this
+    // endpoint's own screen was rewritten to stop.
     videoConfig,
     clones,
     stockVoices: (stockRows ?? []) as Array<{

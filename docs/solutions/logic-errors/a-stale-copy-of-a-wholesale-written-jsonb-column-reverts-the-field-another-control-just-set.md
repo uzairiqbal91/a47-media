@@ -159,7 +159,7 @@ voice carries the stored voice across instead of clearing it. This closed the "p
 voice" ordering.
 
 **2. The contested field gets its own owner** (PR #789, opened 2026-09-03 — **not merged as of this
-writing**). The voice is now moved *only* through a dedicated `brand_voice` request field —
+writing**). The voice is now moved *only* through a dedicated `narration_voice` request field —
 `{slug, source}` to set, `null` to clear. A `video_config` write never carries voice intent:
 whatever slug it contains is discarded and the stored voice is spliced back
 (`route.ts:291`, and the reasoning at `route.ts:120`).
@@ -170,7 +170,7 @@ where the voice is **changed**.
 Supporting details:
 
 - **Ownership enforcement moved with the field, rather than being dropped.** A private narration
-  slug the operator does not own is still refused — now on `brand_voice`. A second test proves the
+  slug the operator does not own is still refused — now on `narration_voice`. A second test proves the
   old door is shut rather than merely unguarded: an unowned slug inside `video_config` is not
   refused, because it is discarded before anything could store it.
 - **The gate no longer validates a slug the panel merely echoed.** Doing so could reject an

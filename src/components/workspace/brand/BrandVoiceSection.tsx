@@ -180,11 +180,11 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
       const body =
         choice.kind === 'clone'
           ? { cloned_voice_id: choice.id }
-          // `brand_voice` is the ONLY way to move the voice. It deliberately carries no other
+          // `narration_voice` is the ONLY way to move the voice. It deliberately carries no other
           // video settings: the server keeps those as stored, so this save cannot reset an aspect
           // ratio, and a save from the video panel cannot move the voice. Sending the whole config
           // is what let a stale copy revert a voice someone had just chosen.
-          : { brand_voice: { slug: choice.slug, source: 'voice_samples' satisfies VoiceSource } }
+          : { narration_voice: { slug: choice.slug, source: 'voice_samples' satisfies VoiceSource } }
       const res = await fetch(`/api/w/${workspaceId}/brand-kit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
