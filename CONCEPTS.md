@@ -467,10 +467,19 @@ Whether a request is strict-frame is a property of the **payload**, never of the
 
 ## Voice cloning
 
-### Voice clone
-A publisher's own voice, enrolled with the speech provider from a single short sample and then usable anywhere a stock voice is. Distinct from a stock voice in that it belongs to one publisher, costs credits to create as well as to use, and can fail for reasons a stock voice cannot — the provider may refuse the enrollment, lose the voice, or leave it deploying indefinitely.
+### Brand voice
+The single voice a client's content is read in — every video voiceover and every audio piece alike. It is either a stock voice from the catalogue or that client's own **Voice clone**, and a workspace has at most one.
 
-A clone is addressed by a provider-side identity that is not the name the publisher typed, paired with the model it was enrolled against. A clone whose stored pairing no longer binds is not "no clone" — it is a clone that can no longer be reached. On the automation paths that substitute a stock voice, the result is a wrong-voice narration rather than an error; on a direct request it surfaces as the voice being unavailable. Because the quieter of those two is the default, the unbindable case has to announce itself rather than relying on the substitution being noticed.
+There is deliberately no precedence between the two kinds: choosing either *replaces* the other, so no piece can ever be read by a voice the operator did not last choose. Two rules follow from that. A clone that is not yet ready is not the brand voice — generation falls through to the stock narrator rather than failing the piece. And having no brand voice means *nobody chose one*, not *silence*: each output still has a house default to fall back on, which is why an unset brand voice is invisible in the result and has to be reported as unset on the setup surface instead.
+
+Because the voice is stored alongside a client's other video settings but owned by neither the operator's screen nor any one control, only an explicit choice may move it; a surface that merely carries the current value must never be able to change it by re-sending what it last saw.
+
+### Voice clone
+A cloned voice, enrolled with the speech provider from a single short sample and then usable anywhere a stock voice is. Distinct from a stock voice in that it belongs to someone rather than to the catalogue, costs credits to create as well as to use, and can fail for reasons a stock voice cannot — the provider may refuse the enrollment, lose the voice, or leave it deploying indefinitely.
+
+A clone has two owners, and they answer different questions. Its **creator** is whoever recorded it and whose credits paid for it — that is who a refund returns to, and it never changes. Its **client** is the workspace whose voice it actually is, and may be absent for a voice someone cloned for themselves. Anyone who can reach that client's workspace may use, hear, rename or delete the voice, because a client's voice cannot belong to whichever staff member happened to press record; destroying the workspace releases the voice rather than destroying it, since the creator was charged for it.
+
+A clone is addressed by a provider-side identity that is not the name the creator typed, paired with the model it was enrolled against. A clone whose stored pairing no longer binds is not "no clone" — it is a clone that can no longer be reached. On the automation paths that substitute a stock voice, the result is a wrong-voice narration rather than an error; on a direct request it surfaces as the voice being unavailable. Because the quieter of those two is the default, the unbindable case has to announce itself rather than relying on the substitution being noticed.
 
 ### Clone reservation
 The credit hold taken when a clone enrollment begins, later either committed (the enrollment succeeded) or released back to the balance (it did not). Distinct from a **Credit deduction**, which charges upfront and reverses through a **Credit refund**: a reservation is not yet a charge, so releasing one is not a refund and does not consume the generation's single refund guard.

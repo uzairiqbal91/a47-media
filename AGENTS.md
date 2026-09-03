@@ -23,7 +23,8 @@ Andre is non-technical and reads with ADHD. Use plain English, define technical 
 - System architecture: [docs/engineering/architecture/overview.md](./docs/engineering/architecture/overview.md)
 - High-risk subsystem rules: [docs/engineering/critical-invariants.md](./docs/engineering/critical-invariants.md)
 - Agent runtime: [docs/engineering/agent-runtime/architecture.md](./docs/engineering/agent-runtime/architecture.md)
-- Past problem writeups: [`docs/solutions/`](./docs/solutions/) — search before debugging; do not reorganize this plugin-managed directory
+- Past problem writeups: [`docs/solutions/`](./docs/solutions/) — documented solutions to past problems (bugs, best practices, workflow patterns), organized by category with YAML frontmatter (`module`, `tags`, `problem_type`). Relevant when implementing or debugging in documented areas; do not reorganize this plugin-managed directory
+- Shared domain vocabulary: [`CONCEPTS.md`](./CONCEPTS.md) — entities, named processes, and status concepts with project-specific meaning; relevant when orienting to the codebase or discussing domain concepts
 
 ## Working policy
 
