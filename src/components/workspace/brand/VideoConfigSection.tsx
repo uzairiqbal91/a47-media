@@ -63,9 +63,10 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
         if (!cancelled && kitRes.ok) {
           const data = await kitRes.json()
           // The voice is NOT this panel's to hold. It lives on the brand voice picker, which can
-          // change it after this component mounted, leaving the copy here stale. The write treats
-          // a `video_config` that names no voice as leaving the voice unchanged, so whatever this
-          // sends cannot move it — see the preservation rule in `brand-kit/route.ts`.
+          // change it after this component mounted, leaving the copy here stale. The write
+          // DISCARDS any voice riding in `video_config` and keeps the stored one, whether or not
+          // this happens to name one, so nothing sent from here can move the voice — see the
+          // `brand_voice` note in `brand-kit/route.ts`.
           setConfig(resolveVideoConfig(data?.brandKit?.video_config))
         }
       } catch (err) {
