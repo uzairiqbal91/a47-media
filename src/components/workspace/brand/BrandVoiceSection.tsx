@@ -86,7 +86,9 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
   const [filter, setFilter] = useState('')
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
-  const [previewText, setPreviewText] = useState(DEFAULT_PREVIEW_TEXT)
+  // Keyed by clone: the box is rendered per row, so a single shared value would have typing in
+  // one client voice's box silently rewrite the other's.
+  const [previewText, setPreviewText] = useState<Record<string, string>>({})
   const [previewing, setPreviewing] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const pollsRef = useRef(0)
@@ -108,7 +110,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
   }, [load])
 
   // Poll only while a clone is actually being built.
-  const building = state?.clones.some((c) => c.status === 'registering') ?? false
+  const building = state?.clones?.some((c) => c.status === 'registering') ?? false
   useEffect(() => {
     if (!building) {
       pollsRef.current = 0
@@ -120,20 +122,25 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
         return
       }
       pollsRef.current += 1
-      void load()
+      void (async () => {
+        // A `qwen_audio` clone does not advance on its own — its row only changes when someone
+        // asks the provider. Re-reading forever would spin "Building…" until the person who
+        // recorded it happened to open the consumer studio, so ask here too.
+        const stuck = (state?.clones ?? []).filter((c) => c.requiresStatusRefresh)
+        await Promise.all(stuck.map((c) =>
+          fetch(`/api/voices/${c.id}/refresh`, { method: 'POST' }).catch(() => undefined),
+        ))
+        await load()
+      })()
     }, POLL_INTERVAL_MS)
     return () => clearInterval(t)
-  }, [building, load])
+  }, [building, load, state?.clones])
 
   useEffect(() => () => audioRef.current?.pause(), [])
 
-  const play = useCallback((key: string, url: string | null) => {
+  /** Start this audio, whatever is playing now. Never a toggle: see `toggle` below. */
+  const start = useCallback((key: string, url: string | null) => {
     if (!url) return
-    if (playing === key) {
-      audioRef.current?.pause()
-      setPlaying(null)
-      return
-    }
     audioRef.current?.pause()
     const audio = new Audio(url)
     audioRef.current = audio
@@ -143,7 +150,24 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
       toast.error('That preview could not be played.')
     }
     void audio.play().then(() => setPlaying(key)).catch(() => setPlaying(null))
-  }, [playing])
+  }, [])
+
+  /**
+   * Play/pause for the round sample buttons, where clicking the one that is playing should stop it.
+   *
+   * Deliberately NOT what a freshly synthesised preview uses. That audio is new every time and has
+   * just been paid for, so a toggle would pause it — the client presses "Hear it" a second time,
+   * spends another credit, and hears silence.
+   */
+  const toggle = useCallback((key: string, url: string | null) => {
+    if (!url) return
+    if (playing === key) {
+      audioRef.current?.pause()
+      setPlaying(null)
+      return
+    }
+    start(key, url)
+  }, [playing, start])
 
   /**
    * Choose the brand voice. The two shapes go to the same endpoint, which clears whichever one is
@@ -184,7 +208,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
 
   /** Synthesise the typed line in a cloned voice. Charged, and the button says so. */
   async function hearClone(clone: StudioClonedVoice) {
-    const text = previewText.trim()
+    const text = (previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT).trim()
     if (!text) return
     setPreviewing(clone.id)
     try {
@@ -200,7 +224,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
       const data = (await res.json().catch(() => ({}))) as { audioUrl?: string | null; error?: string }
       if (!res.ok) throw new Error(data.error || 'Could not play that back')
       if (!data.audioUrl) throw new Error('The voice was generated but has no audio to play yet.')
-      play(`say:${clone.id}`, data.audioUrl)
+      start(`say:${clone.id}`, data.audioUrl)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not play that back')
     } finally {
@@ -230,7 +254,13 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
     () => (state?.clones ?? []).filter((c) => c.status === 'ready'),
     [state?.clones],
   )
-  const pendingClones = (state?.clones ?? []).filter((c) => c.status !== 'ready')
+  // 'registering' is the only status that will change on its own. Anything else that is not ready
+  // — failed, deleting — is a FINISHED state, and rendering it as "Building… about a minute"
+  // leaves a spinner running forever over a clone that will never appear.
+  const buildingClones = (state?.clones ?? []).filter((c) => c.status === 'registering')
+  const failedClones = (state?.clones ?? []).filter(
+    (c) => c.status !== 'ready' && c.status !== 'registering' && c.status !== 'deleting',
+  )
 
   const stockVoices = state?.stockVoices ?? []
   const visibleStock = useMemo(() => {
@@ -283,7 +313,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                     name={clone.name}
                     url={clone.sampleUrl}
                     playing={playing === `clone:${clone.id}`}
-                    onClick={() => play(`clone:${clone.id}`, clone.sampleUrl)}
+                    onClick={() => toggle(`clone:${clone.id}`, clone.sampleUrl)}
                   />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-sans text-[13px] font-medium text-foreground">{clone.name}</p>
@@ -318,16 +348,16 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                 {/* Hear it say your own words — the recorded sample cannot tell you that. */}
                 <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
                   <Input
-                    value={previewText}
+                    value={previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT}
                     maxLength={PREVIEW_MAX_CHARS}
-                    onChange={(e) => setPreviewText(e.target.value)}
+                    onChange={(e) => setPreviewText((prev) => ({ ...prev, [clone.id]: e.target.value }))}
                     aria-label={`Text for ${clone.name} to read`}
                     placeholder="Type a line for this voice to read"
                     className="h-8 min-w-[16rem] flex-1 text-xs"
                   />
                   <Button
                     type="button" variant="outline" size="sm"
-                    disabled={previewing === clone.id || previewText.trim().length === 0}
+                    disabled={previewing === clone.id || (previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT).trim().length === 0}
                     onClick={() => void hearClone(clone)}
                     className="h-8 gap-1.5 px-2.5 text-xs"
                   >
@@ -345,8 +375,8 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                     className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2"
                   >
                     <p className="flex-1 font-sans text-xs text-foreground">
-                      Remove “{clone.name}”? The recording and the voice are deleted for good. The
-                      {' '}{VOICE_CLONE_COST} credits already spent are not returned.
+                      Remove “{clone.name}”? The recording and the voice are deleted for good.
+                      {' '}{refundSentence(clone)}
                     </p>
                     <Button
                       type="button" variant="ghost" size="sm"
@@ -372,15 +402,48 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
         </div>
       )}
 
-      {pendingClones.map((clone) => (
+      {buildingClones.map((clone) => (
         <p
           key={clone.id}
           role="status"
+          data-testid={`voice-building-${clone.name}`}
           className="rounded-md border border-border bg-muted/30 px-3 py-2 font-sans text-xs text-muted-foreground"
         >
           <Loader2 className="mr-1.5 inline h-3 w-3 animate-spin" aria-hidden="true" />
           Building “{clone.name}” — about a minute. It appears here when it is ready.
         </p>
+      ))}
+
+      {failedClones.map((clone) => (
+        <div
+          key={clone.id}
+          data-testid={`voice-failed-${clone.name}`}
+          className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2"
+        >
+          <p className="flex-1 font-sans text-xs text-foreground">
+            “{clone.name}” could not be built{clone.errorMessage ? `: ${clone.errorMessage}` : '.'}
+            {' '}{refundSentence(clone)}
+          </p>
+          <Button
+            type="button" variant="ghost" size="sm"
+            onClick={() => setConfirmRemove(clone.id)}
+            aria-label={`Remove ${clone.name}`}
+            className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+          >
+            Remove
+          </Button>
+          {confirmRemove === clone.id && (
+            <Button
+              type="button" variant="destructive" size="sm"
+              disabled={removing === clone.id}
+              onClick={() => void removeClone(clone)}
+              className="h-7 px-2 text-xs"
+            >
+              {removing === clone.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+              Remove for good
+            </Button>
+          )}
+        </div>
       ))}
 
       <div className="space-y-3 rounded-lg border border-border bg-card p-4">
@@ -454,7 +517,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                     name={voice.voice_label}
                     url={voice.public_url}
                     playing={playing === `stock:${voice.slug}`}
-                    onClick={() => play(`stock:${voice.slug}`, voice.public_url)}
+                    onClick={() => toggle(`stock:${voice.slug}`, voice.public_url)}
                   />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-sans text-[13px] font-medium text-foreground">{voice.voice_label}</p>
@@ -497,15 +560,30 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
         clientWorkspaceId={workspaceId}
         onOpenChange={setCloneSheetOpen}
         onCreateStarted={() => {
-          // The sheet closes itself and the clone builds server-side; reload so the "building"
-          // row appears and the poll starts.
-          void load()
+          // Deliberately NOT a reload. This fires before the sheet's first request, so the row it
+          // would reveal does not exist yet — the reload would return the same list and the screen
+          // would look like nothing happened. `onCreated` and `onCreateFinished` below run after
+          // the server has the row, and they are what makes it appear.
         }}
         onCreated={() => void load()}
         onCreateFinished={() => void load()}
       />
     </section>
   )
+}
+
+/**
+ * What deleting costs, read off the ROW rather than off `VOICE_CLONE_COST`.
+ *
+ * The constant describes what a clone costs TODAY; this row records what it actually cost, and
+ * whether that was already given back. Telling someone "the 5 credits are not returned" about a
+ * clone that was refunded, or one charged a different amount, is exactly the drift that let the
+ * cost constant sit two credits below the real charge for months.
+ */
+function refundSentence(clone: StudioClonedVoice): string {
+  if (clone.creditsRefunded) return 'Its credits were already refunded.'
+  if (!clone.creditsCharged) return 'No credits were charged for it.'
+  return `The ${clone.creditsCharged} credits already spent are not returned.`
 }
 
 function currentName(brandVoice: BrandVoice, state: BrandVoiceState | null): string {

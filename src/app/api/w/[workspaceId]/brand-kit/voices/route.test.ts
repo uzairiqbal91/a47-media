@@ -158,11 +158,22 @@ describe('what comes back', () => {
     expect(filters.map(([table]) => table)).not.toContain('video_voices')
   })
 
-  it('lists the workspace’s clones and the actor’s unclaimed ones, each once', async () => {
+  it('lists the workspace’s clones alongside the actor’s unclaimed ones', async () => {
+    // The two reads are disjoint by construction — one matches THIS workspace, the other matches
+    // no workspace at all — so no row can appear in both and the list is a plain concat. The
+    // earlier version of this test seeded the same row into both, which the queries cannot do.
     workspaceClones = [READY_CLONE]
-    ownClones = [READY_CLONE, { ...READY_CLONE, id: 'clone-2', name: 'Ken', client_workspace_id: null }]
+    ownClones = [{ ...READY_CLONE, id: 'clone-2', name: 'Ken', client_workspace_id: null }]
     const body = await (await call()).json()
     expect(body.clones.map((c: { id: string }) => c.id)).toEqual(['clone-1', 'clone-2'])
+  })
+
+  it('fences the two clone reads so they cannot overlap', async () => {
+    await call()
+    // The guarantee the concat depends on: one read is scoped to the workspace, the other to rows
+    // with no workspace. If either filter were dropped, a clone could be listed twice.
+    expect(filters).toContainEqual(['cloned_voices', 'client_workspace_id', 'workspace-1'])
+    expect(filters).toContainEqual(['cloned_voices', 'client_workspace_id', null])
   })
 
   it('signs each recorded sample once, batched by bucket', async () => {

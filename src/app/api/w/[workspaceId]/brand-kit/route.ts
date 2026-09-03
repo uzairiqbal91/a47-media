@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 import { resolveVideoConfig, serializeVideoConfig } from '@/lib/brand/video-config'
+import { RESOLVABLE_VOICE_PROVIDERS } from '@/lib/brand/brand-identity'
 import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 
@@ -81,6 +82,16 @@ export async function POST(
     if (!actor.ok) return workspaceActorErrorResponse(actor)
     const { client } = actor
     const body: BrandKitUpdateRequest = await request.json()
+
+    // The kit this workspace actually writes to, resolved ONCE and reused. The voice logic below
+    // has to READ the stored kit, and reading it by a different key than the UPDATE uses (which is
+    // `brand_kits.id = client_workspaces.brand_kit_id`) can select a different row — or none.
+    const { data: workspace } = await client
+      .from('client_workspaces')
+      .select('brand_kit_id')
+      .eq('id', workspaceId)
+      .single()
+    const brandKitId = (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null
     const colorOverridesProvided = Object.prototype.hasOwnProperty.call(body, 'color_overrides')
     let colorOverridesStored: ReturnType<typeof parseBrandColorOverrides> | undefined
     if (colorOverridesProvided) {
@@ -127,10 +138,11 @@ export async function POST(
               .from('voice_samples')
               .select('slug')
               .eq('slug', resolvedVideoConfig.voiceSlug)
-              // ILMU cannot be synthesised by the shared audio pipeline — `getProvider` and
-              // `getProviderName` both throw for it — so storing one would turn a voice choice
-              // into a failed generation. Refuse it at the point of choosing.
-              .neq('provider', 'ilmu')
+              // A CLOSED set, matching exactly what `resolveStudioCatalogueVoice` can turn into a
+              // VoiceConfig. Excluding only ILMU would admit any provider added later: the slug
+              // would store, the screen would show it in use, and every piece would silently fall
+              // back to the house narrator because the resolver returns null for it.
+              .in('provider', RESOLVABLE_VOICE_PROVIDERS)
               .maybeSingle()
           : await client
               .from('video_voices')
@@ -139,6 +151,12 @@ export async function POST(
               .eq('status', 'active')
               .or(`created_by.is.null,created_by.eq.${user.id}`)
               .maybeSingle()
+      if (admitted.error) {
+        // A database failure is not "that voice is unavailable" — saying so would send the
+        // operator hunting for a voice problem that does not exist.
+        console.error('[brand-kit] narration voice lookup failed:', admitted.error)
+        return NextResponse.json({ error: 'Could not check that narration voice' }, { status: 500 })
+      }
       if (!admitted.data) {
         return NextResponse.json(
           { error: 'That narration voice is not available — you can only configure a system voice or one you own.' },
@@ -210,11 +228,9 @@ export async function POST(
     }
     if (linkingClone && !videoConfigProvided) {
       // Clear the stock voice that the clone replaces, carrying every other video default across.
-      const { data: currentKit } = await client
-        .from('brand_kits')
-        .select('video_config')
-        .eq('client_workspace_id', workspaceId)
-        .maybeSingle()
+      const { data: currentKit } = brandKitId
+        ? await client.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
+        : { data: null }
       const current = resolveVideoConfig((currentKit as { video_config?: unknown } | null)?.video_config)
       if (current.voiceSlug) {
         videoConfigProvided = true
@@ -225,6 +241,35 @@ export async function POST(
       // Unlink the clone the stock voice replaces.
       clonedVoiceIdProvided = true
       clonedVoiceIdStored = null
+    }
+
+    /**
+     * A `video_config` write that names no voice LEAVES THE VOICE ALONE.
+     *
+     * `video_config` is written wholesale, and it is written by two different controls: the brand
+     * voice picker, and the video-settings panel (aspect ratio, visual style, model). Both sit on
+     * the same screen, each holding its own copy loaded when it mounted. So the panel's copy goes
+     * stale the moment someone picks a voice, and saving an aspect ratio would re-post that stale
+     * copy — reinstating a replaced stock voice and, through the rule directly above, unlinking
+     * the clone that replaced it. The client's voice would silently revert, with the operator
+     * having touched nothing but the aspect ratio.
+     *
+     * Absence therefore means "unchanged", never "clear it". The only thing that clears the stock
+     * voice is linking a clone, which is handled above and excluded here; the only thing that sets
+     * one is a request that actually carries a slug.
+     */
+    if (videoConfigProvided && !choosingStockVoice && !linkingClone) {
+      const { data: storedKit } = brandKitId
+        ? await client.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
+        : { data: null }
+      const stored = resolveVideoConfig((storedKit as { video_config?: unknown } | null)?.video_config)
+      if (stored.voiceSlug) {
+        videoConfigStored = serializeVideoConfig({
+          ...resolveVideoConfig(videoConfigStored),
+          voiceSlug: stored.voiceSlug,
+          voiceSource: stored.voiceSource,
+        })
+      }
     }
 
     if (body.colors) {
@@ -255,14 +300,8 @@ export async function POST(
       return NextResponse.json({ error: `Guidelines must be under ${MAX_GUIDELINES_LENGTH} characters` }, { status: 400 })
     }
 
-    const { data: workspace } = await client
-      .from('client_workspaces')
-      .select('brand_kit_id')
-      .eq('id', workspaceId)
-      .single()
-
     let result
-    if (workspace?.brand_kit_id) {
+    if (brandKitId) {
       const { data, error } = await client
         .from('brand_kits')
         .update({
@@ -276,7 +315,7 @@ export async function POST(
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           updated_at: new Date().toISOString(),
         })
-        .eq('id', workspace.brand_kit_id)
+        .eq('id', brandKitId)
         .select()
         .single()
 

@@ -142,6 +142,10 @@ vi.mock('@/lib/credits/refund-voice-credits', () => ({
 }))
 
 const mockQuotaAlert = vi.fn().mockResolvedValue(undefined)
+const mockResolveWorkspaceActor = vi.fn()
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: (...args: unknown[]) => mockResolveWorkspaceActor(...args),
+}))
 vi.mock('@/lib/ops/report-provider-quota', () => ({
   reportProviderQuotaExhausted: (...args: unknown[]) => mockQuotaAlert(...args),
 }))
@@ -182,6 +186,9 @@ const CLONE = {
 const READY_CLONE = {
   id: 'clone-1',
   name: 'Maya',
+  // ENG-481 PR 2 — a clone carries both owners: who paid, and (for a client's voice) whose it is.
+  publisher_id: 'user-1',
+  client_workspace_id: null,
   dashscope_voice_id: 'provider-voice-secret',
   dashscope_model: 'qwen3-tts-vc-2026-01-22',
   provider_adapter: 'qwen_tts_legacy',
@@ -195,6 +202,8 @@ function requestFingerprint(body: typeof STOCK | typeof CLONE) {
 
 describe('POST /api/ai-voice', () => {
   beforeEach(() => {
+    // Defaults to reachable; the ownership tests below override it per case.
+    mockResolveWorkspaceActor.mockResolvedValue({ ok: true })
     vi.clearAllMocks()
     inserted.length = 0
     cloneFilters.length = 0
@@ -489,12 +498,17 @@ describe('POST /api/ai-voice', () => {
     },
   )
 
-  it('scopes clone resolution to the caller, ready status, and a non-null provider ID', async () => {
+  it('fences clone resolution to a ready clone with a real provider ID', async () => {
+    // ENG-481 PR 2 moved the OWNERSHIP arm out of the query — a client's clone must be usable by
+    // any teammate who can reach that workspace, and folding a workspace id into a PostgREST
+    // filter string is the shape this route avoids. What stays in the query is the lifecycle
+    // fence; ownership has its own tests below.
     await POST(req(CLONE))
-    expect(cloneSelectColumns).toBe('id, name, dashscope_voice_id, dashscope_model, provider_adapter')
+    expect(cloneSelectColumns).toBe(
+      'id, name, publisher_id, client_workspace_id, dashscope_voice_id, dashscope_model, provider_adapter',
+    )
     expect(cloneFilters).toEqual([
       ['id', 'clone-1'],
-      ['publisher_id', 'user-1'],
       ['status', 'ready'],
       ['dashscope_voice_id.is', null],
     ])
@@ -877,6 +891,54 @@ describe('POST /api/ai-voice', () => {
     mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500): internal shard xyz-9 unavailable'))
     const body = await (await POST(req(STOCK))).json()
     expect(body.error).not.toMatch(/shard|xyz-9|ILMU/i)
+  })
+
+
+
+  /**
+   * ENG-481 PR 2 — Brand Setup lets any teammate hear a CLIENT's cloned voice read a line, so the
+   * clone fence cannot be its creator alone. These pin both directions, plus who pays.
+   */
+  describe('POST /api/ai-voice — a clone owned by a client workspace', () => {
+    const COLLEAGUE = 'colleague-9'
+    const WORKSPACE = 'workspace-7'
+
+    beforeEach(() => {
+      ownedCloneResult = {
+        data: { ...READY_CLONE, publisher_id: COLLEAGUE, client_workspace_id: WORKSPACE },
+        error: null,
+      }
+      mockResolveWorkspaceActor.mockResolvedValue({ ok: true })
+    })
+
+    it('lets a teammate synthesise with it, authorized against the workspace that owns it', async () => {
+      const res = await POST(req(CLONE))
+      expect(res.status).toBe(200)
+      expect(mockResolveWorkspaceActor).toHaveBeenCalledWith(WORKSPACE, 'user-1')
+    })
+
+    it('charges the CALLER, not the person who recorded the voice', async () => {
+      await POST(req(CLONE))
+      const deduct = mockRpc.mock.calls.find(([name]) => name === 'deduct_credits')
+      expect(deduct?.[1]).toMatchObject({ p_publisher_id: 'user-1' })
+    })
+
+    it('refuses someone who cannot reach the workspace, before any charge', async () => {
+      mockResolveWorkspaceActor.mockResolvedValue({ ok: false, status: 403, error: 'Forbidden' })
+      const res = await POST(req(CLONE))
+      // 404 rather than 403: distinguishing them confirms the id exists.
+      expect(res.status).toBe(404)
+      expect(inserted).toEqual([])
+      expect(mockRpc).not.toHaveBeenCalled()
+    })
+
+    it('never consults a workspace for a personal clone that has none', async () => {
+      ownedCloneResult = { data: { ...READY_CLONE, publisher_id: 'someone-else', client_workspace_id: null }, error: null }
+      const res = await POST(req(CLONE))
+      expect(res.status).toBe(404)
+      expect(mockResolveWorkspaceActor).not.toHaveBeenCalled()
+      expect(mockRpc).not.toHaveBeenCalled()
+    })
   })
 })
 

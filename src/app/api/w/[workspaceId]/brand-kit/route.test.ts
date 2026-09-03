@@ -17,10 +17,13 @@ function makeQuery(table: string) {
     return q
   }
   q.or = () => q
+  q.in = () => q
+  q.neq = () => q
   q.maybeSingle = async () => {
     if (table === 'cloned_voices') return { data: ownedClone, error: null }
     // A system stock voice: `created_by IS NULL`, so any actor may configure it.
     if (table === 'video_voices') return { data: { slug: 'liam' }, error: null }
+    if (table === 'voice_samples') return { data: { slug: 'liam' }, error: null }
     if (table === 'brand_kits') return { data: { video_config: storedVideoConfig }, error: null }
     return { data: null, error: null }
   }
@@ -178,5 +181,52 @@ describe('linking a clone the WORKSPACE owns', () => {
     const res = await POST(send({ cloned_voice_id: 'clone-1' }), context)
 
     expect(res.status).toBe(400)
+  })
+})
+
+
+/**
+ * The stale-copy trap. `video_config` is written wholesale by TWO controls on the same screen —
+ * the brand voice picker and the video-settings panel — each holding a copy loaded when it
+ * mounted. Whatever the panel sends must be unable to move the voice.
+ */
+describe('a video-settings save cannot change the brand voice', () => {
+  it('keeps the stored voice when the save names none', async () => {
+    storedVideoConfig = { voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '9:16' }
+    const request = { json: async () => ({ video_config: { aspectRatio: '16:9', visualStyle: 'cinematic' } }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    expect(lastUpdate?.video_config).toMatchObject({
+      voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '16:9', visualStyle: 'cinematic',
+    })
+  })
+
+  it('does not unlink the clone when a stale panel re-posts an old stock voice… by never letting it', async () => {
+    // The panel cannot express "set a voice" and "leave it alone" differently — absence is the
+    // only signal it has — so absence must mean unchanged, and a linked clone must survive.
+    storedVideoConfig = {}
+    const request = { json: async () => ({ video_config: { aspectRatio: '16:9' } }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    // No stock voice was named, so nothing may touch cloned_voice_id at all.
+    expect(lastUpdate).not.toHaveProperty('cloned_voice_id')
+  })
+
+  it('still lets the voice picker set a voice', async () => {
+    storedVideoConfig = {}
+    const request = { json: async () => ({
+      video_config: { voiceSlug: 'liam', voiceSource: 'voice_samples', aspectRatio: '9:16' },
+    }) } as never
+
+    const response = await POST(request, context)
+
+    expect(response.status).toBe(200)
+    expect(lastUpdate?.video_config).toMatchObject({ voiceSlug: 'liam', voiceSource: 'voice_samples' })
+    // …and choosing a stock voice still unlinks the clone it replaces.
+    expect(lastUpdate?.cloned_voice_id).toBeNull()
   })
 })

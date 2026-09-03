@@ -61,7 +61,6 @@ export interface VoiceCloneSheetProps {
   /** Current balance when already known. The server-side reservation remains authoritative. */
   availableCredits?: number | null
   onOpenChange(open: boolean): void
-  /** Called once per durable attempt, before its first request, for an optimistic library card. */
   /**
    * ENG-481 PR 2 — the CLIENT this voice belongs to, when the sheet is opened from Brand Setup.
    *
@@ -70,6 +69,7 @@ export interface VoiceCloneSheetProps {
    * the server authorizes the caller against it before any credit is reserved.
    */
   clientWorkspaceId?: string | null
+  /** Called once per durable attempt, before its first request, for an optimistic library card. */
   onCreateStarted(attempt: VoiceCloneCreateAttempt): void
   /** Receives only the API's safe StudioClonedVoice response, including retained failed rows. */
   onCreated(voice: StudioClonedVoice): void

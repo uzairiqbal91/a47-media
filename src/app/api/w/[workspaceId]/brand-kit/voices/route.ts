@@ -102,10 +102,12 @@ export async function GET(_request: Request, { params }: Params) {
       .limit(20),
   ])
 
-  const rows = dedupeById([
+  // Disjoint by construction — one query matches this workspace, the other matches no workspace —
+  // so a concat is the whole story and a dedupe would never reject anything.
+  const rows: CloneRow[] = [
     ...((workspaceClones ?? []) as unknown as CloneRow[]),
     ...((ownClones ?? []) as unknown as CloneRow[]),
-  ])
+  ]
 
   // One batched signing pass per bucket, as the consumer page does — never one round trip per row.
   const urlByCoordinate = await signSamples(service, rows)
@@ -169,12 +171,6 @@ interface CloneRow extends StudioClonedVoiceServerRow {
   client_workspace_id: string | null
   ref_audio_path: string | null
   ref_audio_bucket: string | null
-}
-
-/** A clone can match both queries; the workspace's copy is listed first and wins. */
-function dedupeById(rows: CloneRow[]): CloneRow[] {
-  const seen = new Set<string>()
-  return rows.filter((row) => (seen.has(row.id) ? false : (seen.add(row.id), true)))
 }
 
 /**

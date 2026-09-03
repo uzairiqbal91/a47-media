@@ -77,6 +77,27 @@ export async function synthesizeAudio(
     const guestProvider = getProvider(guestVoiceConfig)
     const guestVoiceIdResolved = getVoiceIdFromConfig(guestVoiceConfig)
 
+    /**
+     * Both speakers must come from the same provider, checked BEFORE a single turn is synthesised.
+     *
+     * Every turn is concatenated by `concatenateWavBuffers`, which compares WAV headers and throws
+     * on any sample-rate or bit-depth difference. Two providers do not agree on those. Until
+     * ENG-481 the host was always DashScope — a clone or a DashScope stock voice — so no path
+     * could mix; a brand voice can now be an ElevenLabs one, which makes the mismatch reachable
+     * for the first time.
+     *
+     * Refusing here rather than at the join is the whole point: the join happens after every turn
+     * has been sent to a vendor and paid for, so the same failure would arrive having already
+     * spent the money.
+     */
+    if (hostProvider.name !== guestProvider.name) {
+      throw new Error(
+        `A two-voice piece needs both voices from one provider — the host voice is ${hostProvider.name} `
+        + `and the guest voice is ${guestProvider.name}, whose audio cannot be joined. `
+        + `Choose a ${hostProvider.name} guest voice, or a ${guestProvider.name} brand voice.`,
+      )
+    }
+
     for (const segment of script.script.segments) {
       for (const turn of segment.dialogue) {
         const isHost = turn.speaker === 'HOST'

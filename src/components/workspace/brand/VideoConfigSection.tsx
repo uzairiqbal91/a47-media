@@ -62,9 +62,10 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
         const kitRes = await fetch(`/api/w/${workspaceId}/brand-kit`)
         if (!cancelled && kitRes.ok) {
           const data = await kitRes.json()
-          // `voiceSlug` stays in this state even though nothing here shows it: the save REPLACES
-          // `video_config` wholesale, so dropping it would silently clear the brand voice every
-          // time someone changed the aspect ratio.
+          // The voice is NOT this panel's to hold. It lives on the brand voice picker, which can
+          // change it after this component mounted, leaving the copy here stale. The write treats
+          // a `video_config` that names no voice as leaving the voice unchanged, so whatever this
+          // sends cannot move it — see the preservation rule in `brand-kit/route.ts`.
           setConfig(resolveVideoConfig(data?.brandKit?.video_config))
         }
       } catch (err) {

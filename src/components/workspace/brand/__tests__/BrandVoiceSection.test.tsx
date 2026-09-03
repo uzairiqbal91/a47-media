@@ -5,7 +5,7 @@
  * voice choice that silently resets the other video settings, and gate cloning behind an explicit
  * statement that the client agreed to it.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -316,5 +316,113 @@ describe('deleting a cloned voice', () => {
 
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(deletes).toHaveLength(0)
+  })
+})
+
+
+/**
+ * Round-2 regressions. Each of these passed the suite before the fix and was wrong on screen, so
+ * each is written to fail against the old behaviour rather than to describe the new one.
+ */
+describe('playback', () => {
+  /** Every Audio the component builds, in order, so "did it play the NEW take?" is answerable. */
+  function captureAudio() {
+    const built: Array<{ src: string; play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn> }> = []
+    class FakeAudio {
+      play = vi.fn(async () => undefined)
+      pause = vi.fn()
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(public src: string) {
+        built.push(this as unknown as (typeof built)[number])
+      }
+    }
+    vi.stubGlobal('Audio', FakeAudio as unknown as typeof Audio)
+    return built
+  }
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('plays the NEW take when Hear it is pressed a second time', async () => {
+    // The bug this replaces: the paid preview shared the sample buttons' play/pause toggle, so a
+    // second press paused the first take instead of playing the one just paid for.
+    const built = captureAudio()
+    mockFetch({ clones: [CLONE] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: /Hear it/ }))
+    await waitFor(() => expect(built).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: /Hear it/ }))
+    await waitFor(() => expect(built).toHaveLength(2))
+
+    expect(built[1].play).toHaveBeenCalledOnce()
+  })
+
+  it('still stops a sample when its own play button is pressed again', async () => {
+    const built = captureAudio()
+    mockFetch({})
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play Liam' }))
+    await waitFor(() => expect(built).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Play Liam' }))
+
+    // Toggling off must not build a second Audio — it pauses the one already going.
+    expect(built).toHaveLength(1)
+    expect(built[0].pause).toHaveBeenCalled()
+  })
+})
+
+describe('two client voices', () => {
+  const SECOND = { ...CLONE, id: 'clone-2', name: 'Ken' }
+
+  it('gives each its own text box', async () => {
+    mockFetch({ clones: [CLONE, SECOND] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Ken')).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Text for Amna to read'), { target: { value: 'Only Amna.' } })
+
+    expect(screen.getByLabelText('Text for Amna to read')).toHaveValue('Only Amna.')
+    expect(screen.getByLabelText('Text for Ken to read')).not.toHaveValue('Only Amna.')
+  })
+
+  it('sends the box belonging to the voice that was asked', async () => {
+    const { posts } = mockFetch({ clones: [CLONE, SECOND] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Ken')).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Text for Ken to read'), { target: { value: 'Ken speaking.' } })
+    fireEvent.click(within(screen.getByTestId('voice-row-Ken')).getByRole('button', { name: /Hear it/ }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ text: 'Ken speaking.', voice: { type: 'clone', cloneId: 'clone-2' } })
+  })
+})
+
+describe('what the delete confirmation promises about money', () => {
+  it('names the credits THIS voice was charged, not the current price', async () => {
+    mockFetch({ clones: [{ ...CLONE, creditsCharged: 2 }] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
+
+    // A clone charged 2 must not be described with today's price.
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('The 2 credits already spent are not returned.')
+  })
+
+  it('does not claim credits are lost when they were already refunded', async () => {
+    mockFetch({ clones: [{ ...CLONE, creditsRefunded: true }] })
+    render(<BrandVoiceSection workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
+
+    const confirm = screen.getByRole('alertdialog')
+    expect(confirm).toHaveTextContent(/already refunded/)
+    expect(confirm).not.toHaveTextContent(/are not returned/)
   })
 })

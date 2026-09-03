@@ -362,6 +362,17 @@ async function resolveVideoCatalogueVoice(
  * metadata — which means returning one here would turn a voice choice into a failed generation.
  * Whoever wires ILMU into the shared audio pipeline widens those two and this together.
  */
+/**
+ * The `voice_samples` providers a brand voice may use — the closed set
+ * {@link resolveStudioCatalogueVoice} can turn into a `VoiceConfig`.
+ *
+ * Exported so the WRITE gate admits exactly what this resolver can serve. If the gate merely
+ * excluded the providers it knew were bad, any provider added to the catalogue later would store
+ * happily, show as "in use", and resolve to null — every piece falling back to the house narrator
+ * with nothing reporting it.
+ */
+export const RESOLVABLE_VOICE_PROVIDERS = ['dashscope', 'elevenlabs'] as const
+
 async function resolveStudioCatalogueVoice(
   slug: string,
   client: SupabaseClient,
@@ -376,6 +387,9 @@ async function resolveStudioCatalogueVoice(
   if (!voiceId) return null
   if (row?.provider === 'elevenlabs') return { type: 'elevenlabs', voiceId }
   if (row?.provider === 'dashscope') return { type: 'stock', voiceId: voiceId as QwenTTSVoice }
+  // Anything else is a provider this function has not learned to shape. Null, not a guess: the
+  // write gate admits only RESOLVABLE_VOICE_PROVIDERS, so reaching here means the catalogue grew
+  // and both halves need widening together.
   return null
 }
 

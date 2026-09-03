@@ -507,9 +507,14 @@ async function submitScene(params: {
 }
 
 /**
- * TTS one scene's narration (ElevenLabs, chunked + concatenated) → upload WAV → public URL. Empty text
- * or no resolved voice → null (silent scene). ElevenLabs returns a 24kHz/mono WAV compatible with the
- * stitch worker (which resamples to the mix format).
+ * TTS one scene's narration → upload WAV → public URL. Empty text or no resolved voice → null
+ * (a silent scene).
+ *
+ * Provider-agnostic since ENG-481 PR 2: the workspace's brand voice decides who reads, so this
+ * chunks at `provider.defaultChunkSize` rather than a constant. That is load-bearing — ElevenLabs
+ * takes 2000 characters and DashScope 500, and the old hardcoded 2000 would have failed every
+ * cloned narration. The stitch worker resamples to the mix format, so provider sample rates need
+ * not agree here.
  */
 async function synthesizeSceneNarration(params: {
   serviceClient: SupabaseClient

@@ -3,7 +3,7 @@ export const maxDuration = 120
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound, registerVoiceClone } from '@/lib/ai/dashscope-tts'
 import { registerQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
 import {
@@ -34,7 +34,7 @@ const PROVIDER_BUDGET_MS = 100_000
 const SAMPLE_UPLOAD_LEASE_MS = 5 * 60 * 1000
 const COST = VOICE_CLONE_COST
 const SELECT = [
-  'id', 'publisher_id', 'name', 'preferred_name', 'dashscope_voice_id', 'dashscope_model',
+  'id', 'publisher_id', 'client_workspace_id', 'name', 'preferred_name', 'dashscope_voice_id', 'dashscope_model',
   'provider_adapter', 'provider_status',
   'ref_audio_path', 'ref_audio_bucket', 'ref_text', 'sample_duration_seconds',
   'voice_clone_billing_id', 'credits_charged', 'credits_refunded', 'status',
@@ -47,6 +47,8 @@ const EXTENSIONS: Record<string, string> = {
 
 type Row = StudioClonedVoiceServerRow & {
   publisher_id: string
+  /** The CLIENT workspace whose voice this is (ENG-481 PR 2). Null for a personal clone. */
+  client_workspace_id: string | null
   preferred_name: string
   provider_adapter: VoiceCloneProviderAdapter
   provider_status: VoiceCloneProviderStatus | null
@@ -267,12 +269,10 @@ export async function POST(request: Request) {
   const clientWorkspaceId = typeof rawWorkspaceId === 'string' && rawWorkspaceId.trim() ? rawWorkspaceId.trim() : null
   if (clientWorkspaceId) {
     const actor = await resolveWorkspaceActor(clientWorkspaceId, user.id)
-    if (!actor.ok) {
-      return NextResponse.json(
-        { error: 'You cannot create a voice for that client.' },
-        { status: 403 },
-      )
-    }
+    // `workspaceActorErrorResponse` exists so a database blip reads as a 500 rather than as
+    // "your access was revoked" — telling a staff member they lack permission when the RPC simply
+    // failed sends them hunting for a problem that is not theirs.
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
   }
 
   const duration = Number(form.get('sample_duration_seconds'))
@@ -284,6 +284,18 @@ export async function POST(request: Request) {
   try { row = await load(service, cloneId, user.id) } catch {
     console.error('[voices] retry lookup failed')
     return NextResponse.json({ error: 'Could not create voice' }, { status: 500 })
+  }
+  if (row && clientWorkspaceId && !row.client_workspace_id) {
+    // A durable retry: the row already exists (a first attempt that failed at upload or at the
+    // provider), so the insert below is skipped and nothing would ever set the owner. Without
+    // this, a clone started before the workspace was known — or retried from Brand Setup — stays
+    // personally owned and invisible to the workspace, while the screen promised the opposite.
+    // Authorization for this workspace already happened above, before any credit was reserved.
+    const { error: adoptError } = await service.from('cloned_voices')
+      .update({ client_workspace_id: clientWorkspaceId })
+      .eq('id', cloneId).eq('publisher_id', user.id).is('client_workspace_id', null)
+    if (adoptError) console.error(`[voices] failed to adopt clone ${cloneId} into workspace:`, adoptError)
+    else row = { ...row, client_workspace_id: clientWorkspaceId }
   }
   if (!row) {
     if (requestedAdapter === 'qwen_audio' && !isQwenAudioCloneLanguage(languageHint)) {

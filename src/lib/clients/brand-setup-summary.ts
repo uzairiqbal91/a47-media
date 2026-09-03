@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { resolveVideoConfig, type VideoConfig } from '@/lib/brand/video-config'
+import { resolveVideoConfig, type VideoConfig, type VoiceSource } from '@/lib/brand/video-config'
 
 /**
  * ENG-481 — what the Sound card on the Brand Setup overview needs, read once on the server.
@@ -11,12 +11,12 @@ import { resolveVideoConfig, type VideoConfig } from '@/lib/brand/video-config'
  * narration voice is picked. The overview does, because its Sound card must say "not set" only
  * when it has actually looked. So the read lives beside the loader and the overview calls both.
  *
- * ─── Two voices, deliberately reported as two ───
+ * ─── One brand voice, in two storage shapes ───
  *
- * Today video narration reads `video_config.voiceSlug` (an ElevenLabs voice) and audio-only
- * pieces read `brand_kits.cloned_voice_id` (a DashScope clone). They are separate settings on
- * separate code paths, and the card says so rather than pretending one choice covers both. The
- * merge into one brand voice is the next PR; when it lands, this shape collapses with it.
+ * ENG-481 PR 2 merged the two settings: a workspace has ONE voice, stored either as
+ * `brand_kits.cloned_voice_id` (a clone) or as `video_config.voiceSlug` (a catalogue voice), and
+ * every narrated output reads it. Both shapes are still reported because the card names the voice,
+ * and naming it means looking it up in whichever table holds it.
  *
  * Null means "could not read", never "nothing set": the card renders "could not check" for null,
  * and "not set" only for a read that completed and found nothing.
@@ -65,7 +65,7 @@ export async function loadBrandSoundSummary(
     const config = resolveVideoConfig(row?.video_config)
 
     const [narrationVoice, clonedVoice] = await Promise.all([
-      config.voiceSlug ? readNarrationVoice(client, config.voiceSlug) : Promise.resolve(null),
+      config.voiceSlug ? readNarrationVoice(client, config.voiceSlug, config.voiceSource) : Promise.resolve(null),
       row?.cloned_voice_id ? readClonedVoice(client, row.cloned_voice_id) : Promise.resolve(null),
     ])
 
@@ -88,7 +88,20 @@ export async function loadBrandSoundSummary(
 async function readNarrationVoice(
   client: SupabaseClient,
   slug: string,
+  source: VoiceSource,
 ): Promise<BrandSoundSummary['narrationVoice']> {
+  // The slug alone does not say which catalogue holds it, and the two are independent. Reading
+  // the wrong one returns nothing, which the card renders as "no voice chosen" — telling the
+  // operator their voice is unset moments after they set it.
+  if (source === 'voice_samples') {
+    const { data } = await client
+      .from('voice_samples')
+      .select('slug, voice_label')
+      .eq('slug', slug)
+      .maybeSingle()
+    const row = data as { slug: string; voice_label: string } | null
+    return row ? { slug: row.slug, name: row.voice_label } : null
+  }
   const { data } = await client
     .from('video_voices')
     .select('slug, name')

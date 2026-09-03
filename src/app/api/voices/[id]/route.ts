@@ -35,17 +35,26 @@ type CloneRow = StudioClonedVoiceServerRow & {
 }
 
 /**
- * Who may delete a clone: its creator, or anyone who can reach the client workspace that owns it.
+ * Who may manage a clone: its creator, or anyone who can reach the client workspace that owns it.
  *
  * The workspace arm exists because ENG-481 PR 2 moved cloning into a CLIENT's Brand Setup, where
  * the voice is the client's and the clicker is whichever staff member was on the call. Without it,
- * a client's voice could only ever be removed by that one person.
+ * a client's voice could only ever be managed by that one person.
+ *
+ * Used by BOTH rename and delete, deliberately. Widening only the delete would have left the
+ * destructive operation open to a teammate and the harmless one closed to them.
  */
-async function mayDeleteClone(voice: CloneRow, actorUserId: string): Promise<boolean> {
-  if (voice.publisher_id === actorUserId) return true
-  if (!voice.client_workspace_id) return false
+async function mayManageClone(
+  voice: Pick<CloneRow, 'publisher_id' | 'client_workspace_id'>,
+  actorUserId: string,
+): Promise<{ allowed: true } | { allowed: false; infraError: boolean }> {
+  if (voice.publisher_id === actorUserId) return { allowed: true }
+  if (!voice.client_workspace_id) return { allowed: false, infraError: false }
   const access = await resolveWorkspaceActor(voice.client_workspace_id, actorUserId)
-  return access.ok
+  if (access.ok) return { allowed: true }
+  // A database blip is not a permission answer. Reported apart so the caller can return 500
+  // rather than telling someone their client's voice has vanished.
+  return { allowed: false, infraError: access.reason === 'infra_error' }
 }
 
 async function actor() {
@@ -68,17 +77,27 @@ export async function PATCH(
   }
 
   const service = await createServiceClient()
+  // Read by id, then authorize — same shape as DELETE, and for the same reason: a client's voice
+  // belongs to the workspace, so a teammate must be able to rename it too.
   const { data: owned, error: readError } = await service.from('cloned_voices').select(CLONE_SELECT)
-    .eq('id', id).eq('publisher_id', user.id).maybeSingle()
+    .eq('id', id).maybeSingle()
   if (readError) {
     console.error(`[voices] rename lookup failed for clone ${id}:`, readError)
     return NextResponse.json({ error: 'Failed to rename voice' }, { status: 500 })
   }
   if (!owned) return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
+  const ownedRow = owned as unknown as CloneRow
+  const renameAccess = await mayManageClone(ownedRow, user.id)
+  if (!renameAccess.allowed) {
+    if (renameAccess.infraError) {
+      return NextResponse.json({ error: 'Could not check access to that voice' }, { status: 500 })
+    }
+    return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
+  }
 
   const { data, error } = await service.from('cloned_voices')
     .update({ name, updated_at: new Date().toISOString() })
-    .eq('id', id).eq('publisher_id', user.id).select(CLONE_SELECT).maybeSingle()
+    .eq('id', id).eq('publisher_id', ownedRow.publisher_id).select(CLONE_SELECT).maybeSingle()
   if (error || !data) {
     console.error(`[voices] rename failed for clone ${id}:`, error)
     return NextResponse.json({ error: 'Failed to rename voice' }, { status: 500 })
@@ -108,7 +127,12 @@ export async function DELETE(
   const voice = data as CloneRow | null
   // A clone the caller may not touch is reported as MISSING, not forbidden: "you may not delete
   // this" would confirm the id exists to anyone who guesses one.
-  if (!voice || !(await mayDeleteClone(voice, user.id))) {
+  if (!voice) return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
+  const deleteAccess = await mayManageClone(voice, user.id)
+  if (!deleteAccess.allowed) {
+    if (deleteAccess.infraError) {
+      return NextResponse.json({ error: 'Could not check access to that voice' }, { status: 500 })
+    }
     return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
   }
   if (voice.status === 'registering') {

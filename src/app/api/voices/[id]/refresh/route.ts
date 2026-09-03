@@ -13,10 +13,12 @@ import {
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+
 const REJECTION_CLAIM_LEASE_MS = 5 * 60 * 1000
 
 const SELECT = [
-  'id', 'publisher_id', 'name', 'preferred_name', 'provider_adapter', 'provider_status',
+  'id', 'publisher_id', 'client_workspace_id', 'name', 'preferred_name', 'provider_adapter', 'provider_status',
   'dashscope_voice_id', 'dashscope_model', 'ref_audio_path', 'ref_audio_bucket',
   'sample_duration_seconds', 'voice_clone_billing_id', 'credits_charged', 'credits_refunded',
   'status', 'error_code', 'error_message', 'created_at', 'updated_at',
@@ -24,6 +26,7 @@ const SELECT = [
 
 type Row = StudioClonedVoiceServerRow & {
   publisher_id: string
+  client_workspace_id: string | null
   provider_adapter: 'qwen_tts_legacy' | 'qwen_audio'
   provider_status: VoiceCloneProviderStatus | null
   dashscope_voice_id: string | null
@@ -41,11 +44,27 @@ type RejectionClaim = {
   claim_token: string
 }
 
-async function load(service: SupabaseClient, id: string, publisherId: string): Promise<Row | null> {
+/**
+ * The clone this refresh is about, if the caller may drive it.
+ *
+ * ENG-481 PR 2 — a `qwen_audio` clone only leaves `registering` when someone POSTs this route, and
+ * a CLIENT's voice is recorded on Brand Setup by whichever staff member is on the call. Fenced to
+ * the creator alone, a teammate watching the same screen could never advance it: the voice would
+ * spin "building" until the person who recorded it happened to open the consumer studio.
+ *
+ * Every write inside this route keys on `row.publisher_id` — the payer — which is correct and
+ * unchanged; this widens only who may ASK.
+ */
+async function load(service: SupabaseClient, id: string, actorUserId: string): Promise<Row | null> {
   const { data, error } = await service.from('cloned_voices').select(SELECT)
-    .eq('id', id).eq('publisher_id', publisherId).maybeSingle()
+    .eq('id', id).maybeSingle()
   if (error) throw error
-  return data as unknown as Row | null
+  const row = data as unknown as Row | null
+  if (!row) return null
+  if (row.publisher_id === actorUserId) return row
+  if (!row.client_workspace_id) return null
+  const access = await resolveWorkspaceActor(row.client_workspace_id, actorUserId)
+  return access.ok ? row : null
 }
 
 async function safe(service: SupabaseClient, row: Row) {
