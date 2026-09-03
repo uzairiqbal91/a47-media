@@ -7,6 +7,7 @@
     { "path": "docs/engineering/architecture/overview.md", "lifecycle": "canonical", "owner": "platform", "reviewBy": "2026-11-24", "purpose": "Current cross-cutting technical architecture" },
     { "path": "docs/engineering/critical-invariants.md", "lifecycle": "canonical", "owner": "engineering", "reviewBy": "2026-11-29", "purpose": "Non-inferable safety rules for cross-cutting engineering changes" },
     { "path": "docs/engineering/agent-runtime/architecture.md", "lifecycle": "canonical", "owner": "agent-runtime", "reviewBy": "2026-11-24", "purpose": "Durable agency agent architecture" },
-    { "path": "docs/runbooks/preview-smoke-test.md", "lifecycle": "runbook", "owner": "engineering", "reviewBy": "2026-11-30", "purpose": "How to smoke-test a branch on its preview deployment, including staging storage buckets" }
+    { "path": "docs/runbooks/preview-smoke-test.md", "lifecycle": "runbook", "owner": "engineering", "reviewBy": "2026-11-30", "purpose": "How to smoke-test a branch on its preview deployment, including staging storage buckets" },
+    { "path": "docs/runbooks/daily-editorial-agent-playbook.md", "lifecycle": "runbook", "owner": "editorial", "reviewBy": "2026-12-03", "purpose": "How the A47 News daily editorial meeting decides, makes and publishes Instagram content, written as a handbook for the team and step-by-step instructions for an agent (ENG-525)" }
   ]
 }

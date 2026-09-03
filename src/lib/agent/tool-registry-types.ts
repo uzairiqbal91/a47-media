@@ -2,6 +2,9 @@ import type { z } from 'zod'
 
 export const EXPECTED_AGENT_TOOLS = [
   'research_topic',
+  // ENG-482 — DISCOVERY, and deliberately not research. Returns topic strings the operator picks
+  // from; `research_topic` is still the only thing that can turn one into something citable.
+  'scan_trending',
   'search_articles',
   'generate_full_pipeline',
   'edit_carousel_image',

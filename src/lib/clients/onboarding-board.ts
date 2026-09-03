@@ -4,7 +4,12 @@ import { getCurrentLensVersion } from './lens-persistence'
 import { getCurrentInterview } from './interview-persistence'
 import { getLatestRegenRun } from './guideline-regen-runs'
 import { listOnboardingChainRuns, type OnboardingChainRun } from './onboarding-chain-runs'
-import { INTERVIEW_SECTION_KEYS, listInterviewSections } from './interview-sections'
+import {
+  INTERVIEW_SECTION_KEYS,
+  filledInterviewSections,
+  listInterviewSections,
+  missingInterviewSections,
+} from './interview-sections'
 
 /**
  * ENG-421 U6 (R6, R7, R8; KTD7) — the build board's state, derived and never stored.
@@ -360,15 +365,17 @@ function transcriptRow(
   if (!interview.ok) return unknownRow('transcript')
 
   const answers = (interview.value?.captured_answers ?? {}) as Record<string, unknown>
-  const filled = INTERVIEW_SECTION_KEYS.filter(
-    (key) => typeof answers[key] === 'string' && (answers[key] as string).trim().length > 0,
-  )
+  // ENG-485 — the "filled" predicate is shared, not restated. It was written out longhand here, in
+  // the Q&A generator's completeness gate and in the receipt summary, and the gap-fill would have
+  // been a fourth. Three copies of "a non-empty string after trimming" is three chances for one of
+  // them to start counting `''` as an answer.
+  const filled = filledInterviewSections(answers)
   if (filled.length === INTERVIEW_SECTION_KEYS.length) return row('transcript', 'done')
   if (filled.length === 0) return row('transcript', 'waiting_on_you')
 
   // Some sections filled, some not. This is AE9's shape from the board's side: it is not a robot
   // failure and there is nothing to retry — a person has to supply the missing answers.
-  const missing = INTERVIEW_SECTION_KEYS.filter((key) => !filled.includes(key))
+  const missing = missingInterviewSections(answers)
   return row('transcript', 'needs_input', {
     detail: `Still missing an answer for ${listInterviewSections(missing)}.`,
   })

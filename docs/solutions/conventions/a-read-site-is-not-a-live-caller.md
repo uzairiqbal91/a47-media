@@ -38,9 +38,9 @@ before-and-after directly:
 > ~122 fields… Of those ~122 fields, only a handful were read by anything — the rest were written,
 > stored, rendered, and never consulted by a prompt or a gate."
 
-The landed survivor list is **15 fields**, enumerated in `WIRED_FIELD_EVIDENCE`
-(`src/lib/clients/editorial-guideline-schema.ts:482-501`) and pinned by
-`__tests__/lib/clients/editorial-guideline-schema.test.ts:86`. (PR #562's title says "18 fields";
+The landed survivor list was **15 fields** (since grown to 21 by ENG-339, ENG-404 U10 and ENG-421 U11), enumerated in `WIRED_FIELD_EVIDENCE`
+(`src/lib/clients/editorial-guideline-schema.ts:637-665`) and pinned by
+`__tests__/lib/clients/editorial-guideline-schema.test.ts:77`. (PR #562's title says "18 fields";
 the map in the tree carries 15. Even the shipping artefact overstated its own number — the same
 failure mode this learning is about, in miniature.)
 
@@ -82,16 +82,16 @@ system" cluster is unshipped. A read inside unshipped code is not evidence of wi
 unshipped code reading a field.
 
 The live visual path never touched the guideline at all. `brand_kits.visual_identity` is written by
-the ingest (`src/lib/ingest/store-visual-identity.ts:103`) and read by two modules that do have
+the ingest (`src/lib/ingest/store-visual-identity.ts:113-114`) and read by two modules that do have
 callers: `loadClientImageBranding` (`src/lib/content/client-image-branding.ts:42`, selecting
-`visual_identity` at `:59`), imported by `src/lib/brand/brand-identity.ts:38`; and `buildVisualBrief`
-(`src/lib/brand/brand-brief.ts:73-91`), imported by `src/lib/automation/pipeline.ts:107`. §16 was a
+`visual_identity` at `:59`), imported by `src/lib/brand/brand-identity.ts:39`; and `buildVisualBrief`
+(`src/lib/brand/brand-brief.ts:110`), imported by `src/lib/automation/pipeline.ts:124`. §16 was a
 second copy of the same vision-pass output, stored for an audience of zero.
 
 ### The answer was already written down, in this repo, four days earlier
 
 The most uncomfortable part of this near-miss is that nothing needed re-deriving.
-`docs/plans/2026-08-05-001-refactor-client-voice-identity-chain-plan.md:166` — committed to `main`
+`docs/plans/2026-08-05-001-refactor-client-voice-identity-chain-plan.md:166` *(deleted by PR #718 on 2026-09-01 — recover from git history; `docs/plans/` itself survives but is near-empty)* — committed to `main`
 as `e520629e`, four days before ENG-241 — states it as a requirement:
 
 > **R1.** The Editorial Guideline schema carries exactly twelve fields: `banned_beats`,
@@ -121,12 +121,16 @@ That sentence describes *intent*. No visual generation code consumed it, and non
 checking the repo's own instruction file before checking the importer list would have concluded §16
 was architecturally central. It now reads:
 
-> `CLAUDE.md:41` at HEAD — "**Brand visual identity comes from `brand_kits.visual_identity`** —
-> never guess colours/fonts. ENG-194's `loadResolvedVisualSystem()` is UNWIRED and now throws (it
-> reads a §16 that ENG-241 deleted); do not wire it as-is — see `docs/ARCHITECTURE.md`."
+> `CLAUDE.md:41` at HEAD *(as of 2026-08-10)* — "**Brand visual identity comes from
+> `brand_kits.visual_identity`** — never guess colours/fonts. ENG-194's
+> `loadResolvedVisualSystem()` is UNWIRED and now throws (it reads a §16 that ENG-241 deleted); do
+> not wire it as-is — see `docs/ARCHITECTURE.md`."
 
-`docs/ARCHITECTURE.md:1094-1104` carries the matching correction banner over the original ENG-194
-section.
+> **2026-09-01 (PR #718).** Both of those surfaces are gone: `CLAUDE.md` collapsed to an
+> `@AGENTS.md` import, and `docs/ARCHITECTURE.md` was deleted with the rest of the old doc stack.
+> The correction survives at `docs/engineering/critical-invariants.md:18` — "`loadResolvedVisualSystem()`
+> is unwired and intentionally throws, so do not wire it without repairing its deleted-contract
+> dependency." The quotes above are exhibits, not live citations.
 
 **The error survived a self-review.** It was caught by a design argument — *visual identity already
 lives on the brand kit, why would it be in the guideline too* — not by code inspection. The
@@ -220,23 +224,23 @@ that the contract has a supplier."
 every surviving field to the code that reads it:
 
 ```ts
-// src/lib/clients/editorial-guideline-schema.ts:475-480
+// src/lib/clients/editorial-guideline-schema.ts:611-635
 export interface WiredFieldEvidence {
   /** Which consumer reads it. */
-  readonly via: 'generation_view'
+  readonly via: 'generation_view' | 'confirmed_facts' | 'human_review' | 'research_ranking'
   /** `file:symbol` of the code that performs the read. */
   readonly readBy: string
 }
 ```
 
-The doc comment above it (`:472-473`) states the constraint plainly: "`readBy` must name a symbol
+The doc comment above it (`:608-609`) states the constraint plainly: "`readBy` must name a symbol
 something ACTUALLY CALLS. §16 was cut precisely because its reader had no caller — a read site
 inside unshipped code looks identical to a live one in a grep."
 
 The test asserts spec keys and evidence keys cover each other **in both directions**
-(`__tests__/lib/clients/editorial-guideline-schema.test.ts:82-87`) — one direction alone would let a
+(`__tests__/lib/clients/editorial-guideline-schema.test.ts:97-102`) — one direction alone would let a
 deleted field keep stale evidence, or a new field slip in with none. A further assertion
-(`:104-110`) pins the spec equal to `GENERATION_VIEW_FIELD_KEYS`, so a retained field must also
+(`:145-159`) pins the spec equal to `GENERATION_VIEW_FIELD_KEYS`, so a retained field must also
 reach the agent. The map cannot pass by being edited to agree with itself, because agreeing requires
 naming code.
 
@@ -377,11 +381,11 @@ Verdict: **§16 has no live reader**. Correct.
 
 The same walk on the brand-kit path terminates in live entry points rather than a test:
 
-- Write: `src/lib/ingest/store-visual-identity.ts:103` — `.from('brand_kits').update({ visual_identity: identity, … })`
+- Write: `src/lib/ingest/store-visual-identity.ts:113-114` — `.from('brand_kits').update({ visual_identity: identity, … })`
 - Read 1: `src/lib/content/client-image-branding.ts:59` — `.select('visual_identity')`, inside
-  `loadClientImageBranding` (`:42`), imported by `src/lib/brand/brand-identity.ts:38`
-- Read 2: `src/lib/brand/brand-brief.ts:73-91` — `buildVisualBrief` consumes `palette`, `mood`,
-  `photography_style`, `composition`, imported by `src/lib/automation/pipeline.ts:107`
+  `loadClientImageBranding` (`:42`), imported by `src/lib/brand/brand-identity.ts:39`
+- Read 2: `src/lib/brand/brand-brief.ts:110` — `buildVisualBrief` consumes `palette`, `mood`,
+  `photography_style`, `composition`, imported by `src/lib/automation/pipeline.ts:124`
 
 Same concept, two storage locations. One had a supplier and consumers; the other had a throw and a
 paragraph in `CLAUDE.md`.
@@ -389,7 +393,7 @@ paragraph in `CLAUDE.md`.
 ### The rule, made executable
 
 ```ts
-// src/lib/clients/editorial-guideline-schema.ts:472-473
+// src/lib/clients/editorial-guideline-schema.ts:608-609
  * `readBy` must name a symbol something ACTUALLY CALLS. §16 was cut precisely because its reader
  * had no caller — a read site inside unshipped code looks identical to a live one in a grep.
 ```
@@ -401,7 +405,7 @@ paragraph in `CLAUDE.md`.
 ```
 
 ```ts
-// __tests__/lib/clients/editorial-guideline-schema.test.ts:82-87
+// __tests__/lib/clients/editorial-guideline-schema.test.ts:97-102
 it('names a reader for every field it carries, and carries every field it names', () => {
   // Both directions. One direction alone would let a deleted field keep stale evidence, or a
   // new field slip in with none — and "no prompt or gate reads it" is the only admission rule
@@ -411,6 +415,9 @@ it('names a reader for every field it carries, and carries every field it names'
 ```
 
 ### The corrected instruction files
+
+*(Both files below were deleted by PR #718 on 2026-09-01; quoted here as historical evidence. The
+live rule is `docs/engineering/critical-invariants.md:18`.)*
 
 ```
 CLAUDE.md:41 @ HEAD

@@ -291,7 +291,7 @@ Three behavioural rules travel with it. It is **recomputed at publish, never tru
 ### Brand kit
 The per-workspace record of how a client's content should look and sound in production — its Visual identity, reference imagery, watermark, video and voice configuration. One per workspace, and the artifact every generated image and video is branded from.
 
-It is the counterpart to the Master Lens rather than a part of it: the lens says how the client writes, the brand kit says how the client's output looks. Unlike the lens and the Editorial guideline, it carries no approval step and no confirmation marker, so a value corrected by hand has nothing recording that a human chose it — the next ingest overwrites the whole record with what it observes.
+It is the counterpart to the Master Lens rather than a part of it: the lens says how the client writes, the brand kit says how the client's output looks. Unlike the lens and the Editorial guideline, it carries no approval step and no confirmation marker, so a value corrected by hand has nothing recording that a human chose it — re-running the ingest overwrites the fields it derives with what it observes, and cannot tell a human's correction from a stale inference.
 
 ### Visual identity
 The description of a client's visual style — palette, typography, composition, photography style, mood, recurring subjects — derived by a vision pass over the client's own published imagery and held on the Brand kit.
@@ -467,10 +467,19 @@ Whether a request is strict-frame is a property of the **payload**, never of the
 
 ## Voice cloning
 
-### Voice clone
-A publisher's own voice, enrolled with the speech provider from a single short sample and then usable anywhere a stock voice is. Distinct from a stock voice in that it belongs to one publisher, costs credits to create as well as to use, and can fail for reasons a stock voice cannot — the provider may refuse the enrollment, lose the voice, or leave it deploying indefinitely.
+### Brand voice
+The single voice a client's content is read in — every video voiceover and every audio piece alike. It is either a stock voice from the catalogue or that client's own **Voice clone**, and a workspace has at most one.
 
-A clone is addressed by a provider-side identity that is not the name the publisher typed, paired with the model it was enrolled against. A clone whose stored pairing no longer binds is not "no clone" — it is a clone that can no longer be reached. On the automation paths that substitute a stock voice, the result is a wrong-voice narration rather than an error; on a direct request it surfaces as the voice being unavailable. Because the quieter of those two is the default, the unbindable case has to announce itself rather than relying on the substitution being noticed.
+There is deliberately no precedence between the two kinds: choosing either *replaces* the other, so no piece can ever be read by a voice the operator did not last choose. Two rules follow from that. A clone that is not yet ready is not the brand voice — generation falls through to the stock narrator rather than failing the piece. And having no brand voice means *nobody chose one*, not *silence*: each output still has a house default to fall back on, which is why an unset brand voice is invisible in the result and has to be reported as unset on the setup surface instead.
+
+Because the voice is stored alongside a client's other video settings but owned by neither the operator's screen nor any one control, only an explicit choice may move it; a surface that merely carries the current value must never be able to change it by re-sending what it last saw.
+
+### Voice clone
+A cloned voice, enrolled with the speech provider from a single short sample and then usable anywhere a stock voice is. Distinct from a stock voice in that it belongs to someone rather than to the catalogue, costs credits to create as well as to use, and can fail for reasons a stock voice cannot — the provider may refuse the enrollment, lose the voice, or leave it deploying indefinitely.
+
+A clone has two owners, and they answer different questions. Its **creator** is whoever recorded it and whose credits paid for it — that is who a refund returns to, and it never changes. Its **client** is the workspace whose voice it actually is, and may be absent for a voice someone cloned for themselves. Anyone who can reach that client's workspace may use, hear, rename or delete the voice, because a client's voice cannot belong to whichever staff member happened to press record; destroying the workspace releases the voice rather than destroying it, since the creator was charged for it.
+
+A clone is addressed by a provider-side identity that is not the name the creator typed, paired with the model it was enrolled against. A clone whose stored pairing no longer binds is not "no clone" — it is a clone that can no longer be reached. On the automation paths that substitute a stock voice, the result is a wrong-voice narration rather than an error; on a direct request it surfaces as the voice being unavailable. Because the quieter of those two is the default, the unbindable case has to announce itself rather than relying on the substitution being noticed.
 
 ### Clone reservation
 The credit hold taken when a clone enrollment begins, later either committed (the enrollment succeeded) or released back to the balance (it did not). Distinct from a **Credit deduction**, which charges upfront and reverses through a **Credit refund**: a reservation is not yet a charge, so releasing one is not a refund and does not consume the generation's single refund guard.
@@ -555,6 +564,11 @@ The cheapest-sufficient production class of a Cut: a plain typographic card, a s
 The final assembly step shared by every Reel format: rather than rendering on a server, the generator emits a local recipe the user runs to stitch the clips, stills, cards, and voiceover into the finished video.
 
 ## Database
+
+### Wholesale write
+A write that replaces an entire JSON column with the object the caller sent, rather than merging the fields it named into what is already stored.
+
+It is a reasonable default — it keeps stored objects minimal and avoids explicit nulls every reader would have to special-case — but it makes the *sender* responsible for every field in the column, including ones it does not display and cannot edit. That responsibility is unenforceable the moment two surfaces write the same column: each holds a copy from the moment it loaded, and neither is told when the other saves. A copy that has gone stale is then written back faithfully, which silently reverts whatever the other surface just set. The protection is not asking every sender to carry the whole object correctly, but denying them the chance: the server keeps the fields a caller does not own, and a field with more than one interested writer gets its own dedicated way to be changed, so an omitted or stale value can fail to update something but never overwrite it.
 
 ### Schema baseline
 A verified snapshot of the production database's schema, restored to stand up a real Postgres for testing. It is deliberately **not** a migration: it already contains everything the historical migration deltas did, so replaying those deltas on top of it fails. New migrations stack on top of it by date; the historical ones become archival.
@@ -990,6 +1004,13 @@ Two things soften the rule, and mistaking either for "functions are fine here" i
 
 The boundary is easy to miss because nothing local announces it: it is invisible to the type system, and a suite that substitutes the runtime never exercises it. A value that cannot cross also fails invisibly — the step never starts, the turn retries the identical payload on a lengthening backoff, and no trace of the attempt reaches the database, so the failure presents as a turn that is merely slow.
 
+### Bundle boundary
+The build-time edge between the code compiled into the durable runtime — which has no Node.js built-ins available, nor any package depending on them — and the code that runtime reaches only while executing.
+
+Not to be confused with the **Step boundary**, despite both dividing the same runtime: that one governs what may *cross* at execution time when a turn suspends, this one governs what may be *compiled in* at all. The unit the compiler follows is the module-level import edge, not the symbol, so importing a single constant admits everything its module imports, transitively — a value's own purity buys nothing if its home is impure. A static import crosses the boundary; a dynamic one does not, which makes dynamic import the sanctioned way for the durable runtime to reach privileged work rather than a stylistic preference. The consequence for where code lives: a value shared across the boundary belongs in a module importable from the *most constrained* side, with the privileged half given its own file — placing it where it logically belongs instead is what drags the impure graph across.
+
+A violation is invisible to every local signal except one. The import is legal to the type system, which has no notion of compilation targets, and it is legal to a test suite, which runs where those modules resolve normally — so type checking and a full green suite both pass on a tree that cannot be built. Only a production build reproduces it, and it does so as a hard failure naming the offending package rather than the edge that admitted it, leaving the chain to be traced by hand.
+
 ### Turn stream
 The ordered, replayable record of what a turn emitted for an operator to watch, distinct from the durable record of what the turn actually did. A turn outliving a single request is ordinary rather than exceptional, so the panel watching it reattaches and resumes from a position in the stream instead of holding one connection open for the turn's whole life.
 
@@ -1083,3 +1104,7 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 - **Research provenance** and the **Claim check** answer different questions about the same sources: provenance asks whether the sources are *attached*, the claim check asks whether they *support what was written*. A piece can satisfy one and fail the other.
 - A **Fact diff** and the **Claim check** observe the same body at different moments and on different evidence: the diff sees only a transform's input and output, so it can say a figure appeared from nowhere; the claim check sees the **Cited set**'s **Verified excerpt**s, so it can say whether a figure is supported. Clearing the diff is not evidence of grounding, and a transform that preserves every number can still have been ungrounded before it ran.
 - A **Mutation probe** and a **Live control** answer opposite halves of "is this evidence?": the probe changes our own source to prove one of our tests would notice a regression, while the control changes nothing and proves the external failure the fix was written for is still reproducible today. A fixed-path run that passes without a control cannot distinguish a working fix from a dependency that quietly stopped refusing.
+
+## Flagged ambiguities
+
+- "brand voice" named two different things: the **Brand voice** entry here (which voice reads the client's content aloud) and the House Lens's *Brand Voice & Personality* section (prose about how the client writes). Both keep the English name; the narration one is carried on the wire as `narration_voice` so the two never collide in a search.

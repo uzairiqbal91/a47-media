@@ -122,3 +122,9 @@ own default rather than emitting a missing key.
   table across all models in `src/lib/ai/__tests__/ai-video-models.test.ts`.
 - `docs/solutions/integration-issues/dashscope-video-url-ssrf-csp-dual-allowlist.md` — the
   other "miss one of N places and it fails silently" class in this module.
+- [A stale copy of a wholesale-written JSONB column reverts the field another control just set](../logic-errors/a-stale-copy-of-a-wholesale-written-jsonb-column-reverts-the-field-another-control-just-set.md)
+  — the shape rhymes; the remedy inverts. Here the field is **dropped** and a *provider's* default
+  fills the hole, so the fix is to carry every field explicitly. There the field is **carried
+  faithfully** and our own *stale* value wins, so carrying it is the bug. A shared per-field mapper
+  does not rescue a stale copy — it transmits it. Keep this rule at the provider boundary: our own
+  database has no server-side default to silently fill a key you drop.

@@ -6,6 +6,10 @@ import {
 } from '@/lib/lens/lens-parser'
 import { upsertLensForType, insertLensVersion } from './lens-persistence'
 import { getCurrentInterview } from './interview-persistence'
+import {
+  INTERVIEW_SECTION_KEYS,
+  missingInterviewSections,
+} from './interview-sections'
 
 /**
  * Business logic for `POST /api/clients/[workspaceId]/interview/generate-qa-lens` (U6).
@@ -31,14 +35,15 @@ const QA_LENS_TEMPERATURE = 0.7
 const QA_LENS_TIMEOUT_MS = 160_000
 const QA_LENS_MAX_RETRIES = 1
 
-const SECTION_KEYS = [
-  'brand_voice',
-  'target_audience',
-  'topics_covered',
-  'tone_style',
-  'editorial_perspective',
-  'content_goals',
-] as const
+/**
+ * ENG-485 — the shared list, not a local copy.
+ *
+ * This gate is the one `fill-gap` has to agree with: it decides whether the chain builds a voice
+ * guide or parks as `needs_input`. If its idea of "filled" ever diverged from the gap screen's, the
+ * screen would report nothing missing, start a chain, and that chain would immediately park on a
+ * section it still considered empty — a permanent spinner with the server insisting all is well.
+ */
+const SECTION_KEYS = INTERVIEW_SECTION_KEYS
 
 export type GenerateQaLensResult =
   | {
@@ -70,10 +75,7 @@ export async function generateQaLensForClient(
   if (!interview) return { status: 'no_interview' }
 
   const captured = (interview.captured_answers ?? {}) as Record<string, unknown>
-  const missing = SECTION_KEYS.filter(k => {
-    const v = captured[k]
-    return typeof v !== 'string' || v.trim().length === 0
-  })
+  const missing = missingInterviewSections(captured)
   if (missing.length > 0) {
     return { status: 'incomplete_answers', missing: [...missing] }
   }

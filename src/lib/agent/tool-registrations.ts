@@ -7,9 +7,11 @@ import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
   READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
+  SCAN_TRENDING_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
 import { clarifyingQuestionSetSchema } from '@/lib/agent/clarifying-questions'
 import type {
   AgentToolRegistration,
@@ -310,6 +312,73 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
       operationKeys: ['research', 'persist_article'],
+    }),
+    /**
+     * ENG-482 — read what a platform is TALKING ABOUT, then hand a topic to research_topic.
+     *
+     * `availability: 'default'` (Andre, 2026-09-04) — every workspace, current AND future.
+     *
+     * ⚠ IT IS DELIBERATELY *NOT* ROLLED OUT VIA `agent_config.enabledTools`. That field REPLACES the
+     * default set rather than adding to it, so switching workspaces on one by one hands each a
+     * frozen snapshot of today's tools that can never pick up tomorrow's. Fourteen workspaces were
+     * given such a list while this was being tested and all of them have been cleared. If this ever
+     * needs narrowing again, change THIS word — never write per-workspace allow-lists.
+     *
+     * Reaching every client is also what made the leads panel non-optional: a ranked list of
+     * unverified social chatter beside a "write this" button had to say what it is on its face.
+     *
+     * `headless: 'forbidden'` — a scan proposes work to a human. An unattended run has nobody to
+     * pick from the list. ENG-529 (the daily editorial routine, which SUPERSEDED ENG-483's morning
+     * brief) must revisit this deliberately rather than inherit it — and note its architecture does
+     * NOT want a paused agent: the plan row is the contract, so a headless scan there would feed a
+     * row, not park a turn.
+     */
+    register({
+      name: 'scan_trending',
+      label: 'Reading what people are posting',
+      description:
+        'DISCOVERY ONLY — find what a social platform is DISCUSSING right now, to pick a story from. '
+        + 'Use this when the operator asks what is trending, what is blowing up, or what people are '
+        + 'talking about on a platform. Returns ranked TOPIC STRINGS with the chatter behind each. '
+        + 'It returns NO article_id and NO sources, and nothing it returns may be cited or published: '
+        + 'these are leads. To pursue one, call research_topic with that topic string — that is the '
+        + 'only path to verified sources. Never present a scan result as reporting, and never claim a '
+        + 'platform is unreadable from your own knowledge: ask this tool and repeat what it says. '
+        + 'READ `status` BEFORE YOU ANSWER: `nothing_found` means the platform genuinely had nothing, '
+        + 'but `uncorroborated` means topics WERE found and had to be dropped because no post could be '
+        + 'verified behind them — say that plainly and offer to try again, and never report it as the '
+        + 'subject being quiet. '
+        + 'The result also says what was searched: `subject_source` is `workspace_beat` when the scan '
+        + 'used this brand\'s own beat, and `off_beat` is true when the operator asked about something '
+        + 'outside it — when it is true, say so in one short line before the list.',
+      inputSchema: z.object({
+        platform: z.enum(SCAN_PLATFORMS).describe(
+          'Which platform to read. Trending scans run on x and reddit ONLY — those are the two that '
+          + 'measurably work. linkedin, tiktok and instagram will each tell you they are not scanned '
+          + 'and why. Ask for whichever the operator named — the tool answers honestly for all five, '
+          + 'and you must never decide from your own knowledge that a platform cannot be read.',
+        ),
+        // Same scar as research_topic's `topic`: no date, ever. The server derives the window from
+        // the clock and passes it to the provider, where it can actually be enforced.
+        subject: z.string().trim().min(3).max(200).optional().describe(
+          'ONLY the subject the operator actually named, e.g. "UAE banking and fintech regulation" '
+          + 'or "celebrity gossip in Malaysia". OMIT IT ENTIRELY for a general ask like "what\'s '
+          + 'trending?" or "top trending news today" — the server then scans THIS WORKSPACE\'S OWN '
+          + 'BEAT, which is what makes a finance desk get finance and a gossip desk get gossip. '
+          + 'Never invent a subject to fill this in, and never put a year, a date, or the word '
+          + '"trending" in it; the tool is already time-bounded by the server.',
+        ),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      headless: 'forbidden',
+      // `proven_pre_submit_only`, not `bounded_read`: the search is metered before the vendor call,
+      // so a retry that cannot prove the first request never left would charge the operator twice
+      // for one question. Same reasoning as read_image_url and watch_video.
+      maxCredits: SCAN_TRENDING_CREDIT_COST, timeoutMs: 120_000, retry: 'proven_pre_submit_only',
+      // One durable operation, for the same reason the other paid inspections have one: the charge
+      // lands before the vendor call, so a replay that cannot tell whether the search already ran
+      // would bill the operator twice for one question.
+      operationKeys: ['scan_social'],
     }),
     register({
       name: 'search_articles',
