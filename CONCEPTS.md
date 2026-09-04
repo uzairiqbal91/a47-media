@@ -667,6 +667,24 @@ A length band derived from the target and offered to an operator who has none sa
 
 A client's own stated limits outrank it: where the client wrote a cap in their own guideline, that prefills the fields and no suggestion is offered.
 
+## Carousel rendering & QA
+
+### QA snapshot
+The record a carousel render writes about itself: how many slides it produced against how many were expected, a plain-language summary for the operator, and the coded findings a reviewer or a gate should act on. It is written by the render, never by the surface that displays it, and it is what the approval gate reads to decide whether a piece may be approved and published.
+
+Evidence is not uniform across render strategies, and nothing may assume it is. A Layered render measures its own output and can report per-slide detail; a Whole-slide render has nothing to measure and reports only the shared summary. A reader that demands the richer shape therefore answers "no evidence" for a render that produced perfectly good evidence of the other kind. That answer is indistinguishable at the gate from "not rendered yet", so the piece is blocked with no remedy — re-rendering runs the same strategy and writes the same shape. A gate reader that can answer nothing for more than one reason has to say which reason, and a reader widened to accept a second shape has to widen every consumer's expectations in the same change, or the surfaces that display the evidence start reaching for fields that are no longer there.
+
+### Whole-slide render
+A carousel render in which a model draws each finished slide as one image, following a selected reference for its look. No text exists as a separate object, so nothing about the slide's typography or copy placement can be measured afterwards: its evidence extends only to whether every slide was produced, and the visual check stays a human one. Contrast Layered render.
+
+### Layered render
+A carousel render in which the system places headline, body and imagery into a template itself and composites the result. Because it owns the layout it can measure it, so font resolution, image fit, and whether required copy stayed inside its safe region all become recorded findings. Contrast Whole-slide render.
+
+### Hard blocker
+A coded finding in a QA snapshot that refuses approval and publication outright, as distinct from the majority of findings, which ask a human to look. Membership is fixed by an explicit list of codes rather than inferred from severity wording, so a newly introduced finding is advisory until it is deliberately promoted. Distinct from the compliance gate's Advisory check, which scans regulated copy for prohibited phrases and binds nothing on its own.
+
+A hard blocker is only as strong as the strategy that can produce it. Findings drawn from layout measurement cannot arise from a Whole-slide render, so for that strategy the gate reduces to "every slide was produced under a snapshot version we understand" — which is the whole of what that strategy can evidence. Reading a passing gate as a measured layout is the characteristic error. It follows that a test which hands a blocking code to a fixture proves the list still blocks and proves nothing about whether that code can ever occur on the path being gated.
+
 ## Prompt safety
 
 ### Wrapper tag

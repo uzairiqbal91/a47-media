@@ -20,7 +20,7 @@ component:
   - gate-override
   - guideline-verdict
   - content-outputs
-last_refreshed: 2026-09-03
+last_refreshed: 2026-09-04
 ---
 
 # The §15 publish gate — the design, and the two decisions that have kept it off main
@@ -178,6 +178,14 @@ blockers above are about. An unrecognised verdict value also fails closed here �
 deliberately carries no CHECK constraint, because a CHECK would turn a future value into a 500 on
 the generation write, on a path that must never end a run.
 
+**But that makes `guideline_unjudged` carry two states, and only one of them has a way out.** A NULL
+verdict means "nobody checked this piece"; an unrecognised value means "something checked it and I
+cannot read the answer". The branch returns the same code for both. Neither is clearable, and
+neither documented remedy reaches the second: moving `GUIDELINE_VERDICT_MIGRATION_TS` is tested only
+inside the NULL branch, and re-generating re-runs the writer that emitted the value. ENG-526 is what
+this looks like when it happens — see Related. **Before this ships, the unreadable-verdict case needs
+its own code and its own answer.**
+
 ## The operational hazard, written down before it happens
 
 The enforcement flag exists so blocking can be stopped if the false-flag rate turns out badly. But
@@ -223,4 +231,9 @@ reference to a file that does not exist in the tree.
 - `docs/solutions/conventions/a-hash-that-binds-two-seams-must-be-tested-across-both.md`
 - `docs/solutions/conventions/a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md`
 - `docs/solutions/conventions/a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md`
+- `docs/solutions/ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md` —
+  **what happened next, in a different gate.** ENG-197's carousel QA reader returned `null` for both
+  "not rendered yet" and "evidence I cannot parse", and 254 of 277 gated carousels were
+  un-approvable and un-publishable on production for five weeks. The risk this doc names at
+  `currentBody === null` was closed for §15 only; the class was not.
 - ENG-313 (the NO-GO), ENG-327 (shipped), ENG-372 (shipped the skip reason), ENG-383 (reopened)

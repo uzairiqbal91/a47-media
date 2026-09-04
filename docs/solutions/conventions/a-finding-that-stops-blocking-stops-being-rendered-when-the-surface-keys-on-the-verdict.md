@@ -22,11 +22,11 @@ symptoms:
   - "the tempting inline predicate and the correct one look identical at the call site: `verdict === 'violated'` versus 'does this record describe the current body' agree on every row until the day the blocking rules change"
 tags: [stored-verdict, guideline-check, advisory-flag, content-outputs, silently-does-nothing, publish-gate, eng-327, eng-392]
 related_components:
-  - "frontend_stimulus — src/components/workspace/ContentDetailPanel.tsx:1177, where the length lines now live in their own advisory section keyed on the finding's presence; the in-code comment names `guidelineVerdict === 'violated'` as the wrong condition so nobody re-derives it"
+  - "frontend_stimulus — src/components/workspace/ContentDetailPanel.tsx:1841, where the length lines now live in their own advisory section keyed on the finding's presence; the in-code comment at :1848-1850 names `guidelineVerdict === 'violated'` as the wrong condition so nobody re-derives it"
   - "src/lib/content/guideline-verdict.ts:112 — `guidelineRecordDescribesCurrentBody()`, the NAMED predicate; its docblock cites #645 as the bug this codebase already shipped once. Answers FALSE for null, `stale_after_violation`, and any unrecognised value"
   - "src/lib/content/guideline-check-pass.ts:101 — `verdictFrom`, the seam PR #645 changed: a length breach no longer returns `violated`"
-  - "src/lib/content/guideline-compliance-report.ts:284 — the length tally moved OUTSIDE the verdict switch, which begins at :298"
-  - "src/app/api/content-feed/[id]/detail/route.ts:282 — the read seam that gates `guidelineLengthViolations` on the named predicate rather than on the verdict value"
+  - "src/lib/content/guideline-compliance-report.ts:330 — the length tally moved OUTSIDE the verdict switch, which begins at :344"
+  - "src/app/api/content-feed/[id]/detail/route.ts:316 — the read seam that gates `guidelineLengthViolations` on the named predicate rather than on the verdict value"
   - "src/app/api/content-feed/[id]/edit-text/route.ts:165 — the write that voids the verdict on a body edit while leaving `guideline_check` intact; this asymmetry is what makes the record-vs-decision distinction load-bearing"
   - "docs/solutions/conventions/a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md — the direct predecessor; this doc is its mirror case, and ships the durable fix it declined"
   - "docs/solutions/conventions/an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md — the same distinction reached from the schema side"
@@ -79,6 +79,14 @@ for (const [index, line] of (detail.guidelineLengthViolations ?? []).entries()) 
 ```
 
 The comment above it names the failure explicitly (`:1176-1178`): *"Reading `guidelineVerdict === 'violated'` here would have made every one of these lines vanish the moment length stopped blocking, silently un-warning the operator."*
+
+#### Corollary: presence of the record does not imply presence of its fields
+
+Section 1 says render off the record's presence. That is necessary and not sufficient — it answers "may I speak", never "do I have the words". A record can be present and truncated, and a surface that reads its non-null-ness as licence to dereference crashes instead of going quiet.
+
+ENG-526 (PR #791) produced exactly that, in this same panel. A QA reader was widened with a fallback parse into a base schema; zod's default `z.object()` strips undeclared keys, so the reader returned a present, non-null object physically missing `slides`, `paletteStatus` and `version`. `CarouselQaDetails` branched on presence — correct by section 1 — and threw `Cannot read properties of undefined (reading 'replace')` on 254 of 277 gated production carousels. The fix narrows a second time, on a field the shape must carry (`'slides' in qa`), before dereferencing anything beneath it.
+
+So the presence test has two halves: **is a record here**, and **is it the shape I am about to read**. The second is invisible across a serialization boundary — `tsc` verifies a declaration, never a payload. See [`../ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md`](../ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md).
 
 ### 2. Give the finding its own transport field — do not merge it into the blocking list
 
