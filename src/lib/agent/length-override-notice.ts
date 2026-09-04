@@ -55,6 +55,29 @@ export function lengthOverrideNote(override: LengthOverride): string {
 }
 
 /**
+ * Pull the override out of a STORED receipt (`content_outputs.constraint_receipt`).
+ *
+ * The durable chat handler has a row, not a `ContentResult` — and live chat runs through that
+ * handler, not through `executeGenerateFullPipeline`. Reading the receipt is what lets both
+ * producers emit the same notice from the same fact instead of computing it twice.
+ *
+ * Reads the STRUCTURED field, never `arrivals[].detail`: that string is for a human reading the
+ * row, and a notice built by regexing prose breaks the first time the wording changes.
+ */
+export function lengthOverrideFromReceipt(receipt: unknown): LengthOverride | undefined {
+  if (!receipt || typeof receipt !== 'object') return undefined
+  const value = (receipt as { lengthOverride?: unknown }).lengthOverride
+  if (!value || typeof value !== 'object') return undefined
+  const { requested, confirmedMin, confirmedMax } = value as Record<string, unknown>
+  if (typeof requested !== 'number') return undefined
+  return {
+    requested,
+    confirmedMin: typeof confirmedMin === 'number' ? confirmedMin : null,
+    confirmedMax: typeof confirmedMax === 'number' ? confirmedMax : null,
+  }
+}
+
+/**
  * The fields to merge into the pipeline tool's result.
  *
  * Returns nothing when there was no confirmed band to override — a workspace that agreed no length

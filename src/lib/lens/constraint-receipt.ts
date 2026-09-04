@@ -67,6 +67,15 @@ export interface ConstraintReceipt {
   readonly missing: string[]
   /** Deliberate replacements — currently only a length band an operator overrode. */
   readonly overridden: string[]
+  /**
+   * The override's NUMBERS, structurally.
+   *
+   * `arrivals[].detail` states the same thing in a sentence for a human reading the row. A consumer
+   * that needs the values must not parse that sentence — the durable chat handler builds the
+   * operator's notice from this receipt, and a notice derived by regexing prose would break the
+   * first time the wording changed.
+   */
+  readonly lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
   /** True when nothing that should have arrived is missing. Overrides do not make it false. */
   readonly ok: boolean
 }
@@ -107,6 +116,7 @@ export interface ReceiptInput {
 export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
   const { prompt, lensMarkdown, constraints, brandContext, operatorWords } = input
   const arrivals: ConstraintArrival[] = []
+  let lengthOverride: ConstraintReceipt['lengthOverride']
 
   // ─── 1. The brand lens ───
   const hasLens = Boolean(lensMarkdown) && lensMarkdown !== NO_LENS_SENTINEL
@@ -169,6 +179,11 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
       status: 'overridden',
       detail: `operator asked for ${operatorWords} words; client confirmed ${bandText}`,
     })
+    lengthOverride = {
+      requested: operatorWords,
+      confirmedMin: band?.min ?? null,
+      confirmedMax: band?.max ?? null,
+    }
   } else {
     // No operator number, so the band itself must be in the prompt. Checked on the numbers rather
     // than on `articleLengthPhrase`'s exact wording, which differs by whether the band is confirmed.
@@ -191,6 +206,7 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
     arrivals,
     missing,
     overridden,
+    ...(lengthOverride ? { lengthOverride } : {}),
     // An override is a recorded decision, not a failure. Only a genuine absence makes this false.
     ok: missing.length === 0,
   }

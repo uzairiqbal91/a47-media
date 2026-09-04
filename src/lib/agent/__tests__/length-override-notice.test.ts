@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { describeBand, lengthOverrideFields, lengthOverrideNote } from '../length-override-notice'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { describeBand, lengthOverrideFields, lengthOverrideFromReceipt, lengthOverrideNote } from '../length-override-notice'
 import { TOOL_OUTPUT_SCHEMAS } from '../tool-output-contracts'
 
 /**
@@ -71,5 +74,65 @@ describe('the output contract does not strip it', () => {
     }) as { data: Record<string, unknown> }
     expect(parsed.data.lengthOverride).toEqual({ requested: 400, confirmedBand: '600-800 words' })
     expect(parsed.data.note).toContain('600-800 words')
+  })
+})
+
+
+describe('lengthOverrideFromReceipt', () => {
+  it('reads the STRUCTURED field, not the human sentence', () => {
+    const receipt = {
+      overridden: ['article_length'],
+      lengthOverride: { requested: 400, confirmedMin: 600, confirmedMax: 800 },
+      arrivals: [{ what: 'article_length', status: 'overridden', detail: 'operator asked for 400 words; client confirmed 600-800 words' }],
+    }
+    expect(lengthOverrideFromReceipt(receipt)).toEqual({ requested: 400, confirmedMin: 600, confirmedMax: 800 })
+  })
+
+  it('returns nothing for a receipt with no override, or a malformed one', () => {
+    expect(lengthOverrideFromReceipt({ overridden: [], arrivals: [] })).toBeUndefined()
+    expect(lengthOverrideFromReceipt(null)).toBeUndefined()
+    expect(lengthOverrideFromReceipt({ lengthOverride: { requested: '400' } })).toBeUndefined()
+  })
+
+  it('does NOT fall back to parsing the detail sentence', () => {
+    // A notice built by regexing prose breaks the first time the wording changes.
+    const detailOnly = {
+      overridden: ['article_length'],
+      arrivals: [{ what: 'article_length', status: 'overridden', detail: 'operator asked for 400 words; client confirmed 600-800 words' }],
+    }
+    expect(lengthOverrideFromReceipt(detailOnly)).toBeUndefined()
+  })
+})
+
+describe('BOTH producers of the pipeline tool result emit the notice', () => {
+  // THE REGRESSION TEST FOR WHAT THE SMOKE TEST CAUGHT.
+  //
+  // This result has two producers: `executeGenerateFullPipeline` (direct calls) and the durable
+  // finalize effect (LIVE CHAT). The first version of this feature wired only the direct one, so
+  // the receipt correctly recorded an override and the operator in chat was told nothing —
+  // exactly the silence the ticket exists to end.
+  //
+  // `graphic-queued-honesty.ts` warns about this in its own header, and the durable handler says
+  // "Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline". Both were
+  // read and neither was acted on, so this asserts it mechanically instead.
+  const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8')
+
+  it('the direct executor emits it', () => {
+    expect(read('src/lib/agent/agent-tools.ts')).toContain('lengthOverrideFields(')
+  })
+
+  it('the DURABLE finalize effect emits it — the path live chat actually takes', () => {
+    expect(read('src/lib/agent/effects/handlers/content.ts')).toContain('lengthOverrideFields(')
+  })
+
+  it('both producers of the queued-graphic markers also produce this one', () => {
+    // Keyed to the sibling marker rather than to a file list: whenever a THIRD producer of this
+    // result appears, it will emit the graphic markers, and this test then demands the notice too.
+    for (const rel of ['src/lib/agent/agent-tools.ts', 'src/lib/agent/effects/handlers/content.ts']) {
+      const src = read(rel)
+      if (!src.includes('graphicQueuedHonestyFields(')) continue
+      expect(src, `${rel} produces the tool result and must emit the length-override notice`)
+        .toContain('lengthOverrideFields(')
+    }
   })
 })

@@ -75,6 +75,10 @@ import {
   isGraphicImageStillOutstanding,
 } from '@/lib/agent/graphic-queued-honesty'
 import {
+  lengthOverrideFields,
+  lengthOverrideFromReceipt,
+} from '@/lib/agent/length-override-notice'
+import {
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
@@ -1236,7 +1240,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
-        .select('content, carousel_copy, review_status, runs(status, news(title), format_specs(spec_name))')
+        .select('content, carousel_copy, review_status, constraint_receipt, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -1322,6 +1326,20 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             reviewStatus: 'pending_review' as const,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
+            // ENG-548 — and for the SAME reason the graphic markers sit here. Live chat is
+            // external_effect → this finalize, so a notice wired only into
+            // `executeGenerateFullPipeline` never reaches a chat user. That is exactly what
+            // happened: the receipt recorded the override, the operator was told nothing, and the
+            // smoke test caught it. `graphic-queued-honesty.ts` warns in its own header that this
+            // result has TWO producers which must emit the same shape.
+            //
+            // BEFORE the graphic fields: both set `note`, and if a run somehow produced both, the
+            // queued-graphic honesty note is the more urgent one to survive.
+            ...lengthOverrideFields(
+              lengthOverrideFromReceipt(
+                (outputRecord as { constraint_receipt?: unknown } | null)?.constraint_receipt,
+              ),
+            ),
             // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
             // Without these markers the model reports a queued graphic as created (ENG-217).
             ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),
