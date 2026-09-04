@@ -109,6 +109,7 @@ import { readingLevel, type ReadingLevel } from '@/lib/content/reading-level'
 import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
 import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
+import { buildConstraintReceipt, describeReceipt, type ConstraintReceipt } from '@/lib/lens/constraint-receipt'
 import {
   articleLengthPhrase,
   buildLensPromptBlock,
@@ -838,6 +839,10 @@ export async function generateContentForRun(
   // rather than from a second read: the writer and the filter disagreeing about a client's limits
   // is the two-stores failure KTD4 exists to prevent.
   const writerConstraints = resolveWriterConstraints(lensVersion)
+  // ENG-548. Declared out here, not where it is computed: the writer branches sit inside a nested
+  // block and the insert is at function level, so a receipt declared at the compute site would be
+  // out of scope by the time there is a row to write it to.
+  let constraintReceiptForInsert: ConstraintReceipt | null = null
 
   const brandContext = run.brand_context_cache || ''
 
@@ -1657,6 +1662,32 @@ ${intentStyleBlock}
 
 Transform this storyboard into publish-ready content that matches the creator's voice and ${intent ? 'the requested format & style above' : 'the specified format'}.
 `.trim()
+    }
+
+    // ─── ENG-548 — what steered this writer, recorded rather than assumed ───
+    //
+    // ONE call for all five branches above, for the same reason the injection below is one call: a
+    // copy per branch is exactly the drift this exists to catch. Placed HERE because `userPrompt`
+    // is final at this point — checking anything earlier would record a prompt that was still
+    // being assembled.
+    //
+    // It found its own second defect on the way in. Two of these five branches write text, and only
+    // `intent && isTextFormat` sends the publisher's RED LINES; `textPrompt && isTextFormat` sends
+    // a lens and no red lines at all, on 17 live articles across two real clients. Nothing reported
+    // that, for the same reason nothing reported the length band: arrival was never checked.
+    //
+    // RECORDS, NEVER BLOCKS. See `constraint-receipt.ts` — ENG-326 is the incident where a
+    // constraint-related hard stop destroyed three of a client's articles.
+    const constraintReceipt = buildConstraintReceipt({
+      prompt: userPrompt,
+      lensMarkdown,
+      constraints: writerConstraints,
+      brandContext,
+      operatorWords: operatorWordTarget(intent),
+    })
+    constraintReceiptForInsert = constraintReceipt
+    if (!constraintReceipt.ok || constraintReceipt.overridden.length > 0) {
+      console.warn(`[pipeline] ${describeReceipt(constraintReceipt)}`, { runId })
     }
 
     const completionOptions = {
@@ -2654,6 +2685,16 @@ Transform this storyboard into publish-ready content that matches the creator's 
   if (writingRuleStatus !== undefined) {
     insertPayload.writing_rule_status = writingRuleStatus
     insertPayload.writing_rule_check = writingRuleCheck ?? null
+  }
+
+  // ─── ENG-548 — the constraint receipt, beside the three checks above ───
+  //
+  // Written on EVERY writer run, including the clean ones. "Everything arrived" and "nobody ever
+  // recorded whether it arrived" are different states, and a column that only appears when
+  // something went wrong cannot tell them apart — which is precisely how a client-confirmed length
+  // band went missing on 185 of 187 runs without anyone noticing.
+  if (constraintReceiptForInsert) {
+    insertPayload.constraint_receipt = constraintReceiptForInsert
   }
 
   // ─── ENG-404 U3 — the piece's LANGUAGE, recorded at creation (R3, R28) ───

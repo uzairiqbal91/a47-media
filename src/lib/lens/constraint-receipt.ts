@@ -1,0 +1,206 @@
+/**
+ * ENG-548 — proof that what steers the writer actually reached the writer.
+ *
+ * ─── WHY THIS EXISTS ───
+ *
+ * A client-confirmed article length band reached the writer on **2 of 187** Daman runs. Nothing
+ * broke, nothing errored, nothing warned: `buildPrompt` resolves the length line as
+ * `operatorWords ? … : lensBand`, so an operator's per-run number short-circuited the band a client
+ * had agreed to, silently, every day. It was found by accident while testing something unrelated.
+ *
+ * Auditing the same question one path over found a second instance immediately: the pipeline has
+ * TWO text-writer branches, and only one of them sends the publisher's red lines.
+ *
+ *   `intent && isTextFormat`      lens ✓  red lines ✓  length ✓
+ *   `textPrompt && isTextFormat`  lens ✓  red lines ✗  length ✗   ← 17 live articles
+ *
+ * Both are the same class of defect: something is *supposed* to reach the writer, and whether it did
+ * was never checked. This module makes arrival a recorded fact instead of an assumption.
+ *
+ * ─── WHAT IT CHECKS, AND WHAT IT DELIBERATELY DOES NOT ───
+ *
+ * It checks **arrival**, by literal containment in the assembled prompt. It does NOT check
+ * obedience, and that distinction is the whole design: ENG-391 spent four measurement rounds
+ * establishing that an instruction reaching the writer says nothing about whether the writer
+ * follows it. Arrival is cheap, binary and provable. Obedience is neither, and conflating them
+ * would make this record dishonest.
+ *
+ * ─── FAIL-SAFE DIRECTION: RECORD, NEVER BLOCK ───
+ *
+ * A missing constraint yields a receipt saying so. It never refuses a generation. ENG-326 is the
+ * reason: confirming a client's writing constraints once made every generation DISCARD the article
+ * and destroyed three of Daman's. A missing constraint is worse prose; a blocked pipeline is no
+ * prose, for every client at once, and the check itself is the thing most likely to be wrong.
+ */
+import { extractRedLines } from '@/lib/content/writer-prompt-signals'
+import { buildLensPromptBlock, NO_LENS_SENTINEL, type ResolvedWriterConstraints } from '@/lib/lens/writer-constraints'
+
+/**
+ * `overridden` is a first-class outcome, not a flavour of absent.
+ *
+ * A length band replaced by an operator's deliberate request is a different event from a band that
+ * silently failed to arrive, and collapsing the two would make the receipt useless for the exact
+ * question it was built to answer. `not_applicable` is likewise distinct from `present`: a client
+ * with no red lines is not a client whose red lines went missing.
+ */
+export type ArrivalStatus = 'present' | 'absent' | 'overridden' | 'not_applicable'
+
+export interface ConstraintArrival {
+  /** Stable identifier. These land in a stored record and are grouped by in queries — do not rename casually. */
+  readonly what: string
+  readonly status: ArrivalStatus
+  /** Why, when the status alone would not tell a reader what happened. */
+  readonly detail?: string
+}
+
+export interface ConstraintReceipt {
+  readonly checkedAt: string
+  readonly promptChars: number
+  readonly arrivals: ConstraintArrival[]
+  /** Only `absent` items. Something that SHOULD have reached the writer and did not. */
+  readonly missing: string[]
+  /** Deliberate replacements — currently only a length band an operator overrode. */
+  readonly overridden: string[]
+  /** True when nothing that should have arrived is missing. Overrides do not make it false. */
+  readonly ok: boolean
+}
+
+/** Whitespace-insensitive containment. A prompt assembled with different line wrapping still counts. */
+function contains(haystack: string, needle: string): boolean {
+  const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()
+  const n = norm(needle)
+  if (n.length < 8) return true
+  return norm(haystack).includes(n)
+}
+
+export interface ReceiptInput {
+  /** The fully assembled user prompt, exactly as it will be sent. */
+  readonly prompt: string
+  /** The lens markdown for this run, or the sentinel when the workspace has none. */
+  readonly lensMarkdown: string
+  readonly constraints: ResolvedWriterConstraints
+  /** The rendered guideline the red lines are extracted from. */
+  readonly brandContext: string | null | undefined
+  /** An operator's per-run word target, when one was set. */
+  readonly operatorWords: number | null
+}
+
+/**
+ * What reached the writer, as a record rather than an assumption.
+ *
+ * ─── WHY THE CONSTRAINT BLOCK IS CHECKED WHOLE ───
+ *
+ * `buildLensPromptBlock` is called again here and its output checked for containment, rather than
+ * re-spelling its lines. `writer-constraints.ts` says why in its own comments: a heading spelled a
+ * second time goes stale against the first. A re-spelled `- max_sentence_words: N` would keep
+ * passing after someone changed the real one, and a receipt that lies is worse than no receipt.
+ *
+ * The per-key entries below are derived from that same call for reporting granularity — they never
+ * assert a format this module invented.
+ */
+export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
+  const { prompt, lensMarkdown, constraints, brandContext, operatorWords } = input
+  const arrivals: ConstraintArrival[] = []
+
+  // ─── 1. The brand lens ───
+  const hasLens = Boolean(lensMarkdown) && lensMarkdown !== NO_LENS_SENTINEL
+  arrivals.push({
+    what: 'lens',
+    status: !hasLens ? 'not_applicable' : contains(prompt, lensMarkdown) ? 'present' : 'absent',
+    ...(hasLens ? {} : { detail: 'workspace has no lens document' }),
+  })
+
+  // ─── 2. The publisher's red lines ───
+  // The gap that the second text-writer branch has been shipping: it assembles a lens and no red
+  // lines at all, so a client's absolute rules never reach the model on that path.
+  const redLines = extractRedLines(brandContext)
+  arrivals.push({
+    what: 'red_lines',
+    status: !redLines
+      ? 'not_applicable'
+      : contains(prompt, redLines) ? 'present' : 'absent',
+    ...(redLines ? {} : { detail: 'client states no red lines' }),
+  })
+
+  // ─── 3. The confirmed writing-constraint block, whole ───
+  const block = buildLensPromptBlock(lensMarkdown, constraints)
+  const blockArrived = contains(prompt, block)
+  arrivals.push({
+    what: 'constraint_block',
+    status: blockArrived ? 'present' : 'absent',
+    detail: `provenance: ${constraints.provenance}`,
+  })
+
+  // Per-key granularity, derived from the block that was just built — never from a format spelled
+  // here. If the block arrived whole, each key in it arrived with it.
+  for (const key of ['max_sentence_words', 'max_paragraph_sentences', 'rhetorical_questions_in_body', 'exclamation_points_in_body']) {
+    if (!block.includes(`${key}:`)) continue
+    arrivals.push({ what: key, status: blockArrived && contains(prompt, key) ? 'present' : 'absent' })
+  }
+  if (constraints.articleRequirements) {
+    arrivals.push({
+      what: 'article_requirements',
+      status: blockArrived && contains(prompt, 'CONFIRMED ARTICLE REQUIREMENTS') ? 'present' : 'absent',
+    })
+  }
+
+  // ─── 4. The article length band ───
+  //
+  // The one this ticket started from, and the only entry that can be `overridden`. When an operator
+  // set a number the writer is told THAT number and not the band — deliberately, so the prompt does
+  // not carry two contradicting lengths. The band is recorded here instead, which is what makes the
+  // override a visible decision rather than the silent daily accident it has been.
+  const band = constraints.articleLength ?? null
+  const hasBand = band?.min != null || band?.max != null
+  const bandText = hasBand ? `${band?.min ?? '?'}-${band?.max ?? '?'} words` : null
+
+  if (!hasBand) {
+    arrivals.push({ what: 'article_length', status: 'not_applicable', detail: 'no confirmed band' })
+  } else if (operatorWords != null) {
+    arrivals.push({
+      what: 'article_length',
+      status: 'overridden',
+      detail: `operator asked for ${operatorWords} words; client confirmed ${bandText}`,
+    })
+  } else {
+    // No operator number, so the band itself must be in the prompt. Checked on the numbers rather
+    // than on `articleLengthPhrase`'s exact wording, which differs by whether the band is confirmed.
+    const present = [band?.min, band?.max]
+      .filter((n): n is number => typeof n === 'number')
+      .every((n) => prompt.includes(String(n)))
+    arrivals.push({
+      what: 'article_length',
+      status: present ? 'present' : 'absent',
+      detail: `client confirmed ${bandText}`,
+    })
+  }
+
+  const missing = arrivals.filter((a) => a.status === 'absent').map((a) => a.what)
+  const overridden = arrivals.filter((a) => a.status === 'overridden').map((a) => a.what)
+
+  return {
+    checkedAt: new Date().toISOString(),
+    promptChars: prompt.length,
+    arrivals,
+    missing,
+    overridden,
+    // An override is a recorded decision, not a failure. Only a genuine absence makes this false.
+    ok: missing.length === 0,
+  }
+}
+
+/**
+ * One line for the run log. A receipt nobody can see is the problem this ticket is about, one level up.
+ */
+export function describeReceipt(receipt: ConstraintReceipt): string {
+  if (receipt.ok && receipt.overridden.length === 0) {
+    return `[constraints] all ${receipt.arrivals.filter((a) => a.status === 'present').length} reached the writer`
+  }
+  const parts: string[] = []
+  if (receipt.missing.length > 0) parts.push(`MISSING: ${receipt.missing.join(', ')}`)
+  if (receipt.overridden.length > 0) {
+    const detail = receipt.arrivals.find((a) => a.status === 'overridden')?.detail
+    parts.push(`overridden: ${detail ?? receipt.overridden.join(', ')}`)
+  }
+  return `[constraints] ${parts.join(' · ')}`
+}
