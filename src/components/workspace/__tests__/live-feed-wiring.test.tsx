@@ -148,6 +148,18 @@ function renderFeed() {
   )
 }
 
+function installIntersectingObserver() {
+  let callback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null
+  class FakeIO {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) { callback = cb }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', FakeIO)
+  return () => callback!([{ isIntersecting: true }])
+}
+
 describe('live feed wiring (U4)', () => {
   it('subscribes to content_outputs INSERTs for THIS workspace — the loop’s fragile joint', async () => {
     feedPages = [page([feedItem()])]
@@ -284,20 +296,12 @@ describe('live feed wiring (U4)', () => {
       page([p3], null, false), // the post-bump loadMore MUST continue from cursor-3
     ]
 
-    // Drive loadMore through the IntersectionObserver the component registers.
-    let ioCallback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null
-    class FakeIO {
-      constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) { ioCallback = cb }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal('IntersectionObserver', FakeIO)
+    const intersect = installIntersectingObserver()
 
     renderFeed()
     expect(await screen.findByText('Page one')).toBeInTheDocument()
 
-    await act(async () => { ioCallback!([{ isIntersecting: true }]) })
+    await act(async () => { intersect() })
     expect(await screen.findByText('Page two')).toBeInTheDocument()
 
     // A colleague's INSERT lands while the viewer is two pages deep.
@@ -309,10 +313,45 @@ describe('live feed wiring (U4)', () => {
     expect(screen.getByText('Page one')).toBeInTheDocument()
 
     // Pagination continues from the TAIL's cursor (cursor-3), not the fresh page-1 cursor.
-    await act(async () => { ioCallback!([{ isIntersecting: true }]) })
+    await act(async () => { intersect() })
     await waitFor(() => expect(contentFeedCalls()).toHaveLength(4), { timeout: 2000 })
     expect(String(contentFeedCalls()[3][0])).toContain('cursor=cursor-3')
     expect(await screen.findByText('Page three')).toBeInTheDocument()
+  })
+
+  it('does not request the same next page twice when the scroll observer fires in one tick', async () => {
+    const p1 = feedItem({ id: 'p1', title: 'Page one' })
+    const p2 = feedItem({ id: 'p2', title: 'Page two' })
+    feedPages = [page([p1], 'cursor-2', true), page([p2])]
+
+    const intersect = installIntersectingObserver()
+
+    renderFeed()
+    expect(await screen.findByText('Page one')).toBeInTheDocument()
+
+    await act(async () => {
+      intersect()
+      intersect()
+    })
+
+    expect(await screen.findByText('Page two')).toBeInTheDocument()
+    expect(contentFeedCalls()).toHaveLength(2)
+  })
+
+  it('renders one card when adjacent pages contain the same item id', async () => {
+    const boundary = feedItem({ id: 'boundary', title: 'Boundary piece' })
+    const p2 = feedItem({ id: 'p2', title: 'Page two' })
+    feedPages = [page([boundary], 'cursor-2', true), page([boundary, p2])]
+
+    const intersect = installIntersectingObserver()
+
+    renderFeed()
+    expect(await screen.findByText('Boundary piece')).toBeInTheDocument()
+
+    await act(async () => { intersect() })
+
+    expect(await screen.findByText('Page two')).toBeInTheDocument()
+    expect(screen.getAllByText('Boundary piece')).toHaveLength(1)
   })
 
   it('renders the creator mark with initials fallback when no avatar (R4)', async () => {

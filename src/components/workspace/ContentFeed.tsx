@@ -24,9 +24,8 @@ interface ContentFeedProps {
   /** Feed triage (U14/R21): 'all' | 'automation'. Defaults to 'all' when omitted. */
   sourceFilter?: string
   /**
-   * When provided (even as null), the feed is scoped to one chat conversation — the Chat+Feed panel
-   * passes the active conversation; a null value shows an empty feed (no conversation yet). Omit the
-   * prop entirely (Content Library tab) to show ALL workspace content.
+   * When provided (even as null), the feed is scoped to one chat conversation; a null value shows
+   * an empty feed (no conversation yet). Omit the prop to show all workspace content.
    */
   conversationId?: string | null
   /** 'list' = vertical rows (default); 'grid' = a multi-column card grid (Content Library toggle). */
@@ -98,6 +97,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [regulated, setRegulated] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
+  const loadingMoreRef = useRef(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [actioningId, setActioningId] = useState<string | null>(null)
@@ -305,24 +305,38 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [conversationId])
 
   const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return
+    // IntersectionObserver can fire again before the loading state has rendered. The ref closes
+    // that same-tick gap so one cursor cannot start two concurrent page requests.
+    if (!nextCursor || loadingMoreRef.current) return
     const gen = fetchGeneration.current
+    loadingMoreRef.current = true
     setLoadingMore(true)
     try {
       const data = await fetchFeed(nextCursor)
       // A reset (filter change / refresh bump) started while this append was in flight —
       // its fresh page 1 owns the list now; appending our stale page would duplicate items.
       if (gen !== fetchGeneration.current) return
-      setItems((prev) => [...prev, ...data.items])
+      setItems((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        return [
+          ...prev,
+          ...data.items.filter((item) => {
+            if (seen.has(item.id)) return false
+            seen.add(item.id)
+            return true
+          }),
+        ]
+      })
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       paginatedRef.current = true
     } catch {
       toast.error('Failed to load more items')
     } finally {
+      loadingMoreRef.current = false
       setLoadingMore(false)
     }
-  }, [nextCursor, loadingMore, fetchFeed])
+  }, [nextCursor, fetchFeed])
 
   // Infinite scroll via IntersectionObserver (replaces scroll event listener)
   const sentinelRef = useRef<HTMLDivElement>(null)
