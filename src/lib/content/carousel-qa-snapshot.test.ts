@@ -384,7 +384,7 @@ describe('carousel safe-area evidence (ENG-416)', () => {
  * to draw the whole slide — there is no text object to measure — so it writes none of those four.
  *
  * The reader demanded all four, so `ai_reference` evidence parsed as null and the gate answered
- * "Render and verify every carousel slide before approval." Measured on production: 247 of 270
+ * "Render and verify every carousel slide before approval." Measured on production: 254 of 277
  * gated carousels un-approvable and un-publishable, spanning 2026-07-28 to 2026-09-03, with
  * re-rendering — the documented remedy — reproducing the same state.
  *

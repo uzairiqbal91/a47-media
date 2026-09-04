@@ -13,7 +13,45 @@ import type {
 } from '@/components/clients/EditorialGuidelineEditor'
 import type { EditorialGuidelineApproveResult } from '@/components/clients/EditorialGuidelineApproveDialog'
 import type { EditorialGuidelineRollbackResult } from '@/components/clients/EditorialGuidelineRollbackDialog'
-import type { EditorialGuidelineVersion } from '@/types/database'
+import type { GuidelineVersionHistoryEntry } from '@/lib/clients/editorial-guideline-persistence'
+
+/**
+ * ENG-526 follow-up — what this hook can actually promise about a version row.
+ *
+ * Two sources feed the same state and NEITHER is a superset of the other. `initialCurrentVersion`
+ * is a full `GuidelineVersionView` from the server, which carries `approved_by` and
+ * `rendered_generation_markdown` but no `created_by_name`. `refetchEverything` then replaces it
+ * with `GET /editorial-guideline-versions`, whose hand-projected `GuidelineVersionHistoryEntry`
+ * carries `created_by_name` but neither of the other two.
+ *
+ * Declaring either type over both told TypeScript that fields were present on state they are
+ * absent from for half its lifetime. That is the defect recorded in
+ * `docs/solutions/logic-errors/editorial-guideline-version-history-select-strip-undefined-url-2026-05-12.md`
+ * — whose own prevention rule this file was breaking, four lines from the bug it documents.
+ *
+ * So name the intersection instead. Every field below is guaranteed by BOTH producers and is read
+ * by this hook or by `WorkspaceBrandGuideline`; adding one means checking both producers first.
+ */
+export interface GuidelineVersionView {
+  id: string
+  editorial_guideline_id: string
+  version_number: number
+  /** CAS optimistic-lock token, bumped on every in-place draft edit. */
+  version: number
+  /**
+   * Deliberately `unknown`. The two producers disagree on its declared type — the server row says
+   * `EditorialGuidelinePayload`, the projection says `Record<string, unknown>`, and an interface
+   * without an index signature is not assignable to the latter. Neither this hook nor its consumer
+   * can honestly claim one over the other, so both narrow explicitly at the point of use, which is
+   * where the knowledge about which keys are being read actually lives.
+   */
+  json_payload: unknown
+  is_current: boolean
+  is_approved: boolean
+  approved_by_name: string | null
+  approved_at: string | null
+  version_at_approval: number | null
+}
 import type {
   EditorialGuidelineEditSource,
   EditorialGuidelineSectionsPatch,
@@ -50,13 +88,13 @@ import type {
 
 interface UseEditorialGuidelineActionsParams {
   workspaceId: string
-  initialCurrentVersion: EditorialGuidelineVersion | null
-  initialVersions: EditorialGuidelineVersion[]
+  initialCurrentVersion: GuidelineVersionView | null
+  initialVersions: GuidelineVersionView[]
 }
 
 export interface EditorialGuidelineActionsState {
-  version: EditorialGuidelineVersion | null
-  history: EditorialGuidelineVersion[]
+  version: GuidelineVersionView | null
+  history: GuidelineVersionView[]
   isGenerating: boolean
   isGeneratingQuestions: boolean
   isExtracting: boolean
@@ -103,8 +141,8 @@ export interface EditorialGuidelineActions {
   // Direct version mutation (used by transcript input + extractor flows)
   setVersion: (
     updater: (
-      prev: EditorialGuidelineVersion | null,
-    ) => EditorialGuidelineVersion | null,
+      prev: GuidelineVersionView | null,
+    ) => GuidelineVersionView | null,
   ) => void
   // Refetch helper for callers that mutate outside the hook surface
   refetchEverything: () => Promise<void>
@@ -115,7 +153,7 @@ export interface EditorialGuidelineActions {
  * counts as a change too. `null` when there is no version yet — itself a state worth transitioning
  * out of, once the first generation lands.
  */
-function versionIdentity(v: EditorialGuidelineVersion | null): string | null {
+function versionIdentity(v: GuidelineVersionView | null): string | null {
   return v ? `${v.id}:${v.version}` : null
 }
 
@@ -129,7 +167,7 @@ function versionIdentity(v: EditorialGuidelineVersion | null): string | null {
  * applying it would roll the operator's panel backwards to content the server has moved past.
  * `router.refresh()` is fired without awaiting anywhere this hook is used, so two can be in flight.
  */
-function versionRank(v: EditorialGuidelineVersion | null): number {
+function versionRank(v: GuidelineVersionView | null): number {
   return v ? v.version_number * 1_000_000 + v.version : -1
 }
 
@@ -138,7 +176,7 @@ function versionRank(v: EditorialGuidelineVersion | null): number {
  * list can follow the server on its own. Gating `history` behind a CURRENT-version change would
  * leave the list stale whenever the set moves while the current row does not.
  */
-function historyIdentity(vs: EditorialGuidelineVersion[]): string {
+function historyIdentity(vs: GuidelineVersionView[]): string {
   return vs.map(v => `${v.id}:${v.version}`).join(',')
 }
 
@@ -153,11 +191,11 @@ export function useEditorialGuidelineActions({
   const router = useRouter()
 
   // ─── State ───
-  const [version, setVersion] = useState<EditorialGuidelineVersion | null>(
+  const [version, setVersion] = useState<GuidelineVersionView | null>(
     initialCurrentVersion,
   )
   const [history, setHistory] =
-    useState<EditorialGuidelineVersion[]>(initialVersions)
+    useState<GuidelineVersionView[]>(initialVersions)
 
   /**
    * Follow the server when the SERVER changes — R36.
@@ -231,8 +269,10 @@ export function useEditorialGuidelineActions({
         `/api/clients/${workspaceId}/editorial-guideline-versions`,
       )
       if (res.ok) {
+        // The route returns `getGuidelineVersionHistory`'s projection, not a full row. Declare it
+        // as what it is; `GuidelineVersionView` is the subset both producers guarantee.
         const body = (await res.json()) as {
-          versions: EditorialGuidelineVersion[]
+          versions: GuidelineVersionHistoryEntry[]
         }
         const rows = body.versions ?? []
         setHistory(rows)
@@ -320,10 +360,12 @@ export function useEditorialGuidelineActions({
     // extractor run, surface the brainstorm-spec'd confirm copy. Native
     // confirm() is acceptable for v1 — the brainstorm F2 note didn't
     // require a custom dialog.
+    // Narrowed here rather than on the state type: these are the only two keys this hook reads,
+    // and the two producers declare the payload differently (see `GuidelineVersionView`).
+    const payload = (version.json_payload ?? {}) as Record<string, unknown>
     const hasExistingQuestionSet =
-      version.json_payload.question_set !== null &&
-      version.json_payload.question_set !== undefined
-    const hasExtracted = version.json_payload.last_extraction_at !== null
+      payload.question_set !== null && payload.question_set !== undefined
+    const hasExtracted = payload.last_extraction_at !== null
     if (hasExistingQuestionSet && hasExtracted) {
       if (
         typeof window !== 'undefined' &&
