@@ -114,6 +114,8 @@ export interface ChatMessageData {
 
 interface ChatMessageProps {
   message: ChatMessageData
+  /** Current-turn progress only; past timeline groups receive no label. */
+  progressLabel?: string | null
   /** U5: promote an attached image to the brand kit. Absent → no promote affordance. */
   onPromoteAttachment?: (path: string) => void | Promise<unknown>
 }
@@ -133,7 +135,7 @@ interface ChatMessageProps {
  * matched message by querying for it, and a variant that forgets the attribute becomes silently
  * un-jumpable — the search result would open the chat and do nothing.
  */
-export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment }: ChatMessageProps) {
+export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment, progressLabel }: ChatMessageProps) {
   if (message.messageType === 'status') {
     return <StatusMessage messageId={message.id} content={message.content} />
   }
@@ -152,7 +154,11 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
         ? [toolStepFromMessage(message)]
         : message.metadata?.steps
     return (
-      <ToolGroupMessage messageId={message.id} metadata={{ ...message.metadata, steps }} />
+      <ToolGroupMessage
+        messageId={message.id}
+        metadata={{ ...message.metadata, steps }}
+        progressLabel={progressLabel}
+      />
     )
   }
 
@@ -297,11 +303,14 @@ function ErrorMessage({ messageId, content }: { messageId: string; content: stri
 function ToolGroupMessage({
   messageId,
   metadata,
+  progressLabel,
 }: {
   messageId: string
   metadata?: Record<string, unknown>
+  progressLabel?: string | null
 }) {
   const steps = Array.isArray(metadata?.steps) ? (metadata.steps as ToolGroupStep[]) : []
+  const runningStepIndex = steps.findIndex((step) => step.status === 'running')
 
   // The chip strip is the FALLBACK provenance view: it covers steps whose result this panel cannot
   // render inline (an unrecognised tool, or a research result in an unexpected shape). A step that
@@ -327,6 +336,9 @@ function ToolGroupMessage({
             key={`${step.toolCallId}-${i}`}
             step={step}
             last={i === steps.length - 1}
+            progressLabel={i === runningStepIndex && progressLabel
+              ? `Step ${i + 1} · ${progressLabel}`
+              : null}
           />
         ))}
       </ol>
@@ -342,7 +354,15 @@ function ToolGroupMessage({
  * come from?") and putting it behind a click means it goes unread. Everything else stays one line
  * until asked for.
  */
-function ToolStepRow({ step, last }: { step: ToolGroupStep; last: boolean }) {
+function ToolStepRow({
+  step,
+  last,
+  progressLabel,
+}: {
+  step: ToolGroupStep
+  last: boolean
+  progressLabel?: string | null
+}) {
   const StepIcon =
     step.status === 'failed' ? AlertCircle : step.status === 'done' ? Check : Loader2
   const iconClass =
@@ -370,6 +390,9 @@ function ToolStepRow({ step, last }: { step: ToolGroupStep; last: boolean }) {
       <div className="flex min-h-[22px] flex-wrap items-center gap-x-1.5 text-xs">
         <span className="font-medium text-foreground">{step.label}</span>
         {step.detail && <span className="text-muted-foreground">{step.detail}</span>}
+        {progressLabel && (
+          <span className="text-[11px] tabular-nums text-muted-foreground">{progressLabel}</span>
+        )}
       </div>
 
       {step.errorText && (

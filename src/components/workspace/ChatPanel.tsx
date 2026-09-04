@@ -53,6 +53,7 @@ import {
   uiMessagesToChatMessages,
   CONTENT_PRODUCING_TOOLS,
   settleRunningToolParts,
+  retainUnpersistedStreamedMessages,
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
@@ -89,8 +90,10 @@ function mapDbMessage(m: DbMessage): ChatMessageData {
  * authoritative set (deduped here by id, defensively). What it does NOT persist is the client-only
  * "✅ Content ready" completion note (`done-*`), so we re-append the surviving ones — losing them was
  * the visible #360.2 bug. The transient `status-*`/`err-*` bubbles and the streamed client bubbles
- * (`agent-*`/`tool-*`/`user-*`) are dropped: each is superseded by its authoritative DB row, and
- * carrying both would duplicate. Merging (rather than a wholesale `setMessages(dbMessages)`) also
+ * (`agent-*`/`tool-*`/`user-*`) are dropped HERE: each is superseded by its authoritative DB row —
+ * the ones the DB does not yet account for stay alive on the SDK side instead, which is
+ * `retainUnpersistedStreamedMessages`'s job (ENG-491). Carrying a row in both lists would
+ * duplicate it. Merging (rather than a wholesale `setMessages(dbMessages)`) also
  * keeps the DB-backed rows' keys stable across the reconcile, removing the remount flicker.
  */
 export function reconcileMessages(
@@ -203,6 +206,7 @@ function sameTaskSnapshot(
 ): boolean {
   if (!a) return false
   return a.taskId === b.taskId
+    && a.createdAt === b.createdAt
     && a.status === b.status
     && a.currentStage === b.currentStage
     && a.statusReason === b.statusReason
@@ -446,6 +450,7 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
   if (!task) return null
   return {
     taskId: String(task.id),
+    createdAt: typeof task.createdAt === 'string' ? task.createdAt : null,
     status: task.status as ActiveAgentTaskSnapshot['status'],
     currentStage: typeof task.currentStage === 'string' ? task.currentStage : null,
     statusReason: (task.waitReason ?? null) as ActiveAgentTaskSnapshot['statusReason'],
@@ -479,7 +484,9 @@ export function ChatPanel() {
    *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
    *   useChat     the LIVE turn — the SDK owns it, we only project it (`uiMessagesToChatMessages`)
    *   notes       client-only bubbles the server never persists (errors, `done-*` completion notes)
-   * The live turn is cleared into `dbMessages` on finish, so a row is never in two of them at once.
+   * The live turn is cleared into `dbMessages` on finish — all but the tail the server has not
+   * persisted yet (`retainUnpersistedStreamedMessages`), so a row is never in two of them at once
+   * and never in neither.
    */
   const [dbMessages, setDbMessages] = useState<ChatMessageData[]>([])
   const [notes, setNotes] = useState<ChatMessageData[]>([])
@@ -620,7 +627,9 @@ export function ChatPanel() {
     setActiveConversationId(conversationId)
   }, [conversationId, setActiveConversationId])
 
-  const prevMessageCountRef = useRef(0)
+  const shouldAutoScrollRef = useRef(true)
+  /** ENG-499 — set by a send, consumed by the next scroll: animate that jump, not the stream. */
+  const smoothScrollOnceRef = useRef(false)
 
   /**
    * ONE transport for the life of this chat instance, as `useChat` requires. Everything that varies
@@ -664,6 +673,7 @@ export function ChatPanel() {
           ? { ...current, taskId }
           : {
               taskId,
+              createdAt: new Date().toISOString(),
               status: 'dispatching',
               currentStage: 'dispatching',
               statusReason: null,
@@ -709,9 +719,10 @@ export function ChatPanel() {
   }, [])
 
   /**
-   * End of turn. The persisted rows become authoritative and the SDK's copy of the turn is cleared,
-   * so a message is never rendered from both sources at once. If the refetch fails the streamed rows
-   * are deliberately LEFT in place — a visible turn beats an empty one.
+   * End of turn. The persisted rows become authoritative and the SDK's copy of the turn is dropped
+   * DOWN TO whatever the server has not saved yet, so a message is never rendered from both sources
+   * at once and never disappears because the save had not landed. If the refetch fails the streamed
+   * rows are deliberately LEFT in place — a visible turn beats an empty one.
    *
    * Gated on `finishReason`, which is set only by a `finish` chunk — the exact condition the old
    * `case 'finish'` reconciled on. `onFinish` also fires for an abort, an error and a stream that
@@ -739,7 +750,13 @@ export function ChatPanel() {
       ) return
       const mapped = data.messages.map(mapDbMessage)
       setDbMessages((prev) => reconcileMessages(prev, mapped))
-      chatRef.current?.setMessages([])
+      // ENG-491 — NOT `setMessages([])`. The `finish` chunk is emitted when the model stream ends,
+      // and `agent-turn` persists after it, so this refetch can legitimately read a set that is
+      // still missing the tail of the turn. Blanking the SDK there deleted agent text the operator
+      // had already read — including a generation failure and the agent's retry — which is why the
+      // messages reappeared on reload. Keep exactly what the server has not accounted for.
+      const streamed = chatRef.current?.messages ?? []
+      chatRef.current?.setMessages(retainUnpersistedStreamedMessages(streamed, mapped))
       const persistedInterviews = mapped.filter((message) => (
         message.messageType === 'structured_choice'
         || message.metadata?.toolName === 'ask_operator'
@@ -956,8 +973,9 @@ export function ChatPanel() {
    * (Thinking… → TOOL_LABELS → Writing…). Mid-stream client retry stays deferred;
    * see ENG-188 / ENG-24 in Linear and git history.
    */
-  const activityLabel = useMemo(() => {
+  const activity = useMemo(() => {
     let runningToolLabel: string | null = null
+    let runningToolGroupId: string | null = null
     let sawToolGroup = false
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].messageType !== 'tool_group') continue
@@ -965,10 +983,40 @@ export function ChatPanel() {
       const steps = (messages[i].metadata?.steps as ToolGroupStep[] | undefined) ?? []
       const running = steps.find((s) => s.status === 'running')
       runningToolLabel = running ? running.label : null
+      runningToolGroupId = running ? messages[i].id : null
       break
     }
-    return streamingHeaderActivityLabel({ streaming, runningToolLabel, sawToolGroup })
+    return {
+      label: streamingHeaderActivityLabel({ streaming, runningToolLabel, sawToolGroup }),
+      // NOT gated on `streaming`. A multi-minute durable tool call runs with the HTTP stream
+      // CLOSED — the work continues in the workflow, so `streaming` is false for exactly the
+      // window ENG-499 is about. Gating here put the duplicate chip back on every long run while
+      // the unit test, which asserts during an open stream, stayed green.
+      runningToolGroupId,
+    }
   }, [messages, streaming])
+  const activityLabel = activity.label
+
+  const [elapsedNow, setElapsedNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (
+      !activeTask
+      || activeTask.status === 'waiting'
+      || TERMINAL_TASK_STATUSES.has(activeTask.status)
+    ) return
+    setElapsedNow(Date.now())
+    const timer = setInterval(() => setElapsedNow(Date.now()), 1_000)
+    return () => clearInterval(timer)
+  }, [activeTask?.taskId, activeTask?.status])
+
+  const elapsedLabel = useMemo(() => {
+    const startedAt = Date.parse(activeTask?.createdAt ?? '')
+    if (!Number.isFinite(startedAt) || elapsedNow - startedAt < 15_000) return null
+    const seconds = Math.max(0, Math.floor((elapsedNow - startedAt) / 1_000))
+    const minutes = Math.floor(seconds / 60)
+    const remainder = seconds % 60
+    return `${minutes > 0 ? `${minutes}m ` : ''}${remainder}s elapsed`
+  }, [activeTask?.createdAt, elapsedNow])
 
   /**
    * ENG-491 — "Online" means idle, and it was being shown over live work.
@@ -990,14 +1038,40 @@ export function ChatPanel() {
     return primary ? `${primary}...` : null
   }, [activeTask, streaming])
 
-  // Auto-scroll only when new messages are added (not on content updates)
+  /**
+   * The running step row already says what this bubble would say, so the bubble is the duplicate
+   * (findings 17/26). `needs_reconciliation` is the exception — that is an ATTENTION state the
+   * step row has no way to show, and suppressing it would hide the only warning the operator gets.
+   */
+  const suppressTaskStatus =
+    !!activity.runningToolGroupId && activeTask?.status !== 'needs_reconciliation'
+
+  const handleMessagesScroll = useCallback(() => {
+    const container = messagesContainerRef.current
+    if (!container) return
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight
+    shouldAutoScrollRef.current = distanceFromBottom <= 80
+  }, [])
+
+  // Streamed text updates an existing message, so count-based scrolling misses most of a reply.
   useEffect(() => {
-    if (messages.length > prevMessageCountRef.current) {
-      if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
-        messagesEndRef.current.scrollIntoView({ behavior: 'smooth' })
-      }
-    }
-    prevMessageCountRef.current = messages.length
+    if (!shouldAutoScrollRef.current) return
+    if (typeof messagesEndRef.current?.scrollIntoView !== 'function') return
+    // ENG-499 — the jump that brings the operator's OWN message on screen animates; nothing else.
+    //
+    // Streaming re-runs this effect per chunk, and `smooth` there queues an animation the next
+    // chunk immediately restarts, so the view crawls behind the text. Instant is correct for that.
+    // It is wrong for the send jump, which can cross a whole conversation in one frame and reads as
+    // the page snapping out from under you.
+    //
+    // Gated on the last row being the user's, NOT on the flag alone: `handleSend` clears the notes
+    // and the task card BEFORE the message is appended, and that render reaches this effect first.
+    // Spending the flag there animated a scroll with nothing new to show and left the real jump
+    // instant — which is the "still sudden" report, from a fix that looked right in review.
+    const smooth = smoothScrollOnceRef.current
+      && messages[messages.length - 1]?.role === 'user'
+    if (smooth) smoothScrollOnceRef.current = false
+    messagesEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' })
   }, [messages])
 
   // First chunk of real output means the task is past dispatch, whatever the snapshot still says.
@@ -1187,6 +1261,7 @@ export function ChatPanel() {
   const switchConversation = useCallback(async (conv: ConversationSummary) => {
     const generation = ++switchGenerationRef.current
     detachCurrentStream()
+    shouldAutoScrollRef.current = true
     setDropdownOpen(false)
     conversationIdRef.current = conv.id
     recoveredConversationRef.current = conv.id
@@ -1241,6 +1316,7 @@ export function ChatPanel() {
   const handleNewChat = useCallback(() => {
     switchGenerationRef.current += 1
     detachCurrentStream()
+    shouldAutoScrollRef.current = true
     conversationIdRef.current = null
     recoveredConversationRef.current = null
     setConversationId(null)
@@ -1456,6 +1532,15 @@ export function ChatPanel() {
       || loadingMessages
     ) return
     if (attachments.some((attachment) => attachment.uploading)) return
+
+    // ENG-499 — SENDING re-arms autoscroll. `handleMessagesScroll` disarms it as soon as the
+    // operator scrolls up, and it was only ever re-armed on a conversation switch or a new chat.
+    // So the ordinary path — read a long reply from the top, then ask a follow-up — left the
+    // operator pinned to old text with their own message and the whole answer off-screen below.
+    // Posting is an explicit request to see what happens next, which outranks a stale scroll
+    // position; scrolling up again during the reply disarms it once more, as before.
+    shouldAutoScrollRef.current = true
+    smoothScrollOnceRef.current = true
 
     // ENG-478 D4 — the composer is never locked, so whatever is typed while a question is on
     // screen ANSWERS it. This must come before anything below: `setActiveTask(null)` would wipe
@@ -1762,7 +1847,11 @@ export function ChatPanel() {
       {/* Messages */}
       {/* `min-h-0` is explicit because the composer below can now grow to ~12
           rows; without it a flex item refuses to shrink past its content. */}
-      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4 bg-background space-y-3">
+      <div
+        ref={messagesContainerRef}
+        onScroll={handleMessagesScroll}
+        className="flex-1 min-h-0 overflow-y-auto px-5 py-4 bg-background space-y-3"
+      >
         {jumpNote && (
           <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
             <span className="flex-1">{jumpNote}</span>
@@ -1800,6 +1889,7 @@ export function ChatPanel() {
               key={msg.id}
               message={msg}
               onPromoteAttachment={handlePromoteAttachment}
+              progressLabel={msg.id === activity.runningToolGroupId ? elapsedLabel : null}
             />
           ))
         )}
@@ -1813,7 +1903,11 @@ export function ChatPanel() {
           </div>
         ))}
 
-        <AgentTaskStatus task={activeTask} label={activityLabel} />
+        <AgentTaskStatus
+          task={suppressTaskStatus ? null : activeTask}
+          label={activityLabel}
+          elapsedLabel={elapsedLabel}
+        />
 
         <div ref={messagesEndRef} />
       </div>

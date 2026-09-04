@@ -346,6 +346,181 @@ describe('ChatPanel durable workflow integration', () => {
     expect(screen.getByText('Result')).toBeInTheDocument()
   })
 
+  it('shows one active tool indicator with its step number and elapsed time', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-09-04T12:00:00.000Z'))
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onTaskId?.('task-progress')
+      return new ReadableStream({
+        start(controller) {
+          runningStream.controller = controller
+          controller.enqueue({
+            type: 'tool-input-start',
+            toolCallId: 'tool-call-research',
+            toolName: 'research_topic',
+          })
+          controller.enqueue({
+            type: 'tool-output-available',
+            toolCallId: 'tool-call-research',
+            output: { success: true, data: { sources: [] } },
+          })
+          controller.enqueue({
+            type: 'tool-input-start',
+            toolCallId: 'tool-call-progress',
+            toolName: 'generate_full_pipeline',
+          })
+        },
+      })
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research markets' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    try {
+      await waitFor(() => {
+        expect(screen.getAllByText('Creating the content')).toHaveLength(1)
+      })
+      expect(screen.queryByText(/elapsed/)).not.toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(16_000) })
+
+      expect(await screen.findByText('Step 2 · 16s elapsed')).toBeInTheDocument()
+    } finally {
+      runningStream.controller?.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the server task start time after reopening a running chat', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-09-04T12:00:20.000Z'))
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        createdAt: '2026-09-04T12:00:00.000Z',
+        status: 'running',
+        waitReason: null,
+        currentStage: 'research_topic',
+        waitSequence: 0,
+        pendingApprovals: [],
+      },
+    }
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) { runningStream.controller = controller },
+    }))
+
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    try {
+      expect(await screen.findByText('· 20s elapsed')).toBeInTheDocument()
+    } finally {
+      runningStream.controller?.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('follows a growing streamed reply until the user scrolls away', async () => {
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.sendMessages.mockImplementation(async () => new ReadableStream({
+      start(controller) {
+        runningStream.controller = controller
+        controller.enqueue({ type: 'text-start', id: 'growing-text' })
+        controller.enqueue({ type: 'text-delta', id: 'growing-text', delta: 'First line' })
+      },
+    }))
+
+    const { container } = render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write a long answer' } })
+    fireEvent.click(screen.getByTitle('Send'))
+    expect(await screen.findByText('First line')).toBeInTheDocument()
+
+    const messageList = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
+    Object.defineProperties(messageList, {
+      scrollHeight: { configurable: true, value: 1_000 },
+      clientHeight: { configurable: true, value: 200 },
+      scrollTop: { configurable: true, value: 800, writable: true },
+    })
+    fireEvent.scroll(messageList)
+    scrollIntoView.mockClear()
+
+    await act(async () => {
+      runningStream.controller?.enqueue({
+        type: 'text-delta',
+        id: 'growing-text',
+        delta: ' continues',
+      })
+    })
+    expect(await screen.findByText('First line continues')).toBeInTheDocument()
+    expect(scrollIntoView).toHaveBeenCalled()
+
+    messageList.scrollTop = 100
+    fireEvent.scroll(messageList)
+    scrollIntoView.mockClear()
+    await act(async () => {
+      runningStream.controller?.enqueue({
+        type: 'text-delta',
+        id: 'growing-text',
+        delta: ' without interruption',
+      })
+    })
+
+    expect(await screen.findByText('First line continues without interruption')).toBeInTheDocument()
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    runningStream.controller?.close()
+  })
+
+  it('re-arms autoscroll when the operator SENDS, so a follow-up is never left off-screen', async () => {
+    // ENG-499, reported live: read a long reply from the top, ask a follow-up, and the panel stays
+    // pinned to the old text with your own message and the whole answer below the fold. Scrolling
+    // away disarms autoscroll (correctly), and nothing re-armed it except switching conversations.
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+
+    const { container } = render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'first question' } })
+    fireEvent.click(screen.getByTitle('Send'))
+    expect(await screen.findByText('Durable hello')).toBeInTheDocument()
+
+    // The operator scrolls up to re-read the answer from the beginning.
+    const messageList = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
+    Object.defineProperties(messageList, {
+      scrollHeight: { configurable: true, value: 1_000 },
+      clientHeight: { configurable: true, value: 200 },
+      scrollTop: { configurable: true, value: 0, writable: true },
+    })
+    fireEvent.scroll(messageList)
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalledTimes(1))
+    scrollIntoView.mockClear()
+
+    fireEvent.change(input, { target: { value: 'second question' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    expect(await screen.findByText('second question')).toBeInTheDocument()
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+    // And it ANIMATES. The jump after a send can cross a whole conversation at once, which reads as
+    // the page snapping away; the streamed reply that follows stays instant, or `smooth` would queue
+    // an animation per chunk and crawl behind the text.
+    const behaviours = scrollIntoView.mock.calls.map(([options]) => options?.behavior)
+    // ONE animated scroll, and it is the one that lands on the new message. `handleSend` clears the
+    // notes and the task card first, and that earlier render reaches the scroll effect with nothing
+    // new to show — animating THERE spends the intent on an invisible scroll and leaves the real
+    // jump instant, which is what the operator reported as "still sudden".
+    expect(behaviours.filter((behavior) => behavior === 'smooth')).toHaveLength(1)
+    expect(behaviours.at(-1)).toBe('smooth')
+  })
+
   it('leaves a step with nothing recorded as a plain row, not an empty control', async () => {
     // A row restored from history carries only its label — no args, no result. A chevron there would
     // open onto nothing, so the group has to stay the plain row it was before ENG-212.

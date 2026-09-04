@@ -18,6 +18,8 @@ export interface SafeApprovalSummary {
 
 export interface ActiveAgentTaskSnapshot {
   taskId: string
+  /** Server task creation time. Used for progress that survives reloads and reconnects. */
+  createdAt?: string | null
   status: AgentTaskStatus
   currentStage: string | null
   statusReason: AgentWaitReason | null
