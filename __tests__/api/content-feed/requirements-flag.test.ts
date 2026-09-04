@@ -587,6 +587,13 @@ describe('the flag is NOT a publish gate (R8, KTD3, AE4)', () => {
       // therefore cannot read a database. The question this allowlist exists to force was asked:
       // it gates nothing.
       'src/lib/content/writing-rule-flag.ts',
+      // ENG-548 — the constraint receipt. It names `article_requirements` as a STRING LABEL in the
+      // arrival record ("did the CONFIRMED ARTICLE REQUIREMENTS section reach the prompt?"), never
+      // as a column. It reads no database at all: its only inputs are the assembled prompt string
+      // and the already-resolved constraints. The question this allowlist exists to force was
+      // asked — it gates nothing, and by construction it cannot: a missing constraint yields a
+      // receipt saying so and the generation proceeds, which is ENG-326's lesson.
+      'src/lib/lens/constraint-receipt.ts',
     ])
     const found = execFileSync('git', ['grep', '-l', 'article_requirements', '--', 'src'], {
       cwd: process.cwd(),

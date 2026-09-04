@@ -158,13 +158,29 @@ describe('both prompt call sites pass the band (R8)', () => {
     expect(body).toMatch(/articleLengthPhrase\(\s*storyboardConstraints\.targetArticleWords,\s*storyboardConstraints\.articleLength/)
   })
 
-  it('the writer prompt hands the resolved band to the phrase', () => {
+  it('the writer prompt hands the resolved band to the shared builder', () => {
+    // ENG-549 moved this out of an inline block and into `buildLengthLine`. The invariant is
+    // unchanged — the band the writer is INSTRUCTED on is the band the check JUDGES against — but
+    // it now has one implementation instead of one-and-a-missing-one.
     const body = bodyOf('generateContentForRun')
-    expect(body).toMatch(/articleLengthPhrase\(writerConstraints\.targetArticleWords, confirmedBand\)/)
-    expect(body).toMatch(/const confirmedBand = writerConstraints\.articleLength \?\? null/)
+    expect(body).toMatch(/buildLengthLine\(\{[\s\S]*?articleLength: writerConstraints\.articleLength,/)
     // …and it is the SAME object the guideline check judges against, not a second read that could
     // resolve differently.
     expect(body).toMatch(/articleBand: writerConstraints\.articleLength \?\? null/)
+  })
+
+  it('EVERY text branch builds a length line, not just the free-form one', () => {
+    // THE ENG-549 REGRESSION TEST. `generateContentForRun` has two text-writer branches. The
+    // free-form one built a length line inline; the format-spec one built none at all, so a client
+    // who confirmed 600-800 words was told nothing about length on 17 live articles across two
+    // real clients. Nobody removed it — it was never there, and nothing compared the branches.
+    //
+    // Counting call sites is crude and it is the failure mode that actually happened: a second
+    // branch that simply omits the line. A single call would pass every assertion above while the
+    // other path stayed silent.
+    const body = bodyOf('generateContentForRun')
+    const calls = body.match(/buildLengthLine\(/g) ?? []
+    expect(calls.length, 'both text branches must build a length line').toBeGreaterThanOrEqual(2)
   })
 })
 

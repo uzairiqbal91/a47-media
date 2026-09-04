@@ -165,6 +165,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     queuedWork: z.literal('graphic_image').optional(),
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
+    // ENG-548 — the requested length REPLACED one the client confirmed. Declared here for the same
+    // reason the queued markers above are: this schema strips what it does not declare, so omitting
+    // it would delete the notice before the model ever saw it.
+    lengthOverride: z.object({
+      requested: z.number(),
+      confirmedBand: z.string().max(200),
+    }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
     // ENG-217 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Finalize emits this when
@@ -641,6 +648,15 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     queuedWork: safeOptional(safeValue(z.literal('graphic_image'))),
     status: safeOptional(safeValue(z.literal('queued'))),
     note: safeOptional(safeText),
+    // ENG-548 — declared HERE TOO, for the reason stated four lines up. It was declared only in
+    // TOOL_OUTPUT_SCHEMAS at first, and this layer duly deleted it: the operator still got the
+    // `note` (declared in both) but the model never saw the FIELD. That is the wrong half to lose —
+    // the field exists precisely because a model compresses a two-part result into the shape it
+    // already knows, and prose is the part that gets compressed away.
+    lengthOverride: safeOptional(safeObject({
+      requested: safeCount,
+      confirmedBand: safeStatus,
+    })),
     carouselStyleContract: safeOptional(safeObject({
       slideCount: safeCount,
       requestedSlideCount: safeCount,

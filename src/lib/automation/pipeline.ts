@@ -110,7 +110,14 @@ import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-repo
 import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
 import {
+  buildConstraintReceipt,
+  describeReceipt,
+  isMissingConstraintReceiptColumn,
+  type ConstraintReceipt,
+} from '@/lib/lens/constraint-receipt'
+import {
   articleLengthPhrase,
+  buildLengthLine,
   buildLensPromptBlock,
   lensPromptWithoutConstraints,
   NO_LENS_SENTINEL,
@@ -687,6 +694,18 @@ export interface ContentResult {
    */
   isGraphicQueued: boolean
   /**
+   * ENG-548 — the operator's word target replaced a length this client had CONFIRMED.
+   *
+   * Returned rather than announced, for the same reason `guideline` below is: this function has a
+   * run id and a Supabase client and NO conversation, and the notice has to reach the chat the
+   * caller holds.
+   *
+   * Present ONLY when a confirmed band actually existed and was overridden — never when the client
+   * confirmed no band, which is the common case and is not an event. The override itself stands;
+   * this exists so it stops being invisible, which is the whole ticket.
+   */
+  lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /**
    * §15 (U4 · R15) — what the compliance check decided, so the caller can tell the operator.
    *
    * Returned rather than announced from inside the pipeline because `generateContentForRun` has a
@@ -838,6 +857,10 @@ export async function generateContentForRun(
   // rather than from a second read: the writer and the filter disagreeing about a client's limits
   // is the two-stores failure KTD4 exists to prevent.
   const writerConstraints = resolveWriterConstraints(lensVersion)
+  // ENG-548. Declared out here, not where it is computed: the writer branches sit inside a nested
+  // block and the insert is at function level, so a receipt declared at the compute site would be
+  // out of scope by the time there is a row to write it to.
+  let constraintReceiptForInsert: ConstraintReceipt | null = null
 
   const brandContext = run.brand_context_cache || ''
 
@@ -1432,17 +1455,13 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // (`articleBand` below, at the guideline check). Instructing a ±25% range and judging a ±15%
       // one is two derivations of the same length disagreeing, which manufactures violations the
       // writer was never asked to avoid.
-      const confirmedBand = writerConstraints.articleLength ?? null
-      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords, confirmedBand)
-      const hasConfirmedBand = confirmedBand?.min != null || confirmedBand?.max != null
-      const operatorWords = operatorWordTarget(intent)
-      const lengthLine = operatorWords
-        ? `Target length: about ${operatorWords} words.`
-        : lensLengthPhrase
-          ? hasConfirmedBand
-            ? `Target length: ${lensLengthPhrase} — the length this publication requires, and the piece is checked against it.`
-            : `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
-          : ''
+      // ENG-549 — ONE definition, shared with the format-spec branch below. It was inline here and
+      // absent there, which is exactly how a confirmed band went missing on that path.
+      const lengthLine = buildLengthLine({
+        operatorWords: operatorWordTarget(intent),
+        targetArticleWords: writerConstraints.targetArticleWords,
+        articleLength: writerConstraints.articleLength,
+      })
 
       // The run already paid for angle selection + an intent-aware storyboard
       // (routeByFormat runs both before content) — feed them in as an optional
@@ -1624,7 +1643,24 @@ Format: ${format.spec_name}
 ${JSON.stringify(format.spec_details, null, 2)}
 
 ---
-
+${
+  // ENG-549 — this branch sent NO length at all. A client who confirmed 600-800 words was told
+  // nothing about length on 17 live articles across two real clients; it was never removed,
+  // it was never here. Same shared builder as the free-form branch above, so the two cannot
+  // drift again on this constraint.
+  //
+  // The separator rides WITH the line, so a workspace that confirmed no length gets a prompt
+  // byte-identical to the one it got before this change. Interpolating the bare builder left a
+  // stray blank line on every such workspace, and the comment claiming otherwise was wrong.
+  (() => {
+    const line = buildLengthLine({
+      operatorWords: operatorWordTarget(intent),
+      targetArticleWords: writerConstraints.targetArticleWords,
+      articleLength: writerConstraints.articleLength,
+    })
+    return line ? `\n${line}\n` : ''
+  })()
+}
 Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
 `.trim()
 
@@ -1657,6 +1693,41 @@ ${intentStyleBlock}
 
 Transform this storyboard into publish-ready content that matches the creator's voice and ${intent ? 'the requested format & style above' : 'the specified format'}.
 `.trim()
+    }
+
+    // ─── ENG-548 — what steered this writer, recorded rather than assumed ───
+    //
+    // ONE call for all five branches above, for the same reason the injection below is one call: a
+    // copy per branch is exactly the drift this exists to catch. Placed HERE because `userPrompt`
+    // is final at this point — checking anything earlier would record a prompt that was still
+    // being assembled.
+    //
+    // It found its own second defect on the way in (ENG-549). Two of these five branches write text
+    // and they did not send the same things: `textPrompt && isTextFormat` sent NO LENGTH at all, on
+    // 17 live articles across two real clients. Nothing reported that, for the same reason nothing
+    // reported the length band one path over: arrival was never checked. Fixed here by both
+    // branches calling the same `buildLengthLine`.
+    //
+    // ⚠ That branch does send the client's red RULES — it pastes the whole guideline. An earlier
+    // comment claimed otherwise; it was reasoned, not tested, and this receipt disproved it.
+    //
+    // RECORDS, NEVER BLOCKS. See `constraint-receipt.ts` — ENG-326 is the incident where a
+    // constraint-related hard stop destroyed three of a client's articles.
+    const constraintReceipt = buildConstraintReceipt({
+      prompt: userPrompt,
+      lensMarkdown,
+      constraints: writerConstraints,
+      brandContext,
+      operatorWords: operatorWordTarget(intent),
+      // Only the two TEXT branches send the constraint block and a length line; the audio and
+      // video branches call `lensPromptWithoutConstraints` on purpose. Derived from the same
+      // `isTextFormat` the branch chain above switches on, so it cannot disagree with which
+      // branch actually ran.
+      prosePromptSite: isTextFormat,
+    })
+    constraintReceiptForInsert = constraintReceipt
+    if (!constraintReceipt.ok || constraintReceipt.overridden.length > 0) {
+      console.warn(`[pipeline] ${describeReceipt(constraintReceipt)}`, { runId })
     }
 
     const completionOptions = {
@@ -2656,6 +2727,16 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.writing_rule_check = writingRuleCheck ?? null
   }
 
+  // ─── ENG-548 — the constraint receipt, beside the three checks above ───
+  //
+  // Written on EVERY writer run, including the clean ones. "Everything arrived" and "nobody ever
+  // recorded whether it arrived" are different states, and a column that only appears when
+  // something went wrong cannot tell them apart — which is precisely how a client-confirmed length
+  // band went missing on 185 of 187 runs without anyone noticing.
+  if (constraintReceiptForInsert) {
+    insertPayload.constraint_receipt = constraintReceiptForInsert
+  }
+
   // ─── ENG-404 U3 — the piece's LANGUAGE, recorded at creation (R3, R28) ───
   //
   // One language per piece, written where the piece is written. Before this, nothing on this path
@@ -2796,6 +2877,30 @@ Transform this storyboard into publish-ready content that matches the creator's 
     )
     delete insertPayload.article_requirements_status
     delete insertPayload.article_requirements_check
+    const retriedInsert = await client
+      .from('content_outputs')
+      .insert(insertPayload)
+      .select('id')
+      .single()
+    insertedRow = retriedInsert.data
+    contentError = retriedInsert.error
+  }
+
+  // ENG-548 — the same tolerance, a THIRD block, for the reason the ENG-371 comment below gives:
+  // these three migrations are applied by hand on three different days, so "the ENG-371 columns
+  // exist and the ENG-548 one does not" is a real state. A receipt is an OBSERVATION; it must never
+  // be the reason a client's article fails to save.
+  if (
+    contentError
+    && insertPayload.constraint_receipt !== undefined
+    && isMissingConstraintReceiptColumn(contentError)
+  ) {
+    console.warn(
+      '[generateContentForRun] constraint_receipt column is missing — saving without the constraint '
+      + `receipt (apply supabase/migrations/20260904_01_constraint_receipt.sql): ${contentError.message}`,
+      { runId },
+    )
+    delete insertPayload.constraint_receipt
     const retriedInsert = await client
       .from('content_outputs')
       .insert(insertPayload)
@@ -3082,6 +3187,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
     isGraphicQueued: queuedForImage,
+    // Read off the receipt rather than recomputed — ALL THREE VALUES, not just the predicate.
+    // An earlier version took the flag from the receipt and then re-derived the numbers, which is
+    // two derivations of one fact that can disagree; its `?? 0` fallback would have put
+    // "you asked for 0 words" in front of an operator on the day they did.
+    ...(constraintReceiptForInsert?.lengthOverride
+      ? { lengthOverride: constraintReceiptForInsert.lengthOverride }
+      : {}),
     ...(guidelineVerdict !== undefined
       ? {
           guideline: {

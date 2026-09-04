@@ -170,6 +170,55 @@ export function articleLengthPhrase(
   const band = articleWordBand(Math.round(target))
   return `about ${band.min}-${band.max} words`
 }
+/**
+ * The writer's length line — ONE definition, for every branch that writes prose (ENG-549).
+ *
+ * ─── WHY THIS IS A FUNCTION AND NOT A STRING IN A BRANCH ───
+ *
+ * It used to be assembled inline inside `pipeline.ts`'s free-form text branch, and the second text
+ * branch beside it simply had no length line at all — so a client who confirmed 600-800 words was
+ * told nothing about length on 17 live articles across two real clients. Nobody removed it; it was
+ * never there, and nothing compared the two branches.
+ *
+ * Two paths that must be kept in sync is the root cause of that whole class (ENG-548, ENG-549). A
+ * shared function is the smallest thing that ends it for this constraint: a branch cannot forget a
+ * line it does not write.
+ *
+ * ─── PRECEDENCE: the operator's number, then the lens's, then silence ───
+ *
+ * The operator wins because a request is a specific instruction about THIS piece and the lens is a
+ * standing default. The lens comes second because its value is measured from the client's own
+ * published articles.
+ *
+ * The third arm says NOTHING, deliberately. It used to say "No fixed length — match what the
+ * requested format naturally calls for", which sounds permissive and is not: the storyboard handed
+ * to the same prompt carries per-section word budgets, so "no fixed length" was overridden by an
+ * outline the writer treated as the spec. Silence leaves the storyboard as the only voice on
+ * length, which is honest.
+ *
+ * The CONFIRMED band is what the finished piece is COUNTED against at the guideline check.
+ * Instructing a ±25% range and judging a ±15% one is two derivations of the same length
+ * disagreeing, which manufactures violations the writer was never asked to avoid.
+ */
+export function buildLengthLine(args: {
+  /** An operator's per-run word target, when one was set. */
+  operatorWords: number | null
+  targetArticleWords: number | null | undefined
+  articleLength: { min: number | null; max: number | null } | null | undefined
+}): string {
+  const { operatorWords, targetArticleWords, articleLength } = args
+  if (operatorWords) return `Target length: about ${operatorWords} words.`
+
+  const confirmedBand = articleLength ?? null
+  const phrase = articleLengthPhrase(targetArticleWords, confirmedBand)
+  if (!phrase) return ''
+
+  const hasConfirmedBand = confirmedBand?.min != null || confirmedBand?.max != null
+  return hasConfirmedBand
+    ? `Target length: ${phrase} — the length this publication requires, and the piece is checked against it.`
+    : `Target length: ${phrase} — the length this publication actually writes.`
+}
+
 export const PLAUSIBLE_OPENING_SUMMARY_WORDS = { min: 10, max: 80 }
 
 export type ResearchPosture = 'evergreen' | 'current_news'

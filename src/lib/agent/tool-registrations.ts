@@ -74,7 +74,26 @@ const pipelineInputShape = {
   format_description: z.string().describe(
     'The operator\'s desired format, in your words, as specifically as they expressed it.',
   ),
-  target_words: numericCount('Optional approximate length in words for text.').optional(),
+  /**
+   * ENG-548 — the wording here is the fix for 185 silent overrides.
+   *
+   * This field used to read "Optional approximate length in words for text." Nothing told the model
+   * that a publication may already have agreed a length with us, so it supplied a plausible-looking
+   * number nearly every time — and a number here SHORT-CIRCUITS the client's confirmed band in
+   * `buildPrompt` (`operatorWords ? … : lensBand`). Measured on Daman Markets: an operator target
+   * on 185 of 187 runs, 82 of them BELOW the client's confirmed 600-word minimum, 81 at exactly 400.
+   * Their confirmed 600-800 band reached the writer twice.
+   *
+   * Not one of those was a decision. The model was filling in an optional field it had no reason to
+   * leave empty, so the instruction is to leave it empty — a static string, deliberately, because
+   * this module ships in the Workflow bundle and cannot import a client to look the band up.
+   */
+  target_words: numericCount(
+    'Length in words for text. OMIT THIS unless the operator asked for a specific length in their '
+    + 'own words. Leaving it out is the normal case: the publication\'s own confirmed article '
+    + 'length is then used. Do NOT estimate, default, or infer a number here — a value you supply '
+    + 'silently replaces a length the client agreed to, and nothing will tell them.',
+  ).optional(),
   target_slides: numericCount('Optional slide count for a carousel.').optional(),
   target_seconds: numericCount('Optional duration in seconds for audio.').optional(),
   reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
