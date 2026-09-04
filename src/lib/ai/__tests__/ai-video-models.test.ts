@@ -351,6 +351,11 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['wan2.7-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }], // ← intended tightening (was 15 via fall-through)
+    // Wan 3.0 deliberately mirrors 2.7's bounds rather than the model's own 30s ceiling —
+    // see the ENG-417 block below for why.
+    ['wan3.0-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['wan3.0-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['wan3.0-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }],
     ['kling-3-0',          { min: 3, max: 15, resDefault: '720p', audio: false }],
     ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],
@@ -373,5 +378,95 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     // resolution:'1080p' could not over-charge. The registry-derived clamp reproduces
     // that only because Gemini's choices contain nothing else.
     expect(getModelResolutionChoices('gemini-omni-flash')).toEqual(['720p'])
+  })
+})
+
+describe('Wan 3.0 registry entries (ENG-417)', () => {
+  const WAN3_IDS = ['wan3.0-t2v', 'wan3.0-i2v', 'wan3.0-r2v'] as const
+
+  it('registers all three modes under the existing dashscope provider', () => {
+    // No new provider — unlike Kling (ENG-205). This is why the migration widens only the
+    // model CHECK and not the provider one, and why no SSRF/CSP entry was needed.
+    for (const id of WAN3_IDS) {
+      expect(isValidModelId(id)).toBe(true)
+      expect(getModelProvider(id)).toBe('dashscope')
+    }
+  })
+
+  it('points every mode at the SINGLE wan3.0-video wire model', () => {
+    // The load-bearing divergence. Wan 3.0 is All-in-One: one wire model infers T2V/I2V/R2V
+    // from the media in `input`. Every earlier DashScope entry has modelId === its registry
+    // key, so submitWanJob used to send the key and nobody noticed. It now reads `modelId`.
+    // If someone "normalises" these three to match their keys, DashScope 400s every request.
+    for (const id of WAN3_IDS) {
+      expect(AI_VIDEO_MODELS[id].modelId).toBe('wan3.0-video')
+    }
+    // Contrast: Wan 2.7 keeps key === modelId, so the same code path is a no-op there.
+    expect(AI_VIDEO_MODELS['wan2.7-t2v'].modelId).toBe('wan2.7-t2v')
+  })
+
+  it('ships hidden, so the visible picker is unchanged until the un-hide PR', () => {
+    for (const id of WAN3_IDS) {
+      expect(AI_VIDEO_MODELS[id].hidden, `${id} must stay hidden until live validation`).toBe(true)
+    }
+    // The picker must still offer ONLY Wan 2.7 under the Wan family.
+    expect(getVisibleModelGroups().find(g => g.family === 'wan')?.models)
+      .toEqual(['wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-r2v'])
+    // And the resolver must never hand a hidden 3.0 entry back to the picker.
+    expect(resolveVideoModelId('wan', '3.0', 't2v')).toBeNull()
+  })
+
+  it('caps duration at the Wan 2.7 ceilings even though the model does 30s', () => {
+    // 30s is VERIFIED working (task 8e8ee1b9-7102-46d3-9541-5a92c0d3f82b returned
+    // output_video_duration 30.0). It is withheld on BLAST RADIUS, not capability: at 2 cr/s
+    // a 30s 1080p clip is 60 credits — an entire Starter pack ($15) on one mis-click.
+    // Raising this is a product decision; margin (~60%) is unaffected either way.
+    expect(getModelDurationBounds('wan3.0-t2v')).toEqual({ min: 2, max: 15 })
+    expect(getModelDurationBounds('wan3.0-i2v')).toEqual({ min: 2, max: 15 })
+    expect(getModelDurationBounds('wan3.0-r2v')).toEqual({ min: 2, max: 10 })
+  })
+
+  it('omits 480P despite the model supporting it', () => {
+    // 480P works (both live smoke tasks ran at SR:480) but our credit rate is resolution-only
+    // and integer, so 480P would bill identically to 720P at 1 cr/s — pricing a draft tier as
+    // a delivery tier. Needs a rate decision before it ships.
+    for (const id of WAN3_IDS) {
+      expect(getModelResolutionChoices(id)).toEqual(['720P', '1080P'])
+    }
+  })
+
+  it('bills identically to Wan 2.7 at the same duration and resolution', () => {
+    // Provider cost is $0.10/s at 720P (same as 2.7) and $0.20/s at 1080P (vs 2.7's $0.15).
+    // Both clear the 30% margin floor at the flat rate, so no per-model override is needed —
+    // contrast the Seedance reference-video floor in calculateVideoCreditCost.
+    for (const id of WAN3_IDS) {
+      expect(calculateVideoCreditCost(id, 5, '720P')).toBe(calculateVideoCreditCost('wan2.7-t2v', 5, '720P'))
+      expect(calculateVideoCreditCost(id, 5, '1080P')).toBe(calculateVideoCreditCost('wan2.7-t2v', 5, '1080P'))
+    }
+    expect(calculateVideoCreditCost('wan3.0-t2v', 5, '720P')).toBe(5)
+    expect(calculateVideoCreditCost('wan3.0-t2v', 5, '1080P')).toBe(10)
+  })
+
+  it('keeps the mode flags that drive buildWanInput dispatch', () => {
+    // buildWanInput branches on these flags, never on model-id strings — which is the only
+    // reason three registry keys can share one wire model without touching the builder.
+    expect(AI_VIDEO_MODELS['wan3.0-t2v'].requiresImage).toBe(false)
+    expect(AI_VIDEO_MODELS['wan3.0-t2v'].requiresReferences).toBe(false)
+    expect(AI_VIDEO_MODELS['wan3.0-i2v'].requiresImage).toBe(true)
+    expect(AI_VIDEO_MODELS['wan3.0-r2v'].requiresReferences).toBe(true)
+  })
+
+  it('is admissible for submission — no pricing-pending gate', () => {
+    // Margin is confirmed against a measured live charge, so the fail-closed readiness gate
+    // is deliberately NOT set. `hidden` is the exposure lever here, not readiness.
+    for (const id of WAN3_IDS) {
+      expect(isModelReadyForSubmission(id)).toBe(true)
+    }
+  })
+
+  it('places 3.0 under the Wan family for when it is un-hidden', () => {
+    expect(getVideoModelSelection('wan3.0-t2v')).toEqual({
+      family: 'wan', familyLabel: 'Wan', version: '3.0', mode: 't2v', modeLabel: 'Text to video',
+    })
   })
 })

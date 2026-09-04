@@ -605,6 +605,164 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // ── Wan 3.0 (ENG-417) ────────────────────────────────────────────────────────
+  // Same DashScope endpoint, same DASHSCOPE_API_KEY, same submit/poll client as Wan 2.7 —
+  // verified live 2026-08-25/26, not inferred. The public docs advertise a workspace-scoped
+  // host ({WorkspaceId}.ap-southeast-1.maas.aliyuncs.com); it is NOT required, the flat
+  // dashscope-intl endpoint accepts wan3.0-video. Returned video_url is on
+  // oss-accelerate.aliyuncs.com, already covered by ALLOWED_VIDEO_HOSTS and the CSP.
+  //
+  // `prompt_extend`, `negative_prompt`, and `ratio` are all ACCEPTED — a live task carrying
+  // the exact payload buildWanOptions()/submitWanJob() emit reached SUCCEEDED
+  // (415658ec-a95c-4986-9a8b-9c3066335d22). No provider-client change was needed.
+  //
+  // Duration is capped at the Wan 2.7 ceilings (15s / 10s R2V) even though the model does 30s
+  // (verified: task 8e8ee1b9-7102-46d3-9541-5a92c0d3f82b returned output_video_duration 30.0).
+  // 30s is a BLAST-RADIUS decision, not a capability one: at 2 cr/s a 30s 1080p clip is 60
+  // credits — an entire Starter pack ($15) on one mis-click. Raising the ceiling is a product
+  // call tracked separately; margin is unaffected either way (~60%).
+  //
+  // 480P is likewise omitted despite working (both live tasks above ran at SR:480). Our credit
+  // rate is resolution-only and integer — 480P would bill identically to 720P at 1 cr/s, which
+  // prices a draft tier as a delivery tier. Needs a rate decision before it ships.
+  //
+  // Hidden until the live-validation runbook passes through OUR pipeline (submit route → poll
+  // cron → storage → credits). The raw provider call is proven; the pipeline is not.
+  // Un-hiding is a separate PR, per the Kling precedent.
+  'wan3.0-t2v': {
+    label: 'Wan 3.0 T2V',
+    provider: 'dashscope' as const,
+    modelId: 'wan3.0-video',
+    hidden: true as const,
+    description: 'DashScope — text to video with native audio, 5000 char prompts',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsAudio: true,
+    audioMinDuration: 2,
+    audioMaxDuration: 30,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'pill-group' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 2,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      promptExtend: {
+        label: 'Prompt Extend',
+        type: 'boolean' as const,
+        default: false,
+        help: 'DashScope expands your prompt automatically',
+      },
+    },
+  },
+  'wan3.0-i2v': {
+    label: 'Wan 3.0 I2V',
+    provider: 'dashscope' as const,
+    modelId: 'wan3.0-video',
+    hidden: true as const,
+    description: 'DashScope — image to video, animate any image',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: true as const,
+    requiresReferences: false as const,
+    supportsAudio: true,
+    audioMinDuration: 3,
+    audioMaxDuration: 30,
+    options: {
+      // No ratio — DashScope derives from input image dimensions
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+      promptExtend: {
+        label: 'Prompt Extend',
+        type: 'boolean' as const,
+        default: false,
+        help: 'DashScope expands your prompt automatically',
+      },
+    },
+  },
+  'wan3.0-r2v': {
+    label: 'Wan 3.0 R2V',
+    provider: 'dashscope' as const,
+    modelId: 'wan3.0-video',
+    hidden: true as const,
+    description: 'DashScope — reference to video, character-consistent generation',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: true as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'pill-group' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16'] as const,
+        default: '16:9',
+      },
+      duration: {
+        // 10s, matching wan2.7-r2v. Wan 3.0 bills reference-VIDEO seconds against the same
+        // 30s budget as the output (input + output <= 30s), but v1 accepts reference IMAGES
+        // only, which Wan 3.0 does not bill — so the flat per-output-second credit rate holds.
+        // Admitting reference_video would need the Seedance-style provider-cost floor first.
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 10,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+      promptExtend: {
+        label: 'Prompt Extend',
+        type: 'boolean' as const,
+        default: false,
+        help: 'DashScope expands your prompt automatically',
+      },
+    },
+  },
   // ── Kling (ENG-205) ──────────────────────────────────────────────────────────
   // All four are VISIBLE as of the un-hide, after an operator smoke pass on a preview
   // deployment (picker, generation, the audio price invariant, 1080p, Turbo's absent
@@ -902,6 +1060,9 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'wan2.7-t2v': { family: 'wan', familyLabel: 'Wan', version: '2.7', mode: 't2v', modeLabel: 'Text to video' },
   'wan2.7-i2v': { family: 'wan', familyLabel: 'Wan', version: '2.7', mode: 'i2v', modeLabel: 'Image to video' },
   'wan2.7-r2v': { family: 'wan', familyLabel: 'Wan', version: '2.7', mode: 'r2v', modeLabel: 'Reference to video' },
+  'wan3.0-t2v': { family: 'wan', familyLabel: 'Wan', version: '3.0', mode: 't2v', modeLabel: 'Text to video' },
+  'wan3.0-i2v': { family: 'wan', familyLabel: 'Wan', version: '3.0', mode: 'i2v', modeLabel: 'Image to video' },
+  'wan3.0-r2v': { family: 'wan', familyLabel: 'Wan', version: '3.0', mode: 'r2v', modeLabel: 'Reference to video' },
   'kling-3-0': { family: 'kling', familyLabel: 'Kling', version: '3.0', mode: 'multimodal', modeLabel: 'Text / Image' },
   'kling-3-0-turbo': { family: 'kling', familyLabel: 'Kling', version: '3.0 Turbo', mode: 'multimodal', modeLabel: 'Text / Image' },
   'kling-3-0-omni': { family: 'kling', familyLabel: 'Kling', version: '3.0 Omni', mode: 'r2v', modeLabel: 'Omni reference' },

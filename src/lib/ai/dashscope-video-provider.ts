@@ -169,8 +169,16 @@ export async function submitWanJob(
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) throw new Error('DASHSCOPE_API_KEY not configured')
 
+  // The WIRE model id, which is NOT always the registry key. Every Wan 2.7 / HappyHorse entry
+  // happens to declare `modelId` identical to its key, so this read is a no-op for them — but
+  // Wan 3.0 is a single All-in-One wire model (`wan3.0-video`) fronted by three registry keys
+  // (t2v/i2v/r2v, distinguished by the media in `input`, not by the model string). Sending the
+  // key there is a 400. Seedance and Kling already pass `modelConfig.modelId` at their call
+  // sites; deriving it here fixes both DashScope callers (submit route + drain queue) at once.
+  const wireModel = AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS]?.modelId ?? model
+
   const requestBody: Record<string, unknown> = {
-    model,
+    model: wireModel,
     input,
     parameters: {
       duration: options.duration,
