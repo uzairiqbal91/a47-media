@@ -280,15 +280,51 @@ export function extractStrictGuidelineRules(
  * thing read before the instruction to write. The wording deliberately does not say "if space
  * allows" or "where relevant" — the failure being fixed is a model treating this as negotiable.
  */
-export function redLinesPromptBlock(renderedGuideline: string | null | undefined): string {
+/**
+ * How this format treats length, which changes exactly ONE sentence of the block.
+ *
+ *   `may_run_long` — an article. The length is a target; a rule outranks it. (The default, so the
+ *                    free-form writer's prompt is byte-identical to what it has always received.)
+ *   `hard_limit`   — the format states a ceiling it cannot exceed: `Tweet Thread N` is "280
+ *                    characters HARD MAX — no exceptions", `LinkedIn Post` "150 words MAX (strict)",
+ *                    `Blog Post Short` "500 words MAX". Nothing downstream clamps any of them, so
+ *                    an overrun reaches the publish call.
+ *
+ * ENG-549. The gap this closes: the format-spec branch got the client's red lines as ordinary prose
+ * inside the guideline and never the frame that marks them ABSOLUTE and teaches how to honour one
+ * without deleting a fact. The frame is what makes a rule outrank the writer's convenience, and it
+ * is as true of a tweet as of an 800-word article.
+ *
+ * Only the run-long clause was ever unsafe there — "let the piece run long" is an authorisation to
+ * overrun a platform ceiling. So that clause is the parameter, and the rest of the frame, including
+ * the whole RE-ATTRIBUTE section, reaches every writer. Withholding the block wholesale to avoid one
+ * sentence traded the entire frame for it.
+ *
+ * ⚠ `hard_limit` says only "do not overrun a stated maximum". It deliberately does NOT name which
+ * length authority wins when a client's confirmed band and a format's own MAX disagree — that
+ * conflict predates all of this, ships on `main`, and is a product decision recorded on ENG-549. An
+ * earlier draft of this clause called the format's maximum the hard one, which would have settled
+ * that decision inside a refactor, in a sentence, without anyone choosing it.
+ */
+export type RedLinesLengthPosture = 'may_run_long' | 'hard_limit'
+
+export function redLinesPromptBlock(
+  renderedGuideline: string | null | undefined,
+  lengthPosture: RedLinesLengthPosture = 'may_run_long',
+): string {
   const redLines = extractRedLines(renderedGuideline)
   if (!redLines) return ''
+  const lengthClause = lengthPosture === 'hard_limit'
+    ? `Every one of them applies to this piece. Where honouring a rule and staying
+inside your length would conflict, honour the rule and make room by saying things the publication's
+way, as described below — never by dropping a rule, and never by overrunning a stated maximum.`
+    : `Every one of them applies to this piece. If honouring them and
+the target length conflict, honour these and let the piece run long.`
   return `
 ## RED LINES — ABSOLUTE, NOT NEGOTIABLE
 
 These are the publisher's own standing rules. They are not style preferences and they are not
-optional under a tight word count. Every one of them applies to this piece. If honouring them and
-the target length conflict, honour these and let the piece run long.
+optional under a tight word count. ${lengthClause}
 
 ${redLines}
 

@@ -228,6 +228,46 @@ describe('statesCountableLimit', () => {
   })
 })
 
+describe('redLinesPromptBlock — the length posture (ENG-549)', () => {
+  it('keeps the ARTICLE wording byte-identical when no posture is given', () => {
+    // The free-form writer takes this path on every chat article and it was already correct. A
+    // default that changed its bytes would be a silent prompt change to every client.
+    expect(redLinesPromptBlock(REAL_GUIDELINE)).toBe(redLinesPromptBlock(REAL_GUIDELINE, 'may_run_long'))
+    expect(redLinesPromptBlock(REAL_GUIDELINE)).toContain('let the piece run long')
+  })
+
+  it('never authorises an overrun on a format with a hard ceiling', () => {
+    // `Tweet Thread N` is "280 characters HARD MAX — no exceptions" and nothing downstream clamps
+    // it, so "let the piece run long" would reach the publish call as an overrun.
+    const hard = redLinesPromptBlock(REAL_GUIDELINE, 'hard_limit')
+    expect(hard).not.toContain('let the piece run long')
+    expect(hard).not.toContain('honour these and let')
+    expect(hard).toMatch(/never by overrunning a stated maximum/)
+  })
+
+  it('still marks the rules ABSOLUTE and still teaches re-attribution', () => {
+    // The whole point of splitting one sentence out instead of withholding the block: the frame is
+    // what makes a client's rule outrank the writer's convenience, and it is as true of a tweet as
+    // of an article. Round 1 of the ENG-549 review dropped all of this to avoid one clause.
+    const hard = redLinesPromptBlock(REAL_GUIDELINE, 'hard_limit')
+    expect(hard).toContain('ABSOLUTE, NOT NEGOTIABLE')
+    expect(hard).toMatch(/not\s+optional under a tight word count/)
+    expect(hard).toContain('RE-ATTRIBUTE it')
+    expect(hard).toMatch(/keep the citation/i)
+    // …and it says how to obey inside the ceiling rather than by dropping a rule.
+    expect(hard).toMatch(/never by dropping a rule/)
+    // It must NOT adjudicate the client-band vs format-MAX conflict — that is a product decision
+    // recorded on ENG-549, and a refactor settling it in one sentence is how such decisions get
+    // made by nobody.
+    expect(hard).not.toMatch(/your format's stated maximum length is a hard limit/i)
+  })
+
+  it('states nothing on either posture when the client has no red lines', () => {
+    expect(redLinesPromptBlock(null, 'hard_limit')).toBe('')
+    expect(redLinesPromptBlock('## §15\n\n- **Things we always do:** Lead with the fact.', 'hard_limit')).toBe('')
+  })
+})
+
 describe('redLinesPromptBlock', () => {
   it('emits an absolute block that outranks the word count', () => {
     const block = redLinesPromptBlock(REAL_GUIDELINE)

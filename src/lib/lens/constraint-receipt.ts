@@ -40,7 +40,6 @@
  */
 import { extractRedLines } from '@/lib/content/writer-prompt-signals'
 import {
-  buildLengthLine,
   buildLensPromptBlock,
   NO_LENS_SENTINEL,
   type ResolvedWriterConstraints,
@@ -111,6 +110,39 @@ export interface ReceiptInput {
   /** An operator's per-run word target, when one was set. */
   readonly operatorWords: number | null
   /**
+   * The length line the caller ACTUALLY put in the prompt. Three values, three meanings:
+   *
+   *   the line   → check the prompt carries it
+   *   `''`       → the branch DECIDED to send none. `not_applicable`.
+   *   `null`     → no branch stated an answer at all. `absent` — this is a finding.
+   *
+   * Passed in rather than re-derived here, and that is the whole point. This module used to rebuild
+   * the expected line with `buildLengthLine` and check the prompt for it: a SECOND derivation of a
+   * fact the caller already had, which disagreed with the first the moment the format-spec branch
+   * started omitting the line on purpose. Every such run then recorded `article_length: absent` and
+   * `ok: false` — filling the one index built to surface real misses with deliberate omissions.
+   *
+   * ⚠ `''` and `null` are NOT the same, and collapsing them is how this fix would have introduced
+   * a worse bug than the one it removed. `generateContentForRun`'s fifth branch — "VIDEO / OTHER:
+   * Generic content generation" — also runs for a TEXT format whose spec name has no prompt
+   * (`Custom Text`, `Text Post`), and it sends no length line and no constraint block. Nobody
+   * decided that; it is the drift this whole ticket is about. A single "empty means fine" rule
+   * would have silently certified it. So the two text branches state `''` or the line, and a path
+   * that states nothing keeps the finding it has always deserved.
+   *
+   * ⚠ AND THERE IS NO IN-RECEIPT CROSS-CHECK ON `''`, deliberately. Round 4 added a
+   * `bandIsJudgedForFormat` flag so a caller could not certify its own omission; round 5 showed it
+   * was a tautology — the caller derived BOTH it and `lengthLineSent` from the same
+   * `isArticleTextFormat` in the same call, so the arm could never fire. A guard whose inputs share
+   * a derivation checks nothing, and reads as protection.
+   *
+   * The real risk is the writer's gate and the §15 check's gate DIVERGING, and no fact available at
+   * receipt time can see that. It is pinned where it can be: a source-parity guard in
+   * `target-article-words.test.ts` asserts both use `isArticleTextFormat`. A divergence fails a
+   * test rather than producing a receipt nobody reads.
+   */
+  readonly lengthLineSent: string | null
+  /**
    * Does this writer branch send the confirmed constraint block and a length line at all?
    *
    * Only the two TEXT branches do. The two audio branches and the video/other branch call
@@ -141,7 +173,7 @@ export interface ReceiptInput {
  * assert a format this module invented.
  */
 export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
-  const { prompt, lensMarkdown, constraints, brandContext, operatorWords, prosePromptSite } = input
+  const { prompt, lensMarkdown, constraints, brandContext, operatorWords, prosePromptSite, lengthLineSent } = input
   const arrivals: ConstraintArrival[] = []
   let lengthOverride: ConstraintReceipt['lengthOverride']
 
@@ -218,7 +250,46 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
       detail: 'not a prose site — no length line is sent to audio or video writers',
     })
   } else if (!hasBand) {
+    // ⚠ ORDER MATTERS, and review round 3 caught it the wrong way round. This must resolve BEFORE
+    // the "no line was built" arm below: with no confirmed band there is no client constraint that
+    // could have gone missing, whatever the caller did or did not send. Testing the carrier first
+    // turned every band-less `Custom Text` run into a recorded miss — contradicting this module's
+    // own "absence of a rule is not a missing rule" invariant, in the index it exists to keep clean.
     arrivals.push({ what: 'article_length', status: 'not_applicable', detail: 'no confirmed band' })
+  } else if (lengthLineSent === null) {
+    // A band exists and no branch stated an answer about it. That is a finding, not a shrug: the
+    // generic writer branch serves text formats with no registered prompt and sends neither the
+    // band nor the constraint block.
+    arrivals.push({
+      what: 'article_length',
+      status: 'absent',
+      detail: `client confirmed ${bandText}, and this path built no length line at all`,
+    })
+  } else if (lengthLineSent === '' && operatorWords != null) {
+    // ⚠ ORDER: before the plain deliberate-omission arm below. An operator set a per-run word target
+    // and this branch sent no length line at all, so the operator's own number reached the writer no
+    // more than the client's band did. Two numbers were stated and neither arrived; resolving that
+    // as `not_applicable` would file it as a decision.
+    //
+    // This does NOT set `lengthOverride`, and that is correct rather than an omission: that field
+    // means "the operator's number REPLACED the client's band", which `lengthOverrideFromReceipt`
+    // turns into a notice naming both. Nothing replaced anything here. The run lands in the not-ok
+    // index with the operator's number in the detail, which is the true account of it.
+    arrivals.push({
+      what: 'article_length',
+      status: 'absent',
+      detail: `operator asked for ${operatorWords} words and no length line was sent at all`,
+    })
+  } else if (lengthLineSent === '') {
+    // ENG-549 review round 2 — the caller sent no length line ON PURPOSE, on a format nothing grades
+    // against the band and with no operator target outstanding. Each such format states its own hard
+    // limit in its own system prompt. A deliberate omission is `not_applicable`; recording it as
+    // `absent` is how a failure index fills with things nobody got wrong.
+    arrivals.push({
+      what: 'article_length',
+      status: 'not_applicable',
+      detail: `client confirmed ${bandText}, but this format states its own length`,
+    })
   } else if (operatorWords != null) {
     arrivals.push({
       what: 'article_length',
@@ -231,21 +302,16 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
       confirmedMax: band?.max ?? null,
     }
   } else {
-    // ENG-548 review — checked against the LINE the writer is actually sent, built by the same
-    // `buildLengthLine` the prompt used.
+    // ENG-548 review — checked against the LINE the writer was actually sent, which the caller
+    // hands over rather than this module rebuilding it.
     //
     // This was `[min, max].every(n => prompt.includes(String(n)))`, and that is the one check the
     // whole ticket was built around passing on a prompt that says nothing about length: the prompt
     // embeds the storyboard's per-section word budgets and the format spec as JSON, so a section
     // budget of 600 made the receipt certify a band nobody stated.
-    const expectedLine = buildLengthLine({
-      operatorWords: null,
-      targetArticleWords: constraints.targetArticleWords,
-      articleLength: band,
-    })
     arrivals.push({
       what: 'article_length',
-      status: expectedLine && contains(prompt, expectedLine) ? 'present' : 'absent',
+      status: contains(prompt, lengthLineSent) ? 'present' : 'absent',
       detail: `client confirmed ${bandText}`,
     })
   }

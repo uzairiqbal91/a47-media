@@ -781,11 +781,21 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     // KTD10 argued one helper beats eight edits. True — but nothing stopped a NINTH site being
     // added with a raw `${lensMarkdown}`, which is indistinguishable from a site that forgot. Two
     // named helpers plus this guard make the choice explicit and unskippable.
-    const src = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
+    // ENG-549 — BOTH files, because the two prose sites moved into the shared spine. Scanning only
+    // pipeline.ts would leave the spine's site unchecked, which is the one every chat article now
+    // goes through.
+    const src = [
+      'src/lib/automation/pipeline.ts',
+      'src/lib/content/writer-prompt-spine.ts',
+    ].map((rel) => readFileSync(join(process.cwd(), rel), 'utf8')).join('\n')
 
     const sites = src.split('## CREATOR LENS').slice(1)
     // Non-vacuity: an empty split would make the loop below assert nothing at all.
-    expect(sites.length, 'no ## CREATOR LENS sites found — this guard is asserting nothing').toBe(8)
+    //
+    // SEVEN, not eight, and the drop is the point: the two prose branches used to interpolate the
+    // lens each, and now share ONE site in the spine. Six non-prose sites + one shared prose site.
+    // A count that stayed at eight after this refactor would mean a site escaped the spine.
+    expect(sites.length, 'no ## CREATOR LENS sites found — this guard is asserting nothing').toBe(7)
 
     for (const [i, site] of sites.entries()) {
       const firstLine = site.split('\n')[1] ?? ''
@@ -867,7 +877,10 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     // And the scan is ROOTED, not single-directory (U12 · ENG-256, audit D9 / KTD20): the podcast
     // route interpolated `${lensMarkdown}` bare in `src/app/api/podcasts/generate/route.ts` — one
     // directory tree over — for as long as this guard scanned only `src/lib/automation`.
-    const roots = ['src/lib/automation', 'src/app/api/podcasts']
+    // ENG-549 — `src/lib/content` joins the roots because the prose branches' lens interpolation
+    // moved there with the spine. Without it, two of the sites this guard exists to cover would sit
+    // outside every scanned root, and the per-root non-vacuity below is exactly what caught that.
+    const roots = ['src/lib/automation', 'src/app/api/podcasts', 'src/lib/content']
     const offenders: string[] = []
     const interpolationsPerRoot = new Map<string, number>()
     for (const root of roots) {
@@ -886,10 +899,15 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     expect(
       interpolationsPerRoot.get('src/lib/automation'),
       'found no lensMarkdown interpolations under src/lib/automation at all',
-    ).toBeGreaterThan(8)
+      // ENG-549: was >8. Two moved to the spine under src/lib/content, asserted separately below.
+    ).toBeGreaterThanOrEqual(8)
     expect(
       interpolationsPerRoot.get('src/app/api/podcasts'),
       'the podcast root contributed no lensMarkdown interpolations — the guard no longer covers the route',
+    ).toBeGreaterThan(0)
+    expect(
+      interpolationsPerRoot.get('src/lib/content'),
+      'the spine root contributed none — the prose branches\' lens interpolation is no longer covered',
     ).toBeGreaterThan(0)
     expect(offenders).toEqual([])
   })
@@ -938,11 +956,27 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     // broadcast scripts where a paragraph-sentence cap is a category error. Applying the block to
     // all eight generalised past the evidence, so the count is pinned here — raising it is a
     // deliberate act that must come with a measurement.
+    //
+    // ENG-549 — the two prose sites now reach the block through `buildWriterPromptSpine` instead of
+    // interpolating it themselves, so the count moved rather than changed. The invariant is
+    // STRONGER for it: the block is built in exactly ONE place, so "how many sites carry it" is the
+    // number of spine callers and cannot drift from what the block actually contains.
     const src = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
-    const constrained = src.match(/\$\{buildLensPromptBlock\(lensMarkdown, writerConstraints\)\}/g) ?? []
+    const spine = readFileSync(join(process.cwd(), 'src/lib/content/writer-prompt-spine.ts'), 'utf8')
+
+    // Nothing in the pipeline may interpolate the constrained block directly any more — that is the
+    // route by which a third prose site would appear without going through the spine.
+    const inlined = src.match(/\$\{buildLensPromptBlock\(lensMarkdown, writerConstraints\)\}/g) ?? []
+    expect(inlined).toHaveLength(0)
+
+    const prose = src.match(/buildWriterPromptSpine\(\{/g) ?? []
+    expect(prose, 'exactly two prose writer sites').toHaveLength(2)
+
     const plain = src.match(/\$\{lensPromptWithoutConstraints\(lensMarkdown\)\}/g) ?? []
-    expect(constrained).toHaveLength(2)
-    expect(plain).toHaveLength(6)
+    expect(plain, 'six non-prose sites, unchanged').toHaveLength(6)
+
+    const builtOnce = spine.match(/buildLensPromptBlock\(lensMarkdown, writerConstraints\)/g) ?? []
+    expect(builtOnce, 'the spine builds the block exactly once').toHaveLength(1)
   })
 })
 

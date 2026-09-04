@@ -66,6 +66,7 @@ describe('buildConstraintReceipt — a clean run', () => {
     brandContext: GUIDELINE,
     operatorWords: null,
     prosePromptSite: true,
+    lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
   })
 
   it('records everything as present and reports ok', () => {
@@ -101,6 +102,7 @@ describe('buildConstraintReceipt — the defects this was built to catch', () =>
       brandContext: GUIDELINE,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.ok).toBe(false)
     expect(receipt.missing).toContain('red_lines')
@@ -116,6 +118,7 @@ describe('buildConstraintReceipt — the defects this was built to catch', () =>
       brandContext: GUIDELINE,
       operatorWords: 400,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     const length = receipt.arrivals.find((a) => a.what === 'article_length')!
     expect(length.status).toBe('overridden')
@@ -132,6 +135,7 @@ describe('buildConstraintReceipt — the defects this was built to catch', () =>
       brandContext: GUIDELINE,
       operatorWords: 400,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.ok).toBe(true)
     expect(receipt.missing).toEqual([])
@@ -146,6 +150,7 @@ describe('buildConstraintReceipt — the defects this was built to catch', () =>
       brandContext: GUIDELINE,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.missing).toContain('article_length')
     expect(receipt.ok).toBe(false)
@@ -159,6 +164,7 @@ describe('buildConstraintReceipt — the defects this was built to catch', () =>
       brandContext: GUIDELINE,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.missing).toContain('lens')
     expect(receipt.missing).toContain('constraint_block')
@@ -174,6 +180,7 @@ describe('buildConstraintReceipt — absence of a rule is not a missing rule', (
       brandContext: '## §15\n\n- **Recurring operational rules:** Keep it plain.',
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.arrivals.find((a) => a.what === 'red_lines')!.status).toBe('not_applicable')
     expect(receipt.missing).not.toContain('red_lines')
@@ -187,6 +194,7 @@ describe('buildConstraintReceipt — absence of a rule is not a missing rule', (
       brandContext: null,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.arrivals.find((a) => a.what === 'lens')!.status).toBe('not_applicable')
     expect(receipt.missing).not.toContain('lens')
@@ -201,6 +209,11 @@ describe('buildConstraintReceipt — absence of a rule is not a missing rule', (
       brandContext: null,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({
+        operatorWords: null,
+        targetArticleWords: noBand.targetArticleWords,
+        articleLength: noBand.articleLength,
+      }),
     })
     expect(receipt.arrivals.find((a) => a.what === 'article_length')!.status).toBe('not_applicable')
   })
@@ -218,6 +231,7 @@ describe('the block is checked against the REAL builder, never a re-spelling', (
       brandContext: null,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.missing).toContain('constraint_block')
   })
@@ -228,6 +242,7 @@ describe('describeReceipt', () => {
     const receipt = buildConstraintReceipt({
       prompt: goodPrompt(), lensMarkdown: LENS, constraints: CONFIRMED, brandContext: GUIDELINE, operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(describeReceipt(receipt)).toContain('reached the writer')
   })
@@ -237,6 +252,7 @@ describe('describeReceipt', () => {
       prompt: goodPrompt({ withRedLines: false }), lensMarkdown: LENS, constraints: CONFIRMED,
       brandContext: GUIDELINE, operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(describeReceipt(missing)).toContain('MISSING: red_lines')
 
@@ -244,6 +260,7 @@ describe('describeReceipt', () => {
       prompt: goodPrompt({ withBand: false }), lensMarkdown: LENS, constraints: CONFIRMED,
       brandContext: GUIDELINE, operatorWords: 400,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(describeReceipt(overridden)).toContain('400')
     expect(describeReceipt(overridden)).toContain('600-800')
@@ -269,6 +286,7 @@ describe('a non-prose site reports NOT APPLICABLE, never missing', () => {
     brandContext: GUIDELINE,
     operatorWords: 400,
     prosePromptSite: false,
+    lengthLineSent: '',
   })
 
   it('does not report the constraint block as missing', () => {
@@ -310,9 +328,118 @@ describe('the band check reads the LENGTH LINE, not bare numbers', () => {
       brandContext: GUIDELINE,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.arrivals.find((a) => a.what === 'article_length')!.status).toBe('absent')
     expect(receipt.missing).toContain('article_length')
+  })
+
+  it('a DELIBERATE omission is not_applicable, not a failure', () => {
+    // ENG-549 review round 2. The format-spec branch sends no length line on purpose: every format
+    // it serves states its own hard limit in its own system prompt ("150 words MAX (strict)",
+    // "280 characters HARD MAX — no exceptions"), and a client's 600-800 band appended to those is
+    // a contradiction with nothing downstream to arbitrate it.
+    //
+    // The receipt used to REBUILD the expected line and look for it — a second derivation of a fact
+    // the caller already had. Every one of those runs then recorded `absent` and `ok: false`,
+    // filling the index built to surface real misses with things nobody got wrong.
+    const receipt = buildConstraintReceipt({
+      prompt: `${buildLensPromptBlock(LENS, CONFIRMED)}\n\n${GUIDELINE}`,
+      lensMarkdown: LENS,
+      constraints: CONFIRMED,
+      brandContext: GUIDELINE,
+      operatorWords: null,
+      prosePromptSite: true,
+      lengthLineSent: '',
+    })
+    const length = receipt.arrivals.find((a) => a.what === 'article_length')!
+    expect(length.status).toBe('not_applicable')
+    expect(length.detail).toContain('600-800')
+    expect(length.detail).toContain('this format states its own length')
+    expect(receipt.missing).not.toContain('article_length')
+    expect(receipt.ok).toBe(true)
+  })
+
+  it('an omission with no confirmed band says exactly that', () => {
+    const noBand: ResolvedWriterConstraints = { ...CONFIRMED, articleLength: null }
+    const receipt = buildConstraintReceipt({
+      prompt: `${buildLensPromptBlock(LENS, noBand)}\n\n${GUIDELINE}`,
+      lensMarkdown: LENS,
+      constraints: noBand,
+      brandContext: GUIDELINE,
+      operatorWords: null,
+      prosePromptSite: true,
+      lengthLineSent: '',
+    })
+    const length = receipt.arrivals.find((a) => a.what === 'article_length')!
+    expect(length.status).toBe('not_applicable')
+    expect(length.detail).toBe('no confirmed band')
+    expect(receipt.ok).toBe(true)
+  })
+
+  it('NO BAND outranks NO LINE — nothing missing means nothing missing', () => {
+    // Review round 3. The carrier arms were checked before `hasBand`, so a band-less workspace
+    // generating `Custom Text` recorded `absent` and `ok: false` — a miss reported against a client
+    // constraint that does not exist. With no band there is nothing to arrive, whatever the caller
+    // sent or failed to send.
+    const noBand: ResolvedWriterConstraints = { ...CONFIRMED, articleLength: null }
+    const receipt = buildConstraintReceipt({
+      prompt: `${buildLensPromptBlock(LENS, noBand)}\n\n${GUIDELINE}`,
+      lensMarkdown: LENS,
+      constraints: noBand,
+      brandContext: GUIDELINE,
+      operatorWords: null,
+      prosePromptSite: true,
+      lengthLineSent: null,
+    })
+    const length = receipt.arrivals.find((a) => a.what === 'article_length')!
+    expect(length.status).toBe('not_applicable')
+    expect(length.detail).toBe('no confirmed band')
+    expect(receipt.missing).not.toContain('article_length')
+    expect(receipt.ok).toBe(true)
+  })
+
+  it('a path that states NOTHING is still a miss — null is not the same as \'\'', () => {
+    // The trap this fix nearly walked into. `generateContentForRun`'s fifth branch ("VIDEO / OTHER:
+    // Generic content generation") also runs for a TEXT format whose spec name has no registered
+    // prompt — `Custom Text`, `Text Post` — and it sends no length line AND no constraint block.
+    // Nobody decided that; it is the same drift this ticket is about.
+    //
+    // A rule of "empty means deliberate" would have certified that path clean while removing the
+    // false positives, trading a noisy index for a blind one. So silence keeps its finding.
+    const receipt = buildConstraintReceipt({
+      prompt: `${buildLensPromptBlock(LENS, CONFIRMED)}\n\n${GUIDELINE}`,
+      lensMarkdown: LENS,
+      constraints: CONFIRMED,
+      brandContext: GUIDELINE,
+      operatorWords: null,
+      prosePromptSite: true,
+      lengthLineSent: null,
+    })
+    const length = receipt.arrivals.find((a) => a.what === 'article_length')!
+    expect(length.status).toBe('absent')
+    expect(length.detail).toContain('built no length line at all')
+    expect(receipt.missing).toContain('article_length')
+    expect(receipt.ok).toBe(false)
+  })
+
+  it('still reports an operator target that reached nobody', () => {
+    // Review round 4, finding 6. An operator asked for 400 words and the branch sent no length line
+    // at all — so the operator's own number reached the writer no more than the client's band did.
+    // Resolving this as `not_applicable` would drop the notice on the one run that is owed it.
+    const receipt = buildConstraintReceipt({
+      prompt: `${buildLensPromptBlock(LENS, CONFIRMED)}\n\n${GUIDELINE}`,
+      lensMarkdown: LENS,
+      constraints: CONFIRMED,
+      brandContext: GUIDELINE,
+      operatorWords: 400,
+      prosePromptSite: true,
+      lengthLineSent: '',
+    })
+    const length = receipt.arrivals.find((a) => a.what === 'article_length')!
+    expect(length.status).toBe('absent')
+    expect(length.detail).toContain('400')
+    expect(receipt.ok).toBe(false)
   })
 
   it('certifies it when the real line IS there', () => {
@@ -325,6 +452,7 @@ describe('the band check reads the LENGTH LINE, not bare numbers', () => {
       brandContext: GUIDELINE,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.arrivals.find((a) => a.what === 'article_length')!.status).toBe('present')
   })
@@ -341,6 +469,7 @@ describe('contains() never auto-passes a short needle', () => {
       brandContext: shortRules,
       operatorWords: null,
       prosePromptSite: true,
+      lengthLineSent: buildLengthLine({ operatorWords: null, targetArticleWords: 700, articleLength: { min: 600, max: 800 } }),
     })
     expect(receipt.arrivals.find((a) => a.what === 'red_lines')!.status).toBe('absent')
   })

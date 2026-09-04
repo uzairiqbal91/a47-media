@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildLengthLine } from '../writer-constraints'
+import { buildLengthLine, NO_LENS_SENTINEL, type ResolvedWriterConstraints } from '../writer-constraints'
+import { buildWriterPromptSpine } from '@/lib/content/writer-prompt-spine'
+
+const HOUSE: ResolvedWriterConstraints = {
+  constraints: {
+    maxSentenceWords: 20, maxParagraphSentences: 4,
+    forbidBodyQuestions: false, forbidBodyExclamations: false,
+    questionExemption: null, exclamationExemption: null, derivedFields: [],
+  },
+  provenance: 'house', confirmationCoverage: null, confirmedForVersionId: null,
+}
 
 /**
  * ENG-549. This function exists because the length line was assembled inline in one writer branch
@@ -65,17 +75,26 @@ describe('the empty case leaves a prompt byte-identical', () => {
     expect(line).toBe('')
   })
 
-  it('RENDERS byte-identically to the pre-change template', () => {
-    // The previous version of this test asserted `''` and called that byte-identity without
-    // rendering anything. It was not: interpolating the bare builder left `---\n\n\nGenerate`
-    // where the old template had `---\n\nGenerate` — a stray blank line for every workspace with
-    // no confirmed length. The separator has to ride WITH the line.
-    const render = (line: string) => `---${line ? `\n${line}\n` : ''}\nGenerate publish-ready content`
-    const before = '---\nGenerate publish-ready content'
+  it('is rendered by the REAL spine, not a local template this test invents', () => {
+    // ENG-549 review, finding 2. The previous version rendered its own `render()` string and
+    // asserted a property no production code had — vacuous the moment the pipeline stopped
+    // interpolating the line that way, which is exactly what the spine refactor did.
+    //
+    // Pointed at `buildWriterPromptSpine` instead: an empty line must leave no visible residue in
+    // the prompt the writer actually receives, and a real one must appear in it.
+    const base = {
+      protectedTopicPrompt: 'x', articleTitle: 't', articleContent: 'c',
+      verifiedEvidence: '', angleContext: '', storyboardBlock: '',
+      lensMarkdown: NO_LENS_SENTINEL, writerConstraints: HOUSE, brandContext: null,
+      framedRedLines: '', formatSection: '## REQUESTED FORMAT\nx', closingInstruction: 'Write it.',
+    }
+    const empty = buildWriterPromptSpine({ ...base, lengthLine: '' })
+    expect(empty).not.toContain('Target length')
 
-    expect(render(buildLengthLine({ operatorWords: null, targetArticleWords: null, articleLength: null })))
-      .toBe(before)
-    expect(render(buildLengthLine({ operatorWords: 400, targetArticleWords: null, articleLength: null })))
-      .toBe('---\nTarget length: about 400 words.\n\nGenerate publish-ready content')
+    const set = buildWriterPromptSpine({
+      ...base,
+      lengthLine: buildLengthLine({ operatorWords: 400, targetArticleWords: null, articleLength: null }),
+    })
+    expect(set).toContain('Target length: about 400 words.')
   })
 })

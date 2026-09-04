@@ -169,18 +169,66 @@ describe('both prompt call sites pass the band (R8)', () => {
     expect(body).toMatch(/articleBand: writerConstraints\.articleLength \?\? null/)
   })
 
-  it('EVERY text branch builds a length line, not just the free-form one', () => {
-    // THE ENG-549 REGRESSION TEST. `generateContentForRun` has two text-writer branches. The
-    // free-form one built a length line inline; the format-spec one built none at all, so a client
-    // who confirmed 600-800 words was told nothing about length on 17 live articles across two
-    // real clients. Nobody removed it — it was never there, and nothing compared the branches.
+  it('EVERY text branch STATES a length, even when the answer is "none"', () => {
+    // THE ENG-549 REGRESSION TEST, and the shape of it is the whole point.
     //
-    // Counting call sites is crude and it is the failure mode that actually happened: a second
-    // branch that simply omits the line. A single call would pass every assertion above while the
-    // other path stayed silent.
+    // `generateContentForRun` has two text-writer branches. The free-form one built a length line
+    // inline; the format-spec one built none at all, so a client who confirmed 600-800 words was
+    // told nothing about length on 17 live articles across two real clients. Nobody removed it —
+    // it was never there, and nothing compared the branches.
+    //
+    // The first version of this test counted `buildLengthLine(` calls and demanded two. Review
+    // round 2 showed that demand was WRONG, not merely crude: every format the second branch serves
+    // states its own hard limit in its own system prompt — "1000 words MAX (count them — strict)",
+    // "150 words MAX (strict)", "280 characters HARD MAX — no exceptions" — and appending a client's
+    // 600-800 band to those is a contradiction with nothing downstream to arbitrate it. That branch
+    // omits the line ON PURPOSE.
+    //
+    // So the invariant is not "two calls". It is that no branch can omit the length by ACCIDENT,
+    // which is now true by construction: `lengthLine` is a REQUIRED field of the spine's input, so
+    // a branch that says nothing about length does not compile. This test pins that construction —
+    // remove the `readonly` field or make it optional and it fails here, not in production.
+    const spine = readFileSync(join(process.cwd(), 'src/lib/content/writer-prompt-spine.ts'), 'utf8')
+    expect(spine, 'lengthLine must stay REQUIRED — an optional one restores the silent omission')
+      .toMatch(/readonly lengthLine: string(?!\s*\|\s*undefined)/)
+    expect(spine).not.toMatch(/lengthLine\?:/)
+
+    // …and every branch in the pipeline states its answer explicitly at the call site.
     const body = bodyOf('generateContentForRun')
-    const calls = body.match(/buildLengthLine\(/g) ?? []
-    expect(calls.length, 'both text branches must build a length line').toBeGreaterThanOrEqual(2)
+    const spineCalls = body.match(/buildWriterPromptSpine\(\{[\s\S]*?\n      \}\)/g) ?? []
+    expect(spineCalls.length, 'both text branches build their prompt from the shared spine').toBe(2)
+    for (const call of spineCalls) {
+      expect(call, 'every spine call states a length, even if empty').toMatch(/lengthLine(,|: )/)
+    }
+    // Both branches BUILD a line with the shared builder — one unconditionally, one gated on the
+    // formats whose output is actually judged against the band.
+    const buildCalls = body.match(/buildLengthLine\(\{/g) ?? []
+    expect(buildCalls.length, 'both text branches build their line from one builder').toBeGreaterThanOrEqual(2)
+
+    // ⚠ AND THE CARRIER IS SET IN BOTH. Review round 3 caught the version of this test that only
+    // checked the spine ARGUMENT: the format-spec branch passed a length to the prompt and never
+    // touched `writerLengthLineSent`, so the receipt still read `null` and recorded `absent` on
+    // every run of that branch. The fix was inert and its own guard agreed with it.
+    const assignments = body.match(/writerLengthLineSent = /g) ?? []
+    expect(assignments.length, 'every text branch must tell the receipt what it sent').toBeGreaterThanOrEqual(2)
+
+    // And a branch that decides NOTHING must not inherit a decision. The carrier starts at `null`
+    // ("nobody said"), never at `''` ("deliberately none") — the generic writer branch also serves
+    // text formats, and a `''` default would certify it clean.
+    expect(source).toMatch(/let writerLengthLineSent: string \| null = null/)
+
+    // ⚠ THE GATE THAT SENDS THE BAND AND THE GATE THAT JUDGES IT MUST BE THE SAME PREDICATE.
+    //
+    // This is the invariant round 4 tried to enforce inside the receipt and round 5 showed could not
+    // be: the caller derived both the omission and the "is it judged" flag from one expression, so
+    // the check was a tautology. No fact available at receipt time can see this divergence — but the
+    // source can, and a divergence should fail a test rather than produce a receipt nobody reads.
+    //
+    // Diverge them and a client-confirmed band is either withheld from a format that IS graded on it
+    // (the ENG-549 defect) or promised to one that is not (the ENG-548 shape).
+    expect(body).toMatch(/const formatSpecLengthLine = isArticleTextFormat/)
+    expect(body).toMatch(/if \(isArticleTextFormat && !articleRequirementsBodyUnresolved\)/)
+    expect(body).toMatch(/articleBand: writerConstraints\.articleLength \?\? null/)
   })
 })
 

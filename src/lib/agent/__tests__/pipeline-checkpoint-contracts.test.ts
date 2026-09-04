@@ -28,6 +28,17 @@ const REAL_PIPELINE_RETURNS: Record<string, Record<string, unknown>> = {
     isAudio: false,
     contentData: { body: '…' },
     isGraphicQueued: false,
+    // ENG-549 review round 4 — these had drifted out of the fixture, and that is exactly why a
+    // missing strip-list entry went unnoticed: this guard only sees keys the fixture states, so a
+    // key absent here is a key the "declare every stripped field" rule never applies to.
+    //
+    // ⚠ COPIED FROM `GenerateContentOperationOutput` (orchestrator.ts), field for field. Round 5
+    // caught the round-4 version writing `operatorWords` where the real field is `requested` — a
+    // fixture drifted one field over, in the very commit whose thesis was that a drifted fixture
+    // blinds this guard. Nothing catches that, because the key is stripped either way: the ONLY
+    // thing keeping this honest is copying the type rather than recalling it.
+    lengthOverride: { requested: 400, confirmedMin: 600, confirmedMax: 800 },
+    guideline: { verdict: 'violated', violations: [], lengthViolations: [], repair: null },
   },
   'run-compliance': {
     runId: 'run-1',

@@ -37,6 +37,24 @@ export const INTENTIONAL_CHECKPOINT_STRIP_KEYS: ReadonlySet<string> = new Set([
   'isCarousel',
   'isAudio',
   'isGraphicQueued',
+  // ENG-548/549 — the length-override notice. Carried on the operation output so the chat layer can
+  // announce it, and DELIBERATELY not in the checkpoint: `finalize` re-reads it from the stored
+  // receipt, which is the single source of truth. Undeclared, it logged "unexpected checkpoint
+  // fields stripped … possible provider leak" on exactly the runs the feature exists to surface —
+  // defeating the mechanism that keeps that warning meaningful.
+  'lengthOverride',
+  // ENG-549 review round 4 — `lengthOverride`'s sibling, and it was stripped for the same reason on
+  // MORE runs: `pipeline.ts` emits it whenever a §15 verdict exists. Declaring one and not the other
+  // left the warning firing on every enforced article, which is how a leak warning stops meaning
+  // anything. `finalize` reads the verdict from the stored row, so neither belongs in a checkpoint.
+  'guideline',
+  //
+  // ⚠ `note` was here for one round and is deliberately NOT. `lengthOverrideFields` does return a
+  // `note` beside the object — but into the tool RESULT payload, which never passes through the
+  // checkpoint projection that reports stripped keys. It was added because a fabricated fixture key
+  // made the guard fail, i.e. to satisfy an invention. Declaring the most generic key name in the
+  // codebase would have silenced the ENG-218 leak warning for `note` across every operation, for a
+  // leak that cannot happen. A strip-list entry must name a key some operation really returns.
 ])
 
 const pipelineCheckpoint = <T extends z.ZodRawShape>(shape: T) => z.object(shape)
