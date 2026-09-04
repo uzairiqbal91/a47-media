@@ -1030,6 +1030,36 @@ export const DEFAULT_CAROUSEL_STYLE_PROFILE: CarouselStyleProfile =
  * generation still has role-correct middle and ending layouts instead of stretching cover
  * geometry across every slide.
  */
+/**
+ * The brand's style profile with its LOOK removed and its SKELETON kept.
+ *
+ * Everything visual — colours, per-slide-class layout, image treatment, heading family, frame —
+ * comes from the neutral house default so the attached reference is the only style signal the
+ * renderer carries. `middle.copyCapacity` is carried over from the client's own profile because it
+ * is a fit constraint, not a look: it says how many words a headline and body can hold at this
+ * layout, and a poster cannot supply it. (`cover` carries no capacity in the schema.)
+ *
+ * `referenceSequence` / `slideArchetypes` deliberately do NOT come across. They map slide positions
+ * onto the brand's own reference deck, and anchoring a reference-led render to a deck it is not
+ * copying is how one carousel ended up wearing two different brand templates.
+ */
+/**
+ * ENG-515 (2a) — the WRITE stage applies this same swap, so both stages read one rule. It lives
+ * here, beside `DEFAULT_CAROUSEL_STYLE_PROFILE` and `resolveCarouselStyleProfile`, rather than in
+ * the render module: it is a style-profile rule with no render dependency, and importing the
+ * renderer to reach it pulled `sharp`, `generateGraphicImage` and the image matcher into the
+ * content pipeline for one pure eight-line function.
+ */
+export function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): CarouselStyleProfile {
+  return {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    middle: {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
+      ...(brandProfile.middle?.copyCapacity ? { copyCapacity: brandProfile.middle.copyCapacity } : {}),
+    },
+  }
+}
+
 export function ensureCarouselCategoryFallbacks(
   profile: CarouselStyleProfile,
 ): CarouselStyleProfile {
