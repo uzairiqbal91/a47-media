@@ -85,9 +85,10 @@ describe('buildConstraintReceipt — a clean run', () => {
 })
 
 describe('buildConstraintReceipt — the defects this was built to catch', () => {
-  it('catches the SECOND text branch, which sends no red lines', () => {
-    // 17 live articles across berita ks and takaful emarat went through a path that assembles a
-    // lens and no red lines at all. This is that path.
+  it('catches a prompt assembled without the client\'s red lines', () => {
+    // NOT the format-spec branch, which does send them by pasting the whole guideline — an earlier
+    // version of this test claimed it did not, from reasoning rather than measurement. This is the
+    // general case the check exists for: rules that are supposed to arrive and do not.
     const receipt = buildConstraintReceipt({
       prompt: goodPrompt({ withRedLines: false }),
       lensMarkdown: LENS,

@@ -8,11 +8,17 @@
  * `operatorWords ? … : lensBand`, so an operator's per-run number short-circuited the band a client
  * had agreed to, silently, every day. It was found by accident while testing something unrelated.
  *
- * Auditing the same question one path over found a second instance immediately: the pipeline has
- * TWO text-writer branches, and only one of them sends the publisher's red lines.
+ * Auditing the same question one path over found a second instance immediately (ENG-549). The
+ * pipeline has TWO text-writer branches and they do not send the same things:
  *
- *   `intent && isTextFormat`      lens ✓  red lines ✓  length ✓
- *   `textPrompt && isTextFormat`  lens ✓  red lines ✗  length ✗   ← 17 live articles
+ *   `intent && isTextFormat`      lens ✓  red lines ✓ FRAMED   length ✓
+ *   `textPrompt && isTextFormat`  lens ✓  red lines ✓ raw      length ✗   ← 17 live articles
+ *
+ * ⚠ An earlier version of this comment said that second branch "sends no red lines at all". It does
+ * — it pastes the whole guideline, rules included. That claim was reasoned from reading the code
+ * rather than tested, and building both prompts and running this receipt over them disproved it.
+ * What the branch genuinely lacked was a LENGTH, which is now fixed by the shared `buildLengthLine`.
+ * What it still lacks is the framing that marks the rules absolute.
  *
  * Both are the same class of defect: something is *supposed* to reach the writer, and whether it did
  * was never checked. This module makes arrival a recorded fact instead of an assumption.
@@ -111,8 +117,9 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
   })
 
   // ─── 2. The publisher's red lines ───
-  // The gap that the second text-writer branch has been shipping: it assembles a lens and no red
-  // lines at all, so a client's absolute rules never reach the model on that path.
+  // Checks that the client's rules ARRIVE, in any form. The format-spec branch passes this by
+  // pasting the whole guideline; what it lacks is the framing that marks them absolute, which is a
+  // different and softer gap (ENG-549) and deliberately not something this asserts.
   const redLines = extractRedLines(brandContext)
   arrivals.push({
     what: 'red_lines',

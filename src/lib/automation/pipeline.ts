@@ -112,6 +112,7 @@ import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
 import { buildConstraintReceipt, describeReceipt, type ConstraintReceipt } from '@/lib/lens/constraint-receipt'
 import {
   articleLengthPhrase,
+  buildLengthLine,
   buildLensPromptBlock,
   lensPromptWithoutConstraints,
   NO_LENS_SENTINEL,
@@ -1449,17 +1450,13 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // (`articleBand` below, at the guideline check). Instructing a ±25% range and judging a ±15%
       // one is two derivations of the same length disagreeing, which manufactures violations the
       // writer was never asked to avoid.
-      const confirmedBand = writerConstraints.articleLength ?? null
-      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords, confirmedBand)
-      const hasConfirmedBand = confirmedBand?.min != null || confirmedBand?.max != null
-      const operatorWords = operatorWordTarget(intent)
-      const lengthLine = operatorWords
-        ? `Target length: about ${operatorWords} words.`
-        : lensLengthPhrase
-          ? hasConfirmedBand
-            ? `Target length: ${lensLengthPhrase} — the length this publication requires, and the piece is checked against it.`
-            : `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
-          : ''
+      // ENG-549 — ONE definition, shared with the format-spec branch below. It was inline here and
+      // absent there, which is exactly how a confirmed band went missing on that path.
+      const lengthLine = buildLengthLine({
+        operatorWords: operatorWordTarget(intent),
+        targetArticleWords: writerConstraints.targetArticleWords,
+        articleLength: writerConstraints.articleLength,
+      })
 
       // The run already paid for angle selection + an intent-aware storyboard
       // (routeByFormat runs both before content) — feed them in as an optional
@@ -1641,6 +1638,18 @@ Format: ${format.spec_name}
 ${JSON.stringify(format.spec_details, null, 2)}
 
 ---
+${
+  // ENG-549 — this branch sent NO length at all. A client who confirmed 600-800 words was told
+  // nothing about length on 17 live articles across two real clients; it was never removed,
+  // it was never here. Same shared builder as the free-form branch above, so the two cannot
+  // drift again on this constraint. Emits an empty string when the client confirmed no length,
+  // leaving the prompt byte-identical to before for every workspace that has none.
+  buildLengthLine({
+    operatorWords: operatorWordTarget(intent),
+    targetArticleWords: writerConstraints.targetArticleWords,
+    articleLength: writerConstraints.articleLength,
+  })
+}
 
 Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
 `.trim()
@@ -1683,10 +1692,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // is final at this point — checking anything earlier would record a prompt that was still
     // being assembled.
     //
-    // It found its own second defect on the way in. Two of these five branches write text, and only
-    // `intent && isTextFormat` sends the publisher's RED LINES; `textPrompt && isTextFormat` sends
-    // a lens and no red lines at all, on 17 live articles across two real clients. Nothing reported
-    // that, for the same reason nothing reported the length band: arrival was never checked.
+    // It found its own second defect on the way in (ENG-549). Two of these five branches write text
+    // and they did not send the same things: `textPrompt && isTextFormat` sent NO LENGTH at all, on
+    // 17 live articles across two real clients. Nothing reported that, for the same reason nothing
+    // reported the length band one path over: arrival was never checked. Fixed here by both
+    // branches calling the same `buildLengthLine`.
+    //
+    // ⚠ That branch does send the client's red RULES — it pastes the whole guideline. An earlier
+    // comment claimed otherwise; it was reasoned, not tested, and this receipt disproved it.
     //
     // RECORDS, NEVER BLOCKS. See `constraint-receipt.ts` — ENG-326 is the incident where a
     // constraint-related hard stop destroyed three of a client's articles.
