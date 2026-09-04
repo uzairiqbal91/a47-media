@@ -62,6 +62,7 @@ import { articleHasSources, normalizeSources, type Source } from '@/lib/content/
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
+import { lengthOverrideFields } from './length-override-notice'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
@@ -1847,6 +1848,10 @@ async function executeGenerateFullPipeline(
       // MACHINE-READABLE, not only prose. The ENG-176 round-2 lesson was that a model compresses a
       // two-part result into the shape it already knows — "generated a graphic" — so the honesty
       // rule in the prompt has a field to point at rather than a sentence to interpret.
+      // ENG-548. BEFORE the graphic fields deliberately: both set `note`, and if a run ever produced
+      // both, the queued-graphic honesty note is the more urgent one to survive. The
+      // `lengthOverride` object has its own key and survives either way.
+      ...lengthOverrideFields(contentResult.lengthOverride),
       ...(contentResult.isGraphicQueued ? graphicQueuedHonestyFields() : {}),
       // ENG-334 (R5): same idea, same style — when the server used a different article from the one
       // the arguments named, the model reads it as a field, not as prose it might compress away.

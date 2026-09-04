@@ -688,6 +688,18 @@ export interface ContentResult {
    */
   isGraphicQueued: boolean
   /**
+   * ENG-548 — the operator's word target replaced a length this client had CONFIRMED.
+   *
+   * Returned rather than announced, for the same reason `guideline` below is: this function has a
+   * run id and a Supabase client and NO conversation, and the notice has to reach the chat the
+   * caller holds.
+   *
+   * Present ONLY when a confirmed band actually existed and was overridden — never when the client
+   * confirmed no band, which is the common case and is not an event. The override itself stands;
+   * this exists so it stops being invisible, which is the whole ticket.
+   */
+  lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /**
    * §15 (U4 · R15) — what the compliance check decided, so the caller can tell the operator.
    *
    * Returned rather than announced from inside the pipeline because `generateContentForRun` has a
@@ -3123,6 +3135,17 @@ Transform this storyboard into publish-ready content that matches the creator's 
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
     isGraphicQueued: queuedForImage,
+    // Read off the receipt rather than recomputed: two derivations of "was the band overridden"
+    // can disagree, and the receipt is the one that is also stored on the row.
+    ...(constraintReceiptForInsert?.overridden.includes('article_length')
+      ? {
+          lengthOverride: {
+            requested: operatorWordTarget(intent) ?? 0,
+            confirmedMin: writerConstraints.articleLength?.min ?? null,
+            confirmedMax: writerConstraints.articleLength?.max ?? null,
+          },
+        }
+      : {}),
     ...(guidelineVerdict !== undefined
       ? {
           guideline: {

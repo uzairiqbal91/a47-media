@@ -165,6 +165,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     queuedWork: z.literal('graphic_image').optional(),
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
+    // ENG-548 — the requested length REPLACED one the client confirmed. Declared here for the same
+    // reason the queued markers above are: this schema strips what it does not declare, so omitting
+    // it would delete the notice before the model ever saw it.
+    lengthOverride: z.object({
+      requested: z.number(),
+      confirmedBand: z.string().max(200),
+    }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
     // ENG-217 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Finalize emits this when
