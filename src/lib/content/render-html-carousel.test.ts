@@ -9,7 +9,11 @@ import {
   selectCarouselSlideArchetype,
   unresolvedCarouselPhotoReason,
 } from './render-html-carousel'
-import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  referenceLedStyleProfile,
+  type CarouselStyleProfile,
+} from './carousel-style-profile'
 
 describe('buildAiImagePrompt', () => {
   it('uses the unmatched slide copy and reserves the HTML/CSS text region', () => {
@@ -559,33 +563,52 @@ describe("an attachment silences the brand's saved LOOK but keeps its skeleton",
    */
   const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
 
+  /**
+   * These read the RULE, not the file it happens to live in. They used to slice the helper out of
+   * this module's source; when the helper moved to `carousel-style-profile.ts` (its only dependency
+   * is `DEFAULT_CAROUSEL_STYLE_PROFILE`, and the copy pipeline needs it without importing `sharp`),
+   * two of them failed on an empty slice and the third — a `not.toContain` — started passing
+   * against nothing at all. A behavioural assertion cannot rot that way.
+   */
+  const brandProfile: CarouselStyleProfile = {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    colors: { background: '#586435', foreground: '#ffffff', accent: '#000000' },
+    referenceSequence: [{ position: 1, archetypeId: 'brand-cover', slideClass: 'content' as const }],
+    slideArchetypes: [
+      { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0], id: 'brand-cover' },
+    ],
+    middle: {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
+      copyCapacity: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle.copyCapacity, bodyMaxWords: 30 },
+    },
+  }
+
   it('swaps the brand profile for the neutral one when a reference is attached', () => {
+    // The seam itself still lives here, and still gates on the sanitised attachment list.
     expect(source).toContain('referenceLedStyleProfile(brandStyleProfile)')
-    const helper = source.slice(
-      source.indexOf('function referenceLedStyleProfile('),
-      source.indexOf('export function buildAiReferencePayload('),
+    expect(source).toMatch(
+      /adHocReferences\.length > 0\s*\?\s*referenceLedStyleProfile\(brandStyleProfile\)\s*:\s*brandStyleProfile/,
     )
-    expect(helper).toContain('DEFAULT_CAROUSEL_STYLE_PROFILE')
+    // The olive green that painted over the operator's bright reference on staging 2026-08-30.
+    expect(referenceLedStyleProfile(brandProfile).colors)
+      .toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.colors)
   })
 
   it('carries the copy capacity across — the skeleton is not thrown away with the look', () => {
-    const helper = source.slice(
-      source.indexOf('function referenceLedStyleProfile('),
-      source.indexOf('export function buildAiReferencePayload('),
-    )
-    expect(helper).toContain('copyCapacity')
+    expect(referenceLedStyleProfile(brandProfile).middle.copyCapacity.bodyMaxWords).toBe(30)
   })
 
   it('does NOT carry the brand deck mapping across', () => {
     // referenceSequence / slideArchetypes anchor slides onto the brand's own reference deck.
     // Keeping them while rendering from a different reference is how one carousel wore two
     // different brand templates.
-    const helper = source.slice(
-      source.indexOf('function referenceLedStyleProfile('),
-      source.indexOf('export function buildAiReferencePayload('),
+    const swapped = referenceLedStyleProfile(brandProfile)
+    expect(swapped.referenceSequence).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.referenceSequence)
+    expect(swapped.slideArchetypes).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes)
+    expect(swapped.referenceSequence).not.toContainEqual(
+      expect.objectContaining({ archetypeId: 'brand-cover' }),
     )
-    expect(helper).not.toContain('referenceSequence')
-    expect(helper).not.toContain('slideArchetypes')
+    expect(swapped.slideArchetypes.map((a) => a.id)).not.toContain('brand-cover')
   })
 
   it('tells the prompt this render is reference-led, at both construction sites', () => {
