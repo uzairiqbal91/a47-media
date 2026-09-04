@@ -648,6 +648,15 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     queuedWork: safeOptional(safeValue(z.literal('graphic_image'))),
     status: safeOptional(safeValue(z.literal('queued'))),
     note: safeOptional(safeText),
+    // ENG-548 — declared HERE TOO, for the reason stated four lines up. It was declared only in
+    // TOOL_OUTPUT_SCHEMAS at first, and this layer duly deleted it: the operator still got the
+    // `note` (declared in both) but the model never saw the FIELD. That is the wrong half to lose —
+    // the field exists precisely because a model compresses a two-part result into the shape it
+    // already knows, and prose is the part that gets compressed away.
+    lengthOverride: safeOptional(safeObject({
+      requested: safeCount,
+      confirmedBand: safeStatus,
+    })),
     carouselStyleContract: safeOptional(safeObject({
       slideCount: safeCount,
       requestedSlideCount: safeCount,

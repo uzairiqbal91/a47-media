@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describeBand, lengthOverrideFields, lengthOverrideFromReceipt, lengthOverrideNote } from '../length-override-notice'
-import { TOOL_OUTPUT_SCHEMAS } from '../tool-output-contracts'
+import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '../tool-output-contracts'
 
 /**
  * ENG-548. The whole point of this notice is that it SURVIVES to the operator. Two things can eat
@@ -134,5 +134,46 @@ describe('BOTH producers of the pipeline tool result emit the notice', () => {
       expect(src, `${rel} produces the tool result and must emit the length-override notice`)
         .toContain('lengthOverrideFields(')
     }
+  })
+})
+
+
+describe('BOTH output-contract layers keep the field', () => {
+  // THE SECOND REGRESSION TEST FROM THE SMOKE TEST. `lengthOverride` was declared only in
+  // TOOL_OUTPUT_SCHEMAS, so the safe layer deleted it: the operator still got the `note` (declared
+  // in both) and the model never saw the FIELD. The wrong half to lose — the field exists because a
+  // model compresses prose into the shape it already knows, and prose is what gets compressed away.
+  //
+  // `tool-output-contracts.ts` states the rule in its own comment: "a field declared in only one of
+  // the two is still deleted before the model sees it."
+  const payload = {
+    runId: 'r1',
+    format: 'text',
+    reviewStatus: 'pending_review',
+    article: 'Article',
+    gatedForApproval: false,
+    ...lengthOverrideFields({ requested: 400, confirmedMin: 600, confirmedMax: 800 }),
+  }
+
+  it('layer 1 (TOOL_OUTPUT_SCHEMAS) keeps it', () => {
+    const parsed = TOOL_OUTPUT_SCHEMAS.generate_full_pipeline.parse({ success: true, data: payload }) as { data: Record<string, unknown> }
+    expect(parsed.data.lengthOverride).toEqual({ requested: 400, confirmedBand: '600-800 words' })
+  })
+
+  it('layer 2 — the PROJECTION pass keeps it', () => {
+    const contract = TOOL_SAFE_OUTPUT_CONTRACTS.generate_full_pipeline
+    const projected = contract.projectionSchema.parse({ success: true, data: payload }) as { data: Record<string, unknown> }
+    expect(projected.data.lengthOverride).toEqual({ requested: 400, confirmedBand: '600-800 words' })
+    expect(projected.data.note).toContain('600-800 words')
+  })
+
+  it('layer 2 — the STRICT re-validation keeps it', () => {
+    // The projection strips, then this re-validates. A field surviving one and not the other is
+    // still gone by the time the model reads it.
+    const contract = TOOL_SAFE_OUTPUT_CONTRACTS.generate_full_pipeline
+    const parsed = contract.safeOutputSchema.safeParse({ success: true, data: payload })
+    expect(parsed.success, 'the safe contract must accept the notice').toBe(true)
+    const data = (parsed as { data: { data: Record<string, unknown> } }).data.data
+    expect(data.lengthOverride).toEqual({ requested: 400, confirmedBand: '600-800 words' })
   })
 })
