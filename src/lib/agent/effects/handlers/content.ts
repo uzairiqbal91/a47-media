@@ -76,9 +76,9 @@ import {
 } from '@/lib/agent/graphic-queued-honesty'
 import {
   carouselQaHasHardBlocker,
-  carouselQaSummarySchema,
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
+  readCarouselQaSummary,
   summarizeCarouselQa,
   type CarouselQaSummary,
 } from '@/lib/content/carousel-qa-snapshot'
@@ -1274,10 +1274,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         const renderCheckpoint = await input.context.effects.getPriorCheckpoint('render-carousel')
         const checkpointQa = renderCheckpoint.qa
         if (checkpointQa) {
-          const parsed = carouselQaSummarySchema.safeParse(checkpointQa)
-          if (parsed.success) {
-            qaSummary = parsed.data
-          }
+          // ENG-526 — the THIRD spelling of this projection, and the one PR #791 missed. Parsing
+          // `carouselQaSummarySchema` directly here skipped the version guard the other two got,
+          // so a checkpoint stamped with a version we do not understand would have been read under
+          // v1 semantics instead of refused.
+          qaSummary = readCarouselQaSummary(checkpointQa) ?? undefined
         }
       } catch {
         // Unit-test stubs omit `effects`; fall through to carousel_copy / synthetic paths.

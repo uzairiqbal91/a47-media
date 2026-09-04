@@ -384,6 +384,68 @@ describe('finalize carousel QA gate', () => {
     ).not.toContain('qa_snapshot_unavailable')
   })
 
+  it('REFUSES checkpoint QA stamped with a version it does not understand (ENG-526)', async () => {
+    // This read was the third spelling of the five-field projection and the one PR #791 missed:
+    // it parsed `carouselQaSummarySchema` directly, and that schema carries no `version` field, so
+    // a v2 checkpoint degraded silently to five fields and was judged under v1 semantics. Routing
+    // it through `readCarouselQaSummary` makes it fail CLOSED like the other two call sites.
+    const futureCheckpointQa = {
+      version: 2,
+      status: 'pass' as const,
+      renderedCount: 4,
+      expectedCount: 4,
+      reasonCodes: [] as string[],
+      safeSummary: 'All 4 slides rendered and passed QA.',
+    }
+    const selectBuilder = {
+      eq: vi.fn(() => selectBuilder),
+      single: vi.fn(async () => ({
+        data: {
+          content: { headline: 'AI carousel' },
+          carousel_copy: { slides: [{ content: { headline: 'Slide one' } }] },
+          review_status: 'draft',
+          runs: {
+            news: { title: 'Article' },
+            format_specs: { spec_name: 'Instagram Carousel' },
+          },
+        },
+        error: null,
+      })),
+    }
+    const updateBuilder = { eq: vi.fn(async () => ({ data: null, error: null })) }
+    const client = {
+      from: vi.fn(() => ({
+        select: vi.fn(() => selectBuilder),
+        update: vi.fn(() => updateBuilder),
+      })),
+    }
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      client: client as never,
+      context: {
+        actorUserId: ACTOR_ID,
+        effects: {
+          getPriorCheckpoint: vi.fn(async (key: string) => {
+            if (key === 'render-carousel') {
+              return { runId: 'run-1', contentOutputId: 'content-1', qa: futureCheckpointQa }
+            }
+            return {}
+          }),
+        },
+      } as unknown as AgentEffectHandlerContext,
+    })
+
+    const carouselQa = (
+      finalized.result as { success: true; data: { carouselQa: { status: string; reasonCodes: string[] } } }
+    ).data.carouselQa
+    // Not read under v1 semantics: the unknown version is refused and the piece falls through to
+    // the synthetic "no usable evidence" summary rather than inheriting a `pass` we cannot vouch for.
+    expect(carouselQa.status).not.toBe('pass')
+    expect(carouselQa.reasonCodes).toContain('qa_snapshot_unavailable')
+  })
+
   it('emits synthetic unavailable QA when copy and checkpoint both lack evidence', async () => {
     const { client } = finalizeClient('completed', {
       carousel_copy: {
