@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
-  carouselQaSummarySchema,
+  readCarouselQaSummary,
   type CarouselQaSummary,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
@@ -112,15 +112,9 @@ async function renderHtmlVariant(params: {
 function deriveQaFromSnapshot(
   snap: Record<string, unknown> | null | undefined,
 ): CarouselQaSummary | undefined {
-  if (!snap) return undefined
-  const parsed = carouselQaSummarySchema.safeParse({
-    status: snap.status,
-    renderedCount: snap.renderedCount,
-    expectedCount: snap.expectedCount,
-    reasonCodes: snap.reasonCodes,
-    safeSummary: snap.safeSummary,
-  })
-  return parsed.success ? parsed.data : undefined
+  // One spelling, shared with the gate reader — a second copy of this projection is how the two
+  // drift apart on the next schema change (and how a version guard gets added to only one).
+  return readCarouselQaSummary(snap) ?? undefined
 }
 
 function qaEvidenceFromSources(
