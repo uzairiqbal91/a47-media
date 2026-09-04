@@ -1046,11 +1046,33 @@ export function ChatPanel() {
   const suppressTaskStatus =
     !!activity.runningToolGroupId && activeTask?.status !== 'needs_reconciliation'
 
+  /** Last observed scroll offset, so a scroll event can be read as a DIRECTION, not a position. */
+  const lastScrollTopRef = useRef(0)
+
   const handleMessagesScroll = useCallback(() => {
     const container = messagesContainerRef.current
     if (!container) return
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight
-    shouldAutoScrollRef.current = distanceFromBottom <= 80
+    const movedUp = container.scrollTop < lastScrollTopRef.current
+    lastScrollTopRef.current = container.scrollTop
+
+    // At the bottom is armed, whoever put us there.
+    if (distanceFromBottom <= 80) {
+      shouldAutoScrollRef.current = true
+      return
+    }
+
+    // ENG-499 — away from the bottom only counts as leaving when the operator moved UP.
+    //
+    // Distance alone was wrong once the send jump animated: a smooth `scrollIntoView` fires `scroll`
+    // the whole way down, and read mid-flight the distance is large — indistinguishable from
+    // scrolling away. So the send disarmed the autoscroll it had just armed, one frame after arming
+    // it, nothing re-armed it, and the entire reply streamed in below the fold. The send jump
+    // working while streaming did not was one bug, not two.
+    //
+    // Direction settles it without timing guesses: our own animation only ever travels toward the
+    // bottom, and a disarm survives until the operator comes back to the bottom themselves.
+    if (movedUp) shouldAutoScrollRef.current = false
   }, [])
 
   // Streamed text updates an existing message, so count-based scrolling misses most of a reply.

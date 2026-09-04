@@ -479,6 +479,76 @@ describe('ChatPanel durable workflow integration', () => {
     runningStream.controller?.close()
   })
 
+  it('keeps following the stream after the send jump, whose own animation fires scroll events', async () => {
+    // Reported live: "for the streaming and for the completion not scrolling", from a build whose
+    // send jump demonstrably worked. Both facts are the same bug.
+    //
+    // A smooth `scrollIntoView` ANIMATES, and the browser fires `scroll` the whole way down. Read
+    // mid-flight, the distance from the bottom is large - identical to the operator scrolling away -
+    // so the send disarmed the autoscroll it had just armed, one frame after arming it. Nothing
+    // re-armed it, and the entire reply then streamed in below the fold.
+    //
+    // The existing streaming test cannot catch this: it plants `scrollTop` AT the bottom before
+    // streaming, which is where the animation ENDS, never where it passes through.
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.sendMessages.mockImplementation(async () => new ReadableStream({
+      start(controller) {
+        runningStream.controller = controller
+        controller.enqueue({ type: 'text-start', id: 'growing-text' })
+        controller.enqueue({ type: 'text-delta', id: 'growing-text', delta: 'First line' })
+      },
+    }))
+
+    const { container } = render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write a long answer' } })
+    fireEvent.click(screen.getByTitle('Send'))
+    expect(await screen.findByText('First line')).toBeInTheDocument()
+
+    const messageList = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
+    Object.defineProperties(messageList, {
+      scrollHeight: { configurable: true, value: 1_000 },
+      clientHeight: { configurable: true, value: 200 },
+      scrollTop: { configurable: true, value: 0, writable: true },
+    })
+
+    // The send animation, mid-flight: moving DOWN, still far from the bottom.
+    messageList.scrollTop = 300
+    fireEvent.scroll(messageList)
+    messageList.scrollTop = 550
+    fireEvent.scroll(messageList)
+    scrollIntoView.mockClear()
+
+    await act(async () => {
+      runningStream.controller?.enqueue({
+        type: 'text-delta',
+        id: 'growing-text',
+        delta: ' continues',
+      })
+    })
+    expect(await screen.findByText('First line continues')).toBeInTheDocument()
+    // Nobody touched the wheel. The stream must still be followed.
+    expect(scrollIntoView).toHaveBeenCalled()
+
+    // And the operator moving UP still stops it, which is the half that must not regress.
+    messageList.scrollTop = 100
+    fireEvent.scroll(messageList)
+    scrollIntoView.mockClear()
+    await act(async () => {
+      runningStream.controller?.enqueue({
+        type: 'text-delta',
+        id: 'growing-text',
+        delta: ' until you look away',
+      })
+    })
+    expect(await screen.findByText('First line continues until you look away')).toBeInTheDocument()
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    runningStream.controller?.close()
+  })
+
   it('re-arms autoscroll when the operator SENDS, so a follow-up is never left off-screen', async () => {
     // ENG-499, reported live: read a long reply from the top, ask a follow-up, and the panel stays
     // pinned to the old text with your own message and the whole answer below the fold. Scrolling
