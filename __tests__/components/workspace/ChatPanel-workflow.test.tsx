@@ -425,9 +425,31 @@ describe('ChatPanel durable workflow integration', () => {
     }
   })
 
-  it('follows a growing streamed reply until the user scrolls away', async () => {
-    const scrollIntoView = vi.fn()
-    Element.prototype.scrollIntoView = scrollIntoView
+  /**
+   * A scrollable list, planted at a known geometry. `scrollTop` is the assertion target because it
+   * is what the operator actually sees move — `scrollIntoView` was mocked here for three rounds and
+   * reported "called" every time while the real browser sat still.
+   */
+  const plantScroller = (container: HTMLElement, scrollTop: number) => {
+    const list = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
+    Object.defineProperties(list, {
+      scrollHeight: { configurable: true, value: 1_000, writable: true },
+      clientHeight: { configurable: true, value: 200, writable: true },
+      scrollTop: { configurable: true, value: scrollTop, writable: true },
+    })
+    return list
+  }
+
+  const streamOneDelta = async (
+    stream: { controller?: ReadableStreamDefaultController<unknown> },
+    delta: string,
+  ) => {
+    await act(async () => {
+      stream.controller?.enqueue({ type: 'text-delta', id: 'growing-text', delta })
+    })
+  }
+
+  const startStreamingReply = async () => {
     const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
     mocks.sendMessages.mockImplementation(async () => new ReadableStream({
       start(controller) {
@@ -436,116 +458,88 @@ describe('ChatPanel durable workflow integration', () => {
         controller.enqueue({ type: 'text-delta', id: 'growing-text', delta: 'First line' })
       },
     }))
-
     const { container } = render(<ChatPanel />)
     fireEvent.click(await screen.findByTitle('New Chat'))
     const input = await screen.findByPlaceholderText(/Message Acme agent/)
     fireEvent.change(input, { target: { value: 'Write a long answer' } })
     fireEvent.click(screen.getByTitle('Send'))
     expect(await screen.findByText('First line')).toBeInTheDocument()
+    return { container, runningStream }
+  }
 
-    const messageList = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
-    Object.defineProperties(messageList, {
-      scrollHeight: { configurable: true, value: 1_000 },
-      clientHeight: { configurable: true, value: 200 },
-      scrollTop: { configurable: true, value: 800, writable: true },
-    })
-    fireEvent.scroll(messageList)
-    scrollIntoView.mockClear()
+  it('follows a growing streamed reply until the user scrolls away', async () => {
+    const { container, runningStream } = await startStreamingReply()
+    const list = plantScroller(container, 800)
+    fireEvent.scroll(list)
 
-    await act(async () => {
-      runningStream.controller?.enqueue({
-        type: 'text-delta',
-        id: 'growing-text',
-        delta: ' continues',
-      })
-    })
+    await streamOneDelta(runningStream, ' continues')
     expect(await screen.findByText('First line continues')).toBeInTheDocument()
-    expect(scrollIntoView).toHaveBeenCalled()
+    // Moved to the bottom of the content, not merely "scrollIntoView was called".
+    expect(list.scrollTop).toBe(1_000)
 
-    messageList.scrollTop = 100
-    fireEvent.scroll(messageList)
-    scrollIntoView.mockClear()
-    await act(async () => {
-      runningStream.controller?.enqueue({
-        type: 'text-delta',
-        id: 'growing-text',
-        delta: ' without interruption',
-      })
-    })
-
+    list.scrollTop = 100
+    fireEvent.scroll(list)
+    await streamOneDelta(runningStream, ' without interruption')
     expect(await screen.findByText('First line continues without interruption')).toBeInTheDocument()
-    expect(scrollIntoView).not.toHaveBeenCalled()
+    expect(list.scrollTop).toBe(100)
     runningStream.controller?.close()
   })
 
   it('keeps following the stream after the send jump, whose own animation fires scroll events', async () => {
-    // Reported live: "for the streaming and for the completion not scrolling", from a build whose
-    // send jump demonstrably worked. Both facts are the same bug.
+    // Reported live: "not scrolling nor in streaming neither when comple", from a build whose send
+    // jump demonstrably worked. Both facts are the same bug.
     //
-    // A smooth `scrollIntoView` ANIMATES, and the browser fires `scroll` the whole way down. Read
-    // mid-flight, the distance from the bottom is large - identical to the operator scrolling away -
-    // so the send disarmed the autoscroll it had just armed, one frame after arming it. Nothing
-    // re-armed it, and the entire reply then streamed in below the fold.
+    // A smooth scroll ANIMATES, and the browser fires `scroll` the whole way down. Read mid-flight,
+    // the distance from the bottom is large - identical to the operator scrolling away - so the
+    // send disarmed the follow it had just armed, one frame after arming it. Nothing re-armed it,
+    // and the entire reply then streamed in below the fold.
     //
-    // The existing streaming test cannot catch this: it plants `scrollTop` AT the bottom before
-    // streaming, which is where the animation ENDS, never where it passes through.
-    const scrollIntoView = vi.fn()
-    Element.prototype.scrollIntoView = scrollIntoView
-    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
-    mocks.sendMessages.mockImplementation(async () => new ReadableStream({
-      start(controller) {
-        runningStream.controller = controller
-        controller.enqueue({ type: 'text-start', id: 'growing-text' })
-        controller.enqueue({ type: 'text-delta', id: 'growing-text', delta: 'First line' })
-      },
-    }))
-
-    const { container } = render(<ChatPanel />)
-    fireEvent.click(await screen.findByTitle('New Chat'))
-    const input = await screen.findByPlaceholderText(/Message Acme agent/)
-    fireEvent.change(input, { target: { value: 'Write a long answer' } })
-    fireEvent.click(screen.getByTitle('Send'))
-    expect(await screen.findByText('First line')).toBeInTheDocument()
-
-    const messageList = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
-    Object.defineProperties(messageList, {
-      scrollHeight: { configurable: true, value: 1_000 },
-      clientHeight: { configurable: true, value: 200 },
-      scrollTop: { configurable: true, value: 0, writable: true },
-    })
+    // The test above cannot catch this: it plants `scrollTop` AT the bottom before streaming, which
+    // is where the animation ENDS, never where it passes through.
+    const { container, runningStream } = await startStreamingReply()
+    const list = plantScroller(container, 0)
 
     // The send animation, mid-flight: moving DOWN, still far from the bottom.
-    messageList.scrollTop = 300
-    fireEvent.scroll(messageList)
-    messageList.scrollTop = 550
-    fireEvent.scroll(messageList)
-    scrollIntoView.mockClear()
+    list.scrollTop = 300
+    fireEvent.scroll(list)
+    list.scrollTop = 550
+    fireEvent.scroll(list)
 
-    await act(async () => {
-      runningStream.controller?.enqueue({
-        type: 'text-delta',
-        id: 'growing-text',
-        delta: ' continues',
-      })
-    })
+    await streamOneDelta(runningStream, ' continues')
     expect(await screen.findByText('First line continues')).toBeInTheDocument()
     // Nobody touched the wheel. The stream must still be followed.
-    expect(scrollIntoView).toHaveBeenCalled()
+    expect(list.scrollTop).toBe(1_000)
 
     // And the operator moving UP still stops it, which is the half that must not regress.
-    messageList.scrollTop = 100
-    fireEvent.scroll(messageList)
-    scrollIntoView.mockClear()
-    await act(async () => {
-      runningStream.controller?.enqueue({
-        type: 'text-delta',
-        id: 'growing-text',
-        delta: ' until you look away',
-      })
-    })
+    list.scrollTop = 100
+    fireEvent.scroll(list)
+    await streamOneDelta(runningStream, ' until you look away')
     expect(await screen.findByText('First line continues until you look away')).toBeInTheDocument()
-    expect(scrollIntoView).not.toHaveBeenCalled()
+    expect(list.scrollTop).toBe(100)
+    runningStream.controller?.close()
+  })
+
+  it('does not read content vanishing ABOVE the viewport as the operator scrolling away', async () => {
+    // The panel removes rows mid-turn — the jump note is cleared, the task card is suppressed once
+    // the running step row can say the same thing. When that happens above the viewport the browser
+    // keeps the visible content still by decrementing `scrollTop` itself (scroll anchoring, on by
+    // default). Nobody touched the wheel, but by offset alone it is a move upward, and reading it
+    // as one kills the follow partway through a reply for a reason nobody can reproduce on demand.
+    //
+    // A shorter page is the tell: the operator's wheel never makes the content shrink.
+    const { container, runningStream } = await startStreamingReply()
+    const list = plantScroller(container, 700)
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2_000, writable: true })
+    fireEvent.scroll(list)
+
+    // A row above the fold disappears; the browser pulls the offset with it, still far from the end.
+    ;(list as unknown as { scrollHeight: number }).scrollHeight = 1_800
+    list.scrollTop = 500
+    fireEvent.scroll(list)
+
+    await streamOneDelta(runningStream, ' continues')
+    expect(await screen.findByText('First line continues')).toBeInTheDocument()
+    expect(list.scrollTop).toBe(1_800)
     runningStream.controller?.close()
   })
 
@@ -553,8 +547,7 @@ describe('ChatPanel durable workflow integration', () => {
     // ENG-499, reported live: read a long reply from the top, ask a follow-up, and the panel stays
     // pinned to the old text with your own message and the whole answer below the fold. Scrolling
     // away disarms autoscroll (correctly), and nothing re-armed it except switching conversations.
-    const scrollIntoView = vi.fn()
-    Element.prototype.scrollIntoView = scrollIntoView
+    Element.prototype.scrollIntoView = vi.fn()
 
     const { container } = render(<ChatPanel />)
     fireEvent.click(await screen.findByTitle('New Chat'))
@@ -564,31 +557,28 @@ describe('ChatPanel durable workflow integration', () => {
     expect(await screen.findByText('Durable hello')).toBeInTheDocument()
 
     // The operator scrolls up to re-read the answer from the beginning.
-    const messageList = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
-    Object.defineProperties(messageList, {
-      scrollHeight: { configurable: true, value: 1_000 },
-      clientHeight: { configurable: true, value: 200 },
-      scrollTop: { configurable: true, value: 0, writable: true },
-    })
+    const messageList = plantScroller(container, 0)
+    const scrollTo = vi.fn()
+    messageList.scrollTo = scrollTo
     fireEvent.scroll(messageList)
     await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalledTimes(1))
-    scrollIntoView.mockClear()
 
     fireEvent.change(input, { target: { value: 'second question' } })
     fireEvent.click(screen.getByTitle('Send'))
 
     expect(await screen.findByText('second question')).toBeInTheDocument()
-    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
     // And it ANIMATES. The jump after a send can cross a whole conversation at once, which reads as
     // the page snapping away; the streamed reply that follows stays instant, or `smooth` would queue
     // an animation per chunk and crawl behind the text.
-    const behaviours = scrollIntoView.mock.calls.map(([options]) => options?.behavior)
+    //
     // ONE animated scroll, and it is the one that lands on the new message. `handleSend` clears the
     // notes and the task card first, and that earlier render reaches the scroll effect with nothing
     // new to show — animating THERE spends the intent on an invisible scroll and leaves the real
     // jump instant, which is what the operator reported as "still sudden".
-    expect(behaviours.filter((behavior) => behavior === 'smooth')).toHaveLength(1)
-    expect(behaviours.at(-1)).toBe('smooth')
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledTimes(1))
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1_000, behavior: 'smooth' })
+    // The renders before it still moved the view — instantly, by offset, not by animation.
+    expect(messageList.scrollTop).toBe(1_000)
   })
 
   it('leaves a step with nothing recorded as a plain row, not an empty control', async () => {

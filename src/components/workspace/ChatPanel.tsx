@@ -614,6 +614,8 @@ export function ChatPanel() {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  /** The growing content INSIDE the scroller — the box whose height changes are worth watching. */
+  const messagesContentRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const attachInputRef = useRef<HTMLInputElement>(null)
@@ -1046,39 +1048,74 @@ export function ChatPanel() {
   const suppressTaskStatus =
     !!activity.runningToolGroupId && activeTask?.status !== 'needs_reconciliation'
 
-  /** Last observed scroll offset, so a scroll event can be read as a DIRECTION, not a position. */
+  /** Last observed offset and content height, so a scroll event can be read as a MOVE, not a spot. */
   const lastScrollTopRef = useRef(0)
+  const lastScrollHeightRef = useRef(0)
+  /** While our own smooth jump is in flight, the scroll events it fires are ours, not the operator's. */
+  const programmaticUntilRef = useRef(0)
+
+  /**
+   * ENG-499 — scroll the container we hold a ref to, not the sentinel inside it.
+   *
+   * `scrollIntoView` kept passing here and failing in the browser, and jsdom cannot show why: there
+   * it is a mock that never misses. In a real page it picks its own scrolling box by walking
+   * ancestors, and `behavior: 'auto'` then defers to that box's computed `scroll-behavior` — which
+   * `globals.css` sets to `smooth` on `html`. So "instant" was not necessarily instant and the
+   * element that moved was not necessarily this list. Writing `scrollTop` has neither degree of
+   * freedom: one known box, no animation, no CSS. The sentinel stays as the fallback for the only
+   * case this cannot serve — when the list is not itself the thing that scrolls.
+   */
+  const scrollChatToBottom = useCallback((smooth: boolean) => {
+    const container = messagesContainerRef.current
+    if (!container) return
+    if (container.scrollHeight <= container.clientHeight + 1) {
+      messagesEndRef.current?.scrollIntoView?.({
+        behavior: smooth ? 'smooth' : 'instant',
+        block: 'end',
+      })
+      return
+    }
+    programmaticUntilRef.current = Date.now() + (smooth ? 800 : 0)
+    if (smooth && typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
+    } else {
+      container.scrollTop = container.scrollHeight
+    }
+  }, [])
 
   const handleMessagesScroll = useCallback(() => {
     const container = messagesContainerRef.current
     if (!container) return
-    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight
-    const movedUp = container.scrollTop < lastScrollTopRef.current
-    lastScrollTopRef.current = container.scrollTop
+    const { scrollTop, scrollHeight, clientHeight } = container
+    const previousTop = lastScrollTopRef.current
+    const previousHeight = lastScrollHeightRef.current
+    lastScrollTopRef.current = scrollTop
+    lastScrollHeightRef.current = scrollHeight
 
     // At the bottom is armed, whoever put us there.
-    if (distanceFromBottom <= 80) {
+    if (scrollHeight - scrollTop - clientHeight <= 80) {
       shouldAutoScrollRef.current = true
       return
     }
 
-    // ENG-499 — away from the bottom only counts as leaving when the operator moved UP.
-    //
-    // Distance alone was wrong once the send jump animated: a smooth `scrollIntoView` fires `scroll`
-    // the whole way down, and read mid-flight the distance is large — indistinguishable from
-    // scrolling away. So the send disarmed the autoscroll it had just armed, one frame after arming
-    // it, nothing re-armed it, and the entire reply streamed in below the fold. The send jump
-    // working while streaming did not was one bug, not two.
-    //
-    // Direction settles it without timing guesses: our own animation only ever travels toward the
-    // bottom, and a disarm survives until the operator comes back to the bottom themselves.
-    if (movedUp) shouldAutoScrollRef.current = false
+    // Our own smooth send jump fires `scroll` for every frame of its animation, and read mid-flight
+    // those frames look exactly like the operator moving. They are not evidence about them.
+    if (Date.now() < programmaticUntilRef.current) return
+
+    // ENG-499 — away from the bottom only counts as leaving when the operator moved UP under their
+    // own power. Two other things drag `scrollTop` down with nobody touching the wheel: the
+    // animation above, and content DISAPPEARING — a note cleared, the task card suppressed by the
+    // running step row — after which the browser clamps the offset to a shorter page. Reading
+    // either as "they scrolled away" disarms the follow one frame after a send armed it, and the
+    // whole reply then streams in below the fold.
+    if (scrollTop < previousTop && scrollHeight >= previousHeight) {
+      shouldAutoScrollRef.current = false
+    }
   }, [])
 
   // Streamed text updates an existing message, so count-based scrolling misses most of a reply.
   useEffect(() => {
     if (!shouldAutoScrollRef.current) return
-    if (typeof messagesEndRef.current?.scrollIntoView !== 'function') return
     // ENG-499 — the jump that brings the operator's OWN message on screen animates; nothing else.
     //
     // Streaming re-runs this effect per chunk, and `smooth` there queues an animation the next
@@ -1093,8 +1130,30 @@ export function ChatPanel() {
     const smooth = smoothScrollOnceRef.current
       && messages[messages.length - 1]?.role === 'user'
     if (smooth) smoothScrollOnceRef.current = false
-    messagesEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' })
-  }, [messages])
+    scrollChatToBottom(smooth)
+  }, [messages, scrollChatToBottom])
+
+  /**
+   * ENG-499 — a React render is not the only way this list gets taller, and the effect above only
+   * sees renders. Markdown blocks, tool chips and avatars settle their height a beat after the
+   * render that added them; a delta that merely makes an existing line wrap adds height without
+   * changing anything this component renders differently. Each of those leaves the view a little
+   * short of the bottom, which over a long reply is the whole difference between following the
+   * stream and watching it disappear under the composer. Watching the content box catches all of
+   * them for the price of one observer.
+   */
+  useEffect(() => {
+    const content = messagesContentRef.current
+    if (!content || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (!shouldAutoScrollRef.current) return
+      // A send jump owns the view for its animation; do not cut it short with an instant snap.
+      if (smoothScrollOnceRef.current || Date.now() < programmaticUntilRef.current) return
+      scrollChatToBottom(false)
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [scrollChatToBottom])
 
   // First chunk of real output means the task is past dispatch, whatever the snapshot still says.
   useEffect(() => {
@@ -1872,66 +1931,70 @@ export function ChatPanel() {
       <div
         ref={messagesContainerRef}
         onScroll={handleMessagesScroll}
-        className="flex-1 min-h-0 overflow-y-auto px-5 py-4 bg-background space-y-3"
+        className="flex-1 min-h-0 overflow-y-auto px-5 py-4 bg-background"
       >
-        {jumpNote && (
-          <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
-            <span className="flex-1">{jumpNote}</span>
-            <button
-              type="button"
-              onClick={() => setJumpNote(null)}
-              aria-label="Dismiss"
-              className="flex-shrink-0 hover:text-foreground"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
-        )}
-        {loadingMessages ? (
-          <div className="flex items-center justify-center h-full">
-            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-          </div>
-        ) : messages.length === 0 ? (
-          <div className="flex items-center justify-center h-full">
-            <div className="text-center max-w-[280px]">
-              <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mx-auto mb-4">
-                <Bot className="h-7 w-7 text-white" />
-              </div>
-              <h4 className="font-display font-semibold text-base mb-2">
-                {workspace.name} Agent
-              </h4>
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                Try: &quot;Find trending articles about [topic] and create 3 Instagram carousels&quot;
-              </p>
+        {/* The scroller is fixed-height, so only this inner box reports the growth worth following.
+            `space-y-3` moves here with the children it spaces; the padding stays on the scroller. */}
+        <div ref={messagesContentRef} className="space-y-3">
+          {jumpNote && (
+            <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+              <span className="flex-1">{jumpNote}</span>
+              <button
+                type="button"
+                onClick={() => setJumpNote(null)}
+                aria-label="Dismiss"
+                className="flex-shrink-0 hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
             </div>
-          </div>
-        ) : (
-          messages.map((msg) => (
-            <ChatMessage
-              key={msg.id}
-              message={msg}
-              onPromoteAttachment={handlePromoteAttachment}
-              progressLabel={msg.id === activity.runningToolGroupId ? elapsedLabel : null}
-            />
-          ))
-        )}
+          )}
+          {loadingMessages ? (
+            <div className="flex items-center justify-center h-full">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : messages.length === 0 ? (
+            <div className="flex items-center justify-center h-full">
+              <div className="text-center max-w-[280px]">
+                <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mx-auto mb-4">
+                  <Bot className="h-7 w-7 text-white" />
+                </div>
+                <h4 className="font-display font-semibold text-base mb-2">
+                  {workspace.name} Agent
+                </h4>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Try: &quot;Find trending articles about [topic] and create 3 Instagram carousels&quot;
+                </p>
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => (
+              <ChatMessage
+                key={msg.id}
+                message={msg}
+                onPromoteAttachment={handlePromoteAttachment}
+                progressLabel={msg.id === activity.runningToolGroupId ? elapsedLabel : null}
+              />
+            ))
+          )}
 
-        {answeredInterviews.map((interview, index) => (
-          <div className="mx-1" key={`interview-${index}`}>
-            <ClarifyingQuestionsSummary
-              questions={interview.questions}
-              answers={interview.answers}
-            />
-          </div>
-        ))}
+          {answeredInterviews.map((interview, index) => (
+            <div className="mx-1" key={`interview-${index}`}>
+              <ClarifyingQuestionsSummary
+                questions={interview.questions}
+                answers={interview.answers}
+              />
+            </div>
+          ))}
 
-        <AgentTaskStatus
-          task={suppressTaskStatus ? null : activeTask}
-          label={activityLabel}
-          elapsedLabel={elapsedLabel}
-        />
+          <AgentTaskStatus
+            task={suppressTaskStatus ? null : activeTask}
+            label={activityLabel}
+            elapsedLabel={elapsedLabel}
+          />
 
-        <div ref={messagesEndRef} />
+          <div ref={messagesEndRef} />
+        </div>
       </div>
 
       {/* Input */}
