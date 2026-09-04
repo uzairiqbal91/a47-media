@@ -1236,15 +1236,42 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
     async finalize(input) {
       // Include runs.status — the generate-content checkpoint strips `isGraphicQueued`, so
       // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
+      // ENG-548 — `constraint_receipt` is selected in a SECOND, TOLERATED read, not added to the
+      // select below.
+      //
+      // Adding it there was the first attempt and it is a trap: only `data` is destructured, so a
+      // PostgREST "column does not exist" (merge-then-apply, the order R14/KTD4 says this code must
+      // survive) yields `output = null` SILENTLY. Then `runStatus` is null,
+      // `isGraphicImageStillOutstanding(null)` is false, and the ENG-217 queued-graphic honesty
+      // markers vanish — the model reports a queued graphic as created, which is the exact incident
+      // those markers exist to prevent. The title and format degrade to 'Article'/'Content' too.
+      //
+      // An observability column must not be able to do that. Its own read fails on its own.
       const { data: output } = await input.client
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
-        .select('content, carousel_copy, review_status, constraint_receipt, runs(status, news(title), format_specs(spec_name))')
+        .select('content, carousel_copy, review_status, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
       const outputRecord = output as Record<string, unknown> | null
+
+      // `.single()`, matching every other read in this handler: the row was just written, so it
+      // exists, and any error is tolerated below rather than thrown.
+      const receiptRead = await input.client
+        .from('content_outputs')
+        .select('constraint_receipt')
+        .eq('id', input.contentOutputId)
+        .single()
+      if (receiptRead.error) {
+        // Never fatal, and never silent: the notice is missing, the article is not.
+        console.warn('[content.finalize] constraint receipt unreadable — no length-override notice', {
+          contentOutputId: input.contentOutputId,
+          error: receiptRead.error.message,
+        })
+      }
+      const storedReceipt = (receiptRead.data as { constraint_receipt?: unknown } | null)?.constraint_receipt
       const run = Array.isArray(outputRecord?.runs)
         ? outputRecord?.runs[0]
         : outputRecord?.runs
@@ -1335,11 +1362,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             //
             // BEFORE the graphic fields: both set `note`, and if a run somehow produced both, the
             // queued-graphic honesty note is the more urgent one to survive.
-            ...lengthOverrideFields(
-              lengthOverrideFromReceipt(
-                (outputRecord as { constraint_receipt?: unknown } | null)?.constraint_receipt,
-              ),
-            ),
+            ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
             // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
             // Without these markers the model reports a queued graphic as created (ENG-217).
             ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),

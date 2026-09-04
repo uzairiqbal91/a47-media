@@ -39,7 +39,12 @@
  * prose, for every client at once, and the check itself is the thing most likely to be wrong.
  */
 import { extractRedLines } from '@/lib/content/writer-prompt-signals'
-import { buildLensPromptBlock, NO_LENS_SENTINEL, type ResolvedWriterConstraints } from '@/lib/lens/writer-constraints'
+import {
+  buildLengthLine,
+  buildLensPromptBlock,
+  NO_LENS_SENTINEL,
+  type ResolvedWriterConstraints,
+} from '@/lib/lens/writer-constraints'
 
 /**
  * `overridden` is a first-class outcome, not a flavour of absent.
@@ -80,11 +85,18 @@ export interface ConstraintReceipt {
   readonly ok: boolean
 }
 
-/** Whitespace-insensitive containment. A prompt assembled with different line wrapping still counts. */
+/**
+ * Whitespace-insensitive containment. A prompt assembled with different line wrapping still counts.
+ *
+ * ENG-548 review — an EMPTY needle is the only auto-pass. This used to return `true` for anything
+ * under 8 normalised characters, so a client whose red lines read "No hype." was recorded `present`
+ * with no check performed at all. A silent auto-pass is the one thing a module whose entire value is
+ * "`present` means verified" must not contain.
+ */
 function contains(haystack: string, needle: string): boolean {
   const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()
   const n = norm(needle)
-  if (n.length < 8) return true
+  if (n.length === 0) return true
   return norm(haystack).includes(n)
 }
 
@@ -98,6 +110,21 @@ export interface ReceiptInput {
   readonly brandContext: string | null | undefined
   /** An operator's per-run word target, when one was set. */
   readonly operatorWords: number | null
+  /**
+   * Does this writer branch send the confirmed constraint block and a length line at all?
+   *
+   * Only the two TEXT branches do. The two audio branches and the video/other branch call
+   * `lensPromptWithoutConstraints` on purpose — `writer-constraints.ts` says why in its own header:
+   * the block is "FOR PROSE-GENERATING SITES ONLY", because a 20-word sentence cap on a broadcast
+   * script is a category error.
+   *
+   * Without this the receipt reported `constraint_block`, every per-key constraint AND the length
+   * band as `absent` on every audio and video run — turning `ok: false` into the normal case and
+   * filling `content_outputs_constraint_receipt_not_ok`, the one index built to surface real misses,
+   * with false positives. That is the failure this ticket exists to end, reproduced by its own
+   * instrument.
+   */
+  readonly prosePromptSite: boolean
 }
 
 /**
@@ -114,7 +141,7 @@ export interface ReceiptInput {
  * assert a format this module invented.
  */
 export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
-  const { prompt, lensMarkdown, constraints, brandContext, operatorWords } = input
+  const { prompt, lensMarkdown, constraints, brandContext, operatorWords, prosePromptSite } = input
   const arrivals: ConstraintArrival[] = []
   let lengthOverride: ConstraintReceipt['lengthOverride']
 
@@ -141,24 +168,33 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
 
   // ─── 3. The confirmed writing-constraint block, whole ───
   const block = buildLensPromptBlock(lensMarkdown, constraints)
-  const blockArrived = contains(prompt, block)
+  const blockArrived = prosePromptSite && contains(prompt, block)
   arrivals.push({
     what: 'constraint_block',
-    status: blockArrived ? 'present' : 'absent',
-    detail: `provenance: ${constraints.provenance}`,
+    status: !prosePromptSite ? 'not_applicable' : blockArrived ? 'present' : 'absent',
+    detail: prosePromptSite
+      ? `provenance: ${constraints.provenance}`
+      : 'not a prose site — audio and video writers are sent the lens without the constraint block',
   })
 
   // Per-key granularity, derived from the block that was just built — never from a format spelled
   // here. If the block arrived whole, each key in it arrived with it.
-  for (const key of ['max_sentence_words', 'max_paragraph_sentences', 'rhetorical_questions_in_body', 'exclamation_points_in_body']) {
-    if (!block.includes(`${key}:`)) continue
-    arrivals.push({ what: key, status: blockArrived && contains(prompt, key) ? 'present' : 'absent' })
-  }
-  if (constraints.articleRequirements) {
-    arrivals.push({
-      what: 'article_requirements',
-      status: blockArrived && contains(prompt, 'CONFIRMED ARTICLE REQUIREMENTS') ? 'present' : 'absent',
-    })
+  if (prosePromptSite) {
+    for (const key of ['max_sentence_words', 'max_paragraph_sentences', 'rhetorical_questions_in_body', 'exclamation_points_in_body']) {
+      if (!block.includes(`${key}:`)) continue
+      arrivals.push({ what: key, status: blockArrived && contains(prompt, key) ? 'present' : 'absent' })
+    }
+    // ENG-548 review — the heading is taken FROM the block just built, never re-spelled here. A
+    // literal `'CONFIRMED ARTICLE REQUIREMENTS'` is exactly what this module's own header forbids:
+    // rename it in `renderConstraintsBlock` and every confirmed workspace records `absent` forever
+    // with nothing red in CI.
+    const requirementsHeading = block.match(/^#{1,6} .*ARTICLE REQUIREMENTS.*$/m)?.[0]
+    if (constraints.articleRequirements && requirementsHeading) {
+      arrivals.push({
+        what: 'article_requirements',
+        status: blockArrived && contains(prompt, requirementsHeading) ? 'present' : 'absent',
+      })
+    }
   }
 
   // ─── 4. The article length band ───
@@ -171,7 +207,17 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
   const hasBand = band?.min != null || band?.max != null
   const bandText = hasBand ? `${band?.min ?? '?'}-${band?.max ?? '?'} words` : null
 
-  if (!hasBand) {
+  if (!prosePromptSite) {
+    // ENG-548 review — no length line is built off a prose site, so there is nothing to arrive and
+    // nothing to override. Reporting an override here told an operator who asked for "a 400-word
+    // podcast script" that their client's ARTICLE band had been replaced by a number that governed
+    // nothing: neither value ever reached that writer.
+    arrivals.push({
+      what: 'article_length',
+      status: 'not_applicable',
+      detail: 'not a prose site — no length line is sent to audio or video writers',
+    })
+  } else if (!hasBand) {
     arrivals.push({ what: 'article_length', status: 'not_applicable', detail: 'no confirmed band' })
   } else if (operatorWords != null) {
     arrivals.push({
@@ -185,14 +231,21 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
       confirmedMax: band?.max ?? null,
     }
   } else {
-    // No operator number, so the band itself must be in the prompt. Checked on the numbers rather
-    // than on `articleLengthPhrase`'s exact wording, which differs by whether the band is confirmed.
-    const present = [band?.min, band?.max]
-      .filter((n): n is number => typeof n === 'number')
-      .every((n) => prompt.includes(String(n)))
+    // ENG-548 review — checked against the LINE the writer is actually sent, built by the same
+    // `buildLengthLine` the prompt used.
+    //
+    // This was `[min, max].every(n => prompt.includes(String(n)))`, and that is the one check the
+    // whole ticket was built around passing on a prompt that says nothing about length: the prompt
+    // embeds the storyboard's per-section word budgets and the format spec as JSON, so a section
+    // budget of 600 made the receipt certify a band nobody stated.
+    const expectedLine = buildLengthLine({
+      operatorWords: null,
+      targetArticleWords: constraints.targetArticleWords,
+      articleLength: band,
+    })
     arrivals.push({
       what: 'article_length',
-      status: present ? 'present' : 'absent',
+      status: expectedLine && contains(prompt, expectedLine) ? 'present' : 'absent',
       detail: `client confirmed ${bandText}`,
     })
   }
@@ -226,4 +279,28 @@ export function describeReceipt(receipt: ConstraintReceipt): string {
     parts.push(`overridden: ${detail ?? receipt.overridden.join(', ')}`)
   }
   return `[constraints] ${parts.join(' · ')}`
+}
+
+/** The column this module writes. One name, so the predicate below cannot drift from the insert. */
+export const CONSTRAINT_RECEIPT_COLUMN = 'constraint_receipt'
+
+/**
+ * Is this error "the `constraint_receipt` column does not exist yet"?
+ *
+ * R14 / KTD4, the rule `pipeline.ts` states at its insert: the migration is applied BY HAND, so both
+ * orders happen — apply-then-merge (intended) and merge-then-apply (an accident this has to
+ * survive). PostgREST refuses the WHOLE insert on an unknown key, so without this a purely
+ * observational column would take down content generation for every client until someone ran psql.
+ *
+ * ENG-326 and ENG-371 each shipped one of these for the same reason. This is the third.
+ */
+export function isMissingConstraintReceiptColumn(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+): boolean {
+  if (!error) return false
+  const code = error.code ?? ''
+  if (code !== '42703' && code !== 'PGRST204') return false
+  const message = error.message ?? ''
+  if (message === '') return true
+  return message.includes(CONSTRAINT_RECEIPT_COLUMN)
 }

@@ -61,11 +61,21 @@ describe('buildLengthLine — precedence', () => {
 
 describe('the empty case leaves a prompt byte-identical', () => {
   it('returns an empty string, never a placeholder', () => {
-    // The format-spec branch interpolates this directly. A workspace that confirmed no length must
-    // get exactly the prompt it got before this change — a "none" placeholder would be a new
-    // instruction shipped to every such client.
     const line = buildLengthLine({ operatorWords: null, targetArticleWords: undefined, articleLength: undefined })
     expect(line).toBe('')
-    expect(line).toHaveLength(0)
+  })
+
+  it('RENDERS byte-identically to the pre-change template', () => {
+    // The previous version of this test asserted `''` and called that byte-identity without
+    // rendering anything. It was not: interpolating the bare builder left `---\n\n\nGenerate`
+    // where the old template had `---\n\nGenerate` — a stray blank line for every workspace with
+    // no confirmed length. The separator has to ride WITH the line.
+    const render = (line: string) => `---${line ? `\n${line}\n` : ''}\nGenerate publish-ready content`
+    const before = '---\nGenerate publish-ready content'
+
+    expect(render(buildLengthLine({ operatorWords: null, targetArticleWords: null, articleLength: null })))
+      .toBe(before)
+    expect(render(buildLengthLine({ operatorWords: 400, targetArticleWords: null, articleLength: null })))
+      .toBe('---\nTarget length: about 400 words.\n\nGenerate publish-ready content')
   })
 })

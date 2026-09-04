@@ -109,7 +109,12 @@ import { readingLevel, type ReadingLevel } from '@/lib/content/reading-level'
 import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
 import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
-import { buildConstraintReceipt, describeReceipt, type ConstraintReceipt } from '@/lib/lens/constraint-receipt'
+import {
+  buildConstraintReceipt,
+  describeReceipt,
+  isMissingConstraintReceiptColumn,
+  type ConstraintReceipt,
+} from '@/lib/lens/constraint-receipt'
 import {
   articleLengthPhrase,
   buildLengthLine,
@@ -1642,15 +1647,20 @@ ${
   // ENG-549 — this branch sent NO length at all. A client who confirmed 600-800 words was told
   // nothing about length on 17 live articles across two real clients; it was never removed,
   // it was never here. Same shared builder as the free-form branch above, so the two cannot
-  // drift again on this constraint. Emits an empty string when the client confirmed no length,
-  // leaving the prompt byte-identical to before for every workspace that has none.
-  buildLengthLine({
-    operatorWords: operatorWordTarget(intent),
-    targetArticleWords: writerConstraints.targetArticleWords,
-    articleLength: writerConstraints.articleLength,
-  })
+  // drift again on this constraint.
+  //
+  // The separator rides WITH the line, so a workspace that confirmed no length gets a prompt
+  // byte-identical to the one it got before this change. Interpolating the bare builder left a
+  // stray blank line on every such workspace, and the comment claiming otherwise was wrong.
+  (() => {
+    const line = buildLengthLine({
+      operatorWords: operatorWordTarget(intent),
+      targetArticleWords: writerConstraints.targetArticleWords,
+      articleLength: writerConstraints.articleLength,
+    })
+    return line ? `\n${line}\n` : ''
+  })()
 }
-
 Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
 `.trim()
 
@@ -1709,6 +1719,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
       constraints: writerConstraints,
       brandContext,
       operatorWords: operatorWordTarget(intent),
+      // Only the two TEXT branches send the constraint block and a length line; the audio and
+      // video branches call `lensPromptWithoutConstraints` on purpose. Derived from the same
+      // `isTextFormat` the branch chain above switches on, so it cannot disagree with which
+      // branch actually ran.
+      prosePromptSite: isTextFormat,
     })
     constraintReceiptForInsert = constraintReceipt
     if (!constraintReceipt.ok || constraintReceipt.overridden.length > 0) {
@@ -2871,6 +2886,30 @@ Transform this storyboard into publish-ready content that matches the creator's 
     contentError = retriedInsert.error
   }
 
+  // ENG-548 — the same tolerance, a THIRD block, for the reason the ENG-371 comment below gives:
+  // these three migrations are applied by hand on three different days, so "the ENG-371 columns
+  // exist and the ENG-548 one does not" is a real state. A receipt is an OBSERVATION; it must never
+  // be the reason a client's article fails to save.
+  if (
+    contentError
+    && insertPayload.constraint_receipt !== undefined
+    && isMissingConstraintReceiptColumn(contentError)
+  ) {
+    console.warn(
+      '[generateContentForRun] constraint_receipt column is missing — saving without the constraint '
+      + `receipt (apply supabase/migrations/20260904_01_constraint_receipt.sql): ${contentError.message}`,
+      { runId },
+    )
+    delete insertPayload.constraint_receipt
+    const retriedInsert = await client
+      .from('content_outputs')
+      .insert(insertPayload)
+      .select('id')
+      .single()
+    insertedRow = retriedInsert.data
+    contentError = retriedInsert.error
+  }
+
   // ENG-371 — the same tolerance for the same reason, and DELIBERATELY A SECOND BLOCK rather than
   // one retry that drops all four keys. The two migrations are applied by hand on two different
   // days, so "the ENG-326 columns exist and the ENG-371 columns do not" is a real state; a single
@@ -3148,16 +3187,12 @@ Transform this storyboard into publish-ready content that matches the creator's 
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
     isGraphicQueued: queuedForImage,
-    // Read off the receipt rather than recomputed: two derivations of "was the band overridden"
-    // can disagree, and the receipt is the one that is also stored on the row.
-    ...(constraintReceiptForInsert?.overridden.includes('article_length')
-      ? {
-          lengthOverride: {
-            requested: operatorWordTarget(intent) ?? 0,
-            confirmedMin: writerConstraints.articleLength?.min ?? null,
-            confirmedMax: writerConstraints.articleLength?.max ?? null,
-          },
-        }
+    // Read off the receipt rather than recomputed — ALL THREE VALUES, not just the predicate.
+    // An earlier version took the flag from the receipt and then re-derived the numbers, which is
+    // two derivations of one fact that can disagree; its `?? 0` fallback would have put
+    // "you asked for 0 words" in front of an operator on the day they did.
+    ...(constraintReceiptForInsert?.lengthOverride
+      ? { lengthOverride: constraintReceiptForInsert.lengthOverride }
       : {}),
     ...(guidelineVerdict !== undefined
       ? {
