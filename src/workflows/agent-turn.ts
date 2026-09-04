@@ -241,10 +241,55 @@ function usageMetadata(step: WorkflowAgentStep) {
   }
 }
 
-function toolResultIdentity(result: unknown): { toolCallId?: string; toolName?: string; success?: boolean } {
+/**
+ * ENG-499 - the citations a tool result carried, bounded for storage.
+ *
+ * Mirrors `sourcesFromToolResult` in `chat-tool-group.ts`, which is a client module and must not be
+ * imported into the workflow. Both spellings are read for the same reason it reads both: tools
+ * return `{ success, data }`, but an unwrapped result is what the tests produce.
+ *
+ * Capped at the 8 the chip strip renders and reduced to the four fields it actually shows, so a
+ * research payload of any size costs a fixed, small amount of row. This is a DISPLAY record, not
+ * the provenance of record - stored sources for publishing live in `content_outputs`.
+ */
+function citedSourcesFromOutput(output: unknown): Record<string, string>[] | undefined {
+  const envelope = output as { sources?: unknown; data?: { sources?: unknown } } | undefined
+  const found = envelope?.data?.sources ?? envelope?.sources
+  if (!Array.isArray(found)) return undefined
+  const kept: Record<string, string>[] = []
+  for (const entry of found.slice(0, 8)) {
+    const source = entry as Record<string, unknown>
+    const url = typeof source?.url === 'string' ? source.url : ''
+    // `sourceSchema` demands a PARSEABLE url and it is strict, so a malformed one does not degrade
+    // the chip - it throws inside `upsertMessage`, `persistToolCallChips` swallows it, and the whole
+    // row is lost. Skipping the entry costs one citation; letting it through costs the step.
+    if (!url || url.length > 2048) continue
+    try { new URL(url) } catch { continue }
+    const text = (field: string, max: number): string | undefined => {
+      const value = source[field]
+      return typeof value === 'string' && value ? value.slice(0, max) : undefined
+    }
+    kept.push({
+      url,
+      // REQUIRED by `sourceSchema`, which permits empty but not absent.
+      title: text('title', 500) ?? '',
+      ...(text('source_name', 200) ? { source_name: text('source_name', 200)! } : {}),
+      ...(text('published_date', 100) ? { published_date: text('published_date', 100)! } : {}),
+    })
+  }
+  return kept.length ? kept : undefined
+}
+
+function toolResultIdentity(result: unknown): {
+  toolCallId?: string
+  toolName?: string
+  success?: boolean
+  sources?: Record<string, string>[]
+} {
   if (!result || typeof result !== 'object') return {}
   const record = result as Record<string, unknown>
   return {
+    sources: citedSourcesFromOutput(record.output),
     toolCallId: typeof record.toolCallId === 'string' ? record.toolCallId : undefined,
     toolName: typeof record.toolName === 'string' ? record.toolName : undefined,
     success: typeof record.output === 'object' && record.output !== null
@@ -267,12 +312,15 @@ function toolResultIdentity(result: unknown): { toolCallId?: string; toolName?: 
  * as a `tool-call` still yields a row (with no `success`), because "the model asked for this and
  * nothing came back" is exactly the state that was previously invisible.
  */
-function toolActivityForStep(step: WorkflowAgentStep): {
+type ToolActivityIdentity = {
   toolCallId: string
   toolName?: string
   success?: boolean
-}[] {
-  const merged = new Map<string, { toolCallId: string; toolName?: string; success?: boolean }>()
+  sources?: Record<string, string>[]
+}
+
+function toolActivityForStep(step: WorkflowAgentStep): ToolActivityIdentity[] {
+  const merged = new Map<string, ToolActivityIdentity>()
   const absorb = (entry: unknown) => {
     const identity = toolResultIdentity(entry)
     if (!identity.toolCallId) return
@@ -281,6 +329,9 @@ function toolActivityForStep(step: WorkflowAgentStep): {
       toolCallId: identity.toolCallId,
       toolName: identity.toolName ?? existing?.toolName,
       success: identity.success ?? existing?.success,
+      // A `tool-call` part carries no output, so the sources arrive with the LATER `tool-result`
+      // for the same id. Keeping whichever side has them is what survives that merge order.
+      sources: identity.sources ?? existing?.sources,
     })
   }
   for (const part of (step.content ?? []) as unknown[]) {
@@ -975,6 +1026,14 @@ async function persistToolCallChips(input: {
           toolCallId: identity.toolCallId,
           done: true,
           ...(typeof identity.success === 'boolean' ? { success: identity.success } : {}),
+          // ENG-499 - the chip strip reads citations from `metadata.result` via
+          // `sourcesFromToolResult`, so this row is written in the envelope that function expects.
+          // Without it a reloaded research step rendered as a bare label: the sources an operator
+          // watched arrive live were on the stream only, and had never been written anywhere.
+          // FLAT, not `{ data: { sources } }`: `safeResultSchema` is strict and declares no `data`
+          // key, so the nested spelling throws and this fail-soft write loses the chip entirely.
+          // `sourcesFromToolResult` reads `result.sources` as well as `result.data.sources`.
+          ...(identity.sources ? { result: { sources: identity.sources } } : {}),
         },
       })
     } catch (error) {
