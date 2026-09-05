@@ -77,6 +77,14 @@ import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/pub
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { checkClaims } from '@/lib/content/claim-check'
+// ENG-536 — the ONE server-side publisher. Node-only (it signs Supabase Storage URLs), which is safe
+// here because `agent-tools.ts` is itself reached only by dynamic import from the workflow runtime;
+// it must never appear in `tool-registrations.ts`' static graph.
+import {
+  publishContentOutputHeadless,
+  type PublishHeadlessResult,
+} from '@/lib/social/publish-headless'
+import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
@@ -929,7 +937,7 @@ export async function executeAgentEffectTool(
         result = await executeEditCarouselImage(validatedArgs, actor, serviceClient)
         break
       case 'publish_content':
-        result = await executePublishContent(validatedArgs, userId, actor, serviceClient)
+        result = await executePublishContent(validatedArgs, userId, actor, serviceClient, context)
         break
       case 'render_video':
         result = await executeRenderVideo(validatedArgs, actor, serviceClient)
@@ -2212,7 +2220,8 @@ async function executePublishContent(
   args: Record<string, unknown>,
   userId: string,
   scoped: WorkspaceActorSession,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  context?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
   const platforms = args.platforms as string[] | undefined
@@ -2325,36 +2334,108 @@ async function executePublishContent(
     return { success: false, error: 'Content must be approved before publishing' }
   }
 
-  // Create content_output_posts entries
-  const posts = platforms.map((platform) => ({
-    content_output_id: contentOutputId,
-    platform,
-    status: 'pending',
-    payload: {},
-  }))
+  // ─── Publish, through the ONE server-side publisher (ENG-536) ───
+  //
+  // What this replaced was not a publish at all. The old code upserted `content_output_posts` rows
+  // with `status: 'pending'` — a value the CHECK constraint (`queued|uploading|completed|failed`)
+  // rejects, so the write 500'd every time — with no `publisher_id` (NOT NULL), and then flipped
+  // `review_status` to `'published'` WITHOUT EVER CONTACTING POST FOR ME. A piece could be recorded
+  // as published on a client's account while nothing had left the building.
+  //
+  // `publishContentOutputHeadless` performs the correct write (`try_claim_post_upload`, which is
+  // atomic and sets `status='uploading'` with the publisher) and the real submission, behind the
+  // full gate stack. `review_status` is NOT touched here: it flips at SETTLEMENT, from the Post for
+  // Me webhook or `/api/cron/poll-postforme-posts`, exactly as it does for a human publish.
+  //
+  // THE ACTOR. `publish_exact_action` requires `decidedBy !== task.actorUserId`, so the human who
+  // authorized this specific publish is the approval's decider, not the person who started the
+  // chat. Read it from `agent_approval_requests` on (task_id, tool_call_id) — a unique pair.
+  // LIMITATION: a turn reaching here with no `agentTaskId`/`toolCallId` in context (a direct,
+  // non-durable caller) has no approval row to read, and falls back to the task actor. That is a
+  // weaker attribution, not a weaker gate: the workspace predicate, the onboarding lock and the
+  // compliance chokepoint all still run on whichever id is passed.
+  const actorUserId = (await resolvePublishApprover(serviceClient, context)) ?? userId
 
-  const { error: insertError } = await scoped.client
-    .from('content_output_posts')
-    .upsert(posts, { onConflict: 'content_output_id,platform' })
-
-  if (insertError) {
-    return { success: false, error: 'Failed to create publish entries' }
+  const submitted: string[] = []
+  const refusals: string[] = []
+  for (const platform of platforms) {
+    let outcome: PublishHeadlessResult
+    try {
+      outcome = await publishContentOutputHeadless(serviceClient, {
+        contentOutputId,
+        workspaceId: scoped.workspaceId,
+        platform: platform as SocialPlatform,
+        actorUserId,
+        publisherUserId: userId,
+        reason: {
+          kind: 'agent_tool',
+          taskId: context?.agentTaskId ?? 'unknown',
+          approvalId: context?.toolCallId ?? undefined,
+        },
+      })
+    } catch (error) {
+      refusals.push(`${platform}: ${error instanceof Error ? error.message : String(error)}`)
+      continue
+    }
+    if (outcome.ok) {
+      submitted.push(platform)
+    } else if (outcome.submitted === 'unknown') {
+      // INDETERMINATE, never "failed" (see `docs/engineering/critical-invariants.md`). The post may
+      // well be live. Report it as its own thing so the agent neither claims success nor invites a
+      // retry that would double-publish.
+      refusals.push(
+        `${platform}: submitted, but the provider response was lost — it may have published. `
+        + 'Do not retry; check the account.',
+      )
+    } else {
+      refusals.push(`${platform}: ${outcome.refusal.reason}`)
+    }
   }
 
-  // Update review status to published
-  await scoped.client
-    .from('content_outputs')
-    .update({ review_status: 'published' })
-    .eq('id', contentOutputId)
+  if (refusals.length > 0) {
+    // A partial publish reported as success is how an operator gets told a piece went out on a
+    // channel it never reached. One refusal makes the whole call a refusal, and the sentence names
+    // what DID go out so nothing is hidden either way.
+    const went = submitted.length > 0 ? `Submitted to ${submitted.join(', ')}. ` : ''
+    return { success: false, error: `${went}${refusals.join(' ')}` }
+  }
 
   return {
     success: true,
     data: {
       contentOutputId,
-      platforms,
-      status: 'published',
+      platforms: submitted,
+      // NOT 'published'. The post is with the provider; the piece becomes published when settlement
+      // says so. Claiming otherwise here is the exact false record this unit removed.
+      status: 'uploading',
     },
   }
+}
+
+/**
+ * The human who approved THIS publish, or null when there is no approval row to read.
+ *
+ * `publish_exact_action` refuses an approval decided by the task's own actor, so the decider is a
+ * genuinely independent human — the right identity for the workspace gate and the compliance audit.
+ * Best-effort: a lookup failure returns null and the caller falls back to the task actor rather
+ * than refusing a publish a person already approved.
+ */
+async function resolvePublishApprover(
+  serviceClient: SupabaseClient,
+  context?: AgentToolContext,
+): Promise<string | null> {
+  const taskId = context?.agentTaskId
+  const toolCallId = context?.toolCallId
+  if (!taskId || !toolCallId) return null
+  const { data } = await serviceClient
+    .from('agent_approval_requests')
+    .select('decided_by, status, action_type')
+    .eq('task_id', taskId)
+    .eq('tool_call_id', toolCallId)
+    .maybeSingle()
+  const row = data as { decided_by?: string | null; status?: string; action_type?: string } | null
+  if (!row || row.status !== 'approved' || row.action_type !== 'publish_content') return null
+  return row.decided_by ?? null
 }
 
 // ─── Video Assembly Tool Executors (Phase 2) ───

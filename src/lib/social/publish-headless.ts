@@ -352,7 +352,7 @@ export async function preparePublish(
   // Keyed on the SERVER-owned `output.client_workspace_id`, never on the caller's `workspaceId`
   // (ENG-244). When one WAS supplied the two are necessarily equal, because the loader above
   // already required the match.
-  const gatedWorkspaceId = output.client_workspace_id
+  const gatedWorkspaceId = output.client_workspace_id ?? null
   if (gatedWorkspaceId) {
     const actor = await resolveWorkspaceActor(gatedWorkspaceId, input.actorUserId, service, {
       requireOnboarded: true,
