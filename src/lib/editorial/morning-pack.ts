@@ -325,6 +325,11 @@ export async function assembleMorningPack(
   const sinceIso = new Date(now.getTime() - CANDIDATE_WINDOW_HOURS * 3_600_000).toISOString()
 
   const [feeds, articles, beat, guardrails, regulated] = await Promise.all([
+    // Read alongside the articles rather than derived from them: `listFeedArticlesForWorkspace`
+    // reads the same small table internally, but only returns the ARTICLES. The feed rows are what
+    // carry `last_fetch_status`, and without them "nothing came back" cannot be told apart from
+    // "nothing could be read". One extra read of a per-workspace table once a morning is the
+    // cheapest way to keep those two answers distinguishable.
     listWorkspaceFeeds(client, routine.client_workspace_id),
     listFeedArticlesForWorkspace(client, {
       workspaceId: routine.client_workspace_id,
