@@ -168,7 +168,9 @@ export async function runMorningPlan(
     await finishRoutineRun(client, runId, { status: 'failed', error: message })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
-      type: 'morning_card_ready',
+      // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
+      // small lie that teaches a client to stop reading the bell.
+      type: 'system',
       title: 'Today\'s plan could not be prepared',
       message:
         'Something went wrong putting this morning\'s card together, so there is nothing to '
@@ -264,7 +266,9 @@ async function planTheDay(
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
-      type: 'morning_card_ready',
+      // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
+      // small lie that teaches a client to stop reading the bell.
+      type: 'system',
       title: 'Today\'s plan could not be prepared',
       message:
         'We read your sources this morning but could not turn them into a plan you could approve. '

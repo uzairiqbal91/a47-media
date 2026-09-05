@@ -29,7 +29,16 @@ export async function notifyRoutine(
   params: {
     /** The routine's `owner_user_id` — `notifications.publisher_id`. */
     ownerUserId: string
-    type: EditorialNotificationType
+    /**
+     * One of the four editorial kinds, or `system`.
+     *
+     * ENG-532 widened this. The four editorial types all ASSERT something specific — a card is
+     * ready, a card was confirmed, a piece is held — and a morning run that BROKE has none of those
+     * to say. Sending "your card is ready" for a run that produced no card is the kind of small lie
+     * that teaches a client to stop reading the bell. `system` is already in the baseline
+     * `notifications_type_check` (the migration's widening kept it), so this needs no schema change.
+     */
+    type: EditorialNotificationType | 'system'
     title: string
     message: string
     /** In-product deep link, e.g. `/w/<workspaceId>/today`. Rendered by the bell. */

@@ -267,6 +267,8 @@ describe('runMorningPlan — thin days', () => {
     expect(result.outcome).toBe('empty')
     expect(model).not.toHaveBeenCalled()
     expect(db.rows('daily_plans')[0].status).toBe('empty')
+    // A quiet day IS a card — it just has nothing on it — so it keeps the editorial type.
+    expect(db.rows('notifications')[0].type).toBe('morning_card_ready')
   })
 
   it('records a MACHINE-READABLE thin_reason, so the card need not match on English', async () => {
@@ -400,6 +402,9 @@ describe('runMorningPlan — the model misbehaves', () => {
     expect(plan.status).toBe('failed')
     expect(String(plan.failure_reason)).toMatch(/did not match the required shape/)
     expect(db.rows('editorial_routine_runs')[0].status).toBe('failed')
+    // `system`, NOT `morning_card_ready`: there is no card, and the four editorial types each
+    // assert something a broken run cannot claim.
+    expect(db.rows('notifications')[0].type).toBe('system')
   })
 
   it('prose is retried as "not a JSON object", not as a shape error', async () => {
@@ -452,6 +457,7 @@ describe('runMorningPlan — the model misbehaves', () => {
     expect(plan.proposed_at).toBeNull()
     expect(String(plan.failure_reason)).toMatch(/the feed reader exploded/)
     expect(db.rows('editorial_routine_runs')[0].status).toBe('failed')
+    expect(db.rows('notifications')[0].type).toBe('system')
   })
 
   it('a failed plan that never proposed is reclaimed by the next run, on a new attempt', async () => {
