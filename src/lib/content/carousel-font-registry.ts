@@ -3,6 +3,30 @@ import path from 'node:path'
 
 export type CarouselFontRole = 'heading' | 'body' | 'body_bold' | 'accent'
 
+/**
+ * The house SERIF, as a STATIC instance — the one declaration both renderers read (ENG-535).
+ *
+ * Two things make this a shared constant rather than a literal in whichever file needed it:
+ *
+ *  1. `scripts/build-fraunces-static.py` builds the TTF, `scripts/generate-overlay-fonts.ts` embeds
+ *     it, and `carousel-satori-fonts.ts` registers it. Three files, one face; a private copy in any
+ *     of them is a rename away from silently falling back to Montserrat.
+ *  2. `family` is deliberately NOT `'Fraunces'`. The overlay font cache is process-wide and dedupes
+ *     by name+weight, and Fluid compute runs several workspaces' renders in one process — so a
+ *     workspace-uploaded face named "Fraunces" and this bundled one would win over each other
+ *     depending only on which rendered first. An internal name cannot collide with a client upload.
+ */
+export const FRAUNCES_SERIF_FACE = {
+  /** The name registered in the shared satori cache. Never a name a client could upload. */
+  family: 'Fraunces-A47-Bold',
+  /** Human-facing family, for the HTML/@font-face path and for reporting which face typeset. */
+  displayFamily: 'Fraunces',
+  file: 'Fraunces-Bold.ttf',
+  weight: 700,
+  /** The symbol `generate-overlay-fonts.ts` emits into `src/lib/content/fonts/fraunces-data.ts`. */
+  exportName: 'FRAUNCES_700_GZIP_B64',
+} as const
+
 interface ApprovedCarouselFont {
   family: string
   file: string

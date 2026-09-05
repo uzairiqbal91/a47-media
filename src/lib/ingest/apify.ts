@@ -265,7 +265,20 @@ export interface BoundedRunResult {
   /** What Apify says the run actually cost. Recorded, never assumed from a constant. */
   costUsd: number | null
   runId: string
+  /**
+   * True when the deadline passed and the run's outcome could NOT be established — it may have
+   * succeeded and billed, or still be running. AGENTS.md: an unknown external effect is observed or
+   * escalated, never reported as a failure. The caller escalates; it does not retry.
+   */
+  indeterminate?: boolean
 }
+
+/**
+ * Apify statuses that are still in flight. `TIMING-OUT` and `ABORTING` are transitional — a poll
+ * that treats them as terminal stops waiting on a run that is about to report a real outcome, and
+ * then reads a null dataset id as a failure.
+ */
+const NON_TERMINAL_RUN_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'ABORTING'])
 
 /**
  * Start an actor and wait for it with a HARD deadline, aborting the run if the deadline passes.
@@ -295,11 +308,31 @@ export async function runActorBounded(
   const runClient = client.run(started.id)
   const deadline = Date.now() + options.waitMs
   let run = started
-  while (run.status === 'RUNNING' || run.status === 'READY') {
+  while (NON_TERMINAL_RUN_STATUSES.has(run.status)) {
     const remainingSecs = Math.floor((deadline - Date.now()) / 1000)
     if (remainingSecs <= 0) {
       await runClient.abort().catch(() => undefined)
-      return { status: 'TIMED-OUT', datasetId: null, costUsd: null, runId: started.id }
+      // The abort is a REQUEST, not an outcome. Re-read the run: between the last poll and the
+      // abort landing it may have SUCCEEDED — and been charged — and reporting that as a failure
+      // would lose both a usable result and a real ledger row. Anything still unsettled is
+      // returned as INDETERMINATE for the caller to escalate.
+      const settled = await runClient.get().catch(() => null)
+      if (settled && !NON_TERMINAL_RUN_STATUSES.has(settled.status)) {
+        return {
+          status: settled.status,
+          datasetId: settled.defaultDatasetId ?? null,
+          costUsd: settled.usageTotalUsd ?? null,
+          runId: started.id,
+          indeterminate: settled.status !== 'SUCCEEDED',
+        }
+      }
+      return {
+        status: settled?.status ?? 'UNKNOWN',
+        datasetId: settled?.defaultDatasetId ?? null,
+        costUsd: settled?.usageTotalUsd ?? null,
+        runId: started.id,
+        indeterminate: true,
+      }
     }
     // `waitForFinish` caps each API-side wait at 60s internally; this loop owns the real deadline.
     run = await runClient.waitForFinish({ waitSecs: Math.min(remainingSecs, 30) })
