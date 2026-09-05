@@ -1,0 +1,462 @@
+'use client'
+
+/**
+ * ENG-538 (ENG-529 U7) — "Set up my newsroom": five steps, then a review you can edit.
+ *
+ * ── The default path is six taps ──
+ * Next, Next, Next, Next, Review, Save. Every step opens already answered — tier-1 feeds ticked, all
+ * four topic limits on, three pieces a day, 08:30 / 11:00 / 13:00-17:00-21:00 in the publisher's own
+ * timezone — so a client who agrees with the defaults types nothing. That is the bar: this replaces
+ * a blank automation-instruction textarea whose wording decides what gets made.
+ *
+ * ── Why the review is a screen and not a confirm dialog ──
+ * HubSpot's wizard ends on a review-and-edit step, and the reason applies with more force here than
+ * it does to a CRM import: the thing being confirmed is an unattended process with an Instagram
+ * account. Each sentence carries the step that owns it, so "Change" is a jump back into the flow
+ * rather than a restart, and the sentences come from `buildRoutineReview` over the same draft the
+ * save serialises — the review cannot describe one routine while the save writes another.
+ *
+ * ── Partial saves are shown, not rounded up ──
+ * The save writes four things (routine, beats, feeds, the brand-book mirror) with no transaction
+ * across them. A feed that would not answer or a brand book held by another editor does not fail the
+ * interview, and the confirmation screen names each one rather than showing a tick. Saving again is
+ * always safe — the routine is a patch, the feeds are a delta, the mirror is remove-then-add.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { AlertCircle, ArrowLeft, ArrowRight, Check, Loader2, Pencil } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { useViewport } from '@/hooks/useIsPhoneViewport'
+import { cn } from '@/lib/utils'
+import {
+  buildRoutineReview,
+  ROUTINE_SETUP_STEP_TITLES,
+  type RoutineSetupStep,
+} from '@/lib/editorial/routine-review'
+import {
+  draftFromContext,
+  draftToRequestBody,
+  draftToReviewInput,
+  type RoutineDraft,
+} from '@/lib/editorial/routine-draft'
+import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
+import type {
+  FeedChange,
+  GuidelineMirrorOutcome,
+  PrimaryBeatsOutcome,
+} from '@/lib/editorial/routine-setup'
+
+import { StepBeat, StepFormats, StepOffLimits, StepReading, StepWhen } from './RoutineSetupSteps'
+
+const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5]
+
+interface SaveOutcome {
+  feedChanges: FeedChange[]
+  guideline: GuidelineMirrorOutcome
+  primaryBeats: PrimaryBeatsOutcome
+  isEdit: boolean
+}
+
+export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
+  const router = useRouter()
+  const viewport = useViewport()
+
+  const [context, setContext] = useState<RoutineSetupContext | null>(null)
+  const [draft, setDraft] = useState<RoutineDraft | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [step, setStep] = useState<RoutineSetupStep | 'review'>(1)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<SaveOutcome | null>(null)
+
+  /**
+   * The reload keeps the client's unsaved answers.
+   *
+   * Adding a publication on step 2 goes through the feeds route and then reloads the context so the
+   * new row appears in the list. Rebuilding the draft from that fresh context would discard every
+   * answer given so far — four steps of work lost to adding one feed. So the draft is only built
+   * when there is none, and a reload merges the new feed into the answers instead.
+   */
+  const loadContext = useCallback(
+    async (signal?: AbortSignal): Promise<RoutineSetupContext | null> => {
+      const res = await fetch(`/api/w/${workspaceId}/routine`, { signal })
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null
+        throw new Error(body?.error ?? 'Could not load your newsroom settings.')
+      }
+      return (await res.json()) as RoutineSetupContext
+    },
+    [workspaceId],
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let cancelled = false
+    void (async () => {
+      try {
+        const next = await loadContext(controller.signal)
+        if (cancelled || !next) return
+        setContext(next)
+        setDraft(draftFromContext(next))
+      } catch (err) {
+        if (cancelled || controller.signal.aborted) return
+        setLoadError(err instanceof Error ? err.message : 'Could not load your newsroom settings.')
+      }
+    })()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [loadContext])
+
+  const patch = useCallback((next: Partial<RoutineDraft>) => {
+    setDraft((current) => (current ? { ...current, ...next } : current))
+  }, [])
+
+  /**
+   * Add a publication through the EXISTING feeds route.
+   *
+   * The URL is client-typed, so it goes to the route that already owns probing one: `safeFetch` with
+   * a connect-time IP check, a plain-English refusal, and its own rate limit. The setup save never
+   * fetches an address from a request body — its only outbound calls are to the shipped suggestion
+   * allowlist.
+   */
+  const addFeed = useCallback(
+    async (input: { name: string; feedUrl: string }) => {
+      const res = await fetch(`/api/w/${workspaceId}/feeds`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: input.name, feedUrl: input.feedUrl, tier: 'tier1' }),
+      })
+      const body = (await res.json().catch(() => null)) as
+        | { feed?: { id: string }; error?: string }
+        | null
+      if (!res.ok || !body?.feed) {
+        return { ok: false as const, error: body?.error }
+      }
+
+      const addedId = body.feed.id
+      try {
+        const next = await loadContext()
+        if (next) {
+          setContext(next)
+          // Tick the new feed rather than rebuilding the draft: rebuilding would throw away every
+          // answer given so far.
+          setDraft((current) =>
+            current && !current.customFeedIds.includes(addedId)
+              ? { ...current, customFeedIds: [...current.customFeedIds, addedId] }
+              : current,
+          )
+        }
+      } catch {
+        // The feed IS added; only our picture of it is stale. Telling the client the add failed
+        // would be the false half of that, and they would add it again and get "already on
+        // your list".
+      }
+      return { ok: true as const }
+    },
+    [loadContext, workspaceId],
+  )
+
+  const review = useMemo(
+    () => (context && draft ? buildRoutineReview(draftToReviewInput(draft, context)) : []),
+    [context, draft],
+  )
+
+  const save = useCallback(async () => {
+    if (!draft) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/routine`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draftToRequestBody(draft)),
+      })
+      const body = (await res.json().catch(() => null)) as
+        | {
+            error?: string
+            feedChanges?: FeedChange[]
+            guideline?: GuidelineMirrorOutcome
+            primaryBeats?: PrimaryBeatsOutcome
+          }
+        | null
+      if (!res.ok) {
+        setSaveError(body?.error ?? 'Could not save your newsroom settings.')
+        return
+      }
+      setSaved({
+        feedChanges: body?.feedChanges ?? [],
+        guideline: body?.guideline ?? { status: 'no_guideline' },
+        primaryBeats: body?.primaryBeats ?? 'unchanged',
+        isEdit: context?.routine !== null && context?.routine !== undefined,
+      })
+    } catch {
+      setSaveError('Could not reach the server. Try again in a moment.')
+    } finally {
+      setSaving(false)
+    }
+  }, [context, draft, workspaceId])
+
+  // ENG-439 U13 — gated on `isResolved`, not `isPhone`: `isPhone` reads false for the first client
+  // render. A desktop-only SPACER rather than `null`, because `<main>` carries `empty:hidden` and
+  // returning nothing collapses the whole column for a desktop viewer until the effect lands.
+  if (!viewport.isResolved) return <div className="hidden lg:block min-h-[40vh]" aria-hidden />
+
+  if (loadError) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-8">
+        <div className="flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-destructive">
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+          <p className="text-sm">{loadError}</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!context || !draft) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-8" aria-live="polite">
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>Reading what we already know about your newsroom…</span>
+        </p>
+      </div>
+    )
+  }
+
+  if (saved) {
+    return (
+      <SavedScreen
+        outcome={saved}
+        onGoToToday={() => router.push(`/w/${workspaceId}/today`)}
+      />
+    )
+  }
+
+  const stepIndex = step === 'review' ? STEPS.length : STEPS.indexOf(step)
+  const progress = step === 'review' ? 100 : Math.round((stepIndex / STEPS.length) * 100)
+
+  return (
+    <div className="mx-auto max-w-2xl px-4 py-6 lg:py-8">
+      <header className="mb-6">
+        <h1 className="font-display text-2xl font-bold text-foreground lg:text-3xl">
+          {context.routine ? 'Your daily routine' : 'Set up my newsroom'}
+        </h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {context.routine
+            ? 'Change any of it. Saving updates the routine you already have.'
+            : 'Five short questions. Everything is already answered — change what is wrong.'}
+        </p>
+      </header>
+
+      {/* Grammarly's progress bar: the point of it is that a client can see the end from the start. */}
+      <div className="mb-6">
+        <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
+          <span>
+            {step === 'review'
+              ? 'Review'
+              : `Step ${stepIndex + 1} of ${STEPS.length} · ${ROUTINE_SETUP_STEP_TITLES[step]}`}
+          </span>
+          {!viewport.isPhone && step !== 'review' && (
+            <span>{ROUTINE_SETUP_STEP_TITLES[STEPS[stepIndex]]}</span>
+          )}
+        </div>
+        <div
+          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-valuenow={progress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Setup progress"
+        >
+          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${progress}%` }} />
+        </div>
+      </div>
+
+      {step !== 'review' && (
+        <>
+          <h2 className="mb-4 font-display text-xl font-semibold text-foreground">
+            {ROUTINE_SETUP_STEP_TITLES[step]}
+          </h2>
+          {step === 1 && <StepBeat workspaceId={workspaceId} draft={draft} patch={patch} context={context} />}
+          {step === 2 && (
+            <StepReading
+              workspaceId={workspaceId}
+              draft={draft}
+              patch={patch}
+              context={context}
+              onAddFeed={addFeed}
+            />
+          )}
+          {step === 3 && (
+            <StepOffLimits workspaceId={workspaceId} draft={draft} patch={patch} context={context} />
+          )}
+          {step === 4 && (
+            <StepFormats workspaceId={workspaceId} draft={draft} patch={patch} context={context} />
+          )}
+          {step === 5 && <StepWhen workspaceId={workspaceId} draft={draft} patch={patch} context={context} />}
+
+          <div className="mt-8 flex items-center justify-between gap-3 border-t border-border pt-5">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={step === 1}
+              onClick={() => setStep(STEPS[Math.max(0, stepIndex - 1)])}
+            >
+              <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
+              Back
+            </Button>
+            <Button
+              type="button"
+              onClick={() => setStep(step === 5 ? 'review' : STEPS[stepIndex + 1])}
+            >
+              {step === 5 ? 'Review' : 'Next'}
+              <ArrowRight className="ml-1 h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </>
+      )}
+
+      {step === 'review' && (
+        <>
+          <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
+            Here is what I will do
+          </h2>
+          <p className="mb-4 text-sm text-muted-foreground">
+            Change anything that is wrong before you save.
+          </p>
+
+          <ul className="grid gap-2">
+            {review.map((sentence) => (
+              <li
+                key={sentence.id}
+                className={cn(
+                  'flex items-start justify-between gap-3 rounded-lg border p-4',
+                  sentence.tone === 'warn'
+                    ? 'border-destructive/30 bg-destructive/5'
+                    : 'border-border bg-card',
+                )}
+              >
+                <p className="min-w-0 flex-1 text-sm leading-relaxed text-foreground">
+                  {sentence.text}
+                </p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => setStep(sentence.step)}
+                >
+                  <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Change
+                </Button>
+              </li>
+            ))}
+          </ul>
+
+          {saveError && (
+            <div className="mt-5 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-destructive">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <p className="text-sm">{saveError}</p>
+            </div>
+          )}
+
+          <div className="mt-8 flex items-center justify-between gap-3 border-t border-border pt-5">
+            <Button type="button" variant="ghost" onClick={() => setStep(5)}>
+              <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
+              Back
+            </Button>
+            <Button type="button" disabled={saving} onClick={() => void save()}>
+              {saving && <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" />}
+              {context.routine ? 'Save changes' : 'Save and start'}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/**
+ * What actually happened, per part.
+ *
+ * A tick would be a lie in the three states this names — a feed that would not answer, a brand book
+ * held by another editor, no brand book at all — and each of them is something the client can act
+ * on. None of them is a reason to have failed the save.
+ */
+function SavedScreen({ outcome, onGoToToday }: { outcome: SaveOutcome; onGoToToday: () => void }) {
+  const failedFeeds = outcome.feedChanges.filter(
+    (change): change is Extract<FeedChange, { action: 'failed' }> => change.action === 'failed',
+  )
+  const addedFeeds = outcome.feedChanges.filter((change) => change.action === 'added')
+
+  return (
+    <div className="mx-auto max-w-2xl px-4 py-8">
+      <div className="mb-6 flex items-start gap-3">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+          <Check className="h-4 w-4" aria-hidden="true" />
+        </span>
+        <div>
+          <h1 className="font-display text-2xl font-bold text-foreground">
+            {outcome.isEdit ? 'Routine updated' : 'Your newsroom is set up'}
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {outcome.isEdit
+              ? 'The next morning card will use these settings.'
+              : 'The first morning card arrives at your card time. It will appear on Today.'}
+          </p>
+        </div>
+      </div>
+
+      <ul className="mb-6 grid gap-2 text-sm">
+        {addedFeeds.length > 0 && (
+          <li className="rounded-lg border border-border bg-card p-4">
+            Added {addedFeeds.map((change) => change.name).join(', ')} to what I read.
+          </li>
+        )}
+        {failedFeeds.map((change) => (
+          <li
+            key={change.name}
+            className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-destructive"
+          >
+            <span className="font-medium">{change.name}</span> could not be added — {change.reason}{' '}
+            You can add it again from the routine settings.
+          </li>
+        ))}
+        {outcome.guideline.status === 'no_guideline' && (
+          <li className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-destructive">
+            This workspace has no brand book, so your off-limits rules are kept on the routine only.
+            The planner applies them; the writer will not see them until a brand book exists.
+          </li>
+        )}
+        {outcome.guideline.status === 'failed' && (
+          <li className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-destructive">
+            Your off-limits rules are saved on the routine, but the brand book was busy and did not
+            take them. Save again in a moment and they will go in.
+          </li>
+        )}
+        {outcome.primaryBeats === 'failed' && (
+          <li className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-destructive">
+            Your routine is saved, but the topics you added to your beat were not. Open the routine
+            settings and save again to add them.
+          </li>
+        )}
+        {outcome.guideline.status === 'mirrored' && (
+          <li className="rounded-lg border border-border bg-card p-4">
+            Your brand book now carries {outcome.guideline.lines}{' '}
+            {outcome.guideline.lines === 1 ? 'off-limits line' : 'off-limits lines'} from this
+            routine, so the writer sees them too.
+          </li>
+        )}
+      </ul>
+
+      <Button type="button" onClick={onGoToToday}>
+        Go to Today
+        <ArrowRight className="ml-1 h-4 w-4" aria-hidden="true" />
+      </Button>
+    </div>
+  )
+}
