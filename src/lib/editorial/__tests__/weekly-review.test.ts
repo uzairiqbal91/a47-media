@@ -10,6 +10,7 @@ import {
   medianOf,
   weeklyNotificationMessage,
   weeklyReviewDue,
+  MAX_PLANS_READ,
   WEEKLY_REVIEW_LOCAL_TIME,
 } from '../weekly-review'
 import { REACH_UNAVAILABLE_REASON } from '../types'
@@ -451,6 +452,53 @@ describe('the report counts a week and everything since, from the same code', ()
     expect(report.best_and_worst.available).toBe(false)
     expect(report.best_and_worst.reason).toMatch(/until reach exists/)
     expect(report.reach_available).toBe(false)
+  })
+})
+
+describe('the cumulative read admits its own ceiling', () => {
+  /** `n` consecutive plan dates ending on `2026-09-06`, oldest last — the order the store returns. */
+  function seedDays(count: number): FakeSupabase {
+    const rows: FakeRow[] = []
+    for (let back = 0; back < count; back += 1) {
+      const date = new Date(Date.UTC(2026, 8, 6) - back * 86_400_000).toISOString().slice(0, 10)
+      rows.push(plan(date, { confirmation_kind: 'human', confirmed_at: `${date}T05:00:00.000Z` }))
+    }
+    return new FakeSupabase({
+      editorial_routines: [routine() as unknown as FakeRow],
+      client_workspaces: [{ id: WORKSPACE, archived_at: null }],
+      daily_plans: rows,
+    })
+  }
+
+  it('does not claim a truncation it did not hit', async () => {
+    const db = seedDays(MAX_PLANS_READ - 1)
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    expect(report.cumulative.days_planned).toBe(MAX_PLANS_READ - 1)
+    expect(report.cumulative.truncated).toBe(false)
+  })
+
+  it('says so when it stopped at the ceiling, and dates the window from what it could see', async () => {
+    const db = seedDays(MAX_PLANS_READ + 20)
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    // The LAST page before the ceiling asks for fewer than a full page, so a short-page test against
+    // the page SIZE rather than against what was asked for would report `false` here — and a
+    // cumulative total quietly missing its oldest months is a number the team would spend against.
+    expect(report.cumulative.days_planned).toBe(MAX_PLANS_READ)
+    expect(report.cumulative.truncated).toBe(true)
+    // Dated from the oldest card actually read, not from the routine's own start.
+    expect(report.cumulative.from).not.toBe(report.routine_started_on)
+    // The WEEK is unaffected: it is the newest slice, and it was read in full.
+    expect(report.week.days_planned).toBe(7)
   })
 })
 

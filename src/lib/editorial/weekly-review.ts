@@ -405,13 +405,18 @@ async function readAllPlans(
   let before: string | null = null
 
   while (plans.length < MAX_PLANS_READ) {
+    // The last page before the cap asks for FEWER than a full page, so "was this page short?" has to
+    // be measured against what was ASKED FOR. Comparing it against `PLAN_PAGE_SIZE` would call a
+    // full final page short and report `truncated: false` on a routine whose oldest months were
+    // never read — the exact silence this flag exists to prevent.
+    const wanted = Math.min(PLAN_PAGE_SIZE, MAX_PLANS_READ - plans.length)
     const page: DailyPlanRow[] = await listPlansForRoutine(client, routineId, {
-      limit: Math.min(PLAN_PAGE_SIZE, MAX_PLANS_READ - plans.length),
+      limit: wanted,
       before,
     })
     if (page.length === 0) return { plans, truncated: false }
     plans.push(...page)
-    if (page.length < PLAN_PAGE_SIZE) return { plans, truncated: false }
+    if (page.length < wanted) return { plans, truncated: false }
     before = page[page.length - 1].plan_date
   }
 
