@@ -137,6 +137,35 @@ export const TERMINAL_EXECUTION_STATUSES: readonly ItemExecutionStatus[] = Objec
   'cancelled',
 ])
 
+/**
+ * Execution states in which an EXTERNAL EFFECT IS ALREADY OUT and its outcome is not ours to decide.
+ *
+ * Just `publishing` today. A piece in that state has been handed to Post for Me: the row was claimed
+ * by `try_claim_post_upload` and `createPost` may already have been called, so the post may be live
+ * on the client's account this second. Recording it as `cancelled` would be a FALSE RECORD — the
+ * card would say the piece was stopped while their followers were looking at it — and it would also
+ * strand the submission, because settlement only ever looks at `publishing` rows.
+ *
+ * Not terminal: it is going somewhere, and `runPublishSettlement` is what finishes it. That is the
+ * whole distinction — "nothing more will happen" versus "something is already happening and only the
+ * provider can say what".
+ */
+export const IN_FLIGHT_EXECUTION_STATUSES: readonly ItemExecutionStatus[] = Object.freeze([
+  'publishing',
+])
+
+/**
+ * The states a pause, an archive or a drop may NOT move an item out of.
+ *
+ * ONE list, derived from the two above rather than retyped, because a state added to either must
+ * reach the predicate that decides whether a day can still be stopped. `cancelUnexecutedItems`
+ * builds its PostgREST `not.in` from exactly this.
+ */
+export const UNCANCELLABLE_EXECUTION_STATUSES: readonly ItemExecutionStatus[] = Object.freeze([
+  ...TERMINAL_EXECUTION_STATUSES,
+  ...IN_FLIGHT_EXECUTION_STATUSES,
+])
+
 /** The playbook's four content buckets. */
 export const ITEM_BUCKETS = ['daily_brief', 'gcc_hustle', 'global_footprint', 'local_flavor'] as const
 export type ItemBucket = (typeof ITEM_BUCKETS)[number]

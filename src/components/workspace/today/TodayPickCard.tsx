@@ -114,12 +114,25 @@ export function TodayPickCard({
   busy: boolean
   onDecide: (decision: PickDecision) => void
   onOpenSwap: () => void
-  onSupplyFootage: (input: { clipUrl?: string; file?: File }) => Promise<{ ok: boolean; error?: string }>
+  onSupplyFootage: (input: {
+    clipUrl?: string
+    file?: File
+    ownerHandle?: string
+  }) => Promise<{ ok: boolean; error?: string }>
   /** Post-confirmation Drop. Absent while the plan is still answerable. */
   onDropAfterConfirm?: () => void
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
+  /**
+   * Whose clip it is.
+   *
+   * OPTIONAL, and it says so, because the common case is a pasted Instagram link where the handle is
+   * already in the URL. It exists for the other case: a direct video URL or an upload names nobody,
+   * and the credit D15 requires cannot be written from nothing — the compositor then refuses the clip
+   * and the piece quietly becomes a carousel.
+   */
+  const [ownerHandle, setOwnerHandle] = useState('')
   const [footageBusy, setFootageBusy] = useState(false)
   const [footageError, setFootageError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -152,13 +165,15 @@ export function TodayPickCard({
   const supply = async (input: { clipUrl?: string; file?: File }) => {
     setFootageBusy(true)
     setFootageError(null)
-    const result = await onSupplyFootage(input)
+    const handle = ownerHandle.trim()
+    const result = await onSupplyFootage(handle ? { ...input, ownerHandle: handle } : input)
     setFootageBusy(false)
     if (!result.ok) {
       setFootageError(result.error || 'Could not record that clip.')
       return
     }
     setClipUrl('')
+    setOwnerHandle('')
     setFootageOpen(false)
   }
 
@@ -261,6 +276,25 @@ export function TodayPickCard({
                       Use
                     </button>
                   </div>
+
+                  {/* One optional field, and the reason it is optional is stated rather than left to
+                      be discovered: a pasted Instagram link already names its owner, a raw video file
+                      names nobody, and a clip we cannot credit is a clip we may not use. */}
+                  <label
+                    className="block text-[11.5px] text-muted-foreground"
+                    htmlFor={`clip-owner-${item.id}`}
+                  >
+                    Whose clip is it? (only needed if the link is not an Instagram post)
+                  </label>
+                  <input
+                    id={`clip-owner-${item.id}`}
+                    type="text"
+                    autoComplete="off"
+                    value={ownerHandle}
+                    onChange={(event) => setOwnerHandle(event.target.value)}
+                    placeholder="@handle"
+                    className="min-h-[44px] w-full rounded-lg border border-black/15 bg-card px-3 text-[13px]"
+                  />
 
                   {/* The upload arm's ceiling is the PLATFORM's and it is said before the tap, not
                       discovered as a 413 afterwards — R2's rule, applied to a size limit. */}

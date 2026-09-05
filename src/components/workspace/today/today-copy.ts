@@ -366,6 +366,44 @@ export function formatMismatchSentence(
   ).toLowerCase()}.`
 }
 
+// ─── Pausing ─────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What a pause actually did, said out loud.
+ *
+ * ── Why the second half exists ──
+ * A pause stops every piece it CAN stop, and there is exactly one it cannot: a piece already handed
+ * to Post for Me. That submission may be live on the client's account this second, so
+ * `cancelUnexecutedItems` deliberately leaves it alone and lets settlement finish it. Reporting
+ * "3 pieces stopped" while one of them is on its way out is the same lie whether a status column
+ * tells it or a sentence does — so the sentence names it, in the client's own terms, at the moment
+ * they press the switch.
+ *
+ * Returns `null` for a resume: a resume un-cancels nothing and has nothing to report.
+ */
+export function pauseOutcomeMessage(params: {
+  paused: boolean
+  cancelledItems: number
+  stillPublishing: number
+}): string | null {
+  if (!params.paused) return null
+
+  const stopped =
+    params.cancelledItems === 0
+      ? 'Paused. Nothing was waiting to go out.'
+      : params.cancelledItems === 1
+        ? 'Paused — 1 piece stopped.'
+        : `Paused — ${params.cancelledItems} pieces stopped.`
+
+  if (params.stillPublishing === 0) return stopped
+
+  const inFlight =
+    params.stillPublishing === 1
+      ? '1 piece was already being posted and will finish.'
+      : `${params.stillPublishing} pieces were already being posted and will finish.`
+  return `${stopped} ${inFlight}`
+}
+
 // ─── Footage ─────────────────────────────────────────────────────────────────────────────────────
 
 export interface FootageView {

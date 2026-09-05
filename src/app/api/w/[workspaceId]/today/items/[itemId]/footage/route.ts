@@ -5,8 +5,17 @@
  *
  * ── Two content types, one write ──
  *
- *   `application/json`         `{ clipUrl, licenceNote? }`  — a link the client has the rights to
- *   `multipart/form-data`      `file` (+ `licenceNote`)     — an upload
+ *   `application/json`     `{ clipUrl, licenceNote?, ownerHandle? }`  — a link they have rights to
+ *   `multipart/form-data`  `file` (+ `licenceNote`, `ownerHandle`)     — an upload
+ *
+ * ── Why `ownerHandle` is asked for at all (ENG-534) ──
+ *
+ * D15 makes the on-screen credit a CONDITION of use, and the compositor's clearance gate refuses a
+ * supplied clip that names nobody. A pasted Instagram permalink carries the handle in its path, so
+ * the field is optional; a direct media URL or an upload carries it nowhere, and without it the
+ * piece falls back to a carousel with the client never told why. One optional input is the whole
+ * fix, and `supplyItemFootage` keeps the morning run's candidate handle when the field is left
+ * blank.
  *
  * Both end in `supplyItemFootage`, which merges `footage` into `material` rather than replacing the
  * column. `material` also carries `facts_available` — the facts the morning run established — and a
@@ -110,6 +119,8 @@ const pasteSchema = z.object({
       message: 'expected a web address starting with http:// or https://',
     }),
   licenceNote: z.string().trim().max(2000).nullish(),
+  /** `@handle` or `handle`. Normalised by the store, which is the one place that spelling lives. */
+  ownerHandle: z.string().trim().max(200).nullish(),
 })
 
 export async function POST(req: NextRequest, { params }: Params) {
@@ -138,6 +149,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   let clipUrl: string | null = null
   let clipStoragePath: string | null = null
   let licenceNote: string | null = null
+  let ownerHandle: string | null = null
 
   if (contentType.includes('multipart/form-data')) {
     const form = await req.formData().catch(() => null)
@@ -186,6 +198,8 @@ export async function POST(req: NextRequest, { params }: Params) {
     clipStoragePath = `${TRANSIENT_ATTACHMENT_BUCKET}/${objectPath}`
     const note = form.get('licenceNote')
     licenceNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 2000) : null
+    const handle = form.get('ownerHandle')
+    ownerHandle = typeof handle === 'string' && handle.trim() ? handle.trim().slice(0, 200) : null
   } else {
     const parsed = pasteSchema.safeParse(await req.json().catch(() => null))
     if (!parsed.success) {
@@ -196,6 +210,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     }
     clipUrl = parsed.data.clipUrl
     licenceNote = parsed.data.licenceNote?.trim() || null
+    ownerHandle = parsed.data.ownerHandle?.trim() || null
   }
 
   try {
@@ -206,6 +221,7 @@ export async function POST(req: NextRequest, { params }: Params) {
       clipUrl,
       clipStoragePath,
       licenceNote,
+      ownerHandle,
     })
 
     if (!result.ok) {

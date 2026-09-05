@@ -433,12 +433,33 @@ describe('POST /today/routine/pause', () => {
     getTodayPlanForWorkspaceMock.mockResolvedValue({
       today: { plan: { id: PLAN, status: 'proposed' } },
     })
-    cancelUnexecutedItemsMock.mockResolvedValue({ plan: {}, cancelledItems: [{}, {}] })
+    cancelUnexecutedItemsMock.mockResolvedValue({ plan: {}, cancelledItems: [{}, {}], inFlightItems: [] })
 
     const res = await pause(jsonReq({ paused: true, reason: 'Boarding' }), { params })
     expect(res.status).toBe(200)
-    expect(await res.json()).toMatchObject({ cancelledItems: 2 })
+    expect(await res.json()).toMatchObject({
+      cancelledItems: 2,
+      stillPublishing: 0,
+      message: 'Paused — 2 pieces stopped.',
+    })
     expect(cancelUnexecutedItemsMock.mock.calls[0][2]).toMatch(/Routine paused: Boarding/)
+  })
+
+  it('SAYS SO when a piece was already being posted and could not be taken back', async () => {
+    // ENG-534. `cancelUnexecutedItems` deliberately leaves a `publishing` row alone — the post may be
+    // live this second. Reporting "3 pieces stopped" while one of them is on its way to the client's
+    // account is the same lie whether a status column tells it or a response does.
+    authorized()
+    setRoutineStatusMock.mockResolvedValue({ id: ROUTINE, status: 'paused' })
+    getTodayPlanForWorkspaceMock.mockResolvedValue({ today: { plan: { id: PLAN, status: 'executing' } } })
+    cancelUnexecutedItemsMock.mockResolvedValue({ plan: {}, cancelledItems: [{}], inFlightItems: [{}] })
+
+    const res = await pause(jsonReq({ paused: true }), { params })
+    expect(await res.json()).toMatchObject({
+      cancelledItems: 1,
+      stillPublishing: 1,
+      message: 'Paused — 1 piece stopped. 1 piece was already being posted and will finish.',
+    })
   })
 
   it('does NOT cancel anything on a resume', async () => {
@@ -460,7 +481,7 @@ describe('POST /today/routine/pause', () => {
     authorized()
     setRoutineStatusMock.mockResolvedValue({ id: ROUTINE, status: 'paused' })
     getTodayPlanForWorkspaceMock.mockResolvedValue({ today: { plan: { id: PLAN, status: 'proposed' } } })
-    cancelUnexecutedItemsMock.mockResolvedValue({ plan: {}, cancelledItems: [] })
+    cancelUnexecutedItemsMock.mockResolvedValue({ plan: {}, cancelledItems: [], inFlightItems: [] })
 
     await pause(jsonReq({ paused: true }), { params })
     expect(getTodayPlanForWorkspaceMock).toHaveBeenCalledTimes(1)

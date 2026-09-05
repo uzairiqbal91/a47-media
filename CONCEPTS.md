@@ -632,6 +632,11 @@ A day's picks locked in by the deadline passing rather than by anyone answering.
 
 It reverses a product rule ("a human always approves") and is only defensible with the narrowings it was bought with: a risk-flagged pick nobody touched is **held** rather than published, silence may publish no more than a stated daily cap, and a **paused** routine confirms nothing at all — which is what makes "I am away this week" a different state from "I did not open the card". The approval it produces is stamped from the decision recorded on the plan row, never by the agent judging its own output, and it locks *which stories run* rather than declaring any piece good: every gate that judges the piece itself runs afterwards, unchanged.
 
+### In-flight piece
+A piece whose publish has already left the building: the post row is claimed and the provider may have accepted it, so what happens next is the provider's answer and not ours to decide. It is neither finished nor stoppable.
+
+That makes it the one thing a pause cannot take back. Stopping a day cancels every piece it can, leaves this one alone, and says so — recording it as cancelled would be a false record while the post goes live, and it would also strand the submission, since only an in-flight piece is ever settled. "Nothing more will happen" and "something is already happening and only the provider can say what" are different states, and collapsing them is how a client's card and their account start disagreeing.
+
 ### Format fallback
 A piece made in a different format from the one its plan named, with the swap recorded and shown to the client. Today it happens when a short clip cannot be licensed, fetched or assembled: the pick is not dropped and the client is not left with a gap, so the piece is made as a carousel instead.
 

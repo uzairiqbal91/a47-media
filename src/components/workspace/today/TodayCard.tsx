@@ -78,6 +78,14 @@ export function TodayCard({
   const [busyItemId, setBusyItemId] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
+  /**
+   * What a successful action DID, when that is not obvious from the card afterwards.
+   *
+   * Separate from `refusal` on purpose: a pause that leaves one piece publishing is not an error,
+   * and rendering it in the destructive banner would teach a client to read a correct outcome as a
+   * fault. Cleared by the next action, like the refusal is.
+   */
+  const [notice, setNotice] = useState<string | null>(null)
   const [swapFor, setSwapFor] = useState<string | null>(null)
   const [pauseOpen, setPauseOpen] = useState(false)
   const [pauseReason, setPauseReason] = useState('')
@@ -128,7 +136,13 @@ export function TodayCard({
   const deadline = routine ? shortTime(routine.deadline_time) : null
 
   const post = useCallback(
-    async (url: string, body?: unknown, init?: RequestInit): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      url: string,
+      body?: unknown,
+      init?: RequestInit,
+      // The success body, for the one route that has something to tell the client rather than only
+      // something to do. Optional so no other caller has to care.
+    ): Promise<{ ok: boolean; error?: string; data?: Record<string, unknown> }> => {
       try {
         const res = await fetch(url, {
           method: 'POST',
@@ -145,8 +159,9 @@ export function TodayCard({
           if (res.status === 409) await refresh()
           return { ok: false, error: data.error || 'That did not go through.' }
         }
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
         await refresh()
-        return { ok: true }
+        return { ok: true, data }
       } catch {
         return { ok: false, error: 'Could not reach the server. Check your connection.' }
       }
@@ -182,14 +197,20 @@ export function TodayCard({
   }, [plan, post, workspaceId])
 
   const supplyFootage = useCallback(
-    async (itemId: string, input: { clipUrl?: string; file?: File }) => {
+    async (itemId: string, input: { clipUrl?: string; file?: File; ownerHandle?: string }) => {
       const url = `/api/w/${workspaceId}/today/items/${itemId}/footage`
       if (input.file) {
         const form = new FormData()
         form.append('file', input.file)
+        // The upload arm carries the handle too, and needs it MORE than the paste does: a file names
+        // nobody, and a clip we cannot credit is a clip we may not use (D15).
+        if (input.ownerHandle) form.append('ownerHandle', input.ownerHandle)
         return post(url, undefined, { body: form })
       }
-      return post(url, { clipUrl: input.clipUrl })
+      return post(url, {
+        clipUrl: input.clipUrl,
+        ...(input.ownerHandle ? { ownerHandle: input.ownerHandle } : {}),
+      })
     },
     [post, workspaceId],
   )
@@ -227,6 +248,7 @@ export function TodayCard({
     async (paused: boolean) => {
       setPauseBusy(true)
       setRefusal(null)
+      setNotice(null)
       const result = await post(`/api/w/${workspaceId}/today/routine/pause`, {
         paused,
         reason: paused ? pauseReason.trim() || null : null,
@@ -236,6 +258,10 @@ export function TodayCard({
       else {
         setPauseOpen(false)
         setPauseReason('')
+        // The route's own sentence, not a second one written here. It names the piece a pause could
+        // NOT take back — already handed to Instagram — which the card cannot show any other way.
+        const message = result.data?.message
+        setNotice(typeof message === 'string' && message.trim() ? message : null)
       }
     },
     [pauseReason, post, workspaceId],
@@ -334,6 +360,15 @@ export function TodayCard({
           className="mb-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12.5px] leading-snug text-destructive"
         >
           {refusal}
+        </p>
+      )}
+
+      {notice && (
+        <p
+          role="status"
+          className="mb-3 rounded-md border border-black/10 bg-muted/40 px-3 py-2 text-[12.5px] leading-snug text-foreground"
+        >
+          {notice}
         </p>
       )}
 

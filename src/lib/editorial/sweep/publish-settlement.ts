@@ -75,6 +75,11 @@ export async function runPublishSettlement(ctx: SweepContext): Promise<PublishSe
     statuses: ['publishing'],
     orderBy: { column: 'updated_at', ascending: true },
     limit: MAX_IN_FLIGHT_SCANNED,
+    // The ONE sweep that runs for a stopped routine. A piece handed to Post for Me before a pause is
+    // deliberately left `publishing` by `cancelUnexecutedItems`; without this it would sit there for
+    // good and the card would never learn whether it posted. Recording what the provider already did
+    // is not doing work for a paused routine.
+    includeStoppedRoutines: true,
   })
   summary.inFlight = items.length
 

@@ -147,6 +147,18 @@ export interface LoadSweepItemsParams {
   slotAtOnOrBefore?: Date
   orderBy?: { column: 'slot_at' | 'updated_at' | 'created_at'; ascending?: boolean }
   limit?: number
+  /**
+   * Also return items whose routine is PAUSED (or archived), as long as its workspace is not.
+   *
+   * ONE sweep sets this: publish settlement. A piece in `publishing` was handed to Post for Me
+   * before the pause, and `cancelUnexecutedItems` deliberately leaves it alone — so if settlement
+   * only ever looked at active routines, pausing between the submission and the webhook would
+   * strand that piece in `publishing` for good, with the card never learning whether it posted.
+   *
+   * Recording what a provider already did is not "doing work for a paused routine". Every sweep
+   * that STARTS something leaves this off.
+   */
+  includeStoppedRoutines?: boolean
 }
 
 /**
@@ -183,16 +195,67 @@ export async function loadSweepItems(
 
   const plans = await listPlansByIds(ctx.service, [...new Set(items.map((item) => item.plan_id))])
 
+  let stopped: Map<string, EditorialRoutineRow> | null = null
+  if (params.includeStoppedRoutines) {
+    const missing = [...new Set([...plans.values()].map((plan) => plan.routine_id))].filter(
+      (routineId) => !ctx.routines.has(routineId),
+    )
+    stopped = await listRoutinesById(ctx.service, missing)
+  }
+
   const out: SweepItem[] = []
   for (const item of items) {
     const plan = plans.get(item.plan_id)
     if (!plan) continue
-    const routine = ctx.routines.get(plan.routine_id)
+    const routine = ctx.routines.get(plan.routine_id) ?? stopped?.get(plan.routine_id)
     if (!routine) continue
     out.push({ item, plan, routine })
   }
   return out
 }
+
+/**
+ * Routines by id, WHATEVER their status, as long as the workspace is not archived.
+ *
+ * The `client_workspaces!inner` join is the same FILTER `listActiveRoutines` uses and is the half
+ * that must not be relaxed: an archived workspace runs nothing at all, including settlement, because
+ * the archive trigger has already cancelled its items and there is nothing left to record.
+ */
+async function listRoutinesById(
+  service: SupabaseClient,
+  ids: string[],
+): Promise<Map<string, EditorialRoutineRow>> {
+  if (ids.length === 0) return new Map()
+  const { data, error } = await service
+    .from('editorial_routines')
+    .select(`${ROUTINE_SWEEP_COLUMNS}, client_workspaces!inner(archived_at)`)
+    .in('id', ids)
+    .is('client_workspaces.archived_at', null)
+
+  if (error) throw new Error(`editorial_routines by-id read failed: ${error.message}`)
+  return new Map(
+    ((data ?? []) as (EditorialRoutineRow & { client_workspaces?: unknown })[]).map((row) => {
+      const { client_workspaces: _joined, ...routine } = row
+      return [routine.id, routine as EditorialRoutineRow]
+    }),
+  )
+}
+
+/**
+ * The routine columns the sweeps read. Spelled out rather than `select('*')` for the reason
+ * `routine-store.ts` gives: a column a later migration adds would otherwise start appearing in one
+ * reader's rows and not the other's.
+ */
+const ROUTINE_SWEEP_COLUMNS = `
+  id, client_workspace_id, owner_user_id, status, timezone,
+  morning_time, deadline_time, slot_times,
+  max_pieces, silence_cap, weekend_max_pieces,
+  publish_enabled, platforms, scan_platforms,
+  format_preferences, off_limits, cleared_footage_accounts,
+  paused_at, paused_by, pause_reason,
+  created_by, updated_by, created_at, updated_at,
+  last_morning_run_date, last_weekly_review_week
+`
 
 // ─── The run ledger ──────────────────────────────────────────────────────────────────────────────
 

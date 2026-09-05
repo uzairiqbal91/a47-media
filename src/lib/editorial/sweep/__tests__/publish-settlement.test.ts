@@ -11,6 +11,7 @@ import {
   itemRow,
   notifications,
   planRow,
+  routineRow,
 } from './world'
 
 const executing = () =>
@@ -134,6 +135,43 @@ describe('publish settlement (ENG-534)', () => {
     // and writing it here would silence the notice a genuinely stuck submission needs.
     expect(eventsOfType(db, 'publish_stalled')).toHaveLength(0)
     expect(eventsOfType(db, 'publish_reset')).toHaveLength(1)
+  })
+
+  it('settles a piece whose routine was PAUSED mid-flight', async () => {
+    // ENG-534. `cancelUnexecutedItems` deliberately leaves a `publishing` row alone, so if settlement
+    // only ever looked at ACTIVE routines the piece would sit there for good and the card would never
+    // learn whether it posted. Recording what the provider already did is not doing work for a paused
+    // routine — it is the only way the client finds out.
+    const db = buildDb({
+      routines: [routineRow({ status: 'paused', paused_at: '2026-09-06T11:50:00.000Z' })],
+      plans: [planRow({ status: 'cancelled', failure_reason: 'Routine paused by the client.' })],
+      items: [publishing()],
+      posts: [post({ status: 'completed', url: 'https://instagram.com/p/abc' })],
+    })
+
+    const summary = await runPublishSettlement(await buildContext(db))
+
+    expect(summary.published).toBe(1)
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'published',
+      published_url: 'https://instagram.com/p/abc',
+    })
+  })
+
+  it('does NOT settle a piece whose WORKSPACE is archived', async () => {
+    // The archive trigger has already cancelled that workspace's items; an archived workspace runs
+    // nothing at all, and the `client_workspaces!inner` join is what keeps that true.
+    const db = buildDb({
+      workspaces: [{ id: '11111111-1111-4111-8111-111111111111', archived_at: '2026-09-05T00:00:00.000Z', created_by: 'x' }],
+      routines: [routineRow({ status: 'paused' })],
+      plans: [planRow({ status: 'cancelled' })],
+      items: [publishing()],
+      posts: [post({ status: 'completed', url: 'https://instagram.com/p/abc' })],
+    })
+
+    const summary = await runPublishSettlement(await buildContext(db))
+    expect(summary).toMatchObject({ inFlight: 0, published: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing' })
   })
 
   it('does not reset a piece whose dispatch is only seconds old', async () => {
