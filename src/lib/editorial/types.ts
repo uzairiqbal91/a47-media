@@ -194,11 +194,33 @@ export const PLAN_EVENT_TYPES = [
   'confirmed_silence',
   'held',
   'execution_queued',
+  /** ENG-534: the execution sweep started making this piece (an agent turn, or the compositor). */
+  'making',
   'made',
+  /**
+   * ENG-534: the piece was made in a DIFFERENT format from the one the plan proposed, and the swap
+   * is recorded rather than silent. Today that is only `clip_reel` → `carousel` when the compositor
+   * could not use the footage; the payload carries the stage and the reason in plain words.
+   */
+  'format_fallback',
   'format_mismatch',
+  /**
+   * ENG-534: `content_outputs.review_status` was stamped `approved` from the decision ALREADY on
+   * the plan row (a human tap, or the 11:00 silence deadline). The payload records which, and
+   * whether the piece was auto-approved — this is the audit trail for the D5 reversal.
+   */
+  'approved_from_plan',
+  /** ENG-534: the agent turn or the compositor failed, or the reaper found the piece stuck. */
+  'execution_failed',
   'scheduled',
+  /** ENG-534: handed to the publisher at its slot time; settlement decides published vs failed. */
+  'publish_dispatched',
   'published',
   'publish_failed',
+  /** ENG-534: a submission has been in flight far longer than it should be. Observed, not failed. */
+  'publish_stalled',
+  /** ENG-534: every effective piece on the plan reached a terminal state. */
+  'completed',
   'cancelled',
   'footage_supplied',
   'paused',
@@ -208,14 +230,87 @@ export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
 export type PlanEventType = KnownPlanEventType | (string & {})
 export const planEventTypeSchema = z.string().min(1).max(64)
 
-/** The reasons a piece is held rather than queued. Stored in `held_reason`, shown on the card. */
+/**
+ * The reasons a piece is held rather than queued. Stored in `held_reason`, shown on the card.
+ *
+ * ── `held` is not `failed` ──
+ * Every reason here describes a piece that is FINE and is waiting for a person. The card says so,
+ * and a human can still take it forward from the workspace. A reason that means "this piece is
+ * broken" belongs in `failure_reason`, not here — see {@link FAILURE_REASONS}.
+ *
+ * ⚠ THE SINGLE LIST. `daily_plan_items.held_reason` has no CHECK constraint, so nothing in the
+ * database will refuse a code that is not written down here. The card's label map
+ * (`HELD_REASON_SENTENCES` in `src/components/workspace/today/today-copy.ts`) is keyed on these
+ * strings and falls back to `Held: <code>` for one it does not know — which is legible but is not
+ * the product. Add a code here and a sentence there in the same change.
+ */
 export const HELD_REASONS = {
   /** §7's narrowing: the agent flagged a risk and nobody answered, so it does not go out unread. */
   riskFlaggedOnSilence: 'risk_flagged_on_silence',
   /** §7's hard daily cap: silence may not publish more than the routine's `silence_cap`. */
   silenceCap: 'silence_cap',
+  /**
+   * ENG-534. A produced video brief is a hand-off, not a generation: nothing in this system makes
+   * one unattended, so the plan writes the brief onto the item and waits for a person.
+   */
+  videoBriefForHuman: 'video_brief_for_human',
+  /** ENG-534. The slot came round and the workspace has no connected Instagram account. */
+  noConnection: 'no_connection',
+  /**
+   * ENG-534. A regulated client's piece needs an INDEPENDENT human approver through the compliance
+   * gate. The routine never waives that: the recorded plan decision authorises publishing, not
+   * compliance approval, so the piece stops here and the client is told it is waiting.
+   */
+  complianceApprovalRequired: 'compliance_approval_required',
+  /** ENG-534. The routine's `publish_enabled` is off — pieces are made but nothing goes out. */
+  publishingDisabled: 'publishing_disabled',
+  /**
+   * ENG-534. The connected-account lookup matched MORE than one row. "We could not tell" is not
+   * "not connected", and an unattended publisher must not guess which account a client meant.
+   */
+  connectionAmbiguous: 'connection_ambiguous',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
+
+/**
+ * The machine-readable prefixes `daily_plan_items.failure_reason` carries (ENG-534).
+ *
+ * The column is free text and what the client reads is the PLAIN SENTENCE after the prefix — these
+ * exist so the weekly review (U8) and an operator grepping production can group failures without
+ * parsing English. Written as a prefix rather than a second column because a failure's sentence and
+ * its class are the same fact, and a column nobody writes is a column that lies.
+ */
+export const FAILURE_REASONS = {
+  /** The piece was made in a format the plan did not ask for. Never a quiet substitution. */
+  formatMismatch: 'format_mismatch',
+  /** The agent turn reached a terminal failure. The task's own reason follows the prefix. */
+  agentFailed: 'agent_failed',
+  /** The agent turn was cancelled — by a person, or by the runtime's reconciler. */
+  agentCancelled: 'agent_cancelled',
+  /** The turn said it succeeded but no content output could be found for it. */
+  outputMissing: 'output_missing',
+  /** The piece sat in `making` with no live agent turn behind it. The reaper closed it. */
+  staleMaking: 'stale_making',
+  /** A publish gate refused the piece. The gate's own sentence follows the prefix. */
+  publishRefused: 'publish_refused',
+  /** Post for Me settled the submission as failed. The provider's message follows the prefix. */
+  publishFailed: 'publish_failed',
+  /** The compositor and the carousel fallback both failed. */
+  clipReelFailed: 'clip_reel_failed',
+} as const
+export type FailureReasonCode = (typeof FAILURE_REASONS)[keyof typeof FAILURE_REASONS]
+
+/**
+ * `<code>: <plain sentence>` — the one spelling of a failure reason.
+ *
+ * A helper rather than a template literal at each call site: eight call sites writing
+ * `` `${code}: ${reason}` `` is eight chances to write `${code} - ${reason}` instead, and the
+ * weekly review's grouping is a prefix match.
+ */
+export function failureReason(code: FailureReasonCode, detail: string): string {
+  const trimmed = detail.trim().replace(/\s+/g, ' ')
+  return trimmed ? `${code}: ${trimmed}` : code
+}
 
 // ─── The four new notification types ─────────────────────────────────────────────────────────────
 

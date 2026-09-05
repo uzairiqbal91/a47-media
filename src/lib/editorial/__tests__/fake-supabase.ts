@@ -316,7 +316,37 @@ class FakeQuery implements PromiseLike<Result> {
   }
 
   lt(column: string, value: unknown) {
-    this.filters.push({ apply: (row) => String(readPath(row, column)) < String(value) })
+    return this.compare(column, value, (a, b) => a < b)
+  }
+
+  lte(column: string, value: unknown) {
+    return this.compare(column, value, (a, b) => a <= b)
+  }
+
+  gt(column: string, value: unknown) {
+    return this.compare(column, value, (a, b) => a > b)
+  }
+
+  gte(column: string, value: unknown) {
+    return this.compare(column, value, (a, b) => a >= b)
+  }
+
+  /**
+   * The four ordered comparisons, on ONE definition (ENG-534 added three of them for the sweeps).
+   *
+   * NULL never matches, in either direction — Postgres compares nothing to NULL and answers
+   * unknown, which is not a match. Spelling that out matters here: `slot_at <= now` must not sweep
+   * up an item with no slot, and a fake that stringified `null` to `"null"` would sort it BEFORE
+   * every ISO timestamp and hand the publisher a piece with no slot time at all.
+   */
+  private compare(column: string, value: unknown, test: (a: string, b: string) => boolean) {
+    this.filters.push({
+      apply: (row) => {
+        const left = readPath(row, column)
+        if (left === null || left === undefined || value === null || value === undefined) return false
+        return test(String(left), String(value))
+      },
+    })
     return this
   }
 
