@@ -75,7 +75,7 @@ const MAX_SLOTS = 4
  * the system already believes about them cannot tell whether the answers they are about to give are
  * corrections or repetitions.
  */
-export function KnownBlock({
+function KnownBlock({
   label,
   children,
 }: {
@@ -99,14 +99,12 @@ function PickCard({
   onClick,
   title,
   note,
-  meta,
   disabled,
 }: {
   selected: boolean
   onClick: () => void
   title: React.ReactNode
   note?: React.ReactNode
-  meta?: React.ReactNode
   disabled?: boolean
 }) {
   return (
@@ -134,7 +132,6 @@ function PickCard({
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium text-foreground">{title}</span>
         {note && <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{note}</span>}
-        {meta && <span className="mt-2 block">{meta}</span>}
       </span>
     </button>
   )
