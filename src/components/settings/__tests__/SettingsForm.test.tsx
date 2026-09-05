@@ -21,6 +21,7 @@ const user = { id: 'publisher-1', email: 'creator@example.com', identities: [{ p
 const props = {
   user,
   publisher: null,
+  hasPassword: true,
 }
 
 describe('SettingsForm', () => {

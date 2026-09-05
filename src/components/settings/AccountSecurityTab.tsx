@@ -12,13 +12,13 @@ function providerName(provider: string) {
   return provider.charAt(0).toUpperCase() + provider.slice(1)
 }
 
-export function AccountSecurityTab({ user }: { user: User }) {
+export function AccountSecurityTab({ user, hasPassword }: { user: User; hasPassword: boolean | null }) {
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [passwordAdded, setPasswordAdded] = useState(false)
   const providers = Array.from(new Set((user.identities ?? []).map((identity) => identity.provider).filter(Boolean)))
-  const hasEmailIdentity = providers.includes('email')
-  const hasPassword = hasEmailIdentity || passwordAdded
-  const passwordMode = hasPassword ? 'change' : 'add'
+  const passwordIsConfigured = hasPassword || passwordAdded
+  const passwordStatusUnavailable = hasPassword === null && !passwordAdded
+  const passwordMode = passwordIsConfigured ? 'change' : 'add'
   return (
     <div className="max-w-2xl space-y-4">
       <section aria-labelledby="sign-in-heading" className="rounded-xl border border-border bg-card p-5 sm:p-6">
@@ -67,14 +67,22 @@ export function AccountSecurityTab({ user }: { user: User }) {
           <div>
             <h3 id="password-heading" className="font-display text-xl font-medium">Password</h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              {hasPassword
+              {passwordStatusUnavailable
+                ? 'Password status is temporarily unavailable.'
+                : passwordIsConfigured
                 ? 'Use a unique password with at least eight characters.'
                 : 'Google will remain connected as a sign-in method.'}
             </p>
           </div>
         </div>
-        <Button type="button" variant="outline" className="mt-5" onClick={() => setPasswordOpen(true)}>
-          {hasPassword ? 'Change password' : 'Add password'}
+        <Button
+          type="button"
+          variant="outline"
+          className="mt-5"
+          disabled={passwordStatusUnavailable}
+          onClick={() => setPasswordOpen(true)}
+        >
+          {passwordStatusUnavailable ? 'Password status unavailable' : passwordIsConfigured ? 'Change password' : 'Add password'}
         </Button>
       </section>
 

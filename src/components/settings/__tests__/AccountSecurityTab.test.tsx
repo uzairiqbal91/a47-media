@@ -32,7 +32,7 @@ describe('AccountSecurityTab', () => {
     } as unknown as User
     const user = userEvent.setup()
 
-    render(<AccountSecurityTab user={googleUser} />)
+    render(<AccountSecurityTab user={googleUser} hasPassword={false} />)
 
     expect(screen.getByRole('heading', { name: 'Password' })).toBeInTheDocument()
     expect(screen.getByText('Google will remain connected as a sign-in method.')).toBeInTheDocument()
@@ -70,10 +70,36 @@ describe('AccountSecurityTab', () => {
     expect(screen.getByRole('button', { name: 'Change password' })).toBeInTheDocument()
   })
 
+  it('shows Change password when the server confirms a Google user already has a password', () => {
+    const googleUser = {
+      email: 'oauth@example.com',
+      identities: [{ provider: 'google' }],
+    } as unknown as User
+
+    render(<AccountSecurityTab user={googleUser} hasPassword />)
+
+    expect(screen.getByRole('button', { name: 'Change password' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add password' })).not.toBeInTheDocument()
+  })
+
+  it('does not offer a password action when the server cannot verify password status', () => {
+    const googleUser = {
+      email: 'oauth@example.com',
+      identities: [{ provider: 'google' }],
+    } as unknown as User
+
+    render(<AccountSecurityTab user={googleUser} hasPassword={null} />)
+
+    expect(screen.getByText('Password status is temporarily unavailable.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Password status unavailable' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Add password' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument()
+  })
+
   it('lets a user with password authentication change their password', async () => {
     const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }, { provider: 'google' }] } as unknown as User
     const user = userEvent.setup()
-    render(<AccountSecurityTab user={emailUser} />)
+    render(<AccountSecurityTab user={emailUser} hasPassword />)
 
     expect(screen.getByRole('heading', { name: 'Sign-in methods' }).closest('section')).toHaveClass(
       'rounded-xl',
@@ -105,7 +131,7 @@ describe('AccountSecurityTab', () => {
       identities: [{ provider: 'email' }, { provider: 'google' }],
     } as unknown as User
 
-    render(<AccountSecurityTab user={user} />)
+    render(<AccountSecurityTab user={user} hasPassword />)
 
     const section = screen.getByRole('heading', { name: 'Sign-in methods' }).closest('section')
     expect(section?.querySelector('svg.lucide-fingerprint-pattern')).toBeInTheDocument()
@@ -117,7 +143,7 @@ describe('AccountSecurityTab', () => {
     signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: new Error('Invalid login credentials') })
     const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }] } as unknown as User
     const user = userEvent.setup()
-    render(<AccountSecurityTab user={emailUser} />)
+    render(<AccountSecurityTab user={emailUser} hasPassword />)
 
     await user.click(screen.getByRole('button', { name: 'Change password' }))
     await user.type(screen.getByLabelText('Current password'), 'wrong-password')

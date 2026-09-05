@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 interface SettingsFormProps {
   user: User
   publisher: Publisher | null
+  hasPassword: boolean | null
 }
 
 type SettingsSection = {
@@ -57,7 +58,7 @@ function resolveSection(tab: string | null): Section {
   return found?.value ?? 'profile'
 }
 
-export function SettingsForm({ user, publisher }: SettingsFormProps) {
+export function SettingsForm({ user, publisher, hasPassword }: SettingsFormProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const section = resolveSection(searchParams.get('tab'))
@@ -144,7 +145,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
         </header>
 
         {section === 'profile' && <ProfileTab user={user} publisher={publisher} />}
-        {section === 'security' && <AccountSecurityTab user={user} />}
+        {section === 'security' && <AccountSecurityTab user={user} hasPassword={hasPassword} />}
         {section === 'credits' && <BillingTab />}
         {section === 'usage' && <UsageTab />}
       </section>

@@ -29,7 +29,7 @@ describe('SettingsDialog', () => {
   })
 
   it('presents an accessible, inset mobile modal with safe-area clearance', () => {
-    render(<SettingsDialog user={user} publisher={null} closeMode="dashboard" />)
+    render(<SettingsDialog user={user} publisher={null} hasPassword={false} closeMode="dashboard" />)
 
     const dialog = screen.getByRole('dialog', { name: 'Settings' })
     expect(dialog).toHaveClass('left-1/2', 'top-1/2', 'w-[calc(100%-1.5rem)]', 'max-w-lg')
@@ -45,7 +45,7 @@ describe('SettingsDialog', () => {
 
   it('uses the dashboard destination for Escape and the shared Close control', async () => {
     const userEventApi = userEvent.setup()
-    render(<SettingsDialog user={user} publisher={null} closeMode="dashboard" />)
+    render(<SettingsDialog user={user} publisher={null} hasPassword={false} closeMode="dashboard" />)
 
     await userEventApi.keyboard('{Escape}')
     expect(replace).toHaveBeenCalledWith('/dashboard')
@@ -63,7 +63,7 @@ describe('SettingsDialog', () => {
     document.body.append(opener)
     document.body.append(explicitOpener)
     opener.focus()
-    const { unmount } = render(<SettingsDialog user={user} publisher={null} closeMode="back" />)
+    const { unmount } = render(<SettingsDialog user={user} publisher={null} hasPassword={false} closeMode="back" />)
 
     await userEventApi.click(screen.getByRole('button', { name: 'Close' }))
     expect(back).toHaveBeenCalledOnce()

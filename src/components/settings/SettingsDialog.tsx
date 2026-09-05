@@ -10,10 +10,11 @@ import { useRef } from 'react'
 interface SettingsDialogProps {
   user: User
   publisher: Publisher | null
+  hasPassword: boolean | null
   closeMode: 'back' | 'dashboard'
 }
 
-export function SettingsDialog({ user, publisher, closeMode }: SettingsDialogProps) {
+export function SettingsDialog({ user, publisher, hasPassword, closeMode }: SettingsDialogProps) {
   const router = useRouter()
   const openerRef = useRef<HTMLElement | null>(null)
 
@@ -82,7 +83,7 @@ export function SettingsDialog({ user, publisher, closeMode }: SettingsDialogPro
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 lg:px-8 lg:py-6">
-          <SettingsForm user={user} publisher={publisher} />
+          <SettingsForm user={user} publisher={publisher} hasPassword={hasPassword} />
         </div>
       </DialogContent>
     </Dialog>
