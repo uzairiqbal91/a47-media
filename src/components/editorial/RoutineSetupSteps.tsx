@@ -1,0 +1,761 @@
+'use client'
+
+/**
+ * ENG-538 (ENG-529 U7) — the five screens of "Set up my newsroom".
+ *
+ * ── The interaction model ──
+ * Every step is answerable by TAPPING. The default path — a client who agrees with everything — is
+ * six taps end to end and requires no typing at all, which is the bar this replaces: the automation
+ * instruction box it stands in for is a blank textarea whose quality decides what gets made.
+ *
+ * Two Mobbin patterns are load-bearing here rather than decorative:
+ *   • Grammarly's pick-one cards. A choice is a card you tap, not a control you operate. Every
+ *     card that is already the answer is already selected, so "next" is a valid action from the
+ *     moment a step appears.
+ *   • Every step opens with what the platform ALREADY KNOWS, read-only, instead of asking for it.
+ *     The beat, the brand notes' tier-1 outlets, the brand book's existing banned beats and the
+ *     Instagram connection are all shown, none of them are questions. Re-asking a client something
+ *     their own brand record already holds is how a five-step interview becomes a fifteen-step one.
+ *
+ * ── Phone ──
+ * No `DesktopOnly` and no desktop-only control: every step is a single column that reflows, the
+ * times are native `<input type="time">` (which is a wheel picker on iOS, not a text field), and
+ * the timezone is a native `<select>` (a native picker, not a Radix popover that has to be dragged).
+ * The wrapper gates on `isResolved` before it chooses a progress indicator; nothing here needs to
+ * know the viewport.
+ */
+
+import { useState } from 'react'
+import { Check, Info, Loader2, Plus, X } from 'lucide-react'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { cn } from '@/lib/utils'
+import { OFF_LIMITS_PROMPTS, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
+import { OFF_LIMITS_KEYS } from '@/lib/editorial/types'
+import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/routine-setup'
+import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
+import type { RoutineDraft } from '@/lib/editorial/routine-draft'
+
+export interface StepProps {
+  workspaceId: string
+  draft: RoutineDraft
+  patch: (next: Partial<RoutineDraft>) => void
+  context: RoutineSetupContext
+}
+
+/** The times the interview offers. Anything else is typed into the native control. */
+const TIMEZONE_CHOICES = [
+  'Asia/Dubai',
+  'Asia/Riyadh',
+  'Asia/Qatar',
+  'Asia/Kuwait',
+  'Asia/Bahrain',
+  'Asia/Muscat',
+  'Asia/Karachi',
+  'Asia/Kuala_Lumpur',
+  'Asia/Singapore',
+  'Europe/London',
+  'UTC',
+]
+
+const MAX_SLOTS = 4
+
+// ─── Shared furniture ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What the platform already knows, shown instead of asked.
+ *
+ * Deliberately not a form control and deliberately not collapsible: a client who cannot see what
+ * the system already believes about them cannot tell whether the answers they are about to give are
+ * corrections or repetitions.
+ */
+export function KnownBlock({
+  label,
+  children,
+}: {
+  label: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="rounded-lg border border-border bg-muted/40 p-4">
+      <p className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+        {label}
+      </p>
+      <div className="text-sm leading-relaxed text-foreground">{children}</div>
+    </div>
+  )
+}
+
+/** A tappable answer. Selected ones look selected before they are touched. */
+function PickCard({
+  selected,
+  onClick,
+  title,
+  note,
+  meta,
+  disabled,
+}: {
+  selected: boolean
+  onClick: () => void
+  title: React.ReactNode
+  note?: React.ReactNode
+  meta?: React.ReactNode
+  disabled?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={selected}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        'flex w-full items-start gap-3 rounded-lg border p-4 text-left transition-colors',
+        selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:bg-muted/50',
+        disabled && 'cursor-not-allowed opacity-60',
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          'mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border',
+          selected ? 'border-primary bg-primary text-primary-foreground' : 'border-border',
+        )}
+      >
+        {selected && <Check className="h-3.5 w-3.5" />}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium text-foreground">{title}</span>
+        {note && <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{note}</span>}
+        {meta && <span className="mt-2 block">{meta}</span>}
+      </span>
+    </button>
+  )
+}
+
+/** One number from a short range, as chips. One tap, no keyboard, no stepper to hold down. */
+function NumberChips({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  onChange: (next: number) => void
+}) {
+  const options = []
+  for (let n = min; n <= max; n += 1) options.push(n)
+  return (
+    <div>
+      <p className="mb-2 text-sm font-medium text-foreground">{label}</p>
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>
+        {options.map((option) => (
+          <button
+            key={option}
+            type="button"
+            role="radio"
+            aria-checked={value === option}
+            onClick={() => onChange(option)}
+            className={cn(
+              'min-w-11 rounded-md border px-3 py-2 text-sm transition-colors',
+              value === option
+                ? 'border-primary bg-primary text-primary-foreground'
+                : 'border-border bg-card hover:bg-muted/50',
+            )}
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ─── Step 1 — Your beat ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * The beat is SHOWN, and only the chips are editable.
+ *
+ * The routine deliberately stores no beat of its own: the morning run reads `loadWorkspaceBeat`,
+ * the same resolved beat the trending scan uses. A third place a beat could live is a third answer
+ * to "what does this client cover", and the two that exist already disagree often enough.
+ */
+export function StepBeat({ draft, patch, context }: StepProps) {
+  const [typed, setTyped] = useState('')
+
+  const addBeat = () => {
+    const beat = typed.replace(/\s+/g, ' ').trim().slice(0, PRIMARY_BEAT_MAX_CHARS)
+    if (!beat) return
+    if (draft.primaryBeats.some((existing) => existing.toLowerCase() === beat.toLowerCase())) {
+      setTyped('')
+      return
+    }
+    if (draft.primaryBeats.length >= PRIMARY_BEATS_MAX) return
+    patch({ primaryBeats: [...draft.primaryBeats, beat] })
+    setTyped('')
+  }
+
+  return (
+    <div className="grid gap-5">
+      <KnownBlock label="What I already know about your beat">
+        {context.beat ? (
+          <p>{context.beat}</p>
+        ) : (
+          <p className="text-muted-foreground">
+            No brand voice on file yet, so I will work from the topics below and your feeds.
+          </p>
+        )}
+      </KnownBlock>
+
+      <div>
+        <label htmlFor="routine-beat-add" className="mb-1 block text-sm font-medium text-foreground">
+          Anything the beat is missing?
+        </label>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Optional. Add a topic and I will weigh it when I pick stories. Up to {PRIMARY_BEATS_MAX}.
+        </p>
+
+        {draft.primaryBeats.length > 0 && (
+          <div className="mb-3 flex flex-wrap gap-2">
+            {draft.primaryBeats.map((beat) => (
+              <Badge key={beat} variant="secondary" className="gap-1.5 py-1 pl-3 pr-1.5 text-sm">
+                {beat}
+                <button
+                  type="button"
+                  aria-label={`Remove ${beat}`}
+                  onClick={() =>
+                    patch({ primaryBeats: draft.primaryBeats.filter((item) => item !== beat) })
+                  }
+                  className="rounded-full p-0.5 hover:bg-foreground/10"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </Badge>
+            ))}
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          <Input
+            id="routine-beat-add"
+            value={typed}
+            maxLength={PRIMARY_BEAT_MAX_CHARS}
+            placeholder="e.g. UAE fintech"
+            onChange={(event) => setTyped(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              addBeat()
+            }}
+          />
+          <Button type="button" variant="outline" onClick={addBeat} disabled={!typed.trim()}>
+            <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+            Add
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Step 2 — What to read ───────────────────────────────────────────────────────────────────────
+
+export interface StepReadingProps extends StepProps {
+  /** Adds a publication through the existing feeds route, which probes and refuses in plain English. */
+  onAddFeed: (input: { name: string; feedUrl: string }) => Promise<{ ok: boolean; error?: string }>
+}
+
+export function StepReading({ draft, patch, context, onAddFeed }: StepReadingProps) {
+  const [name, setName] = useState('')
+  const [url, setUrl] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [addError, setAddError] = useState<string | null>(null)
+
+  const toggleSuggestion = (feedUrl: string) => {
+    const on = draft.suggestionFeedUrls.includes(feedUrl)
+    patch({
+      suggestionFeedUrls: on
+        ? draft.suggestionFeedUrls.filter((item) => item !== feedUrl)
+        : [...draft.suggestionFeedUrls, feedUrl],
+    })
+  }
+
+  const groups: { tier: 'tier1' | 'tier2' | 'global'; heading: string; blurb: string }[] = [
+    { tier: 'tier1', heading: 'Papers of record', blurb: 'The dailies your readers already read.' },
+    { tier: 'tier2', heading: 'Lifestyle and listings', blurb: 'Colour and weekend stories, not the lead.' },
+    { tier: 'global', heading: 'International wires', blurb: 'For the global slot, when a world story has a local angle.' },
+  ]
+
+  const submitFeed = async () => {
+    if (!name.trim() || !url.trim()) return
+    setAdding(true)
+    setAddError(null)
+    const result = await onAddFeed({ name: name.trim(), feedUrl: url.trim() })
+    setAdding(false)
+    if (result.ok) {
+      setName('')
+      setUrl('')
+      return
+    }
+    // The feeds route answers with a sentence a client can act on ("that address is a web page, not
+    // a feed"), and it is shown verbatim. Replacing it with our own wording would lose the only part
+    // that tells them whether to try a different link or a different site.
+    setAddError(result.error ?? 'Could not add that link.')
+  }
+
+  return (
+    <div className="grid gap-5">
+      {context.tier1SourcesHint && (
+        <KnownBlock label="Your brand notes mention">
+          {/* A HINT, never a source. Nothing here is fetched: these are outlets the client told us
+              they trust, which raises a source's ranking in research and is a different thing from
+              a feed we can read every morning. */}
+          <p className="whitespace-pre-line">{context.tier1SourcesHint}</p>
+          <p className="mt-2 text-xs text-muted-foreground">
+            These raise a source’s ranking when I research a story. They are not feeds — tick below
+            what I should read each morning.
+          </p>
+        </KnownBlock>
+      )}
+
+      {groups.map((group) => {
+        const items = context.suggestions.filter((suggestion) => suggestion.tier === group.tier)
+        if (items.length === 0) return null
+        return (
+          <div key={group.tier}>
+            <p className="text-sm font-medium text-foreground">{group.heading}</p>
+            <p className="mb-3 text-xs text-muted-foreground">{group.blurb}</p>
+            <div className="grid gap-2">
+              {items.map((suggestion) => (
+                <PickCard
+                  key={suggestion.feedUrl}
+                  selected={draft.suggestionFeedUrls.includes(suggestion.feedUrl)}
+                  onClick={() => toggleSuggestion(suggestion.feedUrl)}
+                  title={suggestion.name}
+                  note={suggestion.note}
+                />
+              ))}
+            </div>
+          </div>
+        )
+      })}
+
+      {context.customFeeds.length > 0 && (
+        <div>
+          <p className="mb-3 text-sm font-medium text-foreground">Publications you added</p>
+          <div className="grid gap-2">
+            {context.customFeeds.map((feed) => (
+              <PickCard
+                key={feed.id}
+                selected={draft.customFeedIds.includes(feed.id)}
+                onClick={() =>
+                  patch({
+                    customFeedIds: draft.customFeedIds.includes(feed.id)
+                      ? draft.customFeedIds.filter((id) => id !== feed.id)
+                      : [...draft.customFeedIds, feed.id],
+                  })
+                }
+                title={feed.name}
+                note={feed.homepage_url ?? feed.feed_url}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-lg border border-border p-4">
+        <p className="mb-1 text-sm font-medium text-foreground">Add a publication</p>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Paste the feed link. I will read it now and tell you if it is not one.
+        </p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Input
+            aria-label="Publication name"
+            placeholder="Publication name"
+            value={name}
+            maxLength={120}
+            onChange={(event) => setName(event.target.value)}
+          />
+          <Input
+            aria-label="Feed link"
+            placeholder="https://example.com/feed"
+            value={url}
+            maxLength={2000}
+            onChange={(event) => setUrl(event.target.value)}
+          />
+        </div>
+        {addError && <p className="mt-2 text-sm text-destructive">{addError}</p>}
+        <Button
+          type="button"
+          variant="outline"
+          className="mt-3"
+          disabled={adding || !name.trim() || !url.trim()}
+          onClick={() => void submitFeed()}
+        >
+          {adding ? (
+            <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+          )}
+          Add publication
+        </Button>
+      </div>
+
+      {context.unavailableFeeds.length > 0 && (
+        <div className="rounded-lg border border-dashed border-border p-4">
+          <p className="mb-2 text-sm font-medium text-muted-foreground">
+            Asked for, but not available
+          </p>
+          {/* Shown as unavailable WITH the reason, never as a tickable option. A dead feed offered
+              as a choice is a source the client believes they read and never see a story from. */}
+          <ul className="grid gap-2">
+            {context.unavailableFeeds.map((entry) => (
+              <li key={entry.name} className="text-xs leading-relaxed text-muted-foreground">
+                <span className="font-medium text-foreground">{entry.name}</span> — {entry.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Step 3 — Off limits ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * The four classes, ON by default, each with one plain sentence saying what turning it on stops.
+ *
+ * The workspace's EXISTING banned beats are shown read-only above them, and that block is not
+ * decoration: saving here writes the merged list through the guideline saver as an `am_inline` edit,
+ * which stamps `confirmed by AM` on the whole field. That claim is only honest if the person saving
+ * has seen every line it covers. Remove this block and the save must drop to `editSource: 'system'`
+ * — see `mirrorOffLimitsToGuideline`.
+ */
+export function StepOffLimits({ draft, patch, context }: StepProps) {
+  return (
+    <div className="grid gap-5">
+      {context.hasGuideline && context.ownBannedBeats.length > 0 && (
+        <KnownBlock label="Your brand book already says never to cover">
+          <ul className="grid gap-1.5">
+            {context.ownBannedBeats.map((line) => (
+              <li key={line} className="leading-relaxed">
+                {line}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-muted-foreground">
+            These stay exactly as they are. What you choose below is added alongside them.
+          </p>
+        </KnownBlock>
+      )}
+
+      <div className="grid gap-2">
+        {OFF_LIMITS_KEYS.map((key) => {
+          const prompt = OFF_LIMITS_PROMPTS[key]
+          return (
+            <div
+              key={key}
+              className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4"
+            >
+              <label htmlFor={`off-limits-${key}`} className="min-w-0 flex-1 cursor-pointer">
+                <span className="block text-sm font-medium text-foreground">{prompt.title}</span>
+                <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                  {prompt.explanation}
+                </span>
+              </label>
+              <Switch
+                id={`off-limits-${key}`}
+                checked={draft.offLimits[key]}
+                onCheckedChange={(checked) =>
+                  patch({ offLimits: { ...draft.offLimits, [key]: checked } })
+                }
+              />
+            </div>
+          )
+        })}
+      </div>
+
+      <div>
+        <label htmlFor="off-limits-extra" className="mb-1 block text-sm font-medium text-foreground">
+          Anything else we should never cover?
+        </label>
+        <p className="mb-2 text-xs text-muted-foreground">
+          Optional, one line.{' '}
+          {context.hasGuideline
+            ? 'This goes into your brand book so the writer sees it too.'
+            : 'This workspace has no brand book yet, so there is nowhere to keep it — set one up first if you need this rule.'}
+        </p>
+        <Textarea
+          id="off-limits-extra"
+          rows={2}
+          maxLength={OFF_LIMITS_EXTRA_MAX_CHARS}
+          value={draft.offLimitsExtra}
+          disabled={!context.hasGuideline}
+          placeholder="e.g. anything about our own funding rounds"
+          onChange={(event) => patch({ offLimitsExtra: event.target.value })}
+        />
+      </div>
+    </div>
+  )
+}
+
+// ─── Step 4 — Formats and footage ────────────────────────────────────────────────────────────────
+
+export function StepFormats({ draft, patch }: StepProps) {
+  const setFootage = (index: number, next: Partial<{ handle: string; permissionNote: string }>) => {
+    patch({
+      clearedFootage: draft.clearedFootage.map((account, i) =>
+        i === index ? { ...account, ...next } : account,
+      ),
+    })
+  }
+
+  return (
+    <div className="grid gap-5">
+      <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
+        <label htmlFor="prefer-clip-reel" className="min-w-0 flex-1 cursor-pointer">
+          <span className="block text-sm font-medium text-foreground">
+            Prefer a short clip reel when we have footage we can use
+          </span>
+          <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+            Reels reach roughly a hundred times what a carousel does on this account. Off, everything
+            is made as a carousel.
+          </span>
+        </label>
+        <Switch
+          id="prefer-clip-reel"
+          checked={draft.preferClipReel}
+          onCheckedChange={(checked) => patch({ preferClipReel: checked })}
+        />
+      </div>
+
+      <NumberChips
+        label="Pieces a day"
+        value={draft.maxPieces}
+        min={1}
+        max={4}
+        onChange={(next) => patch({ maxPieces: next })}
+      />
+      <NumberChips
+        label="Pieces on Saturday and Sunday"
+        value={draft.weekendMaxPieces}
+        min={0}
+        max={4}
+        onChange={(next) => patch({ weekendMaxPieces: next })}
+      />
+
+      <div>
+        <p className="text-sm font-medium text-foreground">Accounts we are cleared to use footage from</p>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Instagram handles, plus how we have permission. Clips from accounts not on this list will
+          wait for a human, and those pieces are made as carousels instead.
+        </p>
+
+        <div className="grid gap-3">
+          {draft.clearedFootage.map((account, index) => (
+            <div key={index} className="rounded-lg border border-border p-3">
+              <div className="flex gap-2">
+                <Input
+                  aria-label={`Instagram handle ${index + 1}`}
+                  placeholder="@handle"
+                  value={account.handle}
+                  maxLength={200}
+                  onChange={(event) => setFootage(index, { handle: event.target.value })}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Remove account ${index + 1}`}
+                  onClick={() =>
+                    patch({ clearedFootage: draft.clearedFootage.filter((_, i) => i !== index) })
+                  }
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+              <Input
+                aria-label={`How do we have permission ${index + 1}`}
+                className="mt-2"
+                placeholder="How do we have permission? e.g. written agreement, 12 Aug"
+                value={account.permissionNote}
+                maxLength={2000}
+                onChange={(event) => setFootage(index, { permissionNote: event.target.value })}
+              />
+              {account.handle.trim() && !account.permissionNote.trim() && (
+                // Not saved without a note, and said here rather than at the last screen: the
+                // playbook's hard limit is never using a clip without a recorded permission, so an
+                // account with no note is the state that limit exists to prevent.
+                <p className="mt-2 text-xs text-destructive">
+                  Say how we have permission, or this account will not be saved.
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          className="mt-3"
+          onClick={() =>
+            patch({ clearedFootage: [...draft.clearedFootage, { handle: '', permissionNote: '' }] })
+          }
+        >
+          <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+          Add an account
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+// ─── Step 5 — When ───────────────────────────────────────────────────────────────────────────────
+
+export function StepWhen({ workspaceId, draft, patch, context }: StepProps) {
+  const zones = TIMEZONE_CHOICES.includes(draft.timezone)
+    ? TIMEZONE_CHOICES
+    : [draft.timezone, ...TIMEZONE_CHOICES]
+
+  const setSlot = (index: number, value: string) => {
+    patch({ slotTimes: draft.slotTimes.map((slot, i) => (i === index ? value : slot)) })
+  }
+
+  return (
+    <div className="grid gap-5">
+      <div>
+        <label htmlFor="routine-timezone" className="mb-1 block text-sm font-medium text-foreground">
+          Your timezone
+        </label>
+        <select
+          id="routine-timezone"
+          value={draft.timezone}
+          onChange={(event) => patch({ timezone: event.target.value })}
+          className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {zones.map((zone) => (
+            <option key={zone} value={zone}>
+              {zone.replace(/_/g, ' ')}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="routine-morning" className="mb-1 block text-sm font-medium text-foreground">
+            Morning card lands at
+          </label>
+          <Input
+            id="routine-morning"
+            type="time"
+            value={draft.morningTime}
+            onChange={(event) => patch({ morningTime: event.target.value })}
+          />
+        </div>
+        <div>
+          <label htmlFor="routine-deadline" className="mb-1 block text-sm font-medium text-foreground">
+            Answer by
+          </label>
+          <Input
+            id="routine-deadline"
+            type="time"
+            value={draft.deadlineTime}
+            onChange={(event) => patch({ deadlineTime: event.target.value })}
+          />
+        </div>
+      </div>
+
+      <div>
+        <p className="mb-1 text-sm font-medium text-foreground">Posting times</p>
+        <p className="mb-3 text-xs text-muted-foreground">One slot per piece. Up to {MAX_SLOTS}.</p>
+        <div className="grid gap-2">
+          {draft.slotTimes.map((slot, index) => (
+            <div key={index} className="flex gap-2">
+              <Input
+                aria-label={`Posting time ${index + 1}`}
+                type="time"
+                value={slot}
+                onChange={(event) => setSlot(index, event.target.value)}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Remove posting time ${index + 1}`}
+                // The last slot cannot be removed: a routine with no posting time has nothing to
+                // schedule against, and the store refuses an empty list anyway.
+                disabled={draft.slotTimes.length <= 1}
+                onClick={() => patch({ slotTimes: draft.slotTimes.filter((_, i) => i !== index) })}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
+          ))}
+        </div>
+        {draft.slotTimes.length < MAX_SLOTS && (
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3"
+            onClick={() => patch({ slotTimes: [...draft.slotTimes, '21:00'] })}
+          >
+            <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+            Add a posting time
+          </Button>
+        )}
+      </div>
+
+      {/*
+        A STATEMENT, not a toggle (D5). Silence at the deadline confirms the card, and that is the
+        one behaviour a client cannot discover by using the product — discovering it means it has
+        already published something. So it is spelled out here, with the narrowing named, on the
+        screen where the deadline is set.
+      */}
+      <div className="rounded-lg border border-border bg-muted/40 p-4">
+        <p className="text-sm font-medium text-foreground">If nobody answers by the deadline</p>
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+          What I proposed goes out as it stands — except anything I have flagged as risky, which is
+          held and shown to you instead. You can pause the routine any day you would rather nothing
+          went out.
+        </p>
+      </div>
+
+      <KnownBlock label="Where it posts">
+        {context.instagramConnected ? (
+          <p>
+            Instagram is connected
+            {context.instagramUsername ? ` as ${context.instagramUsername}` : ''}.
+          </p>
+        ) : (
+          <div className="grid gap-2">
+            <p>
+              Instagram is not connected, so nothing will post. The routine still runs and the
+              finished pieces wait for you.
+            </p>
+            {/*
+              The workspace id comes from the ROUTE, not from `context.routine` — on the first run
+              there is no routine yet, which is exactly when this link is most likely to be needed.
+            */}
+            <a
+              href={`/w/${workspaceId}/connectors`}
+              className="text-sm font-medium text-primary underline underline-offset-2"
+            >
+              Connect Instagram
+            </a>
+          </div>
+        )}
+      </KnownBlock>
+    </div>
+  )
+}
