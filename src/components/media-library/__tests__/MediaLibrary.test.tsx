@@ -121,6 +121,38 @@ describe('MediaLibrary', () => {
     expect(video).toHaveAttribute('preload', 'auto')
   })
 
+  it('switches the library between grid and list layouts', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
+    render(<MediaLibrary />)
+
+    await screen.findByText(IMAGE.title)
+    const gridView = screen.getByRole('button', { name: 'Grid view' })
+    const listView = screen.getByRole('button', { name: 'List view' })
+    const library = screen.getByLabelText('Library grid')
+
+    expect(gridView).toHaveAttribute('aria-pressed', 'true')
+    expect(library).toHaveClass('grid-cols-2', 'lg:grid-cols-4')
+
+    await user.click(listView)
+
+    expect(listView).toHaveAttribute('aria-pressed', 'true')
+    expect(gridView).toHaveAttribute('aria-pressed', 'false')
+    expect(library).toHaveClass('grid-cols-1')
+    expect(library).not.toHaveClass('lg:grid-cols-4')
+  })
+
+  it('centres the voice preview controls in its list thumbnail', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([VOICE])))
+    render(<MediaLibrary />)
+
+    await screen.findByText(VOICE.title)
+    await user.click(screen.getByRole('button', { name: 'List view' }))
+
+    expect(screen.getByRole('button', { name: `Open voice: ${VOICE.title}` })).toHaveClass('flex', 'items-center')
+  })
+
   it('opens cards directly without exposing bulk selection controls', async () => {
     fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
     render(<MediaLibrary />)

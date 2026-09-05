@@ -28,6 +28,7 @@ async function readResponse(response: Response): Promise<LibraryResponse> {
 export function MediaLibrary() {
   const router = useRouter()
   const [filters, setFilters] = useState(initialFilters)
+  const [view, setView] = useState<'grid' | 'list'>('grid')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [items, setItems] = useState<MediaLibraryItem[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
@@ -96,14 +97,14 @@ export function MediaLibrary() {
 
   return <div className="mx-auto w-full max-w-[1600px] pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
     <CreatorPageHeader title="Library">
-      <LibraryToolbar filters={filters} onChange={changeFilters} />
+      <LibraryToolbar filters={filters} onChange={changeFilters} view={view} onViewChange={setView} />
     </CreatorPageHeader>
     {state !== 'error' && error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
     <div className="mt-1">
       {state === 'loading' && <LoadingGrid />}
       {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
       {state === 'ready' && items.length === 0 && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
-      {state === 'ready' && items.length > 0 && <><LibraryGrid items={items} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
+      {state === 'ready' && items.length > 0 && <><LibraryGrid items={items} view={view} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
     <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />
   </div>

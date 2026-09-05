@@ -11,11 +11,12 @@ function groupLabel(date: string) {
 
 interface LibraryGridProps {
   items: MediaLibraryItem[]
+  view: 'grid' | 'list'
   onFavorite: (item: MediaLibraryItem) => void
   onOpen: (item: MediaLibraryItem) => void
 }
 
-export function LibraryGrid({ items, onFavorite, onOpen }: LibraryGridProps) {
+export function LibraryGrid({ items, view, onFavorite, onOpen }: LibraryGridProps) {
   const groups = items.reduce<Record<string, MediaLibraryItem[]>>((all, item) => {
     const label = groupLabel(item.createdAt)
     const group = all[label] ?? []
@@ -31,11 +32,12 @@ export function LibraryGrid({ items, onFavorite, onOpen }: LibraryGridProps) {
           <h2 id={`library-${label.toLowerCase()}`} className="mb-3 text-lg font-semibold text-foreground">
             {label}
           </h2>
-          <div aria-label="Library grid" className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+          <div aria-label={`Library ${view}`} className={view === 'grid' ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4' : 'grid grid-cols-1 gap-3'}>
             {group.map((item) => (
               <LibraryCard
                 key={item.key}
                 item={item}
+                view={view}
                 onFavorite={() => onFavorite(item)}
                 onOpen={() => onOpen(item)}
               />

@@ -1,6 +1,6 @@
 'use client'
 
-import { Heart, Search } from 'lucide-react'
+import { Grid2X2, Heart, LayoutList, Search } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { MediaSort, MediaType } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
@@ -17,7 +17,7 @@ const tabs: Array<{ value: LibraryFilters['type']; label: string }> = [
   { value: 'video', label: 'Videos' }, { value: 'voice', label: 'Voice' },
 ]
 
-export function LibraryToolbar({ filters, onChange }: { filters: LibraryFilters; onChange: (next: LibraryFilters) => void }) {
+export function LibraryToolbar({ filters, onChange, view, onViewChange }: { filters: LibraryFilters; onChange: (next: LibraryFilters) => void; view: 'grid' | 'list'; onViewChange: (view: 'grid' | 'list') => void }) {
   return <div className="space-y-4">
     <label className="relative block">
       <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
@@ -35,15 +35,25 @@ export function LibraryToolbar({ filters, onChange }: { filters: LibraryFilters;
           </button>
         </div>
       </div>
-      <Select value={filters.sort} onValueChange={(value) => onChange({ ...filters, sort: value as MediaSort })}>
-        <SelectTrigger aria-label="Sort library" className="h-9 w-[7.25rem] rounded-lg border-border bg-card px-3 text-xs text-foreground shadow-none">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent align="start" className="rounded-lg border-border bg-popover shadow-lg">
-          <SelectItem value="newest" className="rounded-md text-xs">Newest</SelectItem>
-          <SelectItem value="oldest" className="rounded-md text-xs">Oldest</SelectItem>
-        </SelectContent>
-      </Select>
+      <div className="flex shrink-0 items-center gap-2">
+        <Select value={filters.sort} onValueChange={(value) => onChange({ ...filters, sort: value as MediaSort })}>
+          <SelectTrigger aria-label="Sort library" className="h-9 w-[7.25rem] rounded-lg border-border bg-card px-3 text-xs text-foreground shadow-none">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start" className="rounded-lg border-border bg-popover shadow-lg">
+            <SelectItem value="newest" className="rounded-md text-xs">Newest</SelectItem>
+            <SelectItem value="oldest" className="rounded-md text-xs">Oldest</SelectItem>
+          </SelectContent>
+        </Select>
+        <div className="flex overflow-hidden rounded-lg border border-border" aria-label="Library layout">
+          <button type="button" aria-label="Grid view" aria-pressed={view === 'grid'} onClick={() => onViewChange('grid')} className={cn('flex h-9 w-9 items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', view === 'grid' ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent')}>
+            <Grid2X2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button type="button" aria-label="List view" aria-pressed={view === 'list'} onClick={() => onViewChange('list')} className={cn('flex h-9 w-9 items-center justify-center border-l border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', view === 'list' ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent')}>
+            <LayoutList className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 }
