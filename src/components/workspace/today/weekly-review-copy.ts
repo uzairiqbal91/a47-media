@@ -224,6 +224,16 @@ export function piecesSentence(week: WeeklyReviewWindow): string {
 export const HELD_REASON_PHRASES: Record<string, string> = {
   risk_flagged_on_silence: 'nobody answered and we had flagged them',
   silence_cap: 'they were over the number we may publish without anyone answering',
+  // ENG-534's five. The sweeps hold a piece for reasons `confirmPlan` never can — the slot came
+  // round and something outside the decision stopped it — and a week's report that printed the raw
+  // code would be showing a client a database column.
+  video_brief_for_human: 'they need a produced video, which is a person’s job',
+  no_connection: 'the Instagram account is not connected yet',
+  compliance_approval_required:
+    'a regulated client’s piece needs an independent approver, and that had not happened',
+  publishing_disabled: 'publishing is switched off for this newsroom',
+  connection_ambiguous:
+    'more than one Instagram account is connected and we will not guess which one you meant',
 }
 
 export function heldReasonPhrase(reason: string): string {

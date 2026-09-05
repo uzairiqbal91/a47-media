@@ -7,8 +7,9 @@ import { getRoutineForWorkspace } from './routine-store'
 import { localDateFor, resolveRoutineTimezone, slotAtFor } from './time'
 import {
   HELD_REASONS,
-  TERMINAL_EXECUTION_STATUSES,
+  IN_FLIGHT_EXECUTION_STATUSES,
   TERMINAL_PLAN_STATUSES,
+  UNCANCELLABLE_EXECUTION_STATUSES,
   type ConfirmationKind,
   type EventActorKind,
   type HeldReason,
@@ -46,14 +47,22 @@ import {
  * "if you do nothing by 11:00, N go out and M are held" from the same code that will later do it.
  */
 
-const PLAN_COLUMNS = `
+/**
+ * Every `daily_plans` column, spelled out and EXPORTED (ENG-534).
+ *
+ * The sweeps read plans in bulk by id, which this file has no read for, and a second column list in
+ * another module is how a projection type and the row it describes drift apart. `select('*')` would
+ * do the same job badly: it silently starts returning whatever a later migration adds.
+ */
+export const PLAN_COLUMNS = `
   id, routine_id, client_workspace_id, plan_date, timezone, status, attempt,
   thin_day, thin_day_reason, confirmation_kind, confirmed_by, confirmed_at,
   deadline_at, proposed_at, completed_at, context, failure_reason,
   created_at, updated_at
 `
 
-const ITEM_COLUMNS = `
+/** Every `daily_plan_items` column. Exported for the same reason as {@link PLAN_COLUMNS}. */
+export const ITEM_COLUMNS = `
   id, plan_id, client_workspace_id, kind, position, headline, angle, bucket, format,
   slide_count, slot_time, slot_at, sources, reason, scores, risk_flag, risk_note, material,
   rejection_gate, rejection_reason, decision, swapped_with_item_id, swapped_from_item_id,
@@ -1166,6 +1175,14 @@ export async function recordEvent(client: SupabaseClient, event: PlanEventInput)
 export interface CancelPlanResult {
   plan: DailyPlanRow | null
   cancelledItems: DailyPlanItemRow[]
+  /**
+   * Pieces a stop could NOT take back: already handed to Post for Me and still settling.
+   *
+   * Returned rather than merely skipped so the caller can SAY so. A pause that reports "3 pieces
+   * stopped" when one of them is on its way to a live account is the same lie whether it is told by
+   * a status column or by a sentence.
+   */
+  inFlightItems: DailyPlanItemRow[]
 }
 
 /**
@@ -1177,14 +1194,19 @@ export interface CancelPlanResult {
  *   * It leaves `published`, `failed` and `cancelled` items alone. A piece that already went out
  *     cannot be un-published by a status column, and recording it as cancelled would make the
  *     weekly review under-count what the client's account actually posted.
+ *   * It leaves `publishing` items alone TOO, and returns them. That row has been claimed by
+ *     `try_claim_post_upload` and `createPost` may already have been called, so the post may be
+ *     live this second: "cancelled" would be a false record, and it would also strand the
+ *     submission, because `runPublishSettlement` only ever looks at `publishing` rows. The piece
+ *     finishes on the provider's answer and the caller tells the client it was already going out.
  *   * It touches only `pick` and `backup` rows. A rejection is a record of a story we passed over;
  *     "cancelled" says nothing true about it, and the card would start showing the audit list in a
  *     state that implies it was once going to run.
  *   * It never overwrites a plan's existing `failure_reason`. A plan that failed for its own reason
  *     and is then swept up by a pause must keep the reason that explains what happened to it.
  *
- * The terminal sets come from `TERMINAL_EXECUTION_STATUSES` / `TERMINAL_PLAN_STATUSES`, so a status
- * added to either enum cannot be silently omitted from these predicates.
+ * The predicates are built from `UNCANCELLABLE_EXECUTION_STATUSES` (terminal ∪ in-flight) and
+ * `TERMINAL_PLAN_STATUSES`, so a status added to any of those lists cannot be silently omitted here.
  */
 export async function cancelUnexecutedItems(
   client: SupabaseClient,
@@ -1193,7 +1215,7 @@ export async function cancelUnexecutedItems(
   actor: { kind: EventActorKind; userId?: string | null },
 ): Promise<CancelPlanResult> {
   const plan = await readPlanBy(client, { planId })
-  if (!plan) return { plan: null, cancelledItems: [] }
+  if (!plan) return { plan: null, cancelledItems: [], inFlightItems: [] }
 
   const trimmed = reason.trim().slice(0, 1000)
 
@@ -1202,11 +1224,23 @@ export async function cancelUnexecutedItems(
     .update({ execution_status: 'cancelled', failure_reason: trimmed || null })
     .eq('plan_id', planId)
     .in('kind', [...EXECUTABLE_KINDS])
-    .not('execution_status', 'in', notInList(TERMINAL_EXECUTION_STATUSES))
+    .not('execution_status', 'in', notInList(UNCANCELLABLE_EXECUTION_STATUSES))
     .select(ITEM_COLUMNS)
 
   if (cancelled.error) throw new Error(`daily_plan_items cancel failed: ${cancelled.error.message}`)
   const cancelledItems = (cancelled.data ?? []) as unknown as DailyPlanItemRow[]
+
+  // Read AFTER the write, so it reports what is still in flight now rather than what was in flight
+  // when we started. These rows were deliberately not touched above.
+  const inFlight = await client
+    .from('daily_plan_items')
+    .select(ITEM_COLUMNS)
+    .eq('plan_id', planId)
+    .in('kind', [...EXECUTABLE_KINDS])
+    .in('execution_status', [...IN_FLIGHT_EXECUTION_STATUSES])
+
+  if (inFlight.error) throw new Error(`daily_plan_items in-flight read failed: ${inFlight.error.message}`)
+  const inFlightItems = (inFlight.data ?? []) as unknown as DailyPlanItemRow[]
 
   const planPatch: Record<string, unknown> = {
     status: 'cancelled',
@@ -1230,10 +1264,16 @@ export async function cancelUnexecutedItems(
     eventType: 'cancelled',
     actorKind: actor.kind,
     actorUserId: actor.userId ?? null,
-    payload: { reason: trimmed, items_cancelled: cancelledItems.length },
+    payload: {
+      reason: trimmed,
+      items_cancelled: cancelledItems.length,
+      // Named in the audit trail, not just returned: "we stopped 2 and one was already going out"
+      // is the whole event, and a reader six weeks later cannot reconstruct the second half.
+      items_still_publishing: inFlightItems.length,
+    },
   })
 
-  return { plan: ((updatedPlan.data as DailyPlanRow | null) ?? plan), cancelledItems }
+  return { plan: ((updatedPlan.data as DailyPlanRow | null) ?? plan), cancelledItems, inFlightItems }
 }
 
 /** Re-exported so callers importing the lifecycle also get the statuses it turns on. */

@@ -1,0 +1,347 @@
+import { notifyRoutine } from '@/lib/editorial/notify'
+import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
+import { FAILURE_REASONS, HELD_REASONS, failureReason, type HeldReason } from '@/lib/editorial/types'
+import {
+  publishContentOutputHeadless,
+  type PublishHeadlessResult,
+  type PublishRefusalCode,
+} from '@/lib/social/publish-headless'
+
+import { approverFor } from './approve-from-plan'
+import {
+  loadSweepItems,
+  sliceSpent,
+  type SweepContext,
+  type SweepItem,
+} from './sweep-context'
+import { heldLine, publishFailedMessage } from './sweep-copy'
+
+/**
+ * ENG-534 (ENG-529 U4/U5 wiring) — hand each made piece to the publisher at its slot time.
+ *
+ * ── Why the sweep owns the clock and Post for Me does not ──
+ * `createPost` accepts a `scheduled_at` and this unit deliberately never sends one. A post handed to
+ * the vendor with a schedule goes out AFTER a pause, because the pause is a row in our database and
+ * the vendor never sees it. Sweeping our own slot times is the only thing that makes "pausing the
+ * routine stops publishing" true, and it is re-checked every tick — a routine paused at 12:59 posts
+ * nothing at 13:00.
+ *
+ * ── There is exactly ONE gate stack, and it is not here ──
+ * Every gate — the workspace and onboarding gate, the format matrix, the carousel QA gate, the
+ * source-provenance gate, the claim check, the approval gate, the connection lookup and the
+ * compliance chokepoint — lives in `publishContentOutputHeadless`. This file starts a compare-and-set
+ * and then translates that function's refusal into a state on the plan row and a sentence for the
+ * client. It deliberately runs NO pre-checks of its own, not even "is Instagram connected": a second
+ * connection lookup here could disagree with the publisher's, which is exactly the shape that
+ * authorises against one account and posts through another.
+ *
+ * ── The three refusals that must NOT become a failure ──
+ *   `already_in_flight`   another writer holds the `uploading` claim. Leave it publishing.
+ *   `connection_ambiguous` the lookup matched more than one row. "We could not tell" is not "not
+ *                          connected"; the piece is HELD for a person, never guessed at.
+ *   `provider_error` + `submitted: 'unknown'`
+ *                          the request went out and no HTTP status came back. INDETERMINATE, not
+ *                          failed. Nothing here retries, refunds, or marks it — `reconcileLostSubmissions`
+ *                          asks Post for Me by our `external_id` and settles it.
+ */
+
+const MAX_DUE_SCANNED = 100
+
+export interface PublishDispatchDeps {
+  publish?: typeof publishContentOutputHeadless
+}
+
+export interface PublishDispatchSummary {
+  due: number
+  dispatched: number
+  held: number
+  failed: number
+  /** Left `publishing` for an observer to settle: in flight, ambiguous, or an unknown submission. */
+  observing: number
+}
+
+const EMPTY: PublishDispatchSummary = { due: 0, dispatched: 0, held: 0, failed: 0, observing: 0 }
+
+/** The one platform this routine publishes to. D1: Instagram only. */
+const PLATFORM = 'instagram'
+
+type RefusalAction =
+  | { kind: 'held'; reason: HeldReason }
+  | { kind: 'failed'; code: (typeof FAILURE_REASONS)[keyof typeof FAILURE_REASONS] }
+  /** Leave the item `publishing`. Something outside this tick decides what happened. */
+  | { kind: 'observe' }
+
+/**
+ * What a refusal means for the plan row.
+ *
+ * Spelled out per code rather than defaulted, so a new refusal code added to
+ * `PublishRefusalCode` fails to compile here instead of silently falling into "failed" — the
+ * direction that tells a client their piece is dead when it may only be waiting.
+ */
+export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'): RefusalAction {
+  switch (code) {
+    case 'no_connection':
+      return { kind: 'held', reason: HELD_REASONS.noConnection }
+    case 'connection_ambiguous':
+      return { kind: 'held', reason: HELD_REASONS.connectionAmbiguous }
+    case 'compliance_blocked':
+      // A regulated client's piece needs its independent approver. Not broken — waiting.
+      return { kind: 'held', reason: HELD_REASONS.complianceApprovalRequired }
+    case 'already_in_flight':
+      return { kind: 'observe' }
+    case 'provider_error':
+      return submitted === 'unknown' ? { kind: 'observe' } : { kind: 'failed', code: FAILURE_REASONS.publishFailed }
+    case 'media_error':
+      return { kind: 'failed', code: FAILURE_REASONS.publishFailed }
+    case 'qa_gate':
+      return { kind: 'failed', code: FAILURE_REASONS.carouselQa }
+    case 'not_found':
+    case 'wrong_workspace':
+    case 'not_onboarded':
+    case 'approval_gate':
+    case 'sources_required':
+    case 'claim_check':
+    case 'caption_too_long':
+    case 'caption_required':
+    case 'not_postable':
+      return { kind: 'failed', code: FAILURE_REASONS.publishRefused }
+  }
+}
+
+export async function runPublishDispatch(
+  ctx: SweepContext,
+  deps: PublishDispatchDeps = {},
+): Promise<PublishDispatchSummary> {
+  const summary = { ...EMPTY }
+  const publish = deps.publish ?? publishContentOutputHeadless
+
+  const due = await loadSweepItems(ctx, {
+    statuses: ['made'],
+    slotAtOnOrBefore: ctx.now,
+    orderBy: { column: 'slot_at', ascending: true },
+    limit: MAX_DUE_SCANNED,
+  })
+  summary.due = due.length
+
+  for (const entry of due) {
+    if (sliceSpent(ctx, 'publish')) break
+    const outcome = await dispatchOne(ctx, entry, publish)
+    await ctx.ledger.note(
+      {
+        routineId: entry.routine.id,
+        workspaceId: entry.plan.client_workspace_id,
+        planId: entry.plan.id,
+        kind: 'publish',
+      },
+      outcome,
+      { failed: outcome === 'failed' },
+    )
+
+    if (outcome === 'dispatched') summary.dispatched += 1
+    else if (outcome === 'held') summary.held += 1
+    else if (outcome === 'failed') summary.failed += 1
+    else if (outcome === 'observing') summary.observing += 1
+  }
+
+  return summary
+}
+
+type DispatchOutcome = 'dispatched' | 'held' | 'failed' | 'observing' | 'lost_claim'
+
+async function dispatchOne(
+  ctx: SweepContext,
+  entry: SweepItem,
+  publish: typeof publishContentOutputHeadless,
+): Promise<DispatchOutcome> {
+  const { item, plan, routine } = entry
+
+  // Publishing switched off, or a routine pointed at some platform this unit does not publish to.
+  // The piece is MADE and stays made — held, visible, and takeable forward by a person.
+  const platforms = Array.isArray(routine.platforms) ? routine.platforms : []
+  if (!routine.publish_enabled || !platforms.includes(PLATFORM)) {
+    return holdItem(ctx, entry, HELD_REASONS.publishingDisabled, ['made'], {
+      publish_enabled: routine.publish_enabled,
+      platforms,
+    })
+  }
+
+  if (!item.content_output_id) {
+    // `made` is only ever written with a `content_output_id`, by this unit's two settlement paths.
+    // A row without one is a state nothing produces; failing it beats publishing something else.
+    return failItem(ctx, entry, FAILURE_REASONS.publishRefused,
+      'the piece was marked made but no content was attached to it', ['made'])
+  }
+
+  const claimed = await transitionItemExecution(ctx.service, {
+    itemId: item.id,
+    from: ['made'],
+    to: 'publishing',
+    patch: { publish_scheduled_at: ctx.now.toISOString() },
+  })
+  if (!claimed) return 'lost_claim'
+
+  let result: PublishHeadlessResult
+  try {
+    result = await publish(ctx.service, {
+      contentOutputId: item.content_output_id,
+      workspaceId: plan.client_workspace_id,
+      platform: PLATFORM,
+      // The HUMAN whose decision authorises this: the client who answered this pick, else whoever
+      // confirmed the day, else — for a silence confirmation — the routine's owner. The same
+      // resolution the approval stamp used, from the same helper, so the two can never disagree.
+      actorUserId: approverFor(item, plan, routine),
+      // The account the post is BOOKED to. Always the routine owner: a client who confirms someone
+      // else's plan must not become the publisher of record.
+      publisherUserId: routine.owner_user_id,
+      placement: item.format_delivered === 'clip_reel' ? 'reels' : 'timeline',
+      reason: {
+        kind: 'daily_routine',
+        planId: plan.id,
+        planItemId: item.id,
+        decisionKind: plan.confirmation_kind ?? 'silence',
+      },
+    })
+  } catch (error) {
+    // A THROW is not a refusal. We do not know whether `createPost` was reached, so the row stays
+    // `publishing` and the lost-submission observer decides. Never retry here.
+    console.error('[editorial-sweep] publish threw; leaving the piece in flight', {
+      itemId: item.id,
+      error: error instanceof Error ? error.message : 'unknown error',
+    })
+    await recordEvent(ctx.service, {
+      planId: plan.id,
+      itemId: item.id,
+      workspaceId: plan.client_workspace_id,
+      eventType: 'publish_dispatched',
+      actorKind: 'system',
+      payload: { outcome: 'threw', headline: item.headline },
+    })
+    return 'observing'
+  }
+
+  if (result.ok) {
+    await transitionItemExecution(ctx.service, {
+      itemId: item.id,
+      from: ['publishing'],
+      to: 'publishing',
+      patch: { post_id: result.postRowId, failure_reason: null },
+    })
+    await recordEvent(ctx.service, {
+      planId: plan.id,
+      itemId: item.id,
+      workspaceId: plan.client_workspace_id,
+      eventType: 'publish_dispatched',
+      actorKind: 'system',
+      payload: {
+        post_id: result.postRowId,
+        external_id: result.externalId,
+        placement: item.format_delivered === 'clip_reel' ? 'reels' : 'timeline',
+        decision_kind: plan.confirmation_kind,
+        sources_omitted: result.sourcesOmitted,
+        headline: item.headline,
+      },
+    })
+    return 'dispatched'
+  }
+
+  const action = actionForRefusal(result.refusal.code, result.submitted)
+  if (action.kind === 'observe') {
+    // NOT a `publish_stalled` event: that type is the publish settlement's "already told the client"
+    // marker, and writing it here would silence the notice a genuinely stuck submission needs.
+    await recordEvent(ctx.service, {
+      planId: plan.id,
+      itemId: item.id,
+      workspaceId: plan.client_workspace_id,
+      eventType: 'publish_dispatched',
+      actorKind: 'system',
+      payload: {
+        outcome: 'observing',
+        code: result.refusal.code,
+        reason: result.refusal.reason,
+        submitted: result.submitted ?? null,
+        headline: item.headline,
+      },
+    })
+    return 'observing'
+  }
+
+  if (action.kind === 'held') {
+    return holdItem(ctx, entry, action.reason, ['publishing'], {
+      code: result.refusal.code,
+      gate: result.refusal.gate,
+      reason: result.refusal.reason,
+    })
+  }
+
+  return failItem(ctx, entry, action.code, result.refusal.reason, ['publishing'])
+}
+
+async function holdItem(
+  ctx: SweepContext,
+  entry: SweepItem,
+  reason: HeldReason,
+  from: Parameters<typeof transitionItemExecution>[1]['from'],
+  payload: Record<string, unknown>,
+): Promise<DispatchOutcome> {
+  const held = await transitionItemExecution(ctx.service, {
+    itemId: entry.item.id,
+    from,
+    to: 'held',
+    patch: { held_reason: reason },
+  })
+  if (!held) return 'lost_claim'
+
+  await recordEvent(ctx.service, {
+    planId: entry.plan.id,
+    itemId: entry.item.id,
+    workspaceId: entry.plan.client_workspace_id,
+    eventType: 'held',
+    actorKind: 'system',
+    payload: { held_reason: reason, headline: entry.item.headline, ...payload },
+  })
+
+  await notifyRoutine(ctx.service, {
+    ownerUserId: entry.routine.owner_user_id,
+    type: 'morning_card_held',
+    title: 'A piece is waiting to be posted',
+    message: heldLine(entry.item.headline, reason),
+    href: `/w/${entry.plan.client_workspace_id}/today`,
+    planId: entry.plan.id,
+  })
+  return 'held'
+}
+
+async function failItem(
+  ctx: SweepContext,
+  entry: SweepItem,
+  code: (typeof FAILURE_REASONS)[keyof typeof FAILURE_REASONS],
+  detail: string,
+  from: Parameters<typeof transitionItemExecution>[1]['from'],
+): Promise<DispatchOutcome> {
+  const failed = await transitionItemExecution(ctx.service, {
+    itemId: entry.item.id,
+    from,
+    to: 'failed',
+    patch: { failure_reason: failureReason(code, detail) },
+  })
+  if (!failed) return 'lost_claim'
+
+  await recordEvent(ctx.service, {
+    planId: entry.plan.id,
+    itemId: entry.item.id,
+    workspaceId: entry.plan.client_workspace_id,
+    eventType: 'publish_failed',
+    actorKind: 'system',
+    payload: { code, reason: detail, headline: entry.item.headline },
+  })
+
+  await notifyRoutine(ctx.service, {
+    ownerUserId: entry.routine.owner_user_id,
+    type: 'system',
+    title: 'A piece could not be posted',
+    message: publishFailedMessage(entry.item.headline, detail),
+    href: `/w/${entry.plan.client_workspace_id}/today`,
+    planId: entry.plan.id,
+  })
+  return 'failed'
+}

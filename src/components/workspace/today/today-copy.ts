@@ -25,6 +25,7 @@
  * unit adds. Nothing here may return an empty string for an input it does not recognise.
  */
 
+import { failureDetail } from '@/lib/editorial/types'
 import type {
   DailyPlanItemRow,
   DailyPlanRow,
@@ -268,12 +269,29 @@ export function statusLine(input: StatusLineInput): string {
 
 // ─── Per-piece execution state, after confirmation ───────────────────────────────────────────────
 
-/** The reasons `confirmPlan` writes into `held_reason`, said the way a client would say them. */
+/**
+ * The reasons written into `held_reason`, said the way a client would say them.
+ *
+ * ⚠ Keyed on `HELD_REASONS` in `src/lib/editorial/types.ts`, which is the single list. Two writers
+ * fill this column — `confirmPlan` (the first two) and the ENG-534 sweeps (the rest) — and a code
+ * with no line here still renders, as `Held: <code>`, which is legible and is not the product. Add
+ * a code there and a sentence here in the same change.
+ */
 export const HELD_REASON_SENTENCES: Record<string, string> = {
   risk_flagged_on_silence:
     'Held because nobody answered and we flagged this one — it needs a person to say yes.',
   silence_cap:
     'Held because it was over the number we may publish without anyone answering.',
+  video_brief_for_human:
+    'This one needs a produced video, which is a person’s job. The brief is below.',
+  no_connection:
+    'Made, but not posted: Instagram is not connected for this client yet.',
+  compliance_approval_required:
+    'Made, but not posted: a regulated client’s piece needs an independent approver to sign it off first.',
+  publishing_disabled:
+    'Made, but not posted: publishing is switched off for this newsroom.',
+  connection_ambiguous:
+    'Made, but not posted: more than one Instagram account is connected, and we will not guess which one you meant.',
 }
 
 export function heldSentence(reason: string | null | undefined): string {
@@ -315,14 +333,17 @@ export function executionSentence(
       const at = clockAt(item.published_at, timezone)
       return at ? `Published at ${at}.` : 'Published.'
     }
-    case 'failed':
-      return item.failure_reason?.trim()
-        ? `Did not go out: ${item.failure_reason.trim()}`
-        : 'Did not go out. Nothing was posted.'
-    case 'cancelled':
-      return item.failure_reason?.trim()
-        ? `Dropped: ${item.failure_reason.trim()}`
-        : 'Dropped — this one is not being made.'
+    case 'failed': {
+      // `failureDetail` strips the machine prefix the sweeps write (`publish_refused: …`). The code
+      // stays on the row for the weekly review and for an operator grepping production; showing it
+      // to a client would be leaking a database column into a conversation.
+      const why = failureDetail(item.failure_reason)
+      return why ? `Did not go out: ${why}` : 'Did not go out. Nothing was posted.'
+    }
+    case 'cancelled': {
+      const why = failureDetail(item.failure_reason)
+      return why ? `Dropped: ${why}` : 'Dropped — this one is not being made.'
+    }
     default:
       return null
   }
@@ -343,6 +364,44 @@ export function formatMismatchSentence(
   return `Planned as a ${formatLabel(item.format).toLowerCase()}, made as a ${formatLabel(
     item.format_delivered,
   ).toLowerCase()}.`
+}
+
+// ─── Pausing ─────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What a pause actually did, said out loud.
+ *
+ * ── Why the second half exists ──
+ * A pause stops every piece it CAN stop, and there is exactly one it cannot: a piece already handed
+ * to Post for Me. That submission may be live on the client's account this second, so
+ * `cancelUnexecutedItems` deliberately leaves it alone and lets settlement finish it. Reporting
+ * "3 pieces stopped" while one of them is on its way out is the same lie whether a status column
+ * tells it or a sentence does — so the sentence names it, in the client's own terms, at the moment
+ * they press the switch.
+ *
+ * Returns `null` for a resume: a resume un-cancels nothing and has nothing to report.
+ */
+export function pauseOutcomeMessage(params: {
+  paused: boolean
+  cancelledItems: number
+  stillPublishing: number
+}): string | null {
+  if (!params.paused) return null
+
+  const stopped =
+    params.cancelledItems === 0
+      ? 'Paused. Nothing was waiting to go out.'
+      : params.cancelledItems === 1
+        ? 'Paused — 1 piece stopped.'
+        : `Paused — ${params.cancelledItems} pieces stopped.`
+
+  if (params.stillPublishing === 0) return stopped
+
+  const inFlight =
+    params.stillPublishing === 1
+      ? '1 piece was already being posted and will finish.'
+      : `${params.stillPublishing} pieces were already being posted and will finish.`
+  return `${stopped} ${inFlight}`
 }
 
 // ─── Footage ─────────────────────────────────────────────────────────────────────────────────────

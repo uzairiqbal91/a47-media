@@ -30,6 +30,19 @@ import type { DailyPlanItemRow } from '@/types/database'
  * exists precisely because "we have a clip" and "we may use this clip" are different facts. A human
  * pasting a link here is asserting the second, and `supplied_by` / `supplied_at` are who asserted
  * it and when — which is the record the limit requires.
+ *
+ * ── WHOSE clip it is survives the supply (ENG-534) ──
+ *
+ * D15 makes an on-screen credit a CONDITION of use, and the compositor's clearance gate
+ * (`resolveFootageForPick`) refuses a supplied clip with no owner handle — "The supplied clip has no
+ * owner handle." This function used to replace the whole `footage` object, so a client who pasted a
+ * direct media URL onto a pick whose candidate the morning run had already identified destroyed the
+ * one field that could credit the author, and the piece silently fell back to a carousel.
+ *
+ * So the identity fields are MERGED: `source_account`, `source_post_url` and `credit_line` survive a
+ * supply that does not carry its own. A supply that names a DIFFERENT owner replaces all three
+ * together — a credit line and a permalink belong to the account they were read from, and keeping
+ * either beside a new handle would put one author's name under another author's clip.
  */
 
 /**
@@ -59,6 +72,20 @@ export interface SupplyFootageInput {
   clipStoragePath?: string | null
   /** How they are allowed to use it. Free text — the playbook wants a record, not a taxonomy. */
   licenceNote?: string | null
+  /**
+   * Whose clip it is — the handle the on-screen credit will name.
+   *
+   * Optional because the common case is a pasted Instagram permalink, where the handle is in the URL
+   * and the clearance gate reads it there. It matters for the other case: a direct media URL or an
+   * upload, which carries no owner anywhere, and which D15 forbids using uncredited.
+   */
+  ownerHandle?: string | null
+}
+
+/** `@GulfNews ` → `gulfnews`. The spelling `clearedEntryFor` and the credit line both compare on. */
+function normaliseHandle(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim().replace(/^@+/, '').trim().toLowerCase()
+  return trimmed ? trimmed.slice(0, 200) : null
 }
 
 const ITEM_COLUMNS =
@@ -70,12 +97,12 @@ const ITEM_COLUMNS =
   'published_at, post_id, published_url, failure_reason, created_at, updated_at'
 
 /**
- * Record a client-supplied clip on one plan item, preserving everything else in `material`.
+ * Record a client-supplied clip on one plan item, preserving everything else in `material` — and,
+ * within `footage`, whose clip it is.
  *
- * The `footage` object is REPLACED wholesale, and that is correct: the previous state was a
- * candidate we found or a clip we could not license, and merging a new supply onto it would leave
- * `source_account` and `credit_line` pointing at a post the client did not choose. Only the
- * SIBLING keys of `footage` are preserved.
+ * Every OTHER footage field is replaced: the previous state was a candidate we found or a clip we
+ * could not license, and its status, url, storage path and licence note say nothing true about what
+ * the client just supplied.
  */
 export async function supplyItemFootage(
   client: SupabaseClient,
@@ -109,11 +136,26 @@ export async function supplyItemFootage(
   const parsedMaterial = itemMaterialSchema.safeParse(row.material ?? {})
   const material = parsedMaterial.success ? parsedMaterial.data : {}
 
+  // What the morning run already knew about whose clip this is. `.safeParse` rather than a cast: the
+  // column is jsonb and a row written before this shape existed must not throw here.
+  const previous = itemFootageSchema.safeParse(material.footage ?? {})
+  const priorAccount = previous.success ? normaliseHandle(previous.data.source_account) : null
+  const suppliedAccount = normaliseHandle(input.ownerHandle)
+
+  // A supply that names a DIFFERENT owner is about a different clip, so the permalink and the credit
+  // line that were read from the old account go with it. Keeping either would put one author's name
+  // under another author's footage — the exact failure D15's credit rule exists to prevent.
+  const sameOwner = suppliedAccount === null || suppliedAccount === priorAccount
+  const inherited = previous.success && sameOwner ? previous.data : null
+
   const footage: ItemFootage = itemFootageSchema.parse({
     status: 'supplied',
     clip_url: input.clipUrl?.trim() || null,
     clip_storage_path: input.clipStoragePath?.trim() || null,
     licence_note: input.licenceNote?.trim() || null,
+    source_account: suppliedAccount ?? priorAccount,
+    source_post_url: inherited?.source_post_url ?? null,
+    credit_line: inherited?.credit_line ?? null,
     supplied_by: input.actorUserId,
     supplied_at: new Date().toISOString(),
   })
@@ -146,6 +188,10 @@ export async function supplyItemFootage(
       clip_url: footage.clip_url,
       clip_storage_path: footage.clip_storage_path,
       licence_note: footage.licence_note,
+      // Whose clip it is, and whether the client said so or it survived from the candidate. Without
+      // this the audit trail cannot answer "why was this credited to that account".
+      source_account: footage.source_account,
+      owner_handle_supplied: suppliedAccount !== null,
     },
   })
 

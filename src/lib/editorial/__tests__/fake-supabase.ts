@@ -244,8 +244,27 @@ export class FakeSupabase {
   }
 }
 
-/** `a.b` reads through an embedded join object; a bare name reads the column. */
+/**
+ * `a.b` reads through an embedded join object; `a->>b` reads a jsonb key AS TEXT; a bare name reads
+ * the column.
+ *
+ * The `->>` form is PostgREST's own jsonb accessor and the settlement watch writes it literally
+ * (`.eq('metadata->>agent_task_id', taskId)`), so it is parsed here rather than special-cased: a
+ * fake that treated the whole string as a column name would read `undefined` for every row and the
+ * filter would match nothing — a test that could never fail for the right reason.
+ *
+ * `->>` casts to text in Postgres, so the comparison is stringified to match. `->` (which keeps the
+ * jsonb type) is deliberately NOT supported: nothing in this repo writes it, and guessing at its
+ * comparison semantics would be a fake that agrees with code Postgres would refuse.
+ */
 function readPath(row: FakeRow, column: string): unknown {
+  if (column.includes('->>')) {
+    const [head, key] = column.split('->>')
+    const container = readPath(row, head)
+    if (container === null || typeof container !== 'object') return undefined
+    const value = (container as FakeRow)[key]
+    return value === null || value === undefined ? undefined : String(value)
+  }
   if (!column.includes('.')) return row[column]
   const [head, ...rest] = column.split('.')
   let current: unknown = row[head]
@@ -316,7 +335,37 @@ class FakeQuery implements PromiseLike<Result> {
   }
 
   lt(column: string, value: unknown) {
-    this.filters.push({ apply: (row) => String(readPath(row, column)) < String(value) })
+    return this.compare(column, value, (a, b) => a < b)
+  }
+
+  lte(column: string, value: unknown) {
+    return this.compare(column, value, (a, b) => a <= b)
+  }
+
+  gt(column: string, value: unknown) {
+    return this.compare(column, value, (a, b) => a > b)
+  }
+
+  gte(column: string, value: unknown) {
+    return this.compare(column, value, (a, b) => a >= b)
+  }
+
+  /**
+   * The four ordered comparisons, on ONE definition (ENG-534 added three of them for the sweeps).
+   *
+   * NULL never matches, in either direction — Postgres compares nothing to NULL and answers
+   * unknown, which is not a match. Spelling that out matters here: `slot_at <= now` must not sweep
+   * up an item with no slot, and a fake that stringified `null` to `"null"` would sort it BEFORE
+   * every ISO timestamp and hand the publisher a piece with no slot time at all.
+   */
+  private compare(column: string, value: unknown, test: (a: string, b: string) => boolean) {
+    this.filters.push({
+      apply: (row) => {
+        const left = readPath(row, column)
+        if (left === null || left === undefined || value === null || value === undefined) return false
+        return test(String(left), String(value))
+      },
+    })
     return this
   }
 

@@ -853,6 +853,36 @@ describe('cancelUnexecutedItems', () => {
     expect(eventTypes(planId)).toContain('cancelled')
   })
 
+  it('LEAVES a piece already being posted, and says so in the event', async () => {
+    // ENG-534. A `publishing` row was claimed by `try_claim_post_upload` and `createPost` may already
+    // have been called, so the post may be live on the client's account this second. Recording it as
+    // `cancelled` would be a FALSE RECORD — and it would strand the submission, because
+    // `runPublishSettlement` only ever looks at `publishing` rows.
+    const planId = await proposedPlan({ picks: [{}, {}] })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+
+    const inFlight = byHeadline(planId, 'pick 1')
+    await transitionItemExecution(fakeClient(db), { itemId: String(inFlight.id), from: ['queued'], to: 'publishing' })
+
+    const result = await cancelUnexecutedItems(fakeClient(db), planId, 'routine paused', { kind: 'human', userId: HUMAN })
+
+    // Mutation that kills this: dropping `publishing` from `UNCANCELLABLE_EXECUTION_STATUSES`.
+    expect(byHeadline(planId, 'pick 1').execution_status).toBe('publishing')
+    expect(byHeadline(planId, 'pick 1').failure_reason).toBeNull()
+    expect(byHeadline(planId, 'pick 2').execution_status).toBe('cancelled')
+
+    expect(result.cancelledItems.map((i) => i.headline)).toEqual(['pick 2'])
+    expect(result.inFlightItems.map((i) => i.headline)).toEqual(['pick 1'])
+
+    // The audit row carries BOTH halves. "We stopped one and one was already going out" is the whole
+    // event, and a reader six weeks later cannot reconstruct the second half from the first.
+    const cancelled = db.rows('daily_plan_events').filter((row) => row.event_type === 'cancelled')
+    expect(cancelled[cancelled.length - 1].payload).toMatchObject({
+      items_cancelled: 1,
+      items_still_publishing: 1,
+    })
+  })
+
   it('never touches the rejection or parked lists', async () => {
     // "Cancelled" says nothing true about a story we passed over, and the card would start showing
     // the audit list in a state that implies it was once going to run.

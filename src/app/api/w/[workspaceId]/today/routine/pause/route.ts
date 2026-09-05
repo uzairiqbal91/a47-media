@@ -16,6 +16,14 @@
  * watch three pieces go out anyway. So a pause also runs `cancelUnexecutedItems` against the live
  * plan, which stops every piece that has not already been published.
  *
+ * ── The one piece a pause cannot take back ──
+ *
+ * A piece already handed to Post for Me (`publishing`) is left alone: `createPost` may have been
+ * called and the post may be live this second, so recording it as `cancelled` would be a false
+ * record AND would strand the submission, since only `publishing` rows are ever settled. The
+ * response says so — `stillPublishing`, and a sentence — because reporting "3 pieces stopped" when
+ * one of them is on its way to a live account is the same lie however it is told.
+ *
  * A RESUME deliberately does NOT un-cancel anything. A cancelled piece is a decision that was
  * recorded and acted on; reviving it would republish work the client stopped. Tomorrow's morning
  * run writes a fresh card, which is the honest way back.
@@ -27,7 +35,7 @@
  * did not happen", and reporting success for either would leave a switch on screen that does
  * nothing.
  *
- * 200 → `{ routine, cancelledItems }`
+ * 200 → `{ routine, cancelledItems, stillPublishing, message }`
  * 400 → malformed body
  * 401 → not authenticated
  * 403 → not the workspace's creator and not staff, or the workspace is not live
@@ -51,6 +59,9 @@ import {
   recordEvent,
 } from '@/lib/editorial/plan-store'
 import { TERMINAL_PLAN_STATUSES } from '@/lib/editorial/types'
+// The card's own copy module: the sentence the switch produces and the sentence the card would show
+// for the same fact must be one string, not two that drift.
+import { pauseOutcomeMessage } from '@/components/workspace/today/today-copy'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -125,6 +136,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     const planId = plan?.id ?? null
 
     let cancelledItems = 0
+    let stillPublishing = 0
     if (paused && plan && !TERMINAL_PLAN_STATUSES.includes(plan.status)) {
       const result = await cancelUnexecutedItems(
         actor.client,
@@ -133,6 +145,7 @@ export async function POST(req: NextRequest, { params }: Params) {
         { kind: 'human', userId: actor.actorUserId },
       )
       cancelledItems = result.cancelledItems.length
+      stillPublishing = result.inFlightItems.length
     }
 
     // The routine's own pause history is `daily_plan_events`, not the routine row —
@@ -150,7 +163,12 @@ export async function POST(req: NextRequest, { params }: Params) {
       })
     }
 
-    return NextResponse.json({ routine, cancelledItems })
+    return NextResponse.json({
+      routine,
+      cancelledItems,
+      stillPublishing,
+      message: pauseOutcomeMessage({ paused, cancelledItems, stillPublishing }),
+    })
   } catch (err) {
     console.error('[today/pause] status write failed', { workspaceId, err })
     return NextResponse.json({ error: 'Could not change the routine.' }, { status: 500 })

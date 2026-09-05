@@ -24,6 +24,7 @@ import {
 import {
   BEST_AND_WORST_UNAVAILABLE_REASON,
   REACH_UNAVAILABLE_REASON,
+  failureDetail,
   weeklyReviewReportSchema,
   weeklyReviewWindowSchema,
   type WeeklyReviewPiece,
@@ -277,7 +278,11 @@ function tallyItems(tally: Tally, plan: DailyPlanRow, items: readonly DailyPlanI
         break
       case 'failed':
         tally.pieces_failed += 1
-        bump(tally.failures, reasonKey(piece.failure_reason, 'no reason recorded'))
+        // `failureDetail` strips the machine prefix ENG-534's sweeps write
+        // (`publish_refused: …`). The code stays on the ROW for grouping in a query and for an
+        // operator grepping production; a client's weekly report is not where a database column
+        // belongs, and the card strips it for the same reason.
+        bump(tally.failures, reasonKey(failureDetail(piece.failure_reason), 'no reason recorded'))
         break
       case 'cancelled':
         tally.pieces_cancelled += 1

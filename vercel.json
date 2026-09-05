@@ -101,6 +101,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/editorial-sweep",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/editorial-weekly",
       "schedule": "0 * * * *"
     }
