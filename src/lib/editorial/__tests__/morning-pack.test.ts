@@ -26,8 +26,8 @@ vi.mock('@/lib/compliance/regulated', () => ({
   isRegulatedWorkspace: (...args: unknown[]) => isRegulatedWorkspace(...args),
 }))
 
-const { assembleMorningPack, assessPackThinness, expandOffLimits, loadFootageCandidates } =
-  await import('../morning-pack')
+const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
+const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
 const { OFF_LIMITS_KEYS } = await import('../types')
 
 /**

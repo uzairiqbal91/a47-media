@@ -3,7 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import type { EditorialRoutineRow } from '@/types/database'
 
-import { assembleMorningPack, assessPackThinness, type MorningPack } from './morning-pack'
+import { assessPackThinness, type MorningPack } from './morning-pack'
+import { assembleMorningPack } from './morning-pack-loader'
 import {
   MORNING_MAX_TOKENS,
   MORNING_MODEL,
