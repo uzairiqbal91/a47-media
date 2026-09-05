@@ -24,7 +24,7 @@
  * Failure is always a clean `null`: the caller falls back to today's honest "attach a screenshot".
  */
 
-import { apifyClient, isApifyConfigured, fetchDatasetItems, MAX_CHARGE_USD } from './apify'
+import { isApifyConfigured, fetchDatasetItems, runActorBounded, SINGLE_POST_MAX_CHARGE_USD } from './apify'
 import { isSocialHost } from '@/lib/net/social-hosts'
 
 /**
@@ -39,13 +39,6 @@ const POST_ACTOR = 'apify/instagram-scraper'
  * spending the whole budget waiting for one would cost the operator the content itself.
  */
 const RESOLVE_WAIT_SECS = 75
-
-/**
- * Cost cap for ONE resolve. An order of magnitude under the ingest cap ({@link MAX_CHARGE_USD}),
- * because that budget is for a profile sweep and this is a single post. `maxItems` is a silent no-op
- * on PAY_PER_EVENT actors — this is the cap that actually binds.
- */
-const RESOLVE_MAX_CHARGE_USD = 0.05
 
 export interface SocialPostMedia {
   /** Direct URL of the post's image — what the vision reader and the reference path consume. */
@@ -92,21 +85,17 @@ export async function resolveSocialPostMedia(url: string): Promise<SocialPostMed
   if (!isApifyConfigured() || !isResolvableSocialPost(url)) return null
 
   try {
-    const run = await apifyClient()
-      .actor(POST_ACTOR)
-      .call(
-        { directUrls: [url], resultsType: 'posts', resultsLimit: 1, addParentData: false },
-        {
-          // BOUNDED — see the module note. The actor's own timeout AND our client-side wait, so a
-          // slow run is abandoned rather than allowed to eat the turn.
-          timeout: RESOLVE_WAIT_SECS,
-          waitSecs: RESOLVE_WAIT_SECS,
-          maxTotalChargeUsd: RESOLVE_MAX_CHARGE_USD,
-        },
-      )
+    // BOUNDED — see the module note. `runActorBounded` carries the actor's own timeout, OUR poll
+    // deadline, the cost cap, AND an `abort()` when the deadline passes, which the `.call()` this
+    // used to make could not do: a slow run was abandoned but kept billing.
+    const run = await runActorBounded(
+      POST_ACTOR,
+      { directUrls: [url], resultsType: 'posts', resultsLimit: 1, addParentData: false },
+      { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
+    )
 
-    if (!run?.defaultDatasetId || run.status !== 'SUCCEEDED') return null
-    const items = await fetchDatasetItems(run.defaultDatasetId)
+    if (!run.datasetId || run.status !== 'SUCCEEDED') return null
+    const items = await fetchDatasetItems(run.datasetId)
     const row = items[0]
     const imageUrl = firstImageUrl(row)
     if (!imageUrl) return null

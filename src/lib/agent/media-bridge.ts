@@ -54,6 +54,17 @@ export const AGENT_MEDIA_CONTENT_KIND = 'agent_media'
 /** Marker for the multi-scene storyboard feed item the agent creates for review (U5). */
 export const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
 
+/**
+ * Marker for a "70/30" clip reel (ENG-535). A SUB-KIND, deliberately: the row's `modality` stays
+ * inside the closed {@link ContentModality} union as `'video'` — the posting registry, the publish
+ * gate and the feed all key off that — and the kind is where the feed discriminates which sort of
+ * agent-media row it is looking at, exactly as it already does for a storyboard.
+ *
+ * Inventing a `'clip_reel'` modality instead would have put a value outside the union into
+ * `content.modality`, where every `categoryForModality` caller would silently fail to match it.
+ */
+export const CLIP_REEL_KIND = 'clip_reel'
+
 /** Map a generation-row status onto the `content_outputs.video_status` the feed renders. */
 function toVideoStatus(status: unknown): 'processing' | 'completed' | 'failed' {
   if (status === 'completed') return 'completed'
@@ -100,7 +111,7 @@ async function findExistingFeedRow(
  * a null pin WITH the reason it is null. The reason lives here — the one derivation — so no call
  * site re-maps outcomes to strings (and no call site can drift).
  */
-type LensPin =
+export type LensPin =
   | { lensVersionId: string; lensReason?: undefined }
   | { lensVersionId: null; lensReason: string }
 
@@ -170,7 +181,7 @@ async function resolveLensPin(
  * generation with no voice pin rather than lose it from the feed — see the policy note at the
  * `linkGenerationToWorkspace` call site.
  */
-async function resolveRunAnchors(
+export async function resolveRunAnchors(
   serviceClient: SupabaseClient,
   workspaceId: string,
   modality: ContentModality,

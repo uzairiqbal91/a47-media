@@ -79,14 +79,54 @@ function canReceiveApifyWebhook(webhookUrl: string): boolean {
   return hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '::1'
 }
 
-const INSTAGRAM_RESERVED_PATHS = new Set([
+/**
+ * First-path segments Instagram owns. A URL whose first segment is one of these names a POST, not
+ * an account, so nothing may read a handle out of it.
+ *
+ * `share` and `s` are the shape Instagram's own "Copy link" button produces
+ * (`instagram.com/share/reel/<code>`), and `tv` is the legacy IGTV permalink. Before ENG-535 they
+ * were absent, and a second reserved list in the clip fetcher read "share" as the OWNER of a shared
+ * reel — which meant a share link was refused as an uncleared account literally called `share`.
+ * ONE list, exported, so a third copy is never written.
+ */
+export const INSTAGRAM_RESERVED_PATHS: ReadonlySet<string> = new Set([
   'accounts',
   'explore',
   'p',
   'reel',
   'reels',
+  's',
+  'share',
   'stories',
+  'tv',
 ])
+
+/**
+ * The account handle an Instagram URL names, or null when it names none.
+ *
+ * NON-throwing, which is the difference from {@link normalizeInstagramUsername}: callers that ask
+ * "whose account is this, if any?" (a licence check on a permalink) get an answer they can act on,
+ * while callers that demand a profile reference keep the throwing validator built on top of it.
+ */
+export function instagramUsernameFromUrl(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url.includes('://') ? url : `https://${url}`)
+  } catch {
+    return null
+  }
+  if (!/^(?:www\.)?instagram\.com$/i.test(parsed.hostname.replace(/\.$/, ''))) return null
+  const first = parsed.pathname.split('/').filter(Boolean)[0]
+  if (!first) return null
+  let candidate: string
+  try {
+    candidate = decodeURIComponent(first)
+  } catch {
+    return null
+  }
+  if (INSTAGRAM_RESERVED_PATHS.has(candidate.toLowerCase())) return null
+  return /^[A-Za-z0-9._]{1,30}$/.test(candidate) ? candidate.toLowerCase() : null
+}
 
 /**
  * Convert any supported Instagram profile reference into a canonical profile URL for Apify.
@@ -103,12 +143,11 @@ export function normalizeInstagramUsername(sourceRef: string): string {
   const looksLikeInstagramUrl = /^(?:https?:\/\/)?(?:www\.)?instagram\.com(?:\/|$)/i.test(candidate)
 
   if (looksLikeInstagramUrl) {
-    const url = new URL(candidate.includes('://') ? candidate : `https://${candidate}`)
-    const path = url.pathname.split('/').filter(Boolean)
-    candidate = decodeURIComponent(path[0] ?? '')
-    if (!candidate || INSTAGRAM_RESERVED_PATHS.has(candidate.toLowerCase())) {
+    const handle = instagramUsernameFromUrl(candidate)
+    if (!handle) {
       throw new Error('Use an Instagram profile URL or @handle, not a post, reel, or story URL.')
     }
+    candidate = handle
   } else {
     // Be forgiving of a copied plain handle with a trailing slash/query, but reject arbitrary
     // URLs below through the username character allow-list.
@@ -209,4 +248,67 @@ export async function fetchRun(externalRunId: string): Promise<FetchedRun | null
 export async function fetchDatasetItems(datasetId: string): Promise<unknown[]> {
   const { items } = await apifyClient().dataset(datasetId).listItems()
   return items
+}
+
+/**
+ * Cost cap for ONE single-item actor run (resolve a post's media, fetch one reel).
+ *
+ * An order of magnitude under {@link MAX_CHARGE_USD}, which budgets a whole profile sweep. Measured
+ * price of the runs this bounds (2026-09-05, FREE tier): $0.0033 for one Instagram reel. `maxItems`
+ * is a silent no-op on a PAY_PER_EVENT actor — this is the cap that binds.
+ */
+export const SINGLE_POST_MAX_CHARGE_USD = 0.05
+
+export interface BoundedRunResult {
+  status: string
+  datasetId: string | null
+  /** What Apify says the run actually cost. Recorded, never assumed from a constant. */
+  costUsd: number | null
+  runId: string
+}
+
+/**
+ * Start an actor and wait for it with a HARD deadline, aborting the run if the deadline passes.
+ *
+ * This is the bounded middle ground between this module's two existing postures. `.start()` plus a
+ * webhook (see the header) is right for an ingest that may run for minutes and whose result nobody
+ * is waiting on. `.call()` is wrong on its own because it polls against the actor's SEVEN-DAY
+ * default. But a single-item lookup — one post's image for a chat turn, one reel for a compositor —
+ * has to answer INSIDE the request, and the objection was always to the unbounded wait, not to
+ * waiting.
+ *
+ * So: our own actor-run `timeout`, our own poll deadline, our own cost cap, and — the part `.call()`
+ * cannot do — `abort()` on the run when the deadline passes, so a slow run is stopped rather than
+ * left to bill on after nobody is listening.
+ */
+export async function runActorBounded(
+  actorId: string,
+  input: Record<string, unknown>,
+  options: { timeoutSecs: number; waitMs: number; maxChargeUsd?: number },
+): Promise<BoundedRunResult> {
+  const client = apifyClient()
+  const started = await client.actor(actorId).start(input, {
+    timeout: options.timeoutSecs,
+    maxTotalChargeUsd: options.maxChargeUsd ?? SINGLE_POST_MAX_CHARGE_USD,
+  })
+
+  const runClient = client.run(started.id)
+  const deadline = Date.now() + options.waitMs
+  let run = started
+  while (run.status === 'RUNNING' || run.status === 'READY') {
+    const remainingSecs = Math.floor((deadline - Date.now()) / 1000)
+    if (remainingSecs <= 0) {
+      await runClient.abort().catch(() => undefined)
+      return { status: 'TIMED-OUT', datasetId: null, costUsd: null, runId: started.id }
+    }
+    // `waitForFinish` caps each API-side wait at 60s internally; this loop owns the real deadline.
+    run = await runClient.waitForFinish({ waitSecs: Math.min(remainingSecs, 30) })
+  }
+
+  return {
+    status: run.status,
+    datasetId: run.defaultDatasetId ?? null,
+    costUsd: run.usageTotalUsd ?? null,
+    runId: started.id,
+  }
 }
