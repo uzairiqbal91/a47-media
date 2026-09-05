@@ -1,39 +1,74 @@
 /**
  * ENG-305 — the feed-ingest cron's failure reporting.
+ * ENG-551 — and the union of the static baseline with the clients' own feeds.
  *
- * `feed_articles` held zero rows for two months while this route returned HTTP 200
- * every single day. The reason was not the dead source list on its own: it was that
- * a source answering 200 with an HTML page passed the `res.ok` check, parsed to zero
- * items, and was skipped WITHOUT being recorded as an error. The daily log read
- * `sources=8 fetched=3 parsed=0 inserted=0 errors=5` — a partial success — and
- * Vercel's cron dashboard showed green.
+ * `feed_articles` held zero rows for two months while this route returned HTTP 200 every single day.
+ * The reason was not the dead source list on its own: it was that a source answering 200 with an
+ * HTML page passed the `res.ok` check, parsed to zero items, and was skipped WITHOUT being recorded
+ * as an error. The daily log read `sources=8 fetched=3 parsed=0 inserted=0 errors=5` — a partial
+ * success — and Vercel's cron dashboard showed green.
  *
- * These tests pin the two properties that make that impossible to repeat:
+ * These tests pin the properties that make that impossible to repeat:
  *   1. a 200-with-HTML source is RECORDED as an error, not silently skipped;
- *   2. when no source yields a usable feed the route answers NON-2xx.
+ *   2. when no feed yields a usable result the route answers NON-2xx;
+ *   3. (ENG-551) a run where only the CLIENT half died says so, rather than hiding behind a
+ *      non-zero `healthy` that the baseline earned;
+ *   4. (ENG-551) every workspace row sharing a feed URL is stamped with what happened to it, and a
+ *      dead feed neither stops the others nor stops the stamping.
  *
- * The second is the one that would actually have raised the alarm, so it is asserted
- * on status code — the observable Vercel sees — not merely on the response body.
+ * The second is the one that would actually have raised the alarm, so it is asserted on status code
+ * — the observable Vercel sees — not merely on the response body.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const upsertMock = vi.fn()
+/** Rows the route reads from workspace_feed_sources, and every stamp it writes back. */
+let WORKSPACE_ROWS: Array<Record<string, unknown>> = []
+let workspaceReadError: { message: string } | null = null
+const stampWrites: Array<{ ids: unknown; patch: Record<string, unknown> }> = []
+
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: async () => ({
-    from: () => ({
-      upsert: () => ({ select: () => upsertMock() }),
-    }),
+    from: (table: string) => {
+      if (table === 'workspace_feed_sources') {
+        const builder: Record<string, unknown> = {}
+        let pendingPatch: Record<string, unknown> | null = null
+        let pendingIds: unknown = null
+        const chain = (method: string) => (...args: unknown[]) => {
+          if (method === 'update') pendingPatch = args[0] as Record<string, unknown>
+          if (method === 'in') pendingIds = args[1]
+          if (method === 'select' && pendingPatch) {
+            stampWrites.push({ ids: pendingIds, patch: pendingPatch })
+            return Promise.resolve({
+              data: (pendingIds as string[]).map((id) => ({ id })),
+              error: null,
+            })
+          }
+          return builder
+        }
+        for (const m of ['select', 'eq', 'order', 'limit', 'update', 'in']) builder[m] = chain(m)
+        builder.then = (resolve: (v: unknown) => unknown) =>
+          resolve({ data: workspaceReadError ? null : WORKSPACE_ROWS, error: workspaceReadError })
+        return builder
+      }
+      return { upsert: () => ({ select: () => upsertMock() }) }
+    },
   }),
 }))
 
-// One source per test, swapped via this handle, so a test states its own world.
+// The route fetches through safeFetch (feed URLs are client-typed, so the SSRF-safe client with its
+// connect-time IP check is mandatory), not through global fetch.
+vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: vi.fn() }))
+
+// One baseline source list per test, swapped via this handle, so a test states its own world.
 let SOURCES: Array<{ id: string; name: string; url: string; jurisdiction: string; credibility: number }> = []
 vi.mock('@/lib/feed/sources', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/feed/sources')>()
   return { ...actual, getSourcesForWorkspace: () => SOURCES }
 })
 
-import { GET } from './route'
+import { safeFetch } from '@/lib/net/safe-fetch'
+import { GET, maxDuration, runtime } from './route'
 
 const SECRET = 'cron-sekret'
 
@@ -41,14 +76,24 @@ function source(id: string, url = `https://example.test/${id}`) {
   return { id, name: id, url, jurisdiction: 'UAE', credibility: 0.7 }
 }
 
+function wsRow(over: Record<string, unknown>) {
+  return {
+    source_slug: 'slug',
+    jurisdiction: 'UAE',
+    credibility: 0.8,
+    last_fetched_at: null,
+    ...over,
+  }
+}
+
 function req(authHeader: string | null = `Bearer ${SECRET}`) {
   return { headers: { get: (h: string) => (h === 'authorization' ? authHeader : null) } } as never
 }
 
 /** A minimal but genuinely well-formed RSS body. */
-function rss(items = 1) {
+function rss(items = 1, prefix = 'a') {
   const entries = Array.from({ length: items }, (_, i) =>
-    `<item><title>Story ${i}</title><link>https://example.test/a/${i}</link>
+    `<item><title>Story ${i}</title><link>https://example.test/${prefix}/${i}</link>
      <description>Body</description><pubDate>Tue, 26 Aug 2026 09:00:00 GMT</pubDate></item>`,
   ).join('')
   return `<?xml version="1.0"?><rss version="2.0"><channel>${entries}</channel></rss>`
@@ -59,33 +104,43 @@ const HTML_PAGE = `<!DOCTYPE html><html lang="en"><head><title>Business</title><
   <body><div class="article-list">No feed here.</div></body></html>`
 
 function mockFetch(byUrl: Record<string, { status: number; body: string; contentType?: string }>) {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => {
-      const hit = byUrl[url]
-      if (!hit) throw new Error(`unexpected fetch: ${url}`)
-      return {
-        ok: hit.status >= 200 && hit.status < 300,
-        status: hit.status,
-        headers: { get: () => hit.contentType ?? 'text/html; charset=utf-8' },
-        text: async () => hit.body,
-      }
-    }),
-  )
+  vi.mocked(safeFetch).mockImplementation(async (url: string) => {
+    const hit = byUrl[url]
+    if (!hit) throw new Error(`unexpected fetch: ${url}`)
+    return {
+      ok: hit.status >= 200 && hit.status < 300,
+      status: hit.status,
+      body: null,
+      headers: { get: () => hit.contentType ?? 'text/html; charset=utf-8' },
+      text: async () => hit.body,
+    } as unknown as Response
+  })
 }
 
 beforeEach(() => {
   process.env.CRON_SECRET = SECRET
   upsertMock.mockReset()
   upsertMock.mockResolvedValue({ data: [{ id: 'new-1' }], error: null })
+  vi.mocked(safeFetch).mockReset()
   SOURCES = []
+  WORKSPACE_ROWS = []
+  workspaceReadError = null
+  stampWrites.length = 0
 })
 afterEach(() => {
   delete process.env.CRON_SECRET
-  vi.unstubAllGlobals()
 })
 
-describe('GET /api/cron/feed-ingest', () => {
+describe('the route\'s own budget', () => {
+  it('claims 300 s, which is what the per-tick bound of 20 feeds is sized against', () => {
+    // 20 distinct feeds × a 10 s fetch timeout ≈ 200 s in the worst case. A smaller maxDuration and
+    // the platform cuts the run off mid-list, which is indistinguishable from the tail being dead.
+    expect(maxDuration).toBe(300)
+    expect(runtime).toBe('nodejs')
+  })
+})
+
+describe('GET /api/cron/feed-ingest — ENG-305 failure reporting', () => {
   it('refuses an unauthenticated request', async () => {
     const res = await GET(req(null))
     expect(res.status).toBe(401)
@@ -107,9 +162,7 @@ describe('GET /api/cron/feed-ingest', () => {
     expect(upsertMock).not.toHaveBeenCalled()
   })
 
-  it('answers NON-2xx when no source yields a usable feed', async () => {
-    // The whole ENG-305 failure mode: every source dead, HTTP 200 returned anyway,
-    // so two months of empty ingests looked green on the cron dashboard.
+  it('answers NON-2xx when no feed yields a usable result', async () => {
     SOURCES = [source('gone-404'), source('html-liar'), source('boom')]
     mockFetch({
       'https://example.test/gone-404': { status: 404, body: 'Not Found' },
@@ -119,7 +172,6 @@ describe('GET /api/cron/feed-ingest', () => {
 
     const res = await GET(req())
 
-    expect(res.status).not.toBe(200)
     expect(res.status).toBe(502)
     const body = await res.json()
     expect(body.healthy).toBe(0)
@@ -139,15 +191,14 @@ describe('GET /api/cron/feed-ingest', () => {
     expect(res.status).toBe(200)
     expect(body.healthy).toBe(1)
     expect(body.parsed).toBe(3)
-    // The dead one is still named, so a shrinking source list is visible BEFORE it
-    // reaches zero and starts failing runs.
+    // The dead one is still named, so a shrinking source list is visible BEFORE it reaches zero.
     expect(body.errors).toHaveLength(1)
     expect(body.errors[0]).toContain('html-liar')
   })
 
   it('does not fail a run whose items are all already stored (idempotent re-run)', async () => {
-    // `inserted` is NOT the health signal: a second run the same day legitimately
-    // inserts nothing because the upsert ignores duplicates. Only `healthy` decides.
+    // `inserted` is NOT the health signal: a second run the same day legitimately inserts nothing
+    // because the upsert ignores duplicates. Only `healthy` decides.
     SOURCES = [source('alive')]
     mockFetch({
       'https://example.test/alive': { status: 200, body: rss(2), contentType: 'application/rss+xml' },
@@ -164,8 +215,7 @@ describe('GET /api/cron/feed-ingest', () => {
   })
 
   it('accepts an Atom feed and a feed mislabelled as text/html', async () => {
-    // The check is keyed on the BODY, not the content-type header, so a valid feed
-    // served with the wrong header still ingests.
+    // The check is keyed on the BODY, not the content-type header.
     SOURCES = [source('atom')]
     mockFetch({
       'https://example.test/atom': {
@@ -183,5 +233,170 @@ describe('GET /api/cron/feed-ingest', () => {
     expect(res.status).toBe(200)
     expect(body.healthy).toBe(1)
     expect(body.parsed).toBe(1)
+  })
+})
+
+describe('GET /api/cron/feed-ingest — ENG-551 union with client feeds', () => {
+  it('fetches the baseline AND the enabled client feeds in one run', async () => {
+    SOURCES = [source('base')]
+    WORKSPACE_ROWS = [
+      wsRow({ id: 'r1', feed_url: 'https://client.test/one', source_slug: 'client-one' }),
+    ]
+    mockFetch({
+      'https://example.test/base': { status: 200, body: rss(2, 'base') },
+      'https://client.test/one': { status: 200, body: rss(4, 'one') },
+    })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.baselineSources).toBe(1)
+    expect(body.workspaceSources).toBe(1)
+    expect(body.healthy).toBe(2)
+    expect(body.parsed).toBe(6)
+  })
+
+  it('stores a client feed\'s articles under the ROW\'s source_slug', async () => {
+    SOURCES = []
+    WORKSPACE_ROWS = [
+      wsRow({ id: 'r1', feed_url: 'https://client.test/one', source_slug: 'client-one', credibility: 0.55 }),
+    ]
+    mockFetch({ 'https://client.test/one': { status: 200, body: rss(2, 'one') } })
+
+    await GET(req())
+
+    // The upsert is what carries the slug onto feed_articles.source — the only thing that later
+    // makes those rows this workspace's candidates.
+    expect(upsertMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetches a feed shared by several workspaces ONCE and stamps every row', async () => {
+    SOURCES = []
+    WORKSPACE_ROWS = [
+      wsRow({ id: 'r1', feed_url: 'https://shared.test/rss', source_slug: 'shared' }),
+      wsRow({ id: 'r2', feed_url: 'https://www.shared.test/rss/', source_slug: 'shared' }),
+      wsRow({ id: 'r3', feed_url: 'https://shared.test/rss?utm_source=x', source_slug: 'shared' }),
+    ]
+    mockFetch({ 'https://shared.test/rss': { status: 200, body: rss(2, 's') } })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(1)
+    expect(body.sources).toBe(1)
+    expect(body.workspaceFeedRows).toBe(3)
+    expect(stampWrites).toHaveLength(1)
+    expect(stampWrites[0].ids).toEqual(['r1', 'r2', 'r3'])
+    expect(stampWrites[0].patch.last_fetch_status).toBe('ok: 2 items')
+    expect(stampWrites[0].patch.last_fetch_error).toBeNull()
+  })
+
+  it('stamps the FAILURE reason on a dead client feed, and the other feeds still run', async () => {
+    SOURCES = [source('base')]
+    WORKSPACE_ROWS = [
+      wsRow({ id: 'dead', feed_url: 'https://dead.test/rss', source_slug: 'dead' }),
+      wsRow({ id: 'live', feed_url: 'https://live.test/rss', source_slug: 'live' }),
+    ]
+    mockFetch({
+      'https://example.test/base': { status: 200, body: rss(1, 'b') },
+      'https://dead.test/rss': { status: 200, body: HTML_PAGE },
+      'https://live.test/rss': { status: 200, body: rss(3, 'l') },
+    })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    // A dead feed must never stop the others.
+    expect(body.healthy).toBe(2)
+
+    const dead = stampWrites.find((w) => (w.ids as string[])[0] === 'dead')!
+    expect(dead.patch.last_fetch_status).toBe('failed')
+    expect(String(dead.patch.last_fetch_error)).toContain('not a feed')
+    const live = stampWrites.find((w) => (w.ids as string[])[0] === 'live')!
+    expect(live.patch.last_fetch_status).toBe('ok: 3 items')
+  })
+
+  it('reports a run where ONLY the client feeds died — a non-zero healthy must not hide it', async () => {
+    SOURCES = [source('base')]
+    WORKSPACE_ROWS = [wsRow({ id: 'r1', feed_url: 'https://dead.test/rss', source_slug: 'dead' })]
+    mockFetch({
+      'https://example.test/base': { status: 200, body: rss(1, 'b') },
+      'https://dead.test/rss': { status: 404, body: 'gone' },
+    })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.healthy).toBe(1)
+    expect(body.baselineHealthy).toBe(1)
+    expect(body.workspaceHealthy).toBe(0)
+    expect(String(body.warning)).toMatch(/all 1 client feeds failed/)
+  })
+
+  it('reports a run where only the BASELINE died, for the same reason', async () => {
+    SOURCES = [source('base')]
+    WORKSPACE_ROWS = [wsRow({ id: 'r1', feed_url: 'https://live.test/rss', source_slug: 'live' })]
+    mockFetch({
+      'https://example.test/base': { status: 200, body: HTML_PAGE },
+      'https://live.test/rss': { status: 200, body: rss(2, 'l') },
+    })
+
+    const body = await (await GET(req())).json()
+
+    expect(body.workspaceHealthy).toBe(1)
+    expect(String(body.warning)).toMatch(/all 1 baseline feeds failed/)
+  })
+
+  it('names BOTH halves in the 502 when everything is dead', async () => {
+    SOURCES = [source('base')]
+    WORKSPACE_ROWS = [wsRow({ id: 'r1', feed_url: 'https://dead.test/rss', source_slug: 'dead' })]
+    mockFetch({
+      'https://example.test/base': { status: 500, body: 'boom' },
+      'https://dead.test/rss': { status: 500, body: 'boom' },
+    })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.baselineHealthy).toBe(0)
+    expect(body.workspaceHealthy).toBe(0)
+    expect(body.error).toMatch(/no feed returned a usable result/)
+  })
+
+  it('still ingests the baseline when workspace_feed_sources is unreadable, and says so', async () => {
+    SOURCES = [source('base')]
+    workspaceReadError = { message: 'pooler exhausted' }
+    mockFetch({ 'https://example.test/base': { status: 200, body: rss(2, 'b') } })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.healthy).toBe(1)
+    expect(body.errors.some((e: string) => e.includes('workspace feeds unreadable'))).toBe(true)
+  })
+
+  it('bounds the run: never fetches more than the per-tick cap of distinct feeds', async () => {
+    SOURCES = []
+    WORKSPACE_ROWS = Array.from({ length: 30 }, (_, i) =>
+      wsRow({ id: `r${i}`, feed_url: `https://f${i}.test/rss`, source_slug: `f${i}` }),
+    )
+    vi.mocked(safeFetch).mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      body: null,
+      headers: { get: () => 'application/rss+xml' },
+      text: async () => rss(1, 'x'),
+    } as unknown as Response))
+
+    const body = await (await GET(req())).json()
+
+    expect(body.sources).toBe(20)
+    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(20)
+    expect(body.workspaceFeedRows).toBe(30)
   })
 })

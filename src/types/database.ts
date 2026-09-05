@@ -6024,6 +6024,70 @@ export type Database = {
           },
         ]
       }
+      workspace_feed_sources: {
+        Row: {
+          client_workspace_id: string
+          created_at: string
+          created_by: string | null
+          credibility: number
+          enabled: boolean
+          feed_url: string
+          homepage_url: string | null
+          id: string
+          jurisdiction: string
+          last_fetch_error: string | null
+          last_fetch_status: string | null
+          last_fetched_at: string | null
+          name: string
+          source_slug: string
+          tier: string
+          updated_at: string
+        }
+        Insert: {
+          client_workspace_id: string
+          created_at?: string
+          created_by?: string | null
+          credibility?: number
+          enabled?: boolean
+          feed_url: string
+          homepage_url?: string | null
+          id?: string
+          jurisdiction?: string
+          last_fetch_error?: string | null
+          last_fetch_status?: string | null
+          last_fetched_at?: string | null
+          name: string
+          source_slug: string
+          tier?: string
+          updated_at?: string
+        }
+        Update: {
+          client_workspace_id?: string
+          created_at?: string
+          created_by?: string | null
+          credibility?: number
+          enabled?: boolean
+          feed_url?: string
+          homepage_url?: string | null
+          id?: string
+          jurisdiction?: string
+          last_fetch_error?: string | null
+          last_fetch_status?: string | null
+          last_fetched_at?: string | null
+          name?: string
+          source_slug?: string
+          tier?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "workspace_feed_sources_client_workspace_id_fkey"
+            columns: ["client_workspace_id"]
+            referencedRelation: "client_workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       credits_with_user: {

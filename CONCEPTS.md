@@ -336,6 +336,11 @@ It is observability, never authority: exactly one writer, zero gate readers (the
 
 ## Research pipeline
 
+### Workspace feed source
+A news feed one client workspace subscribes to, unioned into the existing feed-ingest cron rather than fetched by anything of its own. It is a subscription, not a store: articles land in the global `feed_articles` table, which deliberately carries no workspace column, and what makes a row *this* workspace's candidate is its **source slug** — a pure, deterministic function of the feed URL, identical in every workspace that subscribes to the same feed. Two workspaces on one feed therefore share one fetch and one set of rows; had the slug been per-workspace, the second workspace's insert would be swallowed by the article table's uniqueness on source URL and its morning run would report an empty day beside a feed list claiming perfect health.
+
+A saved feed has been fetched and parsed, never merely reached: a 200 response carrying an HTML page is refused at the moment it is added, because the client is told they subscribed. Each fetch stamps every row sharing that URL with what happened, including the item count on success — "ok" alone cannot distinguish a feed carrying twenty stories from one that has quietly gone empty. Disabling a feed changes what that workspace reads, not what the platform ingests; removing one drops the subscription while leaving the already-ingested articles, which may be another workspace's candidates and are the evidence behind anything already planned from them.
+
 ### Widening ladder
 The research search-and-verify loop that starts at the operator's requested recency window and widens it rung by rung until verified sources appear or the rungs run out. Every rung verifies its candidates under one shared byte-and-time budget, and the ladder stops early when that budget is spent. An early stop is a statement about the run's budget, never about the topic — it must surface as a retryable outage, not as the editorial verdict that no reliable sources exist.
 
