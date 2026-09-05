@@ -31,6 +31,7 @@ import { categoryForModality, type ContentModality } from '@/lib/content/format-
 import type { Source } from '@/lib/content/sources'
 import type { ContentClass } from '@/lib/content/content-class'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
+import { AGENT_MEDIA_CONTENT_KIND, AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/content/agent-media-kinds'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 export type MediaGenerationTable = 'ai_avatar_generations' | 'ai_video_generations'
@@ -48,22 +49,17 @@ export interface LinkGenerationResult {
   runId?: string
 }
 
-/** Marker so `content_outputs` written by this bridge are identifiable + de-dupable. */
-export const AGENT_MEDIA_CONTENT_KIND = 'agent_media'
-
-/** Marker for the multi-scene storyboard feed item the agent creates for review (U5). */
-export const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
-
 /**
- * Marker for a "70/30" clip reel (ENG-535). A SUB-KIND, deliberately: the row's `modality` stays
- * inside the closed {@link ContentModality} union as `'video'` — the posting registry, the publish
- * gate and the feed all key off that — and the kind is where the feed discriminates which sort of
- * agent-media row it is looking at, exactly as it already does for a storyboard.
- *
- * Inventing a `'clip_reel'` modality instead would have put a value outside the union into
- * `content.modality`, where every `categoryForModality` caller would silently fail to match it.
+ * The `content.kind` markers this bridge writes. DECLARED in `@/lib/content/agent-media-kinds` and
+ * re-exported here so they stay discoverable beside the writer — the declaration has to sit in a
+ * dependency-free module because `feed-image-status.ts` reads them and is client-safe, while this
+ * file is not.
  */
-export const CLIP_REEL_KIND = 'clip_reel'
+export {
+  AGENT_MEDIA_CONTENT_KIND,
+  AGENT_VIDEO_STORYBOARD_KIND,
+  CLIP_REEL_KIND,
+} from '@/lib/content/agent-media-kinds'
 
 /** Map a generation-row status onto the `content_outputs.video_status` the feed renders. */
 function toVideoStatus(status: unknown): 'processing' | 'completed' | 'failed' {

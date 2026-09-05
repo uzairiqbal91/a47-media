@@ -333,14 +333,21 @@ export async function GET(
     ? await isRegulatedWorkspace(service, row.client_workspace_id)
     : false
 
+  // ENG-535: an agent-media piece carries its OWN title on `content` — there is no `news` row
+  // behind a clip reel, so the else-branch below rendered every one of them "Untitled" in the
+  // panel. The text branch already consults the generated title; this gives the media branch the
+  // same courtesy before it falls back to the source headline.
+  const generatedTitle = generatedContentTitle(row.content)
   const title = fmt?.format === 'text'
     ? resolveArticleTextTitle({
         modality: fmt.format,
-        generatedTitle: generatedContentTitle(row.content),
+        generatedTitle,
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
         sourceTitle: news?.title ?? null,
       })
-    : news?.title ?? 'Untitled'
+    : (typeof generatedTitle === 'string' && generatedTitle.trim() ? generatedTitle : null)
+      ?? news?.title
+      ?? 'Untitled'
 
   return NextResponse.json({
     id: row.id,

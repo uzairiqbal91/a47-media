@@ -3,39 +3,46 @@
  *
  * ─── What "publishable as an Instagram reel" actually means here ───
  *
- * `getPostablePlatforms(format, specName, output)` (`src/lib/social/posting-registry.ts`) looks up
- * `POSTING_REGISTRY['<format>::<spec>'] ?? POSTING_REGISTRY['<format>']`. There are no `video::*`
- * keys, so EVERY video spec falls through to the `video` list, whose Instagram entry is
- * `{ postType: 'reel', validator: o => o.video_status === 'completed' && !!o.video_url }`. That is
- * the whole contract: `format_specs.format = 'video'` on the anchor run, plus a completed status and
- * a URL on the row. A test in `__tests__/create-reel-output.test.ts` asserts it against the row this
- * function builds, so a registry change that drops the reel entry fails here rather than at 13:00
- * on a client's slot.
+ * `getPostablePlatforms(format, specName, output)` looks up `POSTING_REGISTRY['<format>::<spec>'] ??
+ * POSTING_REGISTRY['<format>']`. There are no `video::*` keys, so every video spec falls through to
+ * the `video` list, whose Instagram entry is
+ * `{ postType: 'reel', validator: o => o.video_status === 'completed' && !!o.video_url }`.
  *
- * ─── Why a `runs` row is created first ───
+ * ─── The caption has to be where the PUBLISHER reads it ───
  *
- * `content_outputs.run_id` and `content_outputs.content` are both NOT NULL, so a feed row cannot
- * exist without a run. This mirrors `media-bridge.ts`'s POST-SPEND policy exactly: the reel is
- * already composed and stored, so a missing voice pin does NOT refuse the write — the run is created
- * with `lens_version_id: null` and the reason recorded — while a missing active video format spec
- * still refuses, because `runs.format_spec_id` has no meaningful absence and a row without it could
- * never resolve a registry entry anyway.
+ * Not where the writer felt like putting it. `extractCaption` (`api/social/post/route.ts`) reads
+ * `payload.text` → `payload.caption` → `payload.commentary` → `content.text` → `content.linkedin_post`
+ * → `content.blog_post` → `inner.body` → `inner.full_text` → `carousel_copy.caption`. `content.caption`
+ * is NOT on that list, and the shared `extractBestText` does not read it either — so a reel whose
+ * caption lived only there would have published with an EMPTY caption, which the route then rejects
+ * as `caption_required`. The caption goes in `content.text`; `content.caption` is kept as a labelled
+ * duplicate for the card, never as the only copy.
+ *
+ * ─── Modality vs kind ───
+ *
+ * `content.modality` stays `'video'`, inside the closed `ContentModality` union that
+ * `categoryForModality` and the posting registry both key off. The sub-kind is
+ * `content.kind = CLIP_REEL_KIND`, which is how the feed already discriminates agent-media rows (a
+ * storyboard does the same). A `'clip_reel'` modality would have been a value outside the union that
+ * every `categoryForModality` caller silently fails to match.
  *
  * ─── review_status ───
  *
- * `pending_review`, never `published`. The routine's own execution run stamps approval from the plan
- * row's recorded decision and publishes at the slot time; nothing here may shortcut that, and
- * `review_status='published'` is a settlement state that belongs to the webhook/poll path.
+ * `pending_review`, never `published`. The routine's execution run stamps approval from the plan
+ * row's recorded decision and publishes at the slot time.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
-import { AGENT_MEDIA_CONTENT_KIND } from '@/lib/agent/media-bridge'
+import { resolveRunAnchors } from '@/lib/agent/media-bridge'
+import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
-import { deriveMediaContentClass, hasNonSocialSource } from '@/lib/content/content-class'
+import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
+import { categoryForModality, presetSpecNameForMediaModality } from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
 
-/** `content.kind` marker for a clip reel, nested under the agent-media kind the feed already knows. */
-export const CLIP_REEL_MODALITY = 'clip_reel'
+export { CLIP_REEL_KIND }
+
+/** The registry lookup key this row is built to satisfy. Derived, never re-typed. */
+export const REEL_FORMAT_CATEGORY = categoryForModality('video')
 
 export interface ReelFootageProvenance {
   source_post_url: string | null
@@ -49,11 +56,19 @@ export interface CreateReelOutputParams {
   ownerUserId: string
   headline: string
   caption: string
+  /**
+   * The NEWS sources of the story — feed-article URLs the pick was written from.
+   *
+   * NEVER the clip's permalink. That is provenance for the FOOTAGE, it lives in the footage record,
+   * and putting it here would make a reel's only "source" an Instagram post: a social-only cited
+   * set, which `derivePipelineContentClass` must classify `factual_unverified` and BLOCK.
+   */
   sources: Source[]
   videoUrl: string
+  /** The reel's poster. Stored on `content`, never on `hero_image` — see the write below. */
   thumbnailUrl?: string | null
   durationSeconds: number
-  /** The on-screen credit that was burned into the still, recorded so review can check it. */
+  /** The on-screen credit burned into the still, recorded so review can check it. */
   credit: string
   footage: ReelFootageProvenance
   /** `daily_plan_items.id`, when this reel was made for a plan item. */
@@ -64,43 +79,22 @@ export interface CreateReelOutputParams {
 
 export type CreateReelOutputResult =
   | { ok: true; contentOutputId: string; runId: string }
-  | { ok: false; reason: string }
-
-/** The registry lookup key this row is built to satisfy. Imported by the test — never re-typed there. */
-export const REEL_FORMAT_CATEGORY = 'video'
-
-interface LensPin {
-  lensVersionId: string | null
-  lensReason?: string
-}
-
-async function resolveLensPin(client: SupabaseClient, workspaceId: string): Promise<LensPin> {
-  const { data, error } = await client
-    .from('client_workspaces')
-    .select('lens_id')
-    .eq('id', workspaceId)
-    .maybeSingle()
-  if (error) return { lensVersionId: null, lensReason: 'workspace lens lookup failed (retryable)' }
-  const lensId = (data as { lens_id?: string | null } | null)?.lens_id ?? null
-  if (!lensId) return { lensVersionId: null, lensReason: 'workspace has no lens' }
-
-  const resolution = await resolveApprovedLensVersion(client, lensId)
-  switch (resolution.outcome) {
-    case 'definitive':
-    case 'newest_current':
-      return { lensVersionId: resolution.version.id }
-    case 'awaiting_promotion':
-      return { lensVersionId: null, lensReason: 'master lens is awaiting promotion — refusing to pin a draft' }
-    case 'none':
-      return { lensVersionId: null, lensReason: 'workspace lens has no versions' }
-    default:
-      return { lensVersionId: null, lensReason: 'approved-lens resolution failed (retryable)' }
-  }
-}
+  | {
+      ok: false
+      reason: string
+      /** Present when a run was created before the failure — the caller deletes it. */
+      runId?: string
+      /**
+       * A TRANSIENT read/write error, not a settled refusal. The caller must NOT delete the
+       * uploaded reel on this: a database blip is not a reason to destroy a composed video that
+       * a retry could still attach.
+       */
+      retryable?: boolean
+    }
 
 /**
- * The `content` jsonb a clip reel carries. Exported PURE so the posting-registry test can build the
- * exact row this function writes without a database.
+ * The `content` jsonb a clip reel carries. Exported PURE so a test can build the exact row this
+ * function writes — including the caption keys the publisher reads — without a database.
  */
 export function buildReelContent(params: {
   headline: string
@@ -108,18 +102,26 @@ export function buildReelContent(params: {
   credit: string
   durationSeconds: number
   footage: ReelFootageProvenance
+  thumbnailUrl?: string | null
   planItemId?: string | null
 }): Record<string, unknown> {
   return {
-    kind: AGENT_MEDIA_CONTENT_KIND,
-    modality: CLIP_REEL_MODALITY,
+    kind: CLIP_REEL_KIND,
+    // Inside the closed ContentModality union. The sub-kind above is what says "clip reel".
+    modality: 'video',
+    agent_media_kind: AGENT_MEDIA_CONTENT_KIND,
     title: params.headline,
     headline: params.headline,
+    // WHERE THE PUBLISHER LOOKS. See the module docblock; do not move this to `caption` alone.
+    text: params.caption,
     caption: params.caption,
     duration_seconds: params.durationSeconds,
     on_screen_credit: params.credit,
-    // Provenance for the review checklist's third-party-media item: which post, whose account, and
-    // the permission note the workspace recorded when it cleared that account.
+    // The poster. NOT `hero_image`: that column is the piece's IMAGE deliverable, read by the
+    // posting registry's image validators, the social post route, the WordPress featured image and
+    // the detail panel — putting a video's poster there offers the reel as a photo post.
+    ...(params.thumbnailUrl ? { thumbnail_url: params.thumbnailUrl } : {}),
+    // Provenance for the review checklist's third-party-media item.
     footage: {
       platform: 'instagram',
       source_post_url: params.footage.source_post_url,
@@ -130,36 +132,75 @@ export function buildReelContent(params: {
   }
 }
 
+/**
+ * Resolve the format spec the way the agent's media path does: the exact PRESET name for the
+ * duration, with the category pick only as a fallback.
+ *
+ * Without the preset lookup every reel anchors to whichever active video spec sorts first by name —
+ * `'1-3 minute video'` — so a 24-second reel is labelled as a piece three times its length
+ * everywhere the spec name is shown.
+ */
+async function resolveReelFormatSpec(
+  service: SupabaseClient,
+  durationSeconds: number,
+): Promise<{ id: string | null; error: string | null }> {
+  const presetName = presetSpecNameForMediaModality('video', { seconds: durationSeconds })
+  const preset = await service
+    .from('format_specs')
+    .select('id')
+    .eq('is_active', true)
+    .eq('spec_name', presetName)
+    .maybeSingle()
+  if (preset.error) return { id: null, error: preset.error.message }
+  const presetId = (preset.data as { id?: string } | null)?.id
+  if (presetId) return { id: presetId, error: null }
+
+  const anySpec = await service
+    .from('format_specs')
+    .select('id')
+    .eq('is_active', true)
+    .eq('format', REEL_FORMAT_CATEGORY)
+    .order('spec_name')
+    .limit(1)
+    .maybeSingle()
+  if (anySpec.error) return { id: null, error: anySpec.error.message }
+  return { id: (anySpec.data as { id?: string } | null)?.id ?? null, error: null }
+}
+
 export async function createClipReelContentOutput(
   service: SupabaseClient,
   params: CreateReelOutputParams,
 ): Promise<CreateReelOutputResult> {
-  const [pin, spec] = await Promise.all([
-    resolveLensPin(service, params.workspaceId),
-    service
-      .from('format_specs')
-      .select('id')
-      .eq('is_active', true)
-      .eq('format', REEL_FORMAT_CATEGORY)
-      .order('spec_name')
-      .limit(1)
-      .maybeSingle(),
+  // The lens pin and its reason strings come from the media bridge — one derivation, so this path
+  // cannot drift from the one every other agent-media row uses.
+  const [anchors, spec] = await Promise.all([
+    resolveRunAnchors(service, params.workspaceId, 'video'),
+    resolveReelFormatSpec(service, params.durationSeconds),
   ])
 
-  const formatSpecId = ((spec.data ?? null) as { id?: string } | null)?.id ?? null
+  // A READ ERROR is not an absence. Reporting a transient DB failure as "no active video format
+  // spec" made the caller delete a perfectly good uploaded reel.
+  if (spec.error) {
+    return { ok: false, reason: `format_spec_read_failed: ${spec.error}`, retryable: true }
+  }
+  const formatSpecId = spec.id ?? anchors.formatSpecId
   if (!formatSpecId) return { ok: false, reason: 'no active video format spec' }
-  if (pin.lensVersionId === null) {
-    console.warn(`[clip-reel] creating a reel output with NO voice pin: ${pin.lensReason}`)
+
+  if (anchors.lensVersionId === null) {
+    console.warn(`[clip-reel] creating a reel output with NO voice pin: ${anchors.lensReason}`)
   }
 
   const content = buildReelContent(params)
-  const researchDerived = hasNonSocialSource(params.sources ?? [])
+  const sources = params.sources ?? []
+  // Sources exist but are all social → `factual_unverified`, which BLOCKS. Never `creative`: that
+  // is the fail-open direction and it is what a bare `hasNonSocialSource` boolean produced.
+  const contentClass = derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))
 
   const { data: run, error: runErr } = await service
     .from('runs')
     .insert({
       publisher_id: params.ownerUserId,
-      lens_version_id: pin.lensVersionId,
+      lens_version_id: anchors.lensVersionId,
       format_spec_id: formatSpecId,
       status: 'completed',
       client_workspace_id: params.workspaceId,
@@ -167,8 +208,9 @@ export async function createClipReelContentOutput(
       metadata: withNoReaderFacingTextRecord(
         {
           agent_media: {
-            modality: CLIP_REEL_MODALITY,
-            ...(pin.lensVersionId === null ? { lens_unpinned_reason: pin.lensReason } : {}),
+            modality: 'video',
+            kind: CLIP_REEL_KIND,
+            ...(anchors.lensVersionId === null ? { lens_unpinned_reason: anchors.lensReason } : {}),
           },
           clip_reel: {
             source_post_url: params.footage.source_post_url,
@@ -195,18 +237,9 @@ export async function createClipReelContentOutput(
       // The registry's Instagram/reel validator reads exactly these two fields.
       video_url: params.videoUrl,
       video_status: 'completed',
-      // `content_outputs` has no thumbnail column; `resolveFeedThumbnailUrl` reads `hero_image` as
-      // the last link of the feed's picture chain, and no `video` registry entry validates on it,
-      // so the reel's still lands there without making the row postable anywhere new.
-      ...(params.thumbnailUrl
-        ? { hero_image: { status: 'completed', image_url: params.thumbnailUrl } }
-        : {}),
-      // Sources are carried so the publish path's source gate has something to require. The class
-      // is DERIVED from what the sources actually are (a social host is not a source), never
-      // asserted — `deriveMediaContentClass` is the one place that decision is made.
-      sources: params.sources ?? [],
-      research_derived: researchDerived,
-      content_class: deriveMediaContentClass(null, researchDerived),
+      sources,
+      research_derived: sources.length > 0,
+      content_class: contentClass,
       review_status: 'pending_review',
       is_current: true,
       ...(params.language ? { language: params.language } : {}),
@@ -215,7 +248,17 @@ export async function createClipReelContentOutput(
     .single()
 
   if (outErr || !output) {
-    return { ok: false, reason: `failed to create content output: ${outErr?.message ?? 'unknown'}` }
+    // A "completed" run with no output is a row nothing will ever reach. Remove it rather than
+    // leaving it to be counted by anything that reads runs.
+    const { error: cleanupErr } = await service.from('runs').delete().eq('id', run.id)
+    if (cleanupErr) {
+      console.warn('[clip-reel] failed to remove the orphaned run row:', cleanupErr.message)
+    }
+    return {
+      ok: false,
+      reason: `failed to create content output: ${outErr?.message ?? 'unknown'}`,
+      runId: run.id,
+    }
   }
 
   return { ok: true, contentOutputId: output.id, runId: run.id }

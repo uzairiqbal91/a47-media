@@ -376,6 +376,7 @@ export async function GET(req: NextRequest) {
       generatedImageUrls: item.generated_image_urls,
       infographicImage: item.infographic_image,
       heroImage: item.hero_image,
+      content: item.content,
       sourceImageUrl: news?.image_scrape_url ?? null,
     })
 
