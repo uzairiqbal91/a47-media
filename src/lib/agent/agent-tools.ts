@@ -1787,6 +1787,11 @@ async function executeGenerateFullPipeline(
       articleNewsId: articleId,
       clientWorkspaceId: workspaceId,
       conversationId: conversationId ?? undefined,
+      // ENG-534 — the task-grained pointer, stamped onto `runs.metadata.agent_task_id`. The SECOND
+      // producer of this field; the durable one is `prepareInputFromArgs` in
+      // `src/lib/agent/effects/handlers/content.ts`. Setting it on only one of the two leaves the
+      // other path's pieces untraceable from the turn that made them.
+      agentTaskId: context?.agentTaskId ?? undefined,
       adHocReferences,
       language: pipelineLanguage.language,
     },

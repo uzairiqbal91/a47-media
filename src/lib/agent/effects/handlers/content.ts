@@ -836,6 +836,15 @@ async function prepareInputFromArgs(
     articleNewsId: article.articleNewsId,
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
+    // ENG-534 — the task-grained pointer from this turn to the piece it is about to make, stamped
+    // onto `runs.metadata.agent_task_id`. The conversation id beside it CANNOT do this job: a
+    // conversation holds many turns and one turn can generate more than once, so it answers "which
+    // chat" and never "which turn". The daily routine's settlement watch has to know which turn's
+    // output to enforce a format on and stamp an approval onto.
+    //
+    // ⚠ The SECOND producer is `runFullPipeline` in `src/lib/agent/agent-tools.ts`. Both must pass
+    // it or the piece is untraceable from whichever path was missed.
+    agentTaskId: context.task.id,
     adHocReferences,
     language,
     client,
