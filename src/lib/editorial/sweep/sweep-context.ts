@@ -1,0 +1,239 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { ITEM_COLUMNS, PLAN_COLUMNS } from '@/lib/editorial/plan-store'
+import { listActiveRoutines } from '@/lib/editorial/routine-store'
+import type { ItemExecutionStatus } from '@/lib/editorial/types'
+import type {
+  DailyPlanItemRow,
+  DailyPlanRow,
+  EditorialRoutineRow,
+  EditorialRoutineRunKindValue,
+  EditorialRoutineRunStatusValue,
+} from '@/types/database'
+
+/**
+ * ENG-534 / ENG-537 (ENG-529 U4 + U6) — what every sweep in this folder shares.
+ *
+ * ── One tick, six sweeps, one budget ──
+ * `/api/cron/editorial-sweep` runs every minute with `maxDuration = 300`. Six sweeps share that,
+ * and one of them (the clip-reel compositor) can legitimately spend two minutes on a single piece.
+ * So each sweep gets a SLICE of the tick and stops TAKING NEW WORK when its slice is spent — it
+ * never abandons work already started, because a half-dispatched piece is worse than a late one.
+ * The slice is a wall-clock instant rather than a countdown so that a sweep which overruns steals
+ * from its own successor and not from the whole tick.
+ *
+ * ── Nothing here reads a clock of its own ──
+ * `now` is passed in. Everything downstream is testable at fixed instants, which is the only way to
+ * assert a 40-minute reaper without waiting 40 minutes.
+ *
+ * ── The routine index is the authorization ──
+ * `listActiveRoutines` is an INNER join to `client_workspaces` on `archived_at IS NULL`, so a
+ * routine belonging to an archived workspace is not in the map at all. Every sweep resolves its
+ * items THROUGH this map: an item whose routine is missing is skipped, which is how "a pause stops
+ * everything" and "an archived workspace runs nothing" hold without each sweep re-deriving them.
+ * A pause between two ticks therefore stops the next tick, whatever any item's status says.
+ */
+
+/** The tick's own budget, 15 s under Vercel's 300 s ceiling so the response still gets written. */
+export const SWEEP_BUDGET_MS = 285_000
+
+/**
+ * How the tick is divided, in milliseconds, in the order the sweeps run.
+ *
+ * Execution gets the largest share because it is the only sweep that does synchronous outward work
+ * — the clip-reel compositor runs INLINE (it returns in about two minutes) rather than through a
+ * queue, so a tick that starts one must be able to finish it. Everything else is database reads and
+ * one HTTP call per piece.
+ *
+ * The sum is asserted against {@link SWEEP_BUDGET_MS} by `sweep-context.test.ts`; a slice added
+ * without taking the time from somewhere else would otherwise silently overrun the function.
+ */
+export const SWEEP_SLICES = Object.freeze({
+  deadline: 40_000,
+  execution: 130_000,
+  settlement: 35_000,
+  publish: 50_000,
+  publishSettlement: 20_000,
+  completion: 10_000,
+})
+
+export type SweepName = keyof typeof SWEEP_SLICES
+
+/** The instants each sweep must stop taking new work at, cumulative from the tick's start. */
+export type SweepPlan = Record<SweepName, number>
+
+export function buildSweepPlan(startedAtMs: number, budgetMs = SWEEP_BUDGET_MS): SweepPlan {
+  const names = Object.keys(SWEEP_SLICES) as SweepName[]
+  const hardStop = startedAtMs + budgetMs
+  let cursor = startedAtMs
+  const plan = {} as SweepPlan
+  for (const name of names) {
+    cursor += SWEEP_SLICES[name]
+    plan[name] = Math.min(cursor, hardStop)
+  }
+  return plan
+}
+
+export interface SweepContext {
+  /** The SERVICE client. These tables are `REVOKE ALL … FROM anon, authenticated`. */
+  service: SupabaseClient
+  /** The tick's instant. Every age and deadline comparison is made against this one value. */
+  now: Date
+  /** Monotonic-enough wall clock for the budget. Injected so tests can drive it. */
+  clock: () => number
+  plan: SweepPlan
+  /** Active routines on non-archived workspaces, by `editorial_routines.id`. */
+  routines: Map<string, EditorialRoutineRow>
+}
+
+/** Has this sweep run out of its slice? Checked BEFORE taking each new unit of work, never during. */
+export function sliceSpent(ctx: SweepContext, name: SweepName): boolean {
+  return ctx.clock() >= ctx.plan[name]
+}
+
+export async function loadActiveRoutineIndex(
+  service: SupabaseClient,
+): Promise<Map<string, EditorialRoutineRow>> {
+  const routines = await listActiveRoutines(service)
+  return new Map(routines.map((routine) => [routine.id, routine]))
+}
+
+export async function createSweepContext(params: {
+  service: SupabaseClient
+  now?: Date
+  clock?: () => number
+  budgetMs?: number
+}): Promise<SweepContext> {
+  const now = params.now ?? new Date()
+  const clock = params.clock ?? (() => Date.now())
+  return {
+    service: params.service,
+    now,
+    clock,
+    plan: buildSweepPlan(clock(), params.budgetMs ?? SWEEP_BUDGET_MS),
+    routines: await loadActiveRoutineIndex(params.service),
+  }
+}
+
+// ─── Reading the work ────────────────────────────────────────────────────────────────────────────
+
+/** One piece, with the plan it belongs to and the routine that owns it. All three, or none. */
+export interface SweepItem {
+  item: DailyPlanItemRow
+  plan: DailyPlanRow
+  routine: EditorialRoutineRow
+}
+
+/** Plans by id, in one read. */
+export async function listPlansByIds(
+  service: SupabaseClient,
+  ids: string[],
+): Promise<Map<string, DailyPlanRow>> {
+  if (ids.length === 0) return new Map()
+  const { data, error } = await service.from('daily_plans').select(PLAN_COLUMNS).in('id', ids)
+  if (error) throw new Error(`daily_plans bulk read failed: ${error.message}`)
+  const rows = (data ?? []) as unknown as DailyPlanRow[]
+  return new Map(rows.map((plan) => [plan.id, plan]))
+}
+
+export interface LoadSweepItemsParams {
+  statuses: ItemExecutionStatus[]
+  /** Only items whose slot has arrived. Items with a NULL `slot_at` never match. */
+  slotAtOnOrBefore?: Date
+  orderBy?: { column: 'slot_at' | 'updated_at' | 'created_at'; ascending?: boolean }
+  limit?: number
+}
+
+/**
+ * Every piece in the given execution states that a sweep is allowed to touch this tick.
+ *
+ * ── Why the routine filter is a JOIN IN CODE and not a query ──
+ * The item table carries `client_workspace_id` but not `routine_id`, and PostgREST cannot filter a
+ * child table on a grandparent's column without an embedded resource. Resolving the plan and then
+ * the routine in code costs two extra reads per tick and makes the drop explicit: an item whose
+ * plan is gone, or whose routine is paused, archived, or on an archived workspace, is DROPPED here
+ * — once, in one place, rather than in six sweeps that could each forget.
+ */
+export async function loadSweepItems(
+  ctx: SweepContext,
+  params: LoadSweepItemsParams,
+): Promise<SweepItem[]> {
+  const limit = params.limit ?? 100
+
+  let query = ctx.service
+    .from('daily_plan_items')
+    .select(ITEM_COLUMNS)
+    .in('execution_status', params.statuses)
+
+  if (params.slotAtOnOrBefore) query = query.lte('slot_at', params.slotAtOnOrBefore.toISOString())
+
+  const order = params.orderBy ?? { column: 'slot_at' as const, ascending: true }
+  const { data, error } = await query
+    .order(order.column, { ascending: order.ascending !== false })
+    .limit(limit)
+
+  if (error) throw new Error(`daily_plan_items sweep read failed: ${error.message}`)
+  const items = (data ?? []) as unknown as DailyPlanItemRow[]
+  if (items.length === 0) return []
+
+  const plans = await listPlansByIds(ctx.service, [...new Set(items.map((item) => item.plan_id))])
+
+  const out: SweepItem[] = []
+  for (const item of items) {
+    const plan = plans.get(item.plan_id)
+    if (!plan) continue
+    const routine = ctx.routines.get(plan.routine_id)
+    if (!routine) continue
+    out.push({ item, plan, routine })
+  }
+  return out
+}
+
+// ─── The run record ──────────────────────────────────────────────────────────────────────────────
+
+export interface RoutineRunRecord {
+  routineId: string
+  workspaceId: string
+  planId?: string | null
+  kind: EditorialRoutineRunKindValue
+  status: EditorialRoutineRunStatusValue
+  startedAt: Date
+  summary?: Record<string, unknown>
+  error?: string | null
+}
+
+/**
+ * Record what a sweep did for one routine, in ONE insert with `started_at` and `finished_at`
+ * together.
+ *
+ * ── Why not a `running` row that is finished later ──
+ * A cron that dies mid-tick would leave `running` rows nothing ever settles, and U8's weekly review
+ * reads this table. A row written once, after the work, can only ever say something that happened.
+ * The cost is that a sweep killed mid-flight leaves no trace here — which is what the plan's own
+ * item states and `daily_plan_events` are for.
+ *
+ * Best-effort by design: a lost run record must never fail the work it describes.
+ */
+export async function recordRoutineRun(
+  service: SupabaseClient,
+  record: RoutineRunRecord,
+): Promise<void> {
+  const { error } = await service.from('editorial_routine_runs').insert({
+    routine_id: record.routineId,
+    client_workspace_id: record.workspaceId,
+    plan_id: record.planId ?? null,
+    kind: record.kind,
+    status: record.status,
+    started_at: record.startedAt.toISOString(),
+    finished_at: new Date().toISOString(),
+    summary: record.summary ?? {},
+    error: record.error ?? null,
+  })
+  if (error) {
+    console.error('[editorial-sweep] failed to record a routine run', {
+      routineId: record.routineId,
+      kind: record.kind,
+      error: error.message,
+    })
+  }
+}

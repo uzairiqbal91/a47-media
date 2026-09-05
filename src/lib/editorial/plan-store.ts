@@ -46,14 +46,22 @@ import {
  * "if you do nothing by 11:00, N go out and M are held" from the same code that will later do it.
  */
 
-const PLAN_COLUMNS = `
+/**
+ * Every `daily_plans` column, spelled out and EXPORTED (ENG-534).
+ *
+ * The sweeps read plans in bulk by id, which this file has no read for, and a second column list in
+ * another module is how a projection type and the row it describes drift apart. `select('*')` would
+ * do the same job badly: it silently starts returning whatever a later migration adds.
+ */
+export const PLAN_COLUMNS = `
   id, routine_id, client_workspace_id, plan_date, timezone, status, attempt,
   thin_day, thin_day_reason, confirmation_kind, confirmed_by, confirmed_at,
   deadline_at, proposed_at, completed_at, context, failure_reason,
   created_at, updated_at
 `
 
-const ITEM_COLUMNS = `
+/** Every `daily_plan_items` column. Exported for the same reason as {@link PLAN_COLUMNS}. */
+export const ITEM_COLUMNS = `
   id, plan_id, client_workspace_id, kind, position, headline, angle, bucket, format,
   slide_count, slot_time, slot_at, sources, reason, scores, risk_flag, risk_note, material,
   rejection_gate, rejection_reason, decision, swapped_with_item_id, swapped_from_item_id,
