@@ -18,17 +18,17 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   return { ...actual, resolveWorkspaceActor: vi.fn() }
 })
 
-const loadTodayViewMock = vi.fn()
+const loadTodayViewMock = vi.fn((..._a: unknown[]): unknown => undefined)
 vi.mock('@/lib/editorial/today-view', () => ({
   loadTodayView: (...args: unknown[]) => loadTodayViewMock(...args),
 }))
 
-const setItemDecisionMock = vi.fn()
-const confirmPlanMock = vi.fn()
-const transitionItemExecutionMock = vi.fn()
-const recordEventMock = vi.fn(async () => true)
-const cancelUnexecutedItemsMock = vi.fn()
-const getTodayPlanForWorkspaceMock = vi.fn()
+const setItemDecisionMock = vi.fn((..._a: unknown[]): unknown => undefined)
+const confirmPlanMock = vi.fn((..._a: unknown[]): unknown => undefined)
+const transitionItemExecutionMock = vi.fn((..._a: unknown[]): unknown => undefined)
+const recordEventMock = vi.fn(async (..._a: unknown[]) => true)
+const cancelUnexecutedItemsMock = vi.fn((..._a: unknown[]): unknown => undefined)
+const getTodayPlanForWorkspaceMock = vi.fn((..._a: unknown[]): unknown => undefined)
 vi.mock('@/lib/editorial/plan-store', async (orig) => {
   const actual = await orig<typeof import('@/lib/editorial/plan-store')>()
   return {
@@ -42,19 +42,19 @@ vi.mock('@/lib/editorial/plan-store', async (orig) => {
   }
 })
 
-const getRoutineForWorkspaceMock = vi.fn()
-const setRoutineStatusMock = vi.fn()
+const getRoutineForWorkspaceMock = vi.fn((..._a: unknown[]): unknown => undefined)
+const setRoutineStatusMock = vi.fn((..._a: unknown[]): unknown => undefined)
 vi.mock('@/lib/editorial/routine-store', () => ({
   getRoutineForWorkspace: (...a: unknown[]) => getRoutineForWorkspaceMock(...a),
   setRoutineStatus: (...a: unknown[]) => setRoutineStatusMock(...a),
 }))
 
-const notifyRoutineMock = vi.fn(async () => {})
+const notifyRoutineMock = vi.fn(async (..._a: unknown[]) => {})
 vi.mock('@/lib/editorial/notify', () => ({
   notifyRoutine: (...a: unknown[]) => notifyRoutineMock(...a),
 }))
 
-const supplyItemFootageMock = vi.fn()
+const supplyItemFootageMock = vi.fn((..._a: unknown[]): unknown => undefined)
 vi.mock('@/lib/editorial/footage-supply', () => ({
   supplyItemFootage: (...a: unknown[]) => supplyItemFootageMock(...a),
   FOOTAGE_EDITABLE_FROM: ['pending', 'held', 'queued'],

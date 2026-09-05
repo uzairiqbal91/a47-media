@@ -4,7 +4,11 @@ import { useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 import type { DailyPlanItemRow } from '@/types/database'
-import { itemFootageSchema, itemMaterialSchema } from '@/lib/editorial/types'
+import {
+  itemFootageSchema,
+  itemMaterialSchema,
+  TERMINAL_EXECUTION_STATUSES,
+} from '@/lib/editorial/types'
 
 import {
   bucketLabel,
@@ -130,13 +134,20 @@ export function TodayPickCard({
     item.format === 'clip_reel' ? footageSentence(footage ?? { status: 'none' }, deadline) : null
   const decision: PickDecision = (item.decision as PickDecision | null) ?? 'keep'
 
-  // Drop stays available until the piece is PUBLISHED. `published`, `failed` and `cancelled` are
-  // the three states nothing further happens from; the rest are still stoppable, which is exactly
-  // what the drop route's own `from` list says.
+  /**
+   * Drop stays available until the piece is finished.
+   *
+   * `TERMINAL_EXECUTION_STATUSES` is U1's own list, imported rather than retyped: a ninth terminal
+   * status added to that enum would otherwise stay droppable HERE while the drop route refused it,
+   * and the client would meet a 409 for a button we drew.
+   *
+   * The route's `DROPPABLE_FROM` is deliberately NOT this list inverted — it also includes `held`,
+   * which is non-terminal but needs saying out loud — which is why each side states its own.
+   */
   const stoppable =
     !answerable &&
     Boolean(onDropAfterConfirm) &&
-    !['published', 'failed', 'cancelled'].includes(item.execution_status)
+    !TERMINAL_EXECUTION_STATUSES.includes(item.execution_status)
 
   const supply = async (input: { clipUrl?: string; file?: File }) => {
     setFootageBusy(true)
