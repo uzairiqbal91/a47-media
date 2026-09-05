@@ -109,8 +109,12 @@ describe('createClipReelContentOutput', () => {
     const { client, inserts } = stubService()
     await createClipReelContentOutput(client as never, PARAMS)
     const row = inserts.content_outputs as unknown as ContentOutputDetails
-    for (const broken of [{ ...row, video_url: null }, { ...row, video_status: 'processing' }]) {
-      expect(getPostablePlatforms(REEL_FORMAT_CATEGORY, 'AI Video', broken)
+    const broken: ContentOutputDetails[] = [
+      { ...row, video_url: null } as ContentOutputDetails,
+      { ...row, video_status: 'processing' } as ContentOutputDetails,
+    ]
+    for (const output of broken) {
+      expect(getPostablePlatforms(REEL_FORMAT_CATEGORY, 'AI Video', output)
         .some((entry) => entry.platform === 'instagram')).toBe(false)
     }
   })

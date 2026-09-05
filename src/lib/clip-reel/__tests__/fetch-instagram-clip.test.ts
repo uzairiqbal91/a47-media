@@ -10,6 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import accountFixture from './fixtures/apify-instagram-reel-scraper-account.json'
 import postFixture from './fixtures/apify-instagram-reel-scraper-post.json'
+import type { ClearedFootageInput } from '../fetch-instagram-clip'
 import {
   CLIP_RUN_TIMEOUT_SECS,
   clearanceNoteFor,
@@ -124,7 +125,9 @@ describe('clearedEntryFor — one lookup, so the flag and the note cannot disagr
   it('does not stamp another platform\'s permission note on an Instagram reel', () => {
     // Before this was one lookup, the boolean filtered on `platform` and the note did not — so a
     // TikTok entry's note could be recorded as the licence for an Instagram clip.
-    const tiktokOnly = [{ platform: 'tiktok', handle: 'dubaimedia', permission_note: 'TikTok deal' }]
+    // Typed loosely on purpose: `cleared_footage_accounts` is jsonb, and a row written before the
+    // schema tightened can carry any platform string.
+    const tiktokOnly = [{ platform: 'tiktok', handle: 'dubaimedia', permission_note: 'TikTok deal' }] as unknown as ClearedFootageInput
     expect(isClearedFootageAccount(tiktokOnly, 'dubaimedia')).toBe(false)
     expect(clearanceNoteFor(tiktokOnly, 'dubaimedia')).toBeUndefined()
     expect(clearedEntryFor(tiktokOnly, 'dubaimedia')).toBeNull()
