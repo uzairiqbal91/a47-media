@@ -84,6 +84,7 @@ import {
   isRoutineOffLimitsLine,
   mergeRoutineOffLimitsLines,
   normalizeOffLimitsExtra,
+  readRoutineOffLimitsExtra,
   sameBannedBeats,
 } from './off-limits'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
@@ -136,6 +137,13 @@ export interface RoutineSetupContext {
    * carrying their confirmation, rather than confirming a list they were never shown.
    */
   ownBannedBeats: string[]
+  /**
+   * The client's free "anything else we should never cover" line, read back out of the guideline.
+   *
+   * The guideline line is its only stored form, so this is what makes the edit path pre-fill. Null
+   * when there is no line, or no guideline to hold one.
+   */
+  offLimitsExtra: string | null
   instagramConnected: boolean
   instagramUsername: string | null
   /** The publisher's own timezone if they set one, else the routine default. */
@@ -196,6 +204,7 @@ export async function loadRoutineSetupContext(
           .filter((line): line is string => typeof line === 'string')
           .filter((line) => line.trim().length > 0 && !isRoutineOffLimitsLine(line))
       : [],
+    offLimitsExtra: readRoutineOffLimitsExtra(storedBannedBeats),
     instagramConnected: instagram.connected,
     instagramUsername: instagram.username,
     suggestedTimezone: workspace.publisherTimezone ?? ROUTINE_DEFAULTS.timezone,

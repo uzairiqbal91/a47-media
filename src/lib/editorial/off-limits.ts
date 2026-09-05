@@ -142,6 +142,30 @@ export function isRoutineOffLimitsLine(line: unknown): boolean {
 }
 
 /**
+ * Recover the client's free "anything else" line from a stored `banned_beats` list.
+ *
+ * The routine column cannot hold this text — `routinePatchSchema` is `.strict()` and `off_limits` is
+ * four booleans — so the guideline line IS the stored form, and reading it back is the only way the
+ * settings screen can open pre-filled. Without this, a client who reopened the interview would see
+ * an empty box, save, and have {@link mergeRoutineOffLimitsLines} silently delete a rule they wrote:
+ * a settings screen that destroys what it fails to display.
+ *
+ * Returns the LAST such line if somehow there are two, because that is the one a later save wrote.
+ */
+export function readRoutineOffLimitsExtra(existing: unknown): string | null {
+  if (!Array.isArray(existing)) return null
+  let found: string | null = null
+  for (const line of existing) {
+    if (typeof line !== 'string') continue
+    const trimmed = line.trimStart()
+    if (!trimmed.startsWith(ROUTINE_OFF_LIMITS_EXTRA_PREFIX)) continue
+    const text = trimmed.slice(ROUTINE_OFF_LIMITS_EXTRA_PREFIX.length).trim()
+    if (text) found = text
+  }
+  return found
+}
+
+/**
  * Recompute `section_3.banned_beats` from the client's answers, keeping everything they typed.
  *
  * REMOVE-THEN-ADD, not append. An append-only mirror is the shape that cannot express "we changed
