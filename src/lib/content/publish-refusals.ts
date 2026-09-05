@@ -29,8 +29,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 /**
- * The publish surfaces that can refuse. Eight today: three that gate through `sourcesGateReason`
- * and five that gate through `applyCaptionSources`.
+ * The publish surfaces that can refuse. Nine today: three that gate through `sourcesGateReason`
+ * and six that gate through `applyCaptionSources`.
  *
  * A closed union in TypeScript, but no CHECK constraint in the database — a new surface must never
  * fail its INSERT and silently lose the measurement it was added to provide. Six surfaces were
@@ -45,6 +45,10 @@ export type PublishRefusalSurface =
   | 'linkedin_post_text'
   | 'linkedin_post_image'
   | 'linkedin_post_multi_image'
+  // ENG-536 — the unattended Instagram publisher. A refusal here is not an operator's mistake and
+  // not an agent's: it is a plan item the daily routine could not ship, and the R6 report has to be
+  // able to separate that population from a person clicking Publish.
+  | 'daily_routine'
 
 /** Which gate refused. `sources` covers the class disposition and the empty-source refusals alike. */
 export type PublishRefusalGate = 'sources' | 'claim_check'
