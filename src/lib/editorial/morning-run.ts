@@ -209,6 +209,24 @@ async function planTheDay(
     // feeds" from "nothing met the bar" because the card shows a different screen for each, and
     // collapsing them reports our outage to a client as an editorial judgement.
     await markPlanEmpty(client, plan.id, thinness.sentence ?? 'Nothing to plan today.')
+    // The SENTENCE is what the client reads, but it is prose. `thin_reason` is the machine-readable
+    // half, so the card can pick its screen (add a feed / we could not read them / a quiet day)
+    // without matching on English.
+    await recordThinDayContext(
+      client,
+      plan.id,
+      {
+        weekday: pack.calendar.weekday,
+        is_weekend: pack.calendar.isWeekend,
+        holiday_note: pack.calendar.holidayNote ?? undefined,
+        scan_summaries: pack.scanSummaries,
+        candidate_count: 0,
+        credits_charged: pack.creditsCharged,
+        thin_reason: thinness.reason,
+        feed_health: pack.feedHealth,
+      },
+      [],
+    )
     await finishRoutineRun(client, runId, {
       status: 'succeeded',
       summary: {
@@ -281,7 +299,16 @@ async function planTheDay(
       plan.id,
       validated.thinDayReason ?? 'Nothing met the bar today.',
     )
-    await recordThinDayContext(client, plan.id, context, validated)
+    await recordThinDayContext(
+      client,
+      plan.id,
+      { ...context, thin_reason: 'model_declined' },
+      validated.rejected.map((item) => ({
+        headline: item.headline,
+        gate: item.rejection_gate,
+        reason: item.rejection_reason,
+      })),
+    )
     await finishRoutineRun(client, runId, {
       status: 'succeeded',
       summary: {
@@ -478,7 +505,7 @@ async function recordThinDayContext(
   client: SupabaseClient,
   planId: string,
   context: PlanContext,
-  validated: ValidatedPlan,
+  passedOver: { headline: string; gate: string | null | undefined; reason: string | null | undefined }[],
 ): Promise<void> {
   const { data, error: readError } = await client
     .from('daily_plans')
@@ -495,11 +522,6 @@ async function recordThinDayContext(
   }
 
   const stored = ((data as { context?: unknown } | null)?.context ?? {}) as Record<string, unknown>
-  const passedOver = validated.rejected.map((item) => ({
-    headline: item.headline,
-    gate: item.rejection_gate,
-    reason: item.rejection_reason,
-  }))
 
   const { error } = await client
     .from('daily_plans')

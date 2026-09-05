@@ -269,6 +269,23 @@ describe('runMorningPlan — thin days', () => {
     expect(db.rows('daily_plans')[0].status).toBe('empty')
   })
 
+  it('records a MACHINE-READABLE thin_reason, so the card need not match on English', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => pack({ candidates: [], leads: [], feedHealth: { enabled: 0, failing: 0 } }),
+        callModel: async () => GOOD_RESPONSE,
+      },
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.thin_reason).toBe('no_feeds')
+    expect(context.feed_health).toEqual({ enabled: 0, failing: 0 })
+    // No model was called, so no model is claimed on the row.
+    expect(context.model).toBeUndefined()
+  })
+
   it('says our feeds failed, not that the news was quiet', async () => {
     await runMorningPlan(fakeClient(db), {
       routine: routine(),
@@ -309,7 +326,10 @@ describe('runMorningPlan — thin days', () => {
     // window `plan-store.ts` orders its writes items-first to prevent.
     expect(db.rows('daily_plan_items')).toHaveLength(0)
     // What was looked at is still recorded, in the context rather than as rows.
-    expect((plan.context as { passed_over?: unknown[] }).passed_over).toHaveLength(1)
+    const context = plan.context as { passed_over?: { gate?: string }[]; thin_reason?: string }
+    expect(context.passed_over).toHaveLength(1)
+    expect(context.passed_over?.[0].gate).toBe('G1')
+    expect(context.thin_reason).toBe('model_declined')
   })
 
   it('a plan is never left in `planning` when every pick was hallucinated', async () => {
