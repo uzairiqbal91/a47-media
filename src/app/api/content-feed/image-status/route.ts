@@ -52,6 +52,8 @@ export const maxDuration = 15
  */
 interface ImageStatusRow {
   id: string
+  /** ENG-535: a clip reel's poster lives on `content`, not in any image column. */
+  content: unknown
   generated_image_urls: unknown
   infographic_image: unknown
   hero_image: unknown
