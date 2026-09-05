@@ -12,11 +12,11 @@ interface WorkspaceTabsProps {
 }
 
 /**
- * The six workspace destinations, declared once and rendered two ways (ENG-439 U2).
+ * The seven workspace destinations, declared once and rendered two ways (ENG-439 U2, ENG-533).
  *
- * The phone split is the DECLARATION — `PRIMARY_TABS` are the two the pill carries, `SECONDARY_TABS`
- * the four behind the overflow control — and the desktop strip's `TABS` is derived by concatenating
- * them. That direction matters: a tab cannot exist in one treatment and not the other, and the
+ * The phone split is the DECLARATION — `PRIMARY_TABS` are the three the pill carries,
+ * `SECONDARY_TABS` the four behind the overflow control — and the desktop strip's `TABS` is derived
+ * by concatenating them. That direction matters: a tab cannot exist in one treatment and not the other, and the
  * active-tab rule cannot drift between them. A second hardcoded array is how two navigations end up
  * disagreeing about where you are.
  *
@@ -41,6 +41,18 @@ interface PrimaryTab extends WorkspaceTab {
 }
 
 const PRIMARY_TABS: readonly PrimaryTab[] = [
+  /**
+   * ENG-533 — FIRST, ahead of the chat.
+   *
+   * The daily editorial routine's whole premise is that the client's morning is a card they answer
+   * in two minutes, not a conversation they start. A destination that only exists behind the chat
+   * tab is one the client has to remember to look for, and D7 makes the in-product card the ONLY
+   * delivery channel there is — there is no email and no WhatsApp behind it to catch a miss.
+   *
+   * `href: '/today'` and not `''`: the bare workspace route is the chat's, and `isActive` treats
+   * `''` as an exact match on the base path, so two tabs claiming it would both read as current.
+   */
+  { label: 'Today', phoneLabel: 'Today', href: '/today', phoneReady: true },
   { label: 'Chat + Feed', phoneLabel: 'Chat', href: '' },
   { label: 'Content Library', phoneLabel: 'Feed', href: '/library' },
 ]
