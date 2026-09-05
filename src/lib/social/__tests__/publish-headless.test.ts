@@ -1,0 +1,573 @@
+/**
+ * ENG-536 — the unattended publisher: the write it performs, and every gate it refuses on.
+ *
+ * ─── The one test that would have caught the shipped defect ───
+ *
+ * The agent's `executePublishContent` upserted `content_output_posts` with `status: 'pending'` and
+ * no `publisher_id`. Both are constraint violations — `status` has a CHECK of
+ * `queued|uploading|completed|failed`, `publisher_id` is NOT NULL — so the write failed on every
+ * call, and the executor then flipped `review_status` to `'published'` anyway, without contacting
+ * Post for Me. Nothing caught it because no test asserted WHAT WAS WRITTEN: a test that stubbed the
+ * table double would have passed against the broken code, and a test that only checked the returned
+ * status would have passed too.
+ *
+ * So the first block below asserts the RPC BY NAME AND ARGUMENT. `try_claim_post_upload` is the
+ * only correct write for this table, and the two arguments the defect got wrong are the two pinned.
+ *
+ * ─── Why a fake Supabase client rather than module mocks for the gates ───
+ *
+ * The gates are the subject. Each refusal test moves exactly one thing — the review status, the
+ * source array, the QA snapshot, the connection rows — and asserts the code that comes back. The
+ * loaders and the compliance guard ARE mocked, because they have their own coverage and because
+ * driving `verifyContentOutputWorkspace`'s hand-written select through a double would test the
+ * double. `extractPfmError` and `isTokenExpiredError` stay REAL: the indeterminate/failed split at
+ * the submission seam is decided by them, and a stub would decide it for us.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('@/lib/social/verify-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/social/verify-ownership')>()),
+  verifyContentOutputWorkspace: vi.fn(),
+  verifyContentOutputOwnership: vi.fn(),
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
+  ...(await io<typeof import('@/lib/workspace/resolve-workspace-actor')>()),
+  resolveWorkspaceActor: vi.fn(),
+}))
+// `publishBlockedToHttp` and `PublishBlockedError` stay REAL so the compliance refusal carries the
+// guard's own reason rather than a copy of it.
+vi.mock('@/lib/compliance/publish-guard', async (io) => ({
+  ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
+  assertPublishAllowed: vi.fn(),
+}))
+vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn(), rollupFromPosts: vi.fn() }))
+vi.mock('@/lib/social/postforme-client', async (io) => ({
+  ...(await io<typeof import('@/lib/social/postforme-client')>()),
+  createPost: vi.fn(),
+}))
+vi.mock('@/lib/social/prepare-media', () => ({
+  prepareMediaForPostForMe: vi.fn(async (url: string) => `${url}?signed=1`),
+}))
+vi.mock('@/lib/content/publish-refusals', () => ({ recordPublishRefusal: vi.fn(async () => undefined) }))
+
+import { verifyContentOutputWorkspace } from '@/lib/social/verify-ownership'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
+import { createPost } from '@/lib/social/postforme-client'
+import { recordPublishRefusal } from '@/lib/content/publish-refusals'
+import {
+  preparePublish,
+  publishContentOutputHeadless,
+  type PublishHeadlessInput,
+} from '@/lib/social/publish-headless'
+
+const WORKSPACE = 'ws-client-1'
+const OUTPUT_ID = 'co-1'
+const DECIDER = 'user-decider'
+const OWNER = 'user-routine-owner'
+
+/** A single-image graphic output. `creative` keeps the source gate and claim check no-ops. */
+const GRAPHIC_OUTPUT = {
+  id: OUTPUT_ID,
+  run_id: 'run-1',
+  client_workspace_id: WORKSPACE,
+  review_status: 'approved',
+  content_class: 'creative',
+  research_derived: false,
+  sources: [],
+  content: 'INFOGRAPHIC_FORMAT',
+  generated_image_urls: ['https://cdn.example/a.png'],
+}
+
+const CAROUSEL_OUTPUT = {
+  ...GRAPHIC_OUTPUT,
+  content: 'CAROUSEL_FORMAT',
+  generated_image_urls: ['https://cdn.example/1.png', 'https://cdn.example/2.png'],
+}
+
+/** A QA snapshot whose STATUS is a hard blocker. */
+const FAILED_QA = {
+  status: 'failed',
+  renderedCount: 5,
+  expectedCount: 5,
+  reasonCodes: ['body_overflow'],
+  safeSummary: 'two slides overflowed',
+}
+
+interface ClientOptions {
+  format?: string
+  specName?: string
+  /** `null` = no connection; an object = one row; `'ambiguous'` = maybeSingle errors (>1 row). */
+  connection?: { postforme_account_id: string } | null | 'ambiguous'
+  claim?: boolean
+}
+
+/**
+ * Records every filter, update and RPC, per table. The plain identity-function doubles used
+ * elsewhere in this repo cannot tell `client_workspace_id = ws` from
+ * `publisher_id = user AND client_workspace_id IS NULL`, which is exactly the distinction the
+ * disconnect scope turns on.
+ */
+function makeClient(options: ClientOptions = {}) {
+  const format = options.format ?? 'graphic'
+  const specName = options.specName ?? 'Infographic'
+  const filters: Record<string, Array<[string, unknown]>> = {}
+  const updates: Array<{ table: string; payload: Record<string, unknown> }> = []
+  const inserts: Array<{ table: string; payload: unknown }> = []
+  const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = []
+
+  function rowFor(table: string): unknown {
+    switch (table) {
+      case 'runs':
+        return { format_specs: { format, spec_name: specName } }
+      case 'social_connections':
+        return options.connection === 'ambiguous' ? null : options.connection ?? null
+      case 'content_output_posts':
+        return { id: 'post-row-1' }
+      default:
+        return null
+    }
+  }
+
+  const client = {
+    from(table: string) {
+      filters[table] ??= []
+      const builder: Record<string, unknown> = {}
+      builder.select = () => builder
+      builder.insert = (payload: unknown) => {
+        inserts.push({ table, payload })
+        return builder
+      }
+      builder.update = (payload: Record<string, unknown>) => {
+        updates.push({ table, payload })
+        return builder
+      }
+      builder.eq = (column: string, value: unknown) => {
+        filters[table].push([column, value])
+        return builder
+      }
+      builder.is = (column: string, value: unknown) => {
+        filters[table].push([column, value])
+        return builder
+      }
+      builder.single = async () => ({ data: rowFor(table), error: null })
+      builder.maybeSingle = async () =>
+        table === 'social_connections' && options.connection === 'ambiguous'
+          ? { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned' } }
+          : { data: rowFor(table), error: null }
+      // Awaited directly (the `.update(...).eq(...)` writes and the notification insert).
+      builder.then = (resolve: (value: { data: null; error: null }) => unknown) =>
+        Promise.resolve(resolve({ data: null, error: null }))
+      return builder
+    },
+    async rpc(name: string, args: Record<string, unknown>) {
+      rpcCalls.push({ name, args })
+      return { data: options.claim ?? true, error: null }
+    },
+  }
+
+  return { client, filters, updates, inserts, rpcCalls }
+}
+
+function input(overrides: Partial<PublishHeadlessInput> = {}): PublishHeadlessInput {
+  return {
+    contentOutputId: OUTPUT_ID,
+    workspaceId: WORKSPACE,
+    platform: 'instagram',
+    actorUserId: DECIDER,
+    publisherUserId: OWNER,
+    reason: { kind: 'daily_routine', planId: 'plan-1', planItemId: 'item-1', decisionKind: 'human' },
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(GRAPHIC_OUTPUT as never)
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+    ok: true,
+    workspace: { id: WORKSPACE, onboarding_status: 'onboarded' },
+    client: {},
+    workspaceId: WORKSPACE,
+    actorUserId: DECIDER,
+    via: 'owner',
+  } as never)
+  vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: false } as never)
+  vi.mocked(createPost).mockResolvedValue({
+    id: 'pfm-post-1',
+    caption: '',
+    status: 'processing',
+    social_accounts: ['acct-1'],
+  } as never)
+})
+
+// ─── The write ─────────────────────────────────────────────────────────────────────────────────
+
+describe('the row it writes', () => {
+  it('claims through try_claim_post_upload with uploading semantics and a non-null publisher', async () => {
+    // THE REGRESSION. Pinned by RPC NAME and ARGUMENT, because the defect was an argument: the old
+    // agent write sent `status: 'pending'` (rejected by the CHECK) with no `publisher_id` (NOT NULL)
+    // through a plain upsert. Mutation that kills this: swapping the RPC for `.upsert(...)`, or
+    // dropping `p_publisher_id`.
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const prepared = await preparePublish(client as never, input())
+
+    expect(prepared.ok).toBe(true)
+    expect(rpcCalls).toHaveLength(1)
+    expect(rpcCalls[0].name).toBe('try_claim_post_upload')
+    expect(rpcCalls[0].args).toMatchObject({
+      p_publisher_id: OWNER,
+      p_content_output_id: OUTPUT_ID,
+      p_platform: 'instagram',
+      p_post_type: 'single_image',
+    })
+    // The publisher of record is the ROUTINE OWNER, not the human who confirmed the plan. Those two
+    // separate for every silence-confirmed day, and the account the post is booked to is the owner's.
+    expect(rpcCalls[0].args.p_publisher_id).not.toBe(DECIDER)
+    expect(rpcCalls[0].args.p_publisher_id).toBeTruthy()
+  })
+
+  it('never writes a status the CHECK constraint rejects, and never touches review_status', async () => {
+    // The other half of the defect: the executor recorded the piece as published without publishing.
+    // `review_status` flips at settlement (webhook / poll cron), never here.
+    const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    await publishContentOutputHeadless(client as never, input())
+
+    expect(updates.some((u) => u.table === 'content_outputs')).toBe(false)
+    for (const update of updates) {
+      expect(update.payload).not.toHaveProperty('review_status')
+      expect(update.payload.status).toBeUndefined()
+    }
+  })
+
+  it('passes the DECIDER to the compliance chokepoint and the workspace gate', async () => {
+    // The two identities are not interchangeable. The gate and the compliance audit answer "who
+    // authorized this", which is the human on the plan row; the post row answers "whose account".
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    await preparePublish(client as never, input())
+
+    expect(vi.mocked(resolveWorkspaceActor).mock.calls[0][1]).toBe(DECIDER)
+    expect(vi.mocked(resolveWorkspaceActor).mock.calls[0][3]).toMatchObject({ requireOnboarded: true })
+    expect(vi.mocked(assertPublishAllowed).mock.calls[0][2]).toBe(DECIDER)
+  })
+})
+
+// ─── The gates ─────────────────────────────────────────────────────────────────────────────────
+
+describe('every gate refuses with its own code', () => {
+  it('approval_gate — a piece that is not approved', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      review_status: 'pending_review',
+    } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('approval_gate')
+    expect(result.refusal.gate).toBe('approval')
+    expect(result.http).toMatchObject({ status: 400 })
+    // Refused BEFORE anything outward or anything claimed.
+    expect(rpcCalls).toHaveLength(0)
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
+  it('sources_required — a research-derived piece with nothing attached', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content_class: 'factual',
+      research_derived: true,
+      sources: [],
+    } as never)
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('sources_required')
+    expect(result.http).toMatchObject({ status: 422, body: { code: 'sources_required' } })
+    // ENG-298 R8 — one row per refusal, at the refusal site.
+    expect(recordPublishRefusal).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(recordPublishRefusal).mock.calls[0][1]).toMatchObject({
+      surface: 'daily_routine',
+      gate: 'sources',
+    })
+  })
+
+  it('qa_gate — a carousel whose QA snapshot carries a hard blocker', async () => {
+    // The gate `/api/social/post` never applied. Keyed on the RENDERER, so an unrendered carousel
+    // and a failed one both refuse here rather than reaching a live account.
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: { renderer: 'html', qa_snapshot: FAILED_QA },
+      },
+    } as never)
+    const { client, rpcCalls } = makeClient({
+      format: 'graphic',
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('qa_gate')
+    expect(result.http).toMatchObject({ status: 422, body: { code: 'carousel_qa_blocked' } })
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('qa_gate — a gated carousel with NO snapshot at all', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: { renderer: 'html' },
+      },
+    } as never)
+    const { client } = makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('qa_gate')
+    expect(result.http).toMatchObject({ body: { code: 'carousel_qa_required' } })
+  })
+
+  it('not_postable — a text-only output aimed at Instagram', async () => {
+    const { client } = makeClient({ format: 'text', specName: 'Social Post' })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('not_postable')
+    expect(result.http).toMatchObject({ status: 422 })
+  })
+
+  it('no_connection — the client has no Instagram connector', async () => {
+    const { client } = makeClient({ connection: null })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('no_connection')
+    expect(result.http).toMatchObject({ status: 400, body: { code: 'not_connected' } })
+  })
+
+  it('connection_ambiguous — two rows match, which is NOT "not connected"', async () => {
+    // `maybeSingle` errors when the filter matches more than one row, which the unique constraint
+    // permits across publishers on one workspace. Folding that into "not connected" would tell an
+    // unattended caller to go connect an account that is already connected twice.
+    const { client } = makeClient({ connection: 'ambiguous' })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('connection_ambiguous')
+    expect(result.http).toMatchObject({ status: 500 })
+  })
+
+  it('compliance_blocked — the guard refuses, and its reason survives verbatim', async () => {
+    // A regulated piece lacking its independent approval is REFUSED. The caller records it as held;
+    // nothing here bypasses or downgrades it, and the reason names which rule said no.
+    vi.mocked(assertPublishAllowed).mockRejectedValue(
+      new PublishBlockedError('not_approved', 'the piece has no valid independent approval'),
+    )
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('compliance_blocked')
+    expect(result.refusal.reason).toBe('the piece has no valid independent approval')
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'not_approved' } })
+    // Refused BEFORE the claim, so no row is stranded at `uploading`.
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('already_in_flight — the atomic claim was lost to a concurrent caller', async () => {
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' }, claim: false })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('already_in_flight')
+    expect(result.http).toMatchObject({ status: 409 })
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
+  it('not_onboarded — a client that has not gone live, forwarded for the route to render', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: false,
+      reason: 'not_onboarded',
+      workspace: { onboarding_status: 'onboarding' },
+    } as never)
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('not_onboarded')
+    expect(result.actorFailure).toMatchObject({ ok: false, reason: 'not_onboarded' })
+  })
+})
+
+// ─── The submission ────────────────────────────────────────────────────────────────────────────
+
+describe('the submission', () => {
+  it('sends external_id = the content output id and an explicit Instagram placement', async () => {
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.status).toBe('uploading')
+    expect(result.externalId).toBe('pfm-post-1')
+    expect(createPost).toHaveBeenCalledTimes(1)
+    const params = vi.mocked(createPost).mock.calls[0][0]
+    // The webhook and the poll cron correlate on this. Post for Me's own id comes back in the
+    // response and is written to the row separately.
+    expect(params.external_id).toBe(OUTPUT_ID)
+    expect(params.social_accounts).toEqual(['acct-1'])
+    // ALWAYS sent: a single image is a timeline post, and an unattended publisher must not leave
+    // the destination to a provider default.
+    expect(params.platform_configurations).toMatchObject({ instagram: { placement: 'timeline' } })
+    // Never scheduled provider-side — the routine sweeps its own slot times, which is what keeps
+    // "pausing the routine stops publishing" true.
+    expect(params.scheduled_at).toBeUndefined()
+  })
+
+  it('sends placement reels for a video output, and honours an explicit override', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content: null,
+      generated_image_urls: [],
+      video_url: 'https://cdn.example/v.mp4',
+      video_status: 'completed',
+    } as never)
+    const { client } = makeClient({
+      format: 'video',
+      specName: 'Reel',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    await publishContentOutputHeadless(client as never, input())
+    expect(vi.mocked(createPost).mock.calls[0][0].platform_configurations).toMatchObject({
+      instagram: { placement: 'reels' },
+    })
+
+    vi.mocked(createPost).mockClear()
+    const second = makeClient({
+      format: 'video',
+      specName: 'Reel',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+    await publishContentOutputHeadless(second.client as never, input({ placement: 'timeline' }))
+    expect(vi.mocked(createPost).mock.calls[0][0].platform_configurations).toMatchObject({
+      instagram: { placement: 'timeline' },
+    })
+  })
+
+  it('a provider AUTH failure disconnects the workspace row and only the workspace row', async () => {
+    vi.mocked(createPost).mockRejectedValue(
+      Object.assign(new Error('Post for Me API error: token has expired'), {
+        pfmError: { status: 401, message: 'token has expired', isAuthError: true },
+      }),
+    )
+    const { client, updates, filters } = makeClient({
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('provider_error')
+    // Determinate: we saw an HTTP status, so this is a real failure and NOT indeterminate.
+    expect(result.submitted).toBeUndefined()
+
+    const disconnect = updates.find(
+      (u) => u.table === 'social_connections' && u.payload.connected === false,
+    )
+    expect(disconnect, 'the connection was never marked disconnected').toBeDefined()
+    // Same scope the SELECT used. Splitting the two disconnects a row we did not post through.
+    expect(filters['social_connections']).toContainEqual(['client_workspace_id', WORKSPACE])
+    expect(filters['social_connections']).not.toContainEqual(['publisher_id', OWNER])
+    expect(filters['social_connections']).not.toContainEqual(['client_workspace_id', null])
+  })
+
+  it('a LOST response leaves the row uploading, reports submitted:unknown, and never re-posts', async () => {
+    // The durable-effect rule: `indeterminate` is not `failed`. No HTTP status came back, so Post
+    // for Me may well have accepted the post. Marking it failed invites a retry, and a retry here is
+    // a second live post on a client's account.
+    vi.mocked(createPost).mockRejectedValue(
+      Object.assign(new DOMException('The operation was aborted', 'TimeoutError')),
+    )
+    const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('provider_error')
+    expect(result.submitted).toBe('unknown')
+    expect(createPost).toHaveBeenCalledTimes(1)
+
+    // The row must NOT have been marked failed — that is what `cleanupStalePosts` decides 30
+    // minutes later, and what a late webhook can still overturn.
+    const failedWrite = updates.find(
+      (u) => u.table === 'content_output_posts' && u.payload.status === 'failed',
+    )
+    expect(failedWrite, 'an indeterminate submission was recorded as failed').toBeUndefined()
+    // …and no connection was taken offline on an error that never came from the provider.
+    expect(updates.some((u) => u.table === 'social_connections')).toBe(false)
+  })
+})
+
+// ─── The two callers cannot drift ──────────────────────────────────────────────────────────────
+
+describe('the HTTP route delegates rather than keeping a second gate stack', () => {
+  it('/api/social/post calls publishContentOutputHeadless’ two phases', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const src = fs.readFileSync(
+      path.join(process.cwd(), 'src/app/api/social/post/route.ts'),
+      'utf8',
+    )
+
+    // The WHOLE call, not a bare identifier: an import that is never invoked publishes nothing, and
+    // `toContain('preparePublish')` would be satisfied by the import line alone.
+    expect(src).toMatch(/await preparePublish\(\s*serviceClient\s*,[\s\S]{0,1500}?reason:\s*\{\s*kind:\s*'operator'\s*\}/)
+    expect(src).toMatch(/after\(async \(\) => \{[\s\S]{0,200}?await submitPublish\(prepared\)/)
+  })
+
+  it('the agent tool routes through the same function and writes no post row of its own', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const src = fs.readFileSync(path.join(process.cwd(), 'src/lib/agent/agent-tools.ts'), 'utf8')
+
+    expect(src).toMatch(/await publishContentOutputHeadless\(serviceClient,\s*\{/)
+    // The two halves of the shipped defect, asserted as the whole statement each was part of.
+    expect(src).not.toMatch(/from\('content_output_posts'\)\s*\n?\s*\.upsert\(/)
+    expect(src).not.toMatch(/update\(\{\s*review_status:\s*'published'\s*\}\)/)
+  })
+})
