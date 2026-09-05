@@ -87,15 +87,9 @@ import {
   readRoutineOffLimitsExtra,
   sameBannedBeats,
 } from './off-limits'
+import { readStoredFootageAccounts, stampClearedFootageAccounts } from './footage-accounts'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
-import {
-  clearedFootageAccountsSchema,
-  offLimitsSchema,
-  ROUTINE_DEFAULTS,
-  type ClearedFootageAccount,
-  type OffLimits,
-  type RoutinePatch,
-} from './types'
+import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
 /** `section_3.banned_beats` — spelled once, because a typo here is a silently ignored patch key. */
 const BANNED_BEATS_SECTION = 'section_3'
@@ -103,6 +97,8 @@ const BANNED_BEATS_FIELD = 'section_3.banned_beats'
 /** Read-only context on step 2: the client's own note about which outlets they trust. */
 const TIER1_SOURCES_SECTION = 'section_9'
 const TIER1_SOURCES_FIELD = 'section_9.region_specific_tier1_sources'
+
+export { readStoredFootageAccounts, stampClearedFootageAccounts } from './footage-accounts'
 
 /** A beat is a topic label, not a paragraph. */
 export const PRIMARY_BEAT_MAX_CHARS = 60
@@ -320,49 +316,6 @@ export function normalizePrimaryBeats(input: readonly unknown[]): string[] {
   return out
 }
 
-/**
- * Stamp `added_by`/`added_at` on the cleared footage accounts, from the VERIFIED actor.
- *
- * Never from the request body: this list is the §8 licence record — "who claimed we have permission
- * to use this account's footage, and when" — and a stamp the client can send is a stamp that proves
- * nothing. An account already on the stored list keeps its ORIGINAL stamp, so re-saving the
- * interview does not rewrite history to whoever opened the settings last.
- */
-export function stampClearedFootageAccounts(
-  incoming: readonly { handle: string; permission_note?: string | null }[],
-  stored: readonly ClearedFootageAccount[],
-  actorUserId: string,
-  now: Date,
-): ClearedFootageAccount[] {
-  const priorByHandle = new Map<string, ClearedFootageAccount>()
-  for (const account of stored) priorByHandle.set(normalizeHandle(account.handle), account)
-
-  const seen = new Set<string>()
-  const out: ClearedFootageAccount[] = []
-  for (const entry of incoming) {
-    const handle = normalizeHandle(entry.handle)
-    if (!handle || seen.has(handle)) continue
-    seen.add(handle)
-    const prior = priorByHandle.get(handle)
-    out.push({
-      platform: 'instagram',
-      handle,
-      permission_note: entry.permission_note?.trim() || undefined,
-      added_by: prior?.added_by ?? actorUserId,
-      added_at: prior?.added_at ?? now.toISOString(),
-    })
-  }
-  return out
-}
-
-/** `@handle`, lowercase, no URL. The compositor matches on this string. */
-function normalizeHandle(raw: string): string {
-  const trimmed = raw.trim().replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/\/+$/, '')
-  const bare = trimmed.replace(/^@+/, '').trim().toLowerCase()
-  if (!bare) return ''
-  return `@${bare.slice(0, 60)}`
-}
-
 // ─── The save ────────────────────────────────────────────────────────────────────────────────────
 
 export interface SaveRoutineSetupParams {
@@ -418,16 +371,16 @@ export async function saveRoutineSetup(
   const now = params.now ?? new Date()
 
   const stored = await getRoutineForWorkspace(client, params.workspaceId)
-  const storedAccounts = clearedFootageAccountsSchema.safeParse(
-    stored?.cleared_footage_accounts ?? [],
-  )
   const patch: RoutinePatch = {
     ...params.routine,
     ...(params.routine.cleared_footage_accounts
       ? {
           cleared_footage_accounts: stampClearedFootageAccounts(
             params.routine.cleared_footage_accounts,
-            storedAccounts.success ? storedAccounts.data : [],
+            // Read leniently. This column is REPLACED wholesale, so one stored entry the strict
+            // schema rejects would drop every prior stamp and re-attribute the whole licence
+            // record to whoever opened the settings — see `footage-accounts.ts`.
+            readStoredFootageAccounts(stored?.cleared_footage_accounts),
             params.actorUserId,
             now,
           ),

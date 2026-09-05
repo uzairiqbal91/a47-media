@@ -23,13 +23,8 @@
 
 import type { EditorialRoutineRow } from '@/types/database'
 
-import {
-  clearedFootageAccountsSchema,
-  formatPreferencesSchema,
-  offLimitsSchema,
-  ROUTINE_DEFAULTS,
-  type OffLimits,
-} from './types'
+import { formatPreferencesSchema, offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits } from './types'
+import { readStoredFootageAccounts } from './footage-accounts'
 import { normalizeOffLimitsExtra } from './off-limits'
 import { displayTime, type RoutineReviewInput } from './routine-review'
 /**
@@ -139,7 +134,10 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     }
   }
 
-  const footage = clearedFootageAccountsSchema.safeParse(routine.cleared_footage_accounts ?? [])
+  // Lenient, and that is load-bearing: this column is replaced wholesale on save, so an entry the
+  // strict schema rejects would open the form with no accounts and the next save would DELETE every
+  // licence record the workspace had. See `footage-accounts.ts`.
+  const footage = readStoredFootageAccounts(routine.cleared_footage_accounts)
   const formats = formatPreferencesSchema.safeParse(routine.format_preferences ?? {})
 
   return {
@@ -157,7 +155,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       : ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel,
     maxPieces: routine.max_pieces,
     weekendMaxPieces: routine.weekend_max_pieces,
-    clearedFootage: (footage.success ? footage.data : []).map((account) => ({
+    clearedFootage: footage.map((account) => ({
       handle: account.handle,
       permissionNote: account.permission_note ?? '',
     })),
