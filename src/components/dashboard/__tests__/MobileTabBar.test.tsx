@@ -115,6 +115,17 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
   })
 
+  it('uses an icon backplate for the selected tab instead of a tab-top rule', () => {
+    mockPathname = '/dashboard/ai-images'
+    render(<MobileTabBar />)
+
+    const activeIcon = screen.getByRole('link', { name: 'Create' }).querySelector('[data-active-tab-icon]')
+    const inactiveIcon = screen.getByRole('link', { name: 'Home' }).querySelector('[data-active-tab-icon]')
+
+    expect(activeIcon).toHaveClass('bg-primary/10')
+    expect(inactiveIcon).toBeNull()
+  })
+
   it('treats a nested Video route as Create being active', () => {
     mockPathname = '/dashboard/ai-videos/some-run'
     render(<MobileTabBar />)

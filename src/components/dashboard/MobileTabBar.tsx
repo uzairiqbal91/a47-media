@@ -88,8 +88,7 @@ export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
                 moreActive ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
               )}
             >
-              <ActiveMarker shown={moreActive} />
-              <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+              <TabIcon icon={MoreHorizontal} active={moreActive} />
               <span className="leading-none">More</span>
             </button>
           )}
@@ -151,19 +150,23 @@ function TabLink({ item, active }: { item: NavItem; active: boolean }) {
         active ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
       )}
     >
-      <ActiveMarker shown={active} />
-      <Icon className="h-5 w-5" aria-hidden="true" />
+      <TabIcon icon={Icon} active={active} />
       <span className="leading-none">{item.label}</span>
     </Link>
   )
 }
 
-/**
- * The rule above the selected tab keeps state from relying on colour alone. The
- * selected tab is marked by the presence of this rule as well
- * as by its own colour — and by `aria-current` for anything not reading pixels.
- */
-function ActiveMarker({ shown }: { shown: boolean }) {
-  if (!shown) return null
-  return <span aria-hidden="true" className="absolute inset-x-3 top-0 h-0.5 rounded-full bg-primary" />
+function TabIcon({ icon: Icon, active }: { icon: NavItem['icon']; active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      {...(active ? { 'data-active-tab-icon': true } : {})}
+      className={cn(
+        'flex h-8 w-8 items-center justify-center rounded-xl transition-colors',
+        active && 'bg-primary/10'
+      )}
+    >
+      <Icon className="h-5 w-5" />
+    </span>
+  )
 }
