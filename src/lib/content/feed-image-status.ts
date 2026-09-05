@@ -9,6 +9,8 @@
  *
  * Deliberately free of server-only imports so a client component can read it.
  */
+import { CLIP_REEL_KIND } from './agent-media-kinds'
+
 export const IMAGE_STATUS_MAX_IDS = 50
 
 /**
@@ -199,6 +201,16 @@ export function resolveFeedThumbnailUrl(input: {
   infographicImage: unknown
   heroImage: unknown
   sourceImageUrl?: string | null
+  /**
+   * ENG-535 — the row's `content` jsonb, for kinds that carry their own poster.
+   *
+   * A clip reel has no slides, no infographic and no hero image: its picture is a frame of its own
+   * video. That poster CANNOT live in `hero_image`, which is the piece's IMAGE deliverable — the
+   * posting registry's single-image validators, the social post route, the WordPress featured image
+   * and the detail panel all read it, so a video's poster there offers the reel as a photo post. It
+   * lives on `content.thumbnail_url`, and this is where the feed learns to look for it.
+   */
+  content?: unknown
 }): string | null {
   const infographic = input.infographicImage as { image_url?: string } | null
   const hero = input.heroImage as { status?: string; image_url?: string } | null
@@ -208,7 +220,12 @@ export function resolveFeedThumbnailUrl(input: {
   // the source photo and painted the wrong picture here — and in the poll, where readiness was
   // gated on this value, it painted no picture at all and polled its whole budget out.
   const slide = urls.find((url): url is string => typeof url === 'string' && url.length > 0)
+  const content = input.content as { kind?: unknown; thumbnail_url?: unknown } | null
+  const ownPoster = content?.kind === CLIP_REEL_KIND && typeof content.thumbnail_url === 'string'
+    ? content.thumbnail_url
+    : null
   return (
+    ownPoster ||
     infographic?.image_url ||
     slide ||
     (hero?.status === 'completed' ? hero?.image_url : null) ||

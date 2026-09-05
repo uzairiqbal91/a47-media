@@ -155,6 +155,18 @@ export interface SafeFetchOptions {
    * final-host social denylist and for persistence (R23). Called exactly once, just before return.
    */
   onFinalUrl?: (finalUrl: string) => void
+  /**
+   * Cap on redirect hops for THIS call, at most {@link MAX_SAFE_REDIRECTS}. Omitted keeps the
+   * module default, so every pre-existing caller is unchanged.
+   *
+   * `0` means "do not follow a redirect at all", and it exists because {@link onFinalUrl} cannot
+   * express that: it fires only once the FINAL response is in hand, so a caller enforcing a host
+   * ALLOWLIST on the final URL has already issued the off-allowlist request by the time it is told
+   * where it ended up. A direct-CDN download (ENG-535: Apify hands back a direct media URL) has no
+   * legitimate redirect, so refusing one outright is both correct and the only order in which the
+   * allowlist actually gates the fetch.
+   */
+  maxRedirects?: number
 }
 
 /**
@@ -219,8 +231,9 @@ export async function safeFetch(
   // Record cast so it passes through at runtime without widening the public signature.
   const dispatcher = options?.connectTimeIpCheck ? getConnectCheckDispatcher() : undefined
 
+  const hopLimit = Math.min(options?.maxRedirects ?? MAX_SAFE_REDIRECTS, MAX_SAFE_REDIRECTS)
   let current = url
-  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+  for (let hop = 0; hop <= hopLimit; hop++) {
     await assertUrlSafeToFetch(current)
     // Per-hop port allowlist for the hostile-URL posture. `assertUrlSafeToFetch` validates the host
     // and its resolved IPs but NOT the port, so a candidate can 302 to `http://public-host:6379/`
@@ -243,13 +256,16 @@ export async function safeFetch(
         options?.onFinalUrl?.(current)
         return res
       }
+      // Release the redirect response's body before moving on (or before the loop ends and this
+      // function throws) — an undrained body holds its socket open until the agent times out.
+      await res.body?.cancel().catch(() => undefined)
       current = new URL(location, current).toString() // resolve relative redirects against the current URL
       continue
     }
     options?.onFinalUrl?.(current)
     return res
   }
-  throw new Error('Too many redirects')
+  throw new Error(hopLimit === 0 ? 'Redirect refused (this fetch follows none)' : 'Too many redirects')
 }
 
 /**

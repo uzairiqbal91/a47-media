@@ -52,6 +52,8 @@ export const maxDuration = 15
  */
 interface ImageStatusRow {
   id: string
+  /** ENG-535: a clip reel's poster lives on `content`, not in any image column. */
+  content: unknown
   generated_image_urls: unknown
   infographic_image: unknown
   hero_image: unknown
@@ -150,7 +152,7 @@ export async function GET(req: NextRequest) {
     // `carousel_structure` rides along for its `total_slides` alone, so a rendering card can say
     // "3 of 5" instead of showing an unquantified spinner. It is a small jsonb of counts and ids,
     // not the copy — the large payload on this table is `content`, which is not selected here.
-    .select('id, generated_image_urls, infographic_image, hero_image, review_status, rejection_reason, reviewed_at, reviewed_by, carousel_structure, run_id, created_at')
+    .select('id, content, generated_image_urls, infographic_image, hero_image, review_status, rejection_reason, reviewed_at, reviewed_by, carousel_structure, run_id, created_at')
     // Scoped to the workspace as well as the ids: an id from another workspace must not be
     // answerable here, or this becomes a cheap probe for whether someone else's piece exists.
     .eq('client_workspace_id', workspaceId)
@@ -305,6 +307,7 @@ export async function GET(req: NextRequest) {
             generatedImageUrls: row.generated_image_urls,
             infographicImage: row.infographic_image,
             heroImage: row.hero_image,
+            content: row.content,
           }),
           reviewStatus: typeof row.review_status === 'string' ? row.review_status : 'draft',
           rejectionReason: typeof row.rejection_reason === 'string' ? row.rejection_reason : null,
