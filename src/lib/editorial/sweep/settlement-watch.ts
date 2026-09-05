@@ -18,7 +18,6 @@ import {
 } from './execution-directive'
 import {
   loadSweepItems,
-  recordRoutineRun,
   sliceSpent,
   type SweepContext,
   type SweepItem,
@@ -108,8 +107,6 @@ const EMPTY: SettlementWatchSummary = {
 
 export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementWatchSummary> {
   const summary = { ...EMPTY }
-  const startedAt = new Date(ctx.clock())
-  const perRoutine = new Map<string, { entry: SweepItem; counts: Record<string, number> }>()
 
   const items = await loadSweepItems(ctx, {
     statuses: ['making'],
@@ -122,9 +119,20 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
     if (sliceSpent(ctx, 'settlement')) break
     const outcome = await settleOne(ctx, entry)
 
-    const bucket = perRoutine.get(entry.routine.id) ?? { entry, counts: {} as Record<string, number> }
-    bucket.counts[outcome] = (bucket.counts[outcome] ?? 0) + 1
-    perRoutine.set(entry.routine.id, bucket)
+    // `waiting` is not written to the ledger: a run row per tick per routine that merely LOOKED at a
+    // piece still being made would bury the ticks where something actually happened.
+    if (outcome !== 'waiting') {
+      await ctx.ledger.note(
+        {
+          routineId: entry.routine.id,
+          workspaceId: entry.plan.client_workspace_id,
+          planId: entry.plan.id,
+          kind: 'execution',
+        },
+        outcome,
+        { failed: outcome !== 'made' },
+      )
+    }
 
     if (outcome === 'made') summary.made += 1
     else if (outcome === 'failed') summary.failed += 1
@@ -135,21 +143,6 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
       summary.failed += 1
       summary.stale += 1
     } else summary.waiting += 1
-  }
-
-  for (const [routineId, bucket] of perRoutine) {
-    if (!bucket.counts.made && !bucket.counts.failed && !bucket.counts.format_mismatch && !bucket.counts.stale) {
-      continue
-    }
-    await recordRoutineRun(ctx.service, {
-      routineId,
-      workspaceId: bucket.entry.plan.client_workspace_id,
-      planId: bucket.entry.plan.id,
-      kind: 'execution',
-      status: bucket.counts.made ? 'succeeded' : 'failed',
-      startedAt,
-      summary: bucket.counts,
-    })
   }
 
   return summary

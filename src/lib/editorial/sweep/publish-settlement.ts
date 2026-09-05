@@ -81,6 +81,20 @@ export async function runPublishSettlement(ctx: SweepContext): Promise<PublishSe
   for (const entry of items) {
     if (sliceSpent(ctx, 'publishSettlement')) break
     const outcome = await settleOne(ctx, entry)
+    // `waiting` is left out on purpose: a run row for every tick that merely looked at an in-flight
+    // submission would bury the ticks where a post actually settled.
+    if (outcome !== 'waiting') {
+      await ctx.ledger.note(
+        {
+          routineId: entry.routine.id,
+          workspaceId: entry.plan.client_workspace_id,
+          planId: entry.plan.id,
+          kind: 'publish',
+        },
+        outcome,
+        { failed: outcome === 'failed' },
+      )
+    }
     if (outcome === 'published') summary.published += 1
     else if (outcome === 'failed') summary.failed += 1
     else if (outcome === 'stalled') summary.stalled += 1

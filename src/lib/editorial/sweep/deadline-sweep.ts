@@ -2,11 +2,7 @@ import { ITEM_COLUMNS, PLAN_COLUMNS, confirmPlan, type ConfirmPlanResult } from 
 import { notifyRoutine } from '@/lib/editorial/notify'
 import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
-import {
-  recordRoutineRun,
-  sliceSpent,
-  type SweepContext,
-} from './sweep-context'
+import { sliceSpent, type SweepContext } from './sweep-context'
 import { confirmedBySilenceMessage, heldLine, heldMessage } from './sweep-copy'
 
 /**
@@ -188,7 +184,6 @@ async function confirmOne(
   summary: DeadlineSweepSummary,
   mode: 'silence' | 'repair',
 ): Promise<void> {
-  const startedAt = new Date(ctx.clock())
   let result: ConfirmPlanResult
   try {
     result = await confirmPlan(ctx.service, {
@@ -200,16 +195,7 @@ async function confirmOne(
     summary.failed += 1
     const message = error instanceof Error ? error.message : 'unknown error'
     console.error('[editorial-sweep] deadline confirm failed', { planId: plan.id, error: message })
-    await recordRoutineRun(ctx.service, {
-      routineId: routine.id,
-      workspaceId: plan.client_workspace_id,
-      planId: plan.id,
-      kind: 'deadline_sweep',
-      status: 'failed',
-      startedAt,
-      summary: { mode },
-      error: message,
-    })
+    await ctx.ledger.note(ledgerKey(plan, routine), `${mode}_failed`, { failed: true })
     return
   }
 
@@ -225,24 +211,21 @@ async function confirmOne(
   summary.queued += result.queued.length
   summary.held += result.held.length
 
-  await recordRoutineRun(ctx.service, {
+  const key = ledgerKey(plan, routine)
+  await ctx.ledger.note(key, result.repaired ? 'repaired' : 'confirmed')
+  for (let i = 0; i < result.queued.length; i += 1) await ctx.ledger.note(key, 'queued')
+  for (let i = 0; i < result.held.length; i += 1) await ctx.ledger.note(key, 'held')
+
+  await notifyOutcome(ctx, plan, routine, result)
+}
+
+function ledgerKey(plan: DailyPlanRow, routine: EditorialRoutineRow) {
+  return {
     routineId: routine.id,
     workspaceId: plan.client_workspace_id,
     planId: plan.id,
-    kind: 'deadline_sweep',
-    status: 'succeeded',
-    startedAt,
-    summary: {
-      mode,
-      repaired: result.repaired,
-      queued: result.queued.length,
-      held: result.held.length,
-      silence_cap: routine.silence_cap,
-      confirmation_kind: result.plan.confirmation_kind,
-    },
-  })
-
-  await notifyOutcome(ctx, plan, routine, result)
+    kind: 'deadline_sweep' as const,
+  }
 }
 
 /**

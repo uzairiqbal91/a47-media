@@ -21,7 +21,6 @@ import {
 } from './execution-directive'
 import {
   loadSweepItems,
-  recordRoutineRun,
   sliceSpent,
   type SweepContext,
   type SweepItem,
@@ -104,8 +103,6 @@ export async function runExecutionDispatch(
   const clipReel = deps.clipReel ?? resolveClipReelRunner()
 
   const busy = await workspacesAlreadyMaking(ctx)
-  const startedAt = new Date(ctx.clock())
-  const perRoutine = new Map<string, { routine: SweepItem['routine']; workspaceId: string; planId: string; counts: Record<string, number> }>()
 
   const queuedItems = await loadSweepItems(ctx, {
     statuses: ['queued'],
@@ -122,16 +119,17 @@ export async function runExecutionDispatch(
       continue
     }
 
-    const bucket = perRoutine.get(entry.routine.id) ?? {
-      routine: entry.routine,
-      workspaceId,
-      planId: entry.plan.id,
-      counts: {} as Record<string, number>,
-    }
-    perRoutine.set(entry.routine.id, bucket)
-
     const outcome = await dispatchOne(ctx, entry, { runAgentTurn, clipReel })
-    bucket.counts[outcome] = (bucket.counts[outcome] ?? 0) + 1
+    await ctx.ledger.note(
+      {
+        routineId: entry.routine.id,
+        workspaceId,
+        planId: entry.plan.id,
+        kind: 'execution',
+      },
+      outcome,
+      { failed: outcome === 'failed' },
+    )
 
     switch (outcome) {
       case 'dispatched':
@@ -160,18 +158,6 @@ export async function runExecutionDispatch(
     // A held or lost-claim item consumed no compute, so the workspace may still start a piece this
     // tick. Anything that reached the agent or the compositor takes the workspace out of play.
     if (outcome !== 'held' && outcome !== 'lost_claim') busy.add(workspaceId)
-  }
-
-  for (const bucket of perRoutine.values()) {
-    await recordRoutineRun(ctx.service, {
-      routineId: bucket.routine.id,
-      workspaceId: bucket.workspaceId,
-      planId: bucket.planId,
-      kind: 'execution',
-      status: bucket.counts.failed ? 'failed' : 'succeeded',
-      startedAt,
-      summary: bucket.counts,
-    })
   }
 
   return summary

@@ -10,7 +10,6 @@ import {
 import { approverFor } from './approve-from-plan'
 import {
   loadSweepItems,
-  recordRoutineRun,
   sliceSpent,
   type SweepContext,
   type SweepItem,
@@ -115,8 +114,6 @@ export async function runPublishDispatch(
 ): Promise<PublishDispatchSummary> {
   const summary = { ...EMPTY }
   const publish = deps.publish ?? publishContentOutputHeadless
-  const startedAt = new Date(ctx.clock())
-  const perRoutine = new Map<string, { entry: SweepItem; counts: Record<string, number> }>()
 
   const due = await loadSweepItems(ctx, {
     statuses: ['made'],
@@ -129,27 +126,21 @@ export async function runPublishDispatch(
   for (const entry of due) {
     if (sliceSpent(ctx, 'publish')) break
     const outcome = await dispatchOne(ctx, entry, publish)
-
-    const bucket = perRoutine.get(entry.routine.id) ?? { entry, counts: {} as Record<string, number> }
-    bucket.counts[outcome] = (bucket.counts[outcome] ?? 0) + 1
-    perRoutine.set(entry.routine.id, bucket)
+    await ctx.ledger.note(
+      {
+        routineId: entry.routine.id,
+        workspaceId: entry.plan.client_workspace_id,
+        planId: entry.plan.id,
+        kind: 'publish',
+      },
+      outcome,
+      { failed: outcome === 'failed' },
+    )
 
     if (outcome === 'dispatched') summary.dispatched += 1
     else if (outcome === 'held') summary.held += 1
     else if (outcome === 'failed') summary.failed += 1
     else if (outcome === 'observing') summary.observing += 1
-  }
-
-  for (const [routineId, bucket] of perRoutine) {
-    await recordRoutineRun(ctx.service, {
-      routineId,
-      workspaceId: bucket.entry.plan.client_workspace_id,
-      planId: bucket.entry.plan.id,
-      kind: 'publish',
-      status: bucket.counts.failed ? 'failed' : 'succeeded',
-      startedAt,
-      summary: bucket.counts,
-    })
   }
 
   return summary

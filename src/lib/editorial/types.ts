@@ -336,6 +336,31 @@ export function failureReason(code: FailureReasonCode, detail: string): string {
   return trimmed ? `${code}: ${trimmed}` : code
 }
 
+const FAILURE_CODE_VALUES: readonly string[] = Object.freeze(Object.values(FAILURE_REASONS))
+
+/**
+ * The half of {@link failureReason} a PERSON reads: the sentence, with the code taken off.
+ *
+ * The pair lives here rather than in the card so the writer and the reader cannot drift. The code is
+ * on the row because U8's weekly review and an operator grepping production both need to group
+ * failures without parsing English — but "publish_refused: Instagram is not connected" is not a
+ * sentence to show a client, and a card that printed it would be leaking a database column into a
+ * conversation.
+ *
+ * A reason with no recognised prefix is returned unchanged: rows written before this convention, and
+ * rows written by the pause path (`cancelUnexecutedItems` stores a plain reason), are already plain
+ * English and must not be mangled by a split on the first colon.
+ */
+export function failureDetail(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return ''
+  const separator = trimmed.indexOf(': ')
+  if (separator <= 0) return trimmed
+  const code = trimmed.slice(0, separator)
+  if (!FAILURE_CODE_VALUES.includes(code)) return trimmed
+  return trimmed.slice(separator + 2).trim() || trimmed
+}
+
 // ─── The four new notification types ─────────────────────────────────────────────────────────────
 
 /**

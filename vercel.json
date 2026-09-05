@@ -99,6 +99,10 @@
     {
       "path": "/api/cron/editorial-morning",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/editorial-sweep",
+      "schedule": "* * * * *"
     }
   ]
 }

@@ -2,14 +2,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { ITEM_COLUMNS, PLAN_COLUMNS } from '@/lib/editorial/plan-store'
 import { listActiveRoutines } from '@/lib/editorial/routine-store'
-import type { ItemExecutionStatus } from '@/lib/editorial/types'
-import type {
-  DailyPlanItemRow,
-  DailyPlanRow,
-  EditorialRoutineRow,
-  EditorialRoutineRunKindValue,
-  EditorialRoutineRunStatusValue,
-} from '@/types/database'
+import { finishRoutineRun, startRoutineRun } from '@/lib/editorial/run-store'
+import type { ItemExecutionStatus, RoutineRunKind } from '@/lib/editorial/types'
+import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
 /**
  * ENG-534 / ENG-537 (ENG-529 U4 + U6) — what every sweep in this folder shares.
@@ -34,8 +29,14 @@ import type {
  * A pause between two ticks therefore stops the next tick, whatever any item's status says.
  */
 
-/** The tick's own budget, 15 s under Vercel's 300 s ceiling so the response still gets written. */
-export const SWEEP_BUDGET_MS = 285_000
+/**
+ * The tick's own budget, 15 s under Vercel's 300 s ceiling so the response still gets written.
+ *
+ * Named for THIS cron rather than shared with `morning-sweep.ts`'s constant of the same value: the
+ * two crons run on different schedules and one of them will eventually want a different number, and
+ * a shared constant would make that a change to both.
+ */
+export const EDITORIAL_SWEEP_BUDGET_MS = 285_000
 
 /**
  * How the tick is divided, in milliseconds, in the order the sweeps run.
@@ -45,7 +46,7 @@ export const SWEEP_BUDGET_MS = 285_000
  * queue, so a tick that starts one must be able to finish it. Everything else is database reads and
  * one HTTP call per piece.
  *
- * The sum is asserted against {@link SWEEP_BUDGET_MS} by `sweep-context.test.ts`; a slice added
+ * The sum is asserted against {@link EDITORIAL_SWEEP_BUDGET_MS} by `sweep-context.test.ts`; a slice added
  * without taking the time from somewhere else would otherwise silently overrun the function.
  */
 export const SWEEP_SLICES = Object.freeze({
@@ -62,7 +63,7 @@ export type SweepName = keyof typeof SWEEP_SLICES
 /** The instants each sweep must stop taking new work at, cumulative from the tick's start. */
 export type SweepPlan = Record<SweepName, number>
 
-export function buildSweepPlan(startedAtMs: number, budgetMs = SWEEP_BUDGET_MS): SweepPlan {
+export function buildSweepPlan(startedAtMs: number, budgetMs = EDITORIAL_SWEEP_BUDGET_MS): SweepPlan {
   const names = Object.keys(SWEEP_SLICES) as SweepName[]
   const hardStop = startedAtMs + budgetMs
   let cursor = startedAtMs
@@ -84,6 +85,8 @@ export interface SweepContext {
   plan: SweepPlan
   /** Active routines on non-archived workspaces, by `editorial_routines.id`. */
   routines: Map<string, EditorialRoutineRow>
+  /** One `editorial_routine_runs` row per routine per sweep kind, opened lazily. */
+  ledger: RunLedger
 }
 
 /** Has this sweep run out of its slice? Checked BEFORE taking each new unit of work, never during. */
@@ -103,6 +106,7 @@ export async function createSweepContext(params: {
   now?: Date
   clock?: () => number
   budgetMs?: number
+  ledger?: RunLedger
 }): Promise<SweepContext> {
   const now = params.now ?? new Date()
   const clock = params.clock ?? (() => Date.now())
@@ -110,8 +114,9 @@ export async function createSweepContext(params: {
     service: params.service,
     now,
     clock,
-    plan: buildSweepPlan(clock(), params.budgetMs ?? SWEEP_BUDGET_MS),
+    plan: buildSweepPlan(clock(), params.budgetMs ?? EDITORIAL_SWEEP_BUDGET_MS),
     routines: await loadActiveRoutineIndex(params.service),
+    ledger: params.ledger ?? createRunLedger(params.service),
   }
 }
 
@@ -189,51 +194,68 @@ export async function loadSweepItems(
   return out
 }
 
-// ─── The run record ──────────────────────────────────────────────────────────────────────────────
+// ─── The run ledger ──────────────────────────────────────────────────────────────────────────────
 
-export interface RoutineRunRecord {
+export interface RunLedgerKey {
   routineId: string
   workspaceId: string
   planId?: string | null
-  kind: EditorialRoutineRunKindValue
-  status: EditorialRoutineRunStatusValue
-  startedAt: Date
-  summary?: Record<string, unknown>
-  error?: string | null
+  kind: RoutineRunKind
+}
+
+export interface RunLedger {
+  /** Count one outcome for a routine, opening its `running` row on first use. */
+  note: (key: RunLedgerKey, outcome: string, options?: { failed?: boolean }) => Promise<void>
+  /** Close every row this ledger opened. Call it once, at the end of the sweep. */
+  closeAll: () => Promise<void>
 }
 
 /**
- * Record what a sweep did for one routine, in ONE insert with `started_at` and `finished_at`
- * together.
+ * `editorial_routine_runs` rows for a sweep, opened LAZILY and closed at the end.
  *
- * ── Why not a `running` row that is finished later ──
- * A cron that dies mid-tick would leave `running` rows nothing ever settles, and U8's weekly review
- * reads this table. A row written once, after the work, can only ever say something that happened.
- * The cost is that a sweep killed mid-flight leaves no trace here — which is what the plan's own
- * item states and `daily_plan_events` are for.
+ * ── Why lazily ──
+ * A tick reads every active routine and usually acts on none of them. Opening a row per routine per
+ * tick would write thousands of empty rows a day into the table U8's weekly review reads, and the
+ * signal — "this routine did something at 13:00" — would be buried in them. So a row exists only
+ * once a routine actually had a piece to move.
  *
- * Best-effort by design: a lost run record must never fail the work it describes.
+ * ── Why `startRoutineRun` / `finishRoutineRun` and not one insert ──
+ * That store is ENG-532's and its contract is deliberate: a row left `running` means the process
+ * died, which is a fact worth having. A sweep killed mid-tick leaves exactly that, rather than no
+ * trace at all.
  */
-export async function recordRoutineRun(
-  service: SupabaseClient,
-  record: RoutineRunRecord,
-): Promise<void> {
-  const { error } = await service.from('editorial_routine_runs').insert({
-    routine_id: record.routineId,
-    client_workspace_id: record.workspaceId,
-    plan_id: record.planId ?? null,
-    kind: record.kind,
-    status: record.status,
-    started_at: record.startedAt.toISOString(),
-    finished_at: new Date().toISOString(),
-    summary: record.summary ?? {},
-    error: record.error ?? null,
-  })
-  if (error) {
-    console.error('[editorial-sweep] failed to record a routine run', {
-      routineId: record.routineId,
-      kind: record.kind,
-      error: error.message,
-    })
+export function createRunLedger(service: SupabaseClient): RunLedger {
+  const open = new Map<
+    string,
+    { runId: string | null; counts: Record<string, number>; failed: boolean }
+  >()
+
+  return {
+    async note(key, outcome, options) {
+      const mapKey = `${key.routineId}:${key.kind}`
+      let entry = open.get(mapKey)
+      if (!entry) {
+        const row = await startRoutineRun(service, {
+          routineId: key.routineId,
+          workspaceId: key.workspaceId,
+          planId: key.planId ?? null,
+          kind: key.kind,
+        })
+        entry = { runId: row?.id ?? null, counts: {}, failed: false }
+        open.set(mapKey, entry)
+      }
+      entry.counts[outcome] = (entry.counts[outcome] ?? 0) + 1
+      if (options?.failed) entry.failed = true
+    },
+
+    async closeAll() {
+      for (const entry of open.values()) {
+        await finishRoutineRun(service, entry.runId, {
+          status: entry.failed ? 'failed' : 'succeeded',
+          summary: entry.counts,
+        })
+      }
+      open.clear()
+    },
   }
 }
