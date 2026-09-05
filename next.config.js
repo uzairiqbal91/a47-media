@@ -22,7 +22,38 @@ const nextConfig = {
     // __dirname to .next/dev and leaves worker_threads pointing at a file that does not exist.
     'tesseract.js',
     'tesseract.js-core',
+    // ENG-535: `ffmpeg-static` is a 48KB shim whose whole job is to resolve a ~78MB native binary
+    // sitting NEXT TO its own index.js via `__dirname`. Bundling it rewrites `__dirname` into
+    // `.next/` and the resolved path points at a file that was never copied there — the same shape
+    // as the tesseract note above. Kept external so the require reaches the real package directory.
+    'ffmpeg-static',
   ],
+  /**
+   * ENG-535 — the ffmpeg binary, named for the routes that will shell out to it.
+   *
+   * MEASURED on Next 16.2.6 (2026-09-05), by building a throwaway
+   * `/api/cron/editorial-sweep/route.ts` that imports the compositor and reading its
+   * `.next/server/app/api/cron/editorial-sweep/route.js.nft.json`:
+   *
+   *  - WITH these entries and WITHOUT them, the traced file list is IDENTICAL (184 files, the same
+   *    ten `node_modules/ffmpeg-static/*` entries INCLUDING `ffmpeg`, the 78MB binary). Next already
+   *    copies a `serverExternalPackages` package's whole directory for any route that reaches it, so
+   *    on this version the include below is REDUNDANT — it is not what makes the binary ship.
+   *  - The KEY SHAPE is nonetheless correct: adding a probe path that nothing else pulls in
+   *    (`public/fonts/carousel/Fraunces-OFL.txt`) took the trace from 184 files to 185, so
+   *    `'<route path>/route'` is matching.
+   *
+   * Kept, knowingly redundant, because the thing it guards against is a Next release that narrows
+   * that copying behaviour — in which case the binary vanishes silently and a client's reel fails at
+   * its slot time with no build error. `deployment-config.test.ts` asserts it stays. Add a key for
+   * any NEW route that composes; do not assume this is why the binary arrives.
+   *
+   * Neither route exists yet (ENG-534/ENG-537 own them); until they do, these keys match nothing.
+   */
+  outputFileTracingIncludes: {
+    '/api/cron/editorial-sweep/route': ['./node_modules/ffmpeg-static/ffmpeg'],
+    '/api/w/[workspaceId]/today/items/[itemId]/footage/route': ['./node_modules/ffmpeg-static/ffmpeg'],
+  },
   experimental: {
     serverActions: {
       bodySizeLimit: '100mb',
