@@ -1,0 +1,447 @@
+import { describe, expect, it } from 'vitest'
+
+import { SOCIAL_HOST_SUFFIXES } from '@/lib/net/social-hosts'
+
+import type {
+  MorningCandidate,
+  MorningFootageCandidate,
+  MorningPack,
+} from '../morning-pack'
+import type { MorningPick, MorningResponse } from '../morning-prompt'
+import { validateMorningPlan } from '../morning-validate'
+
+/**
+ * ENG-532 — the hard validator's rules, against a hand-built pack.
+ *
+ * Every case here is a thing a model DID or plausibly will do, and the assertion is about what
+ * reaches the plan row afterwards. The validator is pure, so none of this needs a database — which
+ * is the whole reason the pack assembly lives in a different module.
+ */
+
+function candidate(id: string, over: Partial<MorningCandidate> = {}): MorningCandidate {
+  return {
+    id,
+    title: `Story ${id}`,
+    summary: `Summary for ${id}`,
+    publisher: 'khaleejtimes',
+    url: `https://www.khaleejtimes.com/${id}`,
+    tier: 'tier1',
+    publishedAt: '2026-09-05T04:00:00.000Z',
+    feedArticleId: '11111111-2222-4333-8444-555555555555',
+    ...over,
+  }
+}
+
+function footage(
+  id: string,
+  over: Partial<MorningFootageCandidate> = {},
+): MorningFootageCandidate {
+  return {
+    id,
+    account: 'lovindubai',
+    caption: 'Rain on Sheikh Zayed Road',
+    postedAt: '2026-09-05T03:00:00.000Z',
+    postUrl: 'https://www.instagram.com/p/abc',
+    cleared: true,
+    ...over,
+  }
+}
+
+function pack(over: Partial<MorningPack> = {}): MorningPack {
+  return {
+    routineId: 'routine-1',
+    workspaceId: 'ws-1',
+    candidates: [candidate('c1'), candidate('c2'), candidate('c3'), candidate('c4')],
+    leads: [],
+    footage: [],
+    recentOutput: [],
+    recentPicks: [],
+    calendar: {
+      planDate: '2026-09-07',
+      weekday: 'Monday',
+      isWeekend: false,
+      holidayNote: null,
+    },
+    guardrails: {
+      beat: 'UAE business and daily life',
+      bannedBeats: [],
+      redLines: [],
+      thingsWeNeverDo: [],
+      offLimits: [],
+      regulated: false,
+    },
+    scanSummaries: [],
+    maxPieces: 3,
+    videoAllowed: true,
+    feedHealth: { enabled: 2, failing: 0 },
+    creditsCharged: 2,
+    ...over,
+  }
+}
+
+function pick(candidateId: string, over: Partial<MorningPick> = {}): MorningPick {
+  return {
+    candidate_id: candidateId,
+    headline: `Headline for ${candidateId}`,
+    angle: 'What it means for residents',
+    bucket: 'global_footprint',
+    format: 'carousel',
+    slide_count: 6,
+    reason: 'Thousands of people drive that road every day.',
+    scores: { p1: 3, p2: 2, p3: 1, p4: 2, p5: 1, p6: 2, p7: 1 },
+    risk_flag: false,
+    ...over,
+  }
+}
+
+function response(over: Partial<MorningResponse> = {}): MorningResponse {
+  return {
+    thin_day: false,
+    picks: [pick('c1')],
+    backups: [],
+    rejected: [],
+    parked: [],
+    ...over,
+  }
+}
+
+const ROUTINE = { slot_times: ['13:00', '17:00', '21:00'] }
+
+describe('validateMorningPlan — what the model said, checked against what we read', () => {
+  it('drops a pick naming a candidate that is not in the pack, and says so', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ picks: [pick('c1'), pick('c99')] }),
+      ROUTINE,
+    )
+
+    expect(result.picks).toHaveLength(1)
+    expect(result.picks[0].headline).toBe('Headline for c1')
+    expect(result.notes.join(' ')).toMatch(/dropped a pick naming candidate "c99", which is not in the pack/)
+  })
+
+  it('drops a second pick for a candidate already taken', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ picks: [pick('c1'), pick('c1', { headline: 'Same story again' })] }),
+      ROUTINE,
+    )
+
+    expect(result.picks).toHaveLength(1)
+    expect(result.notes.join(' ')).toMatch(/dropped a duplicate pick for candidate c1/)
+  })
+
+  it('a candidate on a social host contributes NO source rather than a social one', () => {
+    // The host list is imported from production, not retyped: a suffix removed there must make this
+    // test fail rather than let a scan lead become a citable source.
+    const socialHost = SOCIAL_HOST_SUFFIXES[0]
+    const result = validateMorningPlan(
+      pack({ candidates: [candidate('c1', { url: `https://${socialHost}/some/thread` })] }),
+      response({ picks: [pick('c1')] }),
+      ROUTINE,
+    )
+
+    expect(result.picks).toHaveLength(1)
+    expect(result.picks[0].sources).toEqual([])
+  })
+
+  it('keeps a real feed URL as the pick\'s source, with its feed_article_id', () => {
+    const result = validateMorningPlan(pack(), response(), ROUTINE)
+
+    expect(result.picks[0].sources).toEqual([
+      {
+        title: 'Story c1',
+        url: 'https://www.khaleejtimes.com/c1',
+        publisher: 'khaleejtimes',
+        published_at: '2026-09-05T04:00:00.000Z',
+        feed_article_id: '11111111-2222-4333-8444-555555555555',
+      },
+    ])
+  })
+
+  it('drops a non-uuid feed_article_id rather than writing it into a uuid column', () => {
+    const result = validateMorningPlan(
+      pack({ candidates: [candidate('c1', { feedArticleId: 'not-a-uuid' })] }),
+      response(),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].sources[0].feed_article_id).toBeNull()
+  })
+})
+
+describe('validateMorningPlan — video, footage and licensing', () => {
+  it('downgrades a clip_reel with no footage candidate, and flags the risk', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ picks: [pick('c1', { format: 'clip_reel' })] }),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].format).toBe('carousel')
+    expect(result.picks[0].risk_flag).toBe(true)
+    expect(result.picks[0].risk_note).toMatch(/no licensed clip was available/)
+    expect(result.notes.join(' ')).toMatch(/clip_reel with no footage candidate — downgraded/)
+  })
+
+  it('downgrades a clip_reel whose footage is from an UNCLEARED account, and records unlicensed', () => {
+    const result = validateMorningPlan(
+      pack({ footage: [footage('f1', { cleared: false })] }),
+      response({ picks: [pick('c1', { format: 'clip_reel', footage_candidate_id: 'f1' })] }),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].format).toBe('carousel')
+    // "we have a clip" and "we may use this clip" are different facts, and the second is recorded.
+    expect(result.picks[0].material.footage?.status).toBe('unlicensed')
+    expect(result.picks[0].material.footage?.source_account).toBe('lovindubai')
+    expect(result.picks[0].risk_note).toMatch(/not on the cleared-footage list/)
+  })
+
+  it('keeps a clip_reel backed by a CLEARED account, as a candidate', () => {
+    const result = validateMorningPlan(
+      pack({ footage: [footage('f1')] }),
+      response({ picks: [pick('c1', { format: 'clip_reel', footage_candidate_id: 'f1' })] }),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].format).toBe('clip_reel')
+    expect(result.picks[0].material.footage?.status).toBe('candidate')
+    expect(result.picks[0].material.footage?.credit_line).toBe('Clip: @lovindubai')
+    expect(result.picks[0].risk_flag).toBe(false)
+  })
+
+  it('allows at most ONE video in the day and carousels the rest', () => {
+    const result = validateMorningPlan(
+      pack({ footage: [footage('f1'), footage('f2')] }),
+      response({
+        picks: [
+          pick('c1', { format: 'clip_reel', footage_candidate_id: 'f1' }),
+          pick('c2', { format: 'clip_reel', footage_candidate_id: 'f2' }),
+          pick('c3', { format: 'video_brief' }),
+        ],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((item) => item.format)).toEqual(['clip_reel', 'carousel', 'carousel'])
+    expect(result.notes.join(' ')).toMatch(/the day has one video slot/)
+  })
+
+  it('a downgraded reel does not consume the day\'s one video slot', () => {
+    // The first pick names no clip, so it becomes a carousel — and the SECOND, which does have a
+    // licensed clip, must still get the video slot. Ordering the video cap before the downgrades
+    // would silently spend the slot on a piece that is no longer a video.
+    const result = validateMorningPlan(
+      pack({ footage: [footage('f2')] }),
+      response({
+        picks: [
+          pick('c1', { format: 'clip_reel' }),
+          pick('c2', { format: 'clip_reel', footage_candidate_id: 'f2' }),
+        ],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((item) => item.format)).toEqual(['carousel', 'clip_reel'])
+  })
+})
+
+describe('validateMorningPlan — regulated workspaces cannot publish video', () => {
+  it('downgrades a clip_reel on a regulated workspace even with licensed footage', () => {
+    const result = validateMorningPlan(
+      pack({ videoAllowed: false, footage: [footage('f1')] }),
+      response({ picks: [pick('c1', { format: 'clip_reel', footage_candidate_id: 'f1' })] }),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].format).toBe('carousel')
+    expect(result.picks[0].risk_flag).toBe(true)
+    expect(result.picks[0].risk_note).toMatch(/video is not available for regulated workspaces/)
+    expect(result.notes.join(' ')).toMatch(/on a regulated workspace — downgraded/)
+  })
+
+  it('downgrades a video_brief on a regulated workspace too', () => {
+    const result = validateMorningPlan(
+      pack({ videoAllowed: false }),
+      response({ picks: [pick('c1', { format: 'video_brief' })] }),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].format).toBe('carousel')
+    expect(result.picks[0].risk_note).toMatch(/video is not available for regulated workspaces/)
+  })
+
+  it('leaves carousels and single cards alone on a regulated workspace', () => {
+    const result = validateMorningPlan(
+      pack({ videoAllowed: false }),
+      response({
+        picks: [pick('c1', { format: 'carousel' }), pick('c2', { format: 'single_card' })],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((item) => item.format)).toEqual(['carousel', 'single_card'])
+    expect(result.picks.every((item) => item.risk_flag === false)).toBe(true)
+  })
+})
+
+describe('validateMorningPlan — caps', () => {
+  it('truncates to the day\'s cap', () => {
+    const result = validateMorningPlan(
+      pack({ maxPieces: 2 }),
+      response({ picks: [pick('c1'), pick('c2'), pick('c3')] }),
+      ROUTINE,
+    )
+
+    expect(result.picks).toHaveLength(2)
+    expect(result.notes.join(' ')).toMatch(/dropped 1 pick\(s\) over the day's cap of 2/)
+  })
+
+  it('the weekend cap is whatever the pack carries — a dropped pick does not cost a real one', () => {
+    // `maxPiecesForDay` already resolved the weekend number into `pack.maxPieces`, so there is one
+    // cap here. The hallucinated id is dropped BEFORE the cap, so both real picks survive a cap of 2.
+    const result = validateMorningPlan(
+      pack({ maxPieces: 2, calendar: { ...pack().calendar, isWeekend: true } }),
+      response({ picks: [pick('c1'), pick('c98'), pick('c2')] }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((item) => item.headline)).toEqual([
+      'Headline for c1',
+      'Headline for c2',
+    ])
+  })
+
+  it('keeps at most two backups', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ backups: [pick('c2'), pick('c3'), pick('c4')] }),
+      ROUTINE,
+    )
+
+    expect(result.backups).toHaveLength(2)
+  })
+
+  it('clamps slide_count into the renderer\'s range and defaults a carousel to six', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        picks: [
+          pick('c1', { slide_count: 99 }),
+          pick('c2', { slide_count: undefined }),
+          pick('c3', { slide_count: 1 }),
+        ],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((item) => item.slide_count)).toEqual([10, 6, 2])
+  })
+})
+
+describe('validateMorningPlan — slot times', () => {
+  it('assigns slots in order, with the utility bucket first', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        picks: [
+          pick('c1', { bucket: 'local_flavor' }),
+          pick('c2', { bucket: 'daily_brief' }),
+          pick('c3', { bucket: 'gcc_hustle' }),
+        ],
+      }),
+      ROUTINE,
+    )
+
+    const slots = Object.fromEntries(result.picks.map((item) => [item.bucket, item.slot_time]))
+    // Service information goes out early (§2.3); the rest keep their proposed order behind it.
+    expect(slots.daily_brief).toBe('13:00')
+    expect(slots.local_flavor).toBe('17:00')
+    expect(slots.gcc_hustle).toBe('21:00')
+  })
+
+  it('leaves a pick with no slot when the routine has fewer slots than picks', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ picks: [pick('c1'), pick('c2'), pick('c3')] }),
+      { slot_times: ['13:00'] },
+    )
+
+    expect(result.picks.filter((item) => item.slot_time === null)).toHaveLength(2)
+    expect(result.notes.join(' ')).toMatch(/2 pick\(s\) have no slot time/)
+  })
+})
+
+describe('validateMorningPlan — thin days and the passed-over list', () => {
+  it('honours a model-declared thin day and still keeps its rejections', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        thin_day: true,
+        thin_day_reason: 'Everything today was PR.',
+        picks: [pick('c1')],
+        rejected: [{ candidate_id: 'c2', gate: 'G1', reason: 'Sponsored feature.' }],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.thinDay).toBe(true)
+    expect(result.picks).toEqual([])
+    expect(result.thinDayReason).toBe('Everything today was PR.')
+    expect(result.rejected).toHaveLength(1)
+    expect(result.rejected[0].rejection_gate).toBe('G1')
+  })
+
+  it('reports a thin day when every pick was dropped', () => {
+    const result = validateMorningPlan(pack(), response({ picks: [pick('c98')] }), ROUTINE)
+
+    expect(result.thinDay).toBe(true)
+    expect(result.thinDayReason).toMatch(/could be turned into a piece we would stand behind/)
+  })
+
+  it('drops a rejection naming a candidate we never had, and caps the list at eight', () => {
+    const many = Array.from({ length: 10 }, (_, index) => ({
+      candidate_id: 'c1',
+      gate: 'G3' as const,
+      reason: `stale ${index}`,
+    }))
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        rejected: [{ candidate_id: 'c77', gate: 'G2', reason: 'never existed' }, ...many],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.rejected).toHaveLength(8)
+    expect(result.notes.join(' ')).toMatch(/dropped a rejection naming candidate "c77"/)
+  })
+
+  it('carries a parked story\'s target day onto the item', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        parked: [{ candidate_id: 'c2', target_day: 'Saturday', reason: 'Better as a weekend guide.' }],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.parked).toHaveLength(1)
+    expect(result.parked[0].angle).toBe('Target day: Saturday')
+  })
+})
+
+describe('validateMorningPlan — scores', () => {
+  it('totals P1..P7 rather than trusting a total the model wrote', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        picks: [pick('c1', { scores: { p1: 3, p2: 3, p3: 2, p4: 1, p5: 0, p6: 2, p7: 1 } })],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].scores?.total).toBe(12)
+  })
+})

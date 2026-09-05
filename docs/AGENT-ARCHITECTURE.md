@@ -102,6 +102,12 @@ Approval decisions go through `/api/agent/[workspaceId]/approvals/[approvalId]/d
 
 `publish_content`, legacy destructive avatar deletion, and accepting partial video output require exact action-bound approval. Retirement does not weaken approval requirements while the legacy avatar path remains executable. The action hash binds current resource versions, platform/account, and quoted credits.
 
+## Work That Runs Outside The Agent Runtime (ENG-532)
+
+The daily editorial routine's morning run is a deterministic pipeline, not an agent turn. It claims a `daily_plans` row, assembles a pack of reads, makes exactly one structured `callOpenRouter` completion, validates that answer against the pack, and writes the plan. There is no `agent_tasks` row, no tool loop, and therefore no `ask_operator` — which is how the routine's "an unattended run must never ask a human mid-flight" requirement is met structurally rather than by instruction. The human's decision point is the plan row itself: the Today card renders it, the client answers it, and the deadline sweep acts on what is recorded there.
+
+It calls the same charged trend scan the agent tool does, through `scanTrendingForWorkspace` in `src/lib/agent/scan-trending-service.ts`. The `scan_trending` agent tool stays `headless: 'forbidden'`: that ban is about a paused agent holding a list of leads with nobody to pick from it, and a pipeline that writes a row has a reader. See `src/lib/editorial/morning-run.ts`.
+
 ## Effect Executor
 
 The effect executor is an execution layer, not necessarily a second deployment. By default, the control plane calls `executeDefaultAgentEffectCommand()` in-process. When `AGENT_EFFECT_EXECUTOR_URL` is configured, the control plane instead sends the same typed command to `/api/internal/agent-effects` on an isolated deployment, where the route verifies Vercel OIDC before calling the shared default executor.
