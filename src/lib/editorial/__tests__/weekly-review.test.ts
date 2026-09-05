@@ -398,6 +398,31 @@ describe('the report counts a week and everything since, from the same code', ()
     expect(report.week.pieces_failed).toBe(2)
   })
 
+  it('strips the machine prefix ENG-534’s sweeps write onto `failure_reason`', async () => {
+    // The sweeps store `<code>: <sentence>` so the weekly review and an operator grepping production
+    // can group failures without parsing English. The code belongs on the ROW; a client's report is
+    // not where a database column goes, and `today-copy.ts` strips it on the card for the same
+    // reason. Mutation that kills this: dropping `failureDetail` from the tally.
+    const db = seedTypicalWeek()
+    const items = db.rows('daily_plan_items')
+    items[0].execution_status = 'failed'
+    items[0].failure_reason = 'publish_refused: Instagram is not connected for this client.'
+    items[1].execution_status = 'failed'
+    items[1].failure_reason = 'stale_making: no agent run was ever recorded for it'
+
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    const keys = report.week.failure_reasons.map((row) => row.key)
+    expect(keys).toContain('Instagram is not connected for this client.')
+    expect(keys).toContain('no agent run was ever recorded for it')
+    expect(keys.some((key) => key.includes('publish_refused'))).toBe(false)
+    expect(keys.some((key) => key.includes('stale_making'))).toBe(false)
+  })
+
   it('counts a dropped pick as dropped and never as planned', async () => {
     const db = seedTypicalWeek()
     const items = db.rows('daily_plan_items')
