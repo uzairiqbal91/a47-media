@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Loader2 } from 'lucide-react'
 
@@ -54,6 +54,16 @@ import { useTodayPlan } from './useTodayPlan'
 
 const DECISIONS_LOCKED = 'Today’s plan is already locked in.'
 
+/**
+ * The clearance used until the bar has been measured, and where `ResizeObserver` does not exist.
+ *
+ * 160px, not 96: the measured band on a 390×844 iPhone is ~153px (an 89px two-line bar sitting 64px
+ * up from the bottom edge on `above-mobile-nav-flush`). The first value shipped here was 96 and it
+ * trapped the pause switch under the bar with no way to scroll it out — over-reserving costs a
+ * little scroll, under-reserving costs a control.
+ */
+export const FALLBACK_CLEARANCE_PX = 160
+
 export function TodayCard({
   workspaceId,
   date,
@@ -72,6 +82,16 @@ export function TodayCard({
   const [pauseOpen, setPauseOpen] = useState(false)
   const [pauseReason, setPauseReason] = useState('')
   const [pauseBusy, setPauseBusy] = useState(false)
+
+  /**
+   * How much of the page the fixed bar covers, measured rather than assumed.
+   *
+   * `FALLBACK_CLEARANCE_PX` is only the pre-measurement and no-ResizeObserver value; the effect
+   * below replaces it with the real band on the first frame the bar exists. It is deliberately
+   * generous — under-reserving traps the last control, over-reserving costs a little scroll.
+   */
+  const barRef = useRef<HTMLDivElement | null>(null)
+  const [occludedPx, setOccludedPx] = useState(FALLBACK_CLEARANCE_PX)
 
   const items = view?.today?.items ?? []
   const plan = view?.today?.plan ?? null
@@ -173,6 +193,35 @@ export function TodayCard({
     },
     [post, workspaceId],
   )
+
+  /**
+   * Publish the real occluded band while the bar is on screen.
+   *
+   * `innerHeight - top` rather than the bar's own height: the bar is lifted off the bottom edge by
+   * the tab bar and the home indicator, and that lift is part of what the page cannot scroll into.
+   * Re-measured on resize because the bar has taller states — a refusal above it, a wrapped
+   * deadline sentence at 320px — and a number captured once would be wrong in exactly those.
+   */
+  useEffect(() => {
+    const el = barRef.current
+    if (!isPhone || !el) return
+    const measure = () => {
+      const { top } = el.getBoundingClientRect()
+      const band = Math.round(window.innerHeight - top)
+      if (band > 0) setOccludedPx(band)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+    // `view` is in the deps because the bar only exists once a proposed plan has loaded, and its
+    // height changes with the status sentence underneath the button.
+  }, [isPhone, view])
 
   const setPaused = useCallback(
     async (paused: boolean) => {
@@ -511,11 +560,29 @@ export function TodayCard({
         </div>
       )}
 
-      {/* Clearance for the sticky bar, so the last card is never trapped underneath it. */}
-      {answerable && <div className="h-24" aria-hidden />}
+      {/*
+        Clearance for the sticky bar — MEASURED, never a constant.
+
+        This started as a fixed `h-24` (96px) and it was wrong on a real 390×844 phone: the bar
+        measured 88.8px tall and `above-mobile-nav-flush` sits it 64px up from the bottom edge, so
+        153px of the page was occluded and the pause switch below the history strip could not be
+        scrolled out from under it. That is the same failure `PhoneDecisionBar` documents — its own
+        static `4.5rem` under-reserves in every state where the bar has grown — and the fix is the
+        same: measure the band, do not guess it.
+
+        `innerHeight - top` is the whole occluded band, the bar plus whatever the tab bar and the
+        home indicator hold beneath it, so it stays right when any of those change.
+
+        Phone only: on `lg` the bar is `sticky` and takes its own space in flow, where a spacer
+        would be a dead gap at the bottom of every card.
+      */}
+      {answerable && isPhone && (
+        <div data-testid="today-confirm-clearance" style={{ height: occludedPx }} aria-hidden />
+      )}
 
       {answerable && plan && (
         <div
+          ref={barRef}
           data-testid="today-confirm-bar"
           className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-black/10 bg-card px-4 pb-3 pt-2.5 lg:sticky lg:bottom-0 lg:inset-x-auto"
         >

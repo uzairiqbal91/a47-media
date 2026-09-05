@@ -14,7 +14,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 
-import { TodayCard } from '../TodayCard'
+import { TodayCard, FALLBACK_CLEARANCE_PX } from '../TodayCard'
 import { WORKSPACE_ID, plan, view } from './today-fixtures'
 import type { TodayView } from '@/lib/editorial/today-view'
 
@@ -95,13 +95,39 @@ describe('exactly one primary control, and it is in the sticky bar', () => {
     expect(bar.className).not.toContain('safe-bottom-inset')
   })
 
-  it('reserves clearance above the bar so the last card is reachable', async () => {
-    // The bar is `fixed`, so it takes no space in flow. Without a spacer the last pick sits under
-    // it with no way to scroll it out — the exact overflow the mobile pass exists to remove.
+  it('reserves MEASURED clearance above the bar so the last control is reachable', async () => {
+    // The bar is `fixed`, so it takes no space in flow. Without a spacer the pause switch below the
+    // history strip sits under it with no way to scroll it out — which is exactly what a fixed
+    // `h-24` (96px) did on a real 390x844 phone, where the occluded band measures ~153px.
+    //
+    // jsdom gives every rect zeros but DOES report an `innerHeight`, so the effect runs and writes
+    // a measured pixel height — which is the property under test. The number it lands on here is
+    // meaningless; that it is an INLINE MEASURED height rather than a Tailwind constant is not.
     const { container } = await renderPhone()
     await screen.findByRole('button', { name: /Confirm today’s plan/ })
 
-    expect(container.querySelector('[aria-hidden="true"].h-24')).toBeTruthy()
+    const spacer = container.querySelector('[data-testid="today-confirm-clearance"]')
+    expect(spacer).toBeTruthy()
+    expect(spacer).toHaveAttribute('aria-hidden')
+    expect((spacer as HTMLElement).style.height).toMatch(/^\d+px$/)
+    // A `h-*` utility here is precisely what shipped the bug.
+    expect((spacer as HTMLElement).className).not.toMatch(/\bh-\d/)
+  })
+
+  it('keeps the pre-measurement fallback at least as tall as a real phone’s occluded band', async () => {
+    // Imported from production, not retyped: 153px is what a 390x844 iPhone measured (an 89px
+    // two-line bar sitting 64px up on `above-mobile-nav-flush`). Anyone lowering this constant back
+    // toward the old 96 re-traps the pause switch on the first frame and on any browser without
+    // ResizeObserver.
+    expect(FALLBACK_CLEARANCE_PX).toBeGreaterThanOrEqual(153)
+  })
+
+  it('renders no clearance spacer on a desktop, where the bar is sticky and takes its own space', async () => {
+    viewport = { isPhone: false, isResolved: true }
+    const { container } = await renderPhone()
+    await screen.findByRole('button', { name: /Confirm today’s plan/ })
+
+    expect(container.querySelector('[data-testid="today-confirm-clearance"]')).toBeNull()
   })
 })
 
