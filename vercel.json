@@ -95,6 +95,10 @@
     {
       "path": "/api/cron/lens-review-maintenance",
       "schedule": "17 * * * *"
+    },
+    {
+      "path": "/api/cron/editorial-morning",
+      "schedule": "* * * * *"
     }
   ]
 }
