@@ -96,17 +96,19 @@ describe('resolveStandingWriterInputs', () => {
     expect(r.hasNotLiveInput).toBe(false)
   })
 
-  it('warns NOT LIVE when a newer lens draft sits above the promoted version', async () => {
-    // The invisible-dead-edit bug itself: the operator regenerated the lens, the writer still serves
-    // the promoted one, and nothing said so.
+  it('marks a newer lens draft above the promoted version as HELD FOR REVIEW, not as a failure', async () => {
+    // The invisible-dead-edit bug itself: the writer still serves the promoted version and nothing
+    // said so. ENG-481 round 2 made this the DESIGNED state after every live voice edit (the draft
+    // waits for the lens review), so it gets its own amber state and does not trip the loud flag —
+    // red is reserved for a writer with no voice at all.
     const client = makeClient({
       currentVersions: [{ version_number: 5, is_definitive: false }],
     })
     const r = await resolveStandingWriterInputs(client, WS, USER)
-    expect(r.hasNotLiveInput).toBe(true)
-    expect(r.inputs[0].state).toBe('not_live')
-    expect(r.inputs[0].stateReason).toMatch(/v5/)
-    expect(r.inputs[0].stateReason).toMatch(/v3/)
+    expect(r.hasNotLiveInput).toBe(false)
+    expect(r.inputs[0].state).toBe('held_for_review')
+    expect(r.inputs[0].stateReason).toMatch(/Version 5/)
+    expect(r.inputs[0].stateReason).toMatch(/version 3/)
   })
 
   it('does NOT warn when the newest current version IS the promoted one', async () => {

@@ -30,7 +30,8 @@
 import {
   normalizeSources,
   formatSourceFootnote,
-  formatSourceCaption,
+  formatSourceDomainLine,
+  captionLength,
   platformCaptionLimit,
 } from './sources'
 import type { ContentClass } from './content-class'
@@ -190,11 +191,34 @@ function classifyDisposition(output: SourcedOutput): PublishDisposition {
 export interface CaptionSourcesResult {
   /** The caption to actually publish (base + appended sources, when applicable). */
   caption: string
+  /**
+   * True when a needs-sources piece is shipping WITHOUT its source block because the operator
+   * explicitly opted out. Distinct from `free` content, which never had a block to omit — callers
+   * record this so an uncited research post is an auditable decision rather than a silent gap.
+   */
+  omittedSources?: boolean
   /** Exact verified block required by a needs-sources disposition, even when already in `caption`. */
   sourceBlock?: string
   /** True when the piece must not ship as-is — the caller MUST refuse. */
   blocked: boolean
   reason?: string
+}
+
+export interface CaptionSourcesOptions {
+  /**
+   * Attach the source block to a needs-sources piece. Defaults to TRUE, which is the historical
+   * behavior and the safe reading of a request that simply does not mention sources.
+   *
+   * Passing `false` is an explicit operator decision to publish a research-derived piece uncited.
+   * It changes ONLY whether the block is appended. It does NOT make unpublishable content
+   * publishable: `factual_unverified` and post-migration-NULL rows stay blocked either way, because
+   * those say the CONTENT could not be substantiated — a different fact from "do not print the
+   * citation", and not one an operator can wave through from a compose box.
+   *
+   * Callers that answer to a compliance jurisdiction must not forward an operator's `false` here;
+   * see the regulated carve-out at the call site in POST /api/social/post.
+   */
+  includeSources?: boolean
 }
 
 /**
@@ -204,7 +228,8 @@ export interface CaptionSourcesResult {
 export function applyCaptionSources(
   output: SourcedOutput,
   baseCaption: string,
-  platform: string | null | undefined
+  platform: string | null | undefined,
+  options: CaptionSourcesOptions = {}
 ): CaptionSourcesResult {
   const disposition = classifyDisposition(output)
 
@@ -216,6 +241,14 @@ export function applyCaptionSources(
     return { caption: baseCaption, blocked: true, reason: disposition.reason }
   }
 
+  // The operator asked to publish this one without its citations. Nothing is appended, and the
+  // empty-sources refusal below is not raised either: that refusal exists to stop research content
+  // shipping uncited BY ACCIDENT, and this is the deliberate case it was never aimed at. The
+  // decision is reported back so the caller can record it.
+  if (options.includeSources === false) {
+    return { caption: baseCaption, blocked: false, omittedSources: true }
+  }
+
   // needs-sources (factual, or a grandfathered research-derived row): must carry its sources.
   const sources = normalizeSources(output.sources)
   if (sources.length === 0) {
@@ -224,39 +257,43 @@ export function applyCaptionSources(
     return { caption: baseCaption, blocked: true, reason: EMPTY_SOURCES_REASON }
   }
 
+  // Replace only the canonical persisted footnote. Arbitrary client-authored "Sources:" text must
+  // not suppress the verified publisher line.
+  const footnote = formatSourceFootnote(sources)
+  const base = footnote ? baseCaption.split(footnote).join('').trimEnd() : baseCaption
+  const block = formatSourceDomainLine(sources)
+
   if (isNonTextOutput(output)) {
-    const maxChars = platformCaptionLimit(platform) - baseCaption.length
-    const block = formatSourceCaption(sources, { maxChars })
-    // Idempotent re-publish: OUR exact rendered block is already present → ship as-is (never
-    // double-append). Deduping on the EXACT emitted block — NOT a bare "Sources:" substring — means
-    // a fabricated "Sources:" line in the client caption can no longer suppress the real verified
-    // block (the bypass that let a research-derived piece ship uncited).
-    if (block && baseCaption.includes(block)) {
-      return { caption: baseCaption, sourceBlock: block, blocked: false }
+    const maxChars = platformCaptionLimit(platform) - captionLength(base, platform)
+    // Dedupe only the exact rendered block, never a bare "Sources:" marker.
+    if (block && base.includes(block)) {
+      return { caption: base, sourceBlock: block, blocked: false }
     }
-    if (!block) {
+    if (!block || captionLength(block, platform) > maxChars) {
       return {
         caption: baseCaption,
         blocked: true,
         reason: 'no room in the caption for the required research sources — shorten the caption and retry',
       }
     }
-    return { caption: baseCaption + block, sourceBlock: block, blocked: false }
+    return { caption: base + block, sourceBlock: block, blocked: false }
   }
 
-  // Text: full footnote (generous platforms; X's thread splitter carries a long tail). Dedupe only
-  // the exact block derived from the persisted verified set. A fabricated structural marker cannot
-  // stand in for the canonical URLs and suppress their append.
-  const footnote = formatSourceFootnote(sources)
-  const caption = baseCaption.includes(footnote) ? baseCaption : baseCaption + footnote
-  if (platform?.toLowerCase() === 'linkedin' && caption.trim().length > platformCaptionLimit(platform)) {
+  // Text formats. The limit is checked for LinkedIn only, as before: X's thread splitter carries a
+  // long tail by design, and enforcing a 280-character ceiling here would refuse posts that path
+  // handles correctly.
+  const caption = base.includes(block) ? base : base + block
+  if (
+    platform?.toLowerCase() === 'linkedin' &&
+    captionLength(caption.trim(), platform) > platformCaptionLimit(platform)
+  ) {
     return {
       caption: baseCaption,
       blocked: true,
       reason: 'no room in the caption for the complete required research sources — shorten the caption and retry',
     }
   }
-  return { caption, sourceBlock: footnote, blocked: false }
+  return { caption, sourceBlock: block, blocked: false }
 }
 
 /**

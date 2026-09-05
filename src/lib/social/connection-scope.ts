@@ -39,3 +39,60 @@
 
 /** The conflict target. One constant, so the next constraint change is one edit, not three. */
 export const SOCIAL_CONNECTION_CONFLICT = 'publisher_id,client_workspace_id,platform'
+
+export const FACEBOOK_CHOOSE_ONE_PAGE_ERROR = 'facebook_choose_one_page'
+
+export const FACEBOOK_CHOOSE_ONE_PAGE_MESSAGE =
+  'A47 connects one Facebook Page at a time. Select exactly one Page and its associated business—not Select All. Personal profiles cannot be connected; create a Facebook Page first if you do not have one.'
+
+/**
+ * Error code for "you picked more than one destination". The platform is carried IN the code so the
+ * settings page can render that platform's own note without a second round trip — the callback
+ * redirects and is gone by the time anything reads this.
+ */
+export function singleDestinationErrorCode(platformId: string): string {
+  return `${SINGLE_DESTINATION_ERROR_PREFIX}${platformId.toLowerCase()}`
+}
+
+const SINGLE_DESTINATION_ERROR_PREFIX = 'choose_one_destination_'
+
+export function socialConnectionErrorMessage(errorCode: string): string {
+  if (errorCode === FACEBOOK_CHOOSE_ONE_PAGE_ERROR) {
+    return FACEBOOK_CHOOSE_ONE_PAGE_MESSAGE
+  }
+  if (errorCode.startsWith(SINGLE_DESTINATION_ERROR_PREFIX)) {
+    const note = singleDestinationNote(errorCode.slice(SINGLE_DESTINATION_ERROR_PREFIX.length))
+    if (note) return note
+  }
+  return 'Connection failed. Please try again.'
+}
+
+/**
+ * ─── One connection row per platform, and what that means at the OAuth screen ───
+ *
+ * `social_connections` is UNIQUE on `(publisher_id, client_workspace_id, platform)`, and the
+ * posting route resolves a single `postforme_account_id` through `maybeSingle()`. So exactly ONE
+ * destination per platform per client can be stored — there is nowhere to put a second Page,
+ * Company Page or professional account, and no picker at post time to choose between them.
+ *
+ * Several providers' consent screens default to "select all" anyway. Selecting several used to
+ * either bind an arbitrary one (each upsert overwriting the last on the same conflict key) or fail
+ * the whole attempt — from the operator's seat, "it connects when I pick one and doesn't when I
+ * pick all", with nothing on screen explaining why.
+ *
+ * The callback refuses a multi-destination result outright rather than guessing. These notes are
+ * the other half: they say it BEFORE the redirect, while the operator can still act on it, because
+ * a warning that arrives after the consent screen has already been submitted is too late to help.
+ */
+export const SINGLE_DESTINATION_NOTES: Record<string, string> = {
+  facebook: FACEBOOK_CHOOSE_ONE_PAGE_MESSAGE,
+  linkedin:
+    'A47 connects one LinkedIn destination at a time. On the next screen select exactly one Company Page (or your personal profile) — not Select All. To publish to a second page, connect it under its own client.',
+  instagram:
+    'A47 connects one Instagram account at a time. Select exactly one Instagram Business account and the single Facebook Page linked to it — not Select All.',
+}
+
+/** The pre-connect note for a platform whose consent screen offers several destinations. */
+export function singleDestinationNote(platformId: string): string | null {
+  return SINGLE_DESTINATION_NOTES[platformId.toLowerCase()] ?? null
+}

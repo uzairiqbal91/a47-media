@@ -18,6 +18,19 @@ import { DesktopOnly } from '../DesktopOnly'
 import { DesktopHandoffNote } from '../DesktopHandoffNote'
 import { setPhone } from './fixtures/viewport'
 
+// ENG-481 — Agent Config now hosts the engine room (what the writer read, learned rules, voice
+// guide history). Each panel fetches its own route on mount and expects its own shape; the `{}`
+// every stubbed fetch below answers is not that shape. They are not what this file tests.
+vi.mock('@/components/clients/WriterInputsPanel', () => ({
+  WriterInputsPanel: () => <div data-testid="writer-inputs-panel" />,
+}))
+vi.mock('@/components/workspace/LearningRulesPanel', () => ({
+  LearningRulesSection: () => <div data-testid="learning-rules" />,
+}))
+vi.mock('@/components/clients/LensVersionHistoryList', () => ({
+  LensVersionHistoryList: () => <div data-testid="lens-history" />,
+}))
+
 
 const wideSurfaceMounted = vi.fn()
 function WideSurface() {

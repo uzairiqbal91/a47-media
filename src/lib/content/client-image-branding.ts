@@ -152,41 +152,63 @@ export async function loadClientImageBranding(
         .filter((u): u is string => Boolean(u))
     }
 
-    // ─── R8/KTD1: blend ad-hoc references in, reserving ≥1 brand image slot ───
+    // ─── An attached reference is REFERENCE-LED: it takes every slot (Andre, 2026-08-30) ───
     //
-    // With an attachment, the ad-hoc image(s) lead (priority slots) and the top-ranked brand
-    // selection fills the remainder — but never ALL of it: when the kit has a usable image, at
-    // least one brand image survives, so "make it like THIS" can never erase the brand look
-    // (the always-on style directive above is not enough — it is empty for a client whose
-    // `visual_identity` was never populated). With no attachment this branch is a no-op and the
-    // brand selection fills every slot, exactly as before.
-    const adHocRefs = (opts?.adHocReferences ?? []).slice(
-      0,
-      brandUrls.length > 0 ? MAX_REFERENCE_IMAGES - 1 : MAX_REFERENCE_IMAGES,
-    )
+    // This REVERSES the original R8/KTD1 rule, which reserved >=1 brand image slot so that
+    // "make it like THIS" could never erase the brand look. That reserve was deliberate and its
+    // reasoning was sound — for a client whose `visual_identity` was never populated the brand
+    // image is the ONLY carrier of their look, because `buildPaletteDirective` returns '' for
+    // them. Attaching a reference now genuinely can produce a piece that does not resemble the
+    // client. That is the accepted trade: the operator asked for this look, in this conversation,
+    // deliberately, and being quietly overruled by a brand slot they cannot see is the worse
+    // failure — it is what made an attached reference feel ignored.
+    //
+    // What an attachment does NOT override is the LOGO. That never travelled through here: it is
+    // applied downstream from `theme.brandMarkUrl` with its own `logo` role in the carousel
+    // reference manifest, so "everything except the logo" needs no work to hold — but it does need
+    // saying, because a future change here must not quietly take the logo with it.
+    //
+    // Scoped to attachments only. With none, this whole branch is a no-op and the brand selection
+    // fills every slot exactly as before, which is every automated run and every chat turn that
+    // did not attach anything.
+    const adHocRefs = (opts?.adHocReferences ?? []).slice(0, MAX_REFERENCE_IMAGES)
     let adHocUrls: string[] = []
     if (adHocRefs.length > 0) {
       adHocUrls = await signAdHocReferences(serviceClient, adHocRefs)
-      if (adHocUrls.length > 0) {
-        console.log(
-          `[client-image-branding] ${adHocUrls.length} ad-hoc reference(s) lead the slots for ${clientWorkspaceId}; ` +
-            `${Math.min(brandUrls.length, MAX_REFERENCE_IMAGES - adHocUrls.length)} brand image(s) retained`,
-        )
-      }
     }
-    const referenceImageUrls = [
-      ...adHocUrls,
-      ...brandUrls.slice(0, MAX_REFERENCE_IMAGES - adHocUrls.length),
-    ]
+    // Brand images stand DOWN entirely — they do not merely yield the first slot. Letting them fill
+    // the remainder was the same mistake in a smaller form: ONE attachment against THREE brand
+    // photos is a majority vote the brand wins, and the operator gets the house look wondering why
+    // their reference did nothing. Verified on prod-shaped staging 2026-08-30, where the log read
+    // "1 ad-hoc reference(s) LEAD; 3 brand image(s) retained" and 8 of 9 slides came out on-brand.
+    // "Supersede" has to mean the others are not in the room.
+    const retainedBrandUrls = adHocUrls.length > 0
+      ? []
+      : brandUrls.slice(0, MAX_REFERENCE_IMAGES)
+    if (adHocUrls.length > 0) {
+      console.log(
+        `[client-image-branding] ${adHocUrls.length} ad-hoc reference(s) LEAD for ${clientWorkspaceId}; ` +
+          `${retainedBrandUrls.length} brand image(s) retained; palette directive suppressed`,
+      )
+    }
+    const referenceImageUrls = [...adHocUrls, ...retainedBrandUrls]
 
+    // Reports what the generation ACTUALLY received, not what the kit could have offered: with the
+    // slots full of attachments no brand image is conditioning anything, and a tier of 'uploaded'
+    // over zero used images would misread every downstream `ref_tier` record.
     const refTier: ClientImageBranding['refTier'] =
-      brandUrls.length === 0
+      retainedBrandUrls.length === 0
         ? 'none'
         : preferred.length > 0
           ? preferred.every((r) => !r.ingest_run_id) ? 'uploaded' : 'scraped'
           : uploaded.length > 0 ? 'uploaded' : 'scraped'
     return {
-      paletteDirective: buildPaletteDirective(vi),
+      // The palette directive is the brand's OTHER lever — hex palette, photography style, mood,
+      // composition. Leaving it on would hand the model the client's colours while its reference
+      // images say otherwise, and the operator would get a muddle of both. Replaced rather than
+      // blanked: an empty directive leaves the model unguided, where this one names the reference
+      // as the source of truth and protects the logo explicitly.
+      paletteDirective: adHocUrls.length > 0 ? REFERENCE_LED_DIRECTIVE : buildPaletteDirective(vi),
       referenceImageUrls,
       refTier,
       adHocCount: adHocUrls.length,
@@ -232,6 +254,16 @@ async function signAdHocReferences(
 }
 
 /** Compose the palette/style directive from the visual identity. Length-capped (AI-derived text). */
+/**
+ * What replaces the brand palette when the operator attached a reference. Named as an instruction
+ * rather than left empty so the model is steered, not merely unconstrained.
+ */
+const REFERENCE_LED_DIRECTIVE =
+  'REFERENCE-LED LOOK (the operator attached a reference image for this piece): take the colour '
+  + 'palette, typography, composition and mood from the ATTACHED REFERENCE IMAGES, not from this '
+  + 'client’s usual brand look — the operator chose this reference deliberately and it wins. The '
+  + 'client’s logo is applied separately and must still appear correctly and unaltered.'
+
 function buildPaletteDirective(vi: VisualIdentity | null): string {
   if (!vi) return ''
   const cap = (s: string, n = 200) => s.trim().slice(0, n)

@@ -3,6 +3,7 @@ import {
   resolveVideoConfig,
   serializeVideoConfig,
   defaultVideoConfig,
+  LEGACY_VOICE_SOURCE,
   type VideoConfig,
 } from '../video-config'
 import { DEFAULT_ASPECT_RATIO } from '@/types/story-studio'
@@ -17,6 +18,7 @@ describe('resolveVideoConfig', () => {
       qualityTier: '1080p',
     }
     expect(resolveVideoConfig(raw)).toEqual<VideoConfig>({
+      voiceSource: 'video_voices',
       voiceSlug: 'ali',
       visualStyle: 'anime',
       aspectRatio: '16:9',
@@ -120,5 +122,96 @@ describe('serializeVideoConfig', () => {
     const raw = { aspectRatio: '1:1', visualStyle: 'watercolor' }
     const resolved = resolveVideoConfig(raw)
     expect(serializeVideoConfig(resolved)).toEqual(raw)
+  })
+})
+
+/**
+ * ENG-481 PR 2 — the brand voice must survive a save made by a section that does not show it.
+ *
+ * `VideoConfigSection` no longer renders the narration voice (the brand-voice section owns it),
+ * but the brand-kit write REPLACES `video_config` wholesale. So the section still has to carry
+ * `voiceSlug` through load → state → save, or changing an aspect ratio would silently clear the
+ * client's voice — the same trap that took `preferredModel` and `qualityTier` in PR 1.
+ *
+ * Asserted on the round trip rather than by driving the screen: the section's three controls are
+ * Radix selects, which do not open under this test environment.
+ */
+describe('a field nothing on screen edits still survives the round trip', () => {
+  it('keeps voiceSlug across resolve → serialize, alongside an edited sibling', () => {
+    const loaded = resolveVideoConfig({ voiceSlug: 'ali', aspectRatio: '9:16', visualStyle: 'cinematic' })
+    const afterAnEditElsewhere = { ...loaded, aspectRatio: '16:9' as const }
+
+    const stored = serializeVideoConfig(afterAnEditElsewhere)
+
+    expect(stored).toMatchObject({ voiceSlug: 'ali', aspectRatio: '16:9', visualStyle: 'cinematic' })
+  })
+})
+
+
+/**
+ * ENG-481 PR 2 round 2 — the voice picker offers `voice_samples` (53 previewable voices), while
+ * every voice stored before it named `video_voices`. The stored slug alone cannot say which, and
+ * the two catalogues are maintained by different code, so a future collision would silently move a
+ * client onto a different voice.
+ */
+describe('which catalogue the stored voice came from', () => {
+  it('reads a row written before the catalogue was recorded as the legacy one', () => {
+    // The whole back-compatibility claim: every voice already in the database must keep resolving.
+    expect(resolveVideoConfig({ voiceSlug: 'liam' }).voiceSource).toBe(LEGACY_VOICE_SOURCE)
+    expect(LEGACY_VOICE_SOURCE).toBe('video_voices')
+  })
+
+  it('reads back a voice chosen from the studio catalogue', () => {
+    expect(resolveVideoConfig({ voiceSlug: 'aiden', voiceSource: 'voice_samples' })).toMatchObject({
+      voiceSlug: 'aiden',
+      voiceSource: 'voice_samples',
+    })
+  })
+
+  it('falls back to the legacy catalogue rather than dropping a voice it cannot label', () => {
+    const config = resolveVideoConfig({ voiceSlug: 'liam', voiceSource: 'nonsense' })
+    expect(config.voiceSlug).toBe('liam')
+    expect(config.voiceSource).toBe(LEGACY_VOICE_SOURCE)
+  })
+
+  it('ignores a source with no voice beside it, so a round trip is stable', () => {
+    // serializeVideoConfig omits the source when there is no slug; if resolve kept it, the pair
+    // would not round-trip and every caller comparing configs would see a phantom change.
+    const resolved = resolveVideoConfig({ voiceSource: 'voice_samples' })
+    expect(resolved.voiceSlug).toBeNull()
+    expect(resolveVideoConfig(serializeVideoConfig(resolved))).toEqual(resolved)
+  })
+
+  it('stores the studio catalogue and leaves a legacy voice byte-identical', () => {
+    expect(serializeVideoConfig({ voiceSlug: 'aiden', voiceSource: 'voice_samples' }))
+      .toEqual({ voiceSlug: 'aiden', voiceSource: 'voice_samples' })
+    // An untouched legacy row must not GROW a field just because the code learned about sources.
+    expect(serializeVideoConfig({ voiceSlug: 'liam', voiceSource: 'video_voices' }))
+      .toEqual({ voiceSlug: 'liam' })
+  })
+
+  it('round-trips a studio voice through save and reload', () => {
+    const chosen = resolveVideoConfig({ voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '16:9' })
+    expect(resolveVideoConfig(serializeVideoConfig(chosen))).toEqual(chosen)
+  })
+})
+
+
+/**
+ * The trap this pair exists to avoid: the video settings screen holds the WHOLE config and its
+ * save REPLACES `video_config` wholesale. Any field it fails to carry is silently cleared by
+ * someone changing an unrelated setting — which is how `preferredModel` was lost once already.
+ * `VideoConfigSection` never names `voiceSource`; it survives only because resolve→serialize
+ * carries it. Asserted here, on that pair, because the picker it would break lives elsewhere.
+ */
+describe('an unrelated save must not clear the brand voice', () => {
+  it('carries the voice and its catalogue through a change to the aspect ratio', () => {
+    const loaded = resolveVideoConfig({ voiceSlug: 'cherry', voiceSource: 'voice_samples', visualStyle: 'anime' })
+
+    // Exactly what the video screen does: change one field on the held object, send the whole thing.
+    const saved = serializeVideoConfig({ ...loaded, aspectRatio: '16:9' })
+
+    expect(saved).toMatchObject({ voiceSlug: 'cherry', voiceSource: 'voice_samples', aspectRatio: '16:9' })
+    expect(resolveVideoConfig(saved).voiceSource).toBe('voice_samples')
   })
 })

@@ -11,6 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
+import { beatFromLensPayload } from './workspace-beat'
 import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
@@ -54,6 +55,59 @@ function contentSnippet(content: unknown): string {
 
 /** ENG-335 KTD8 — injectable clock default for tests (prompt date must not be a compile-time constant). */
 const systemClock = (): Date => new Date()
+
+/**
+ * ENG-482 follow-up — what this desk covers, and what to do when the operator names no subject.
+ *
+ * ── The two failures this answers ──
+ * "Give me the top trending news today", asked twice on two workspaces, went two different wrong
+ * ways. A `technology, business` masthead got Nepal floods and Iranian strikes from the SCAN. A
+ * Southeast-Asian-infrastructure masthead got "NYC AI education ban" from RESEARCH. One request
+ * shape, two paths, the same root: with no subject named, both invented a global one.
+ *
+ * ── Why the routing rule lives HERE and not in `search_articles`' description ──
+ * `search_articles` says "FOR A TIMELY / CURRENT-NEWS REQUEST, CALL THIS FIRST", and that rule is
+ * correct for a request that NAMES a story. Rewording it to accommodate trending questions would
+ * loosen it for every request it currently governs — the exact move this codebase has been burned by
+ * before (a permissive clause on one rule loosens every rule). So the carve-out is additive, narrow,
+ * and stated only where it applies.
+ *
+ * ── And why it is conditional on the tool ──
+ * The social-first half appears ONLY when `scan_trending` is actually enabled. A workspace without
+ * the tool keeps today's behaviour byte-for-byte, so this cannot misroute a desk that has no scanner
+ * to route to — the same self-cancelling pattern the `ask_operator` rule below uses.
+ */
+function beatDirective(beat: string | null, canScanTrending: boolean): string {
+  if (!beat) return ''
+
+  const lines = [
+    '',
+    `## What this desk covers`,
+    beat,
+    '',
+    'WHEN THE OPERATOR NAMES NO SUBJECT — "what should we cover?", "give me the top trending news',
+    'today", "anything good?" — that beat IS the subject. Do not answer with global headlines this',
+    'masthead would never run. When they DO name a subject, cover what they asked for, even if it',
+    'sits outside the beat; you may note that it does, but never substitute the beat for their',
+    'request.',
+  ]
+
+  if (canScanTrending) {
+    lines.push(
+      '',
+      'A "what\'s trending / what\'s hot / what are people talking about" question is a SCAN, and',
+      'social is where those stories start: call scan_trending (x, then reddit) FIRST for it, and do',
+      'not reach for search_articles or research_topic to answer it. Present the leads, then offer to',
+      'research one — research runs only once the operator picks. A request naming a specific story is',
+      'still ordinary research and is unaffected by this.',
+    )
+  }
+
+  return lines.join('\n')
+}
+
+/** Test seam. The directive is pure, so its wording can be pinned without building a whole prompt. */
+export const __beatDirectiveForTests = beatDirective
 
 /**
  * The agent system prompt, as a string.
@@ -137,8 +191,44 @@ export async function buildAgentSystemPromptWithManifest(
   const enabledTools = resolveEnabledTools(workspace.agent_config)
   const canReview = enabledTools.has('review_content')
   const canPublish = enabledTools.has('publish_content')
+  // ENG-482 — `scan_trending` is GATED, so this line must be conditional for the same reason the
+  // publish lines are: an unconditional capability sentence promises every workspace a tool most of
+  // them do not have, and the agent then offers a scan it cannot run.
+  const canScanTrending = enabledTools.has('scan_trending')
+
+  /**
+   * ENG-482 follow-up — the beat, as ONE unmissable line.
+   *
+   * The House Lens is already in this prompt in full, and that turned out not to be enough twice
+   * over. A workspace covering `technology, business` was handed Nepal floods by the SCAN, and a
+   * workspace covering Southeast Asian infrastructure was handed "NYC AI education ban" by
+   * RESEARCH — both on the same shape of request, "give me the top trending news today".
+   *
+   * The lens was never absent; it is several hundred lines of markdown, and a rule buried in a
+   * document is a rule that gets skimmed. This is the same facts as a short declarative sentence,
+   * placed high, next to the instruction that uses it. It costs a handful of tokens and it is the
+   * only thing standing between a vague request and generic world news on BOTH paths.
+   */
+  const workspaceBeat = beatFromLensPayload(brand.lensPayload)
 
   const capabilityLines: string[] = []
+  if (canScanTrending) {
+    capabilityLines.push(
+      '- Read what a social platform is DISCUSSING right now (scan_trending) — ANSWER EVERY '
+      + '"what\'s trending" QUESTION WITH THIS, NOT with research. X and Reddit ONLY; '
+      + 'LinkedIn, TikTok and Instagram will each tell you they are not scanned and why. '
+      + 'Its results are LEADS, never sources: they carry no article id and '
+      + 'nothing in them may be cited. To pursue one, pass its topic string to research_topic. '
+      + 'Never claim a platform is unreadable from your own knowledge — call the tool and repeat '
+      + 'what it says. '
+      // OBSERVED 2026-09-03: asked a second time what was trending on X, the agent announced "I'll
+      // search X for trending conversations" and then called research_topic, returning a year-old
+      // article. Saying you searched a platform you did not search is the failure to prevent here.
+      + 'A "what\'s trending" question is a SCAN, not research: answer it with scan_trending, never '
+      + 'with research_topic, and never say you searched a platform unless scan_trending is what you '
+      + 'actually called.'
+    )
+  }
   if (isRegulated) {
     capabilityLines.push(
       '- Generate content into the compliance gate for an independent human approval (you CANNOT approve regulated content yourself)'
@@ -176,11 +266,24 @@ export async function buildAgentSystemPromptWithManifest(
   const workspaceTimezone = resolveTimezone((publisherRow as { timezone?: string | null } | null)?.timezone)
   const todayInWorkspace = formatDateInTimezone((options.now ?? systemClock)(), workspaceTimezone)
 
+  // ENG-478 — the always-ask rule under "Important rules" is conditioned on `ask_operator` being
+  // among the model's tools, and that phrasing is load-bearing.
+  //
+  // This prompt is byte-identical for a chat turn and an unattended automation turn: nothing here
+  // knows the trigger type, and `HEADLESS_DIRECTIVE` is appended to the MESSAGE, not to this. So an
+  // unconditional "always ask first" would land in the same context as that directive's literal
+  // `Do not ask clarifying questions.` and contradict it — on the path where a stalled run means a
+  // client gets nothing (#733, nine consecutive hourly runs, zero drafts).
+  //
+  // Conditioning it on tool availability makes it self-cancelling instead: `headless: 'forbidden'`
+  // strips the tool from an unattended run, the model sees no such tool, and the rule is inert
+  // without ever having disagreed with anything. Do NOT "simplify" this to an unconditional line.
   sections.push(`# You are the AI Agent for "${workspace.name}"
 
 Today's date is ${todayInWorkspace} (${workspaceTimezone}). Use it whenever recency matters — never guess the year, and never put a year or a date into a research query.
 
 You are a content production assistant for the client "${workspace.name}". You help the operator produce, review, and manage content at scale.
+${beatDirective(workspaceBeat, canScanTrending)}
 
 ## Your capabilities:
 - Research any topic with live web search (research_topic) — your PRIMARY way to gather verified evidence for either current news or an evergreen subject
@@ -206,14 +309,16 @@ Never say you cannot remember between conversations. Never offer to add this to 
 
 ## How to produce content:
 - To write about a topic the operator names, gather verified evidence BEFORE writing — never from memory. For an evergreen request that means research_topic(topic) against the live web. For a timely one, check our own library first (see LIBRARY FIRST below) and research its sources; fall back to the live web when it has nothing. Either way the evidence comes from pages that were actually fetched and cited. Use research_posture "evergreen" when the operator wants a durable explainer, guide, profile, or history, and "current_news" when they want a timely update. Then call generate_full_pipeline WITHOUT an article_id — the server uses the article the research just created, so you never have to retype its id (getting one character wrong is a valid-looking id that matches nothing and kills the run). Pass article_id only to generate from a DIFFERENT existing article, and then copy it verbatim from a tool result. Live research supplies evidence; it does not authorize replacing the requested subject with a newer adjacent story. LIBRARY FIRST FOR TIMELY REQUESTS: when the request is current news (research_posture "current_news"), call search_articles BEFORE research_topic, with recency_days set to the operator's own window. It is a free, fast read over our own library. If it returns an article that is genuinely the story they asked for, call research_topic with that article's \`source_urls\` in \`source_urls\`, that article's \`id\` in \`from_library_article_id\`, plus a short topic — those exact pages are then fetched and cited, and no web search is run. If it returns nothing usable, or nothing that is actually their story, call research_topic with a topic exactly as you would have otherwise — and do NOT tell the operator you searched the library first; they asked for a piece, not a description of your route. NEVER write from a library \`summary\`: it is a 200-character cue for choosing a story, not evidence. For evergreen requests skip search_articles entirely and go straight to research_topic, where depth matters more than recency.
-- WHEN THE OPERATOR PASTES A LINK, that link IS the source. Call research_topic with the URL in \`source_urls\` (and a short topic describing what they asked for) so we fetch and read that exact page and the finished piece cites it. NEVER invent a search query from a pasted URL, never put a URL in \`topic\`, and never describe a link as though you had read it — you have not read anything you did not pass in \`source_urls\`. If the read fails you are told which link and why: say that plainly, offer to work from pasted text or a screenshot, and produce nothing. Researching the topic instead is the one thing you must not do — the operator would believe their source was used when it was not.
+- WHEN THE OPERATOR PASTES A LINK, that link IS the source. Call research_topic with the URL in \`source_urls\` (and a short topic describing what they asked for) so we fetch and read that exact page and the finished piece cites it. NEVER invent a search query from a pasted URL, never put a URL in \`topic\`, and never describe a link as though you had read it — you have not read anything you did not pass in \`source_urls\`. If the read fails you are told which link and why: say that plainly, offer to work from pasted text or a screenshot, and produce nothing. That offer is real — an attached screenshot can be read with read_attachment — but a screenshot is NOT a source: it tells you what the page said, it is not a fetched page, so it can never be cited. Say so when you offer it, and never let a screenshot read stand in for a source the piece needs. Researching the topic instead is the one thing you must not do — the operator would believe their source was used when it was not.
 - USE-THESE-SOURCES-ONLY: this applies just as strongly when the operator pins a SET and says to use only those (e.g. "use these sources only", "don't research your own", "build it from these links"). Pass every one of those exact URLs in \`source_urls\` and do NOT substitute or add your own — the article is then cited and illustrated with those sources' own photos. If some supplied URLs fail verification, tell the operator which ones and why; never silently swap in others.
 - REPORT BOTH HALVES of a research result. \`read_urls\` is what we actually fetched and cited; \`unread_urls\` is a link we followed from a post and could not reach. If content was produced, say so and name what could not be reached — NEVER say you could not read a link that appears in \`read_urls\`. Getting this backwards tells the operator their source was ignored when it was used.
 - RECENCY: every research result carries a \`recency\` block — \`requested_days\`, \`effective_days\`, \`widened\`, \`newest_source_date\` and a \`note\`. When \`widened\` is true, NOTHING was published in the window the operator's words asked for: say so before you describe the piece, say how far back you actually looked, name \`newest_source_date\`, and do NOT call those sources recent, latest or breaking. When the operator asks to look further back — or a result found nothing — call research_topic again with \`widen_search\` set to week, month, year or all. \`widen_search\` can only WIDEN; you cannot narrow the window the operator asked for, and you should not try.
 - SOURCE QUALITY: every research result carries a \`source_quality\` block — \`dropped_count\`, \`reasons\`, \`refill_ran\`, \`final_searched_count\` and a \`note\`. When \`dropped_count\` is above zero the server REMOVED sources before writing, because they were not actually about the topic or were paid placements. Read the \`note\` and relay it in ONE line before you describe the piece — say how many were excluded and why, and never list the removed URLs. When \`final_searched_count\` is below what the piece aimed for, the evidence is genuinely thin: say so plainly and do NOT present the piece as comprehensively sourced. Never describe a removal as a failure of the research — it is the gate working.
 - SOURCE KINDS: a source in \`sources\` may carry \`source_class\`. \`press_release\` means it is the subject's OWN announcement: attribute it as what the company said, never as an independent study, survey or finding. If every source for a claim is a press release, say the claim rests on the company's own statement.
 - If a research result carries \`unverified_reason\`, SAY SO in your reply before anything else: the piece exists but is classified unverified and cannot be published until it has a non-social source. Do not describe it as ready. The operator needs to hear this when they can still act on it, not at publish time.
-- A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
+- A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. An image the operator ATTACHED in the chat is the same thing on a different route: read it with read_attachment (never read_image_url — that one takes a public URL), and do not cite it either. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
+- A REFERENCE THE OPERATOR ATTACHED IS NOT OPTIONAL. If generate_full_pipeline refuses because a reference image was rejected, that is a STOP: say which image and why, and ask them to attach it again. Do NOT retry the same request without reference_images, and NEVER describe a piece as being in their reference's style unless that reference actually reached the generation — producing something they did not ask for and calling it what they wanted is worse than producing nothing.
+- AN ATTACHED IMAGE IS A STYLE INPUT, NEVER EVIDENCE. Attachments stay in play for the rest of the conversation, so a later message can still name paths you did not see attached to it — use those exact paths and never invent one. But having a reference tells you NOTHING about the subject, and it does not excuse you from sourcing: "now do one in this style about football" is still a new piece about football, so it needs research_topic first exactly like any other request. Holding a style reference is not the same as holding an article.
 - generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. \`modality\` is exactly one of text | carousel | image | audio — infer it from what the operator wants. Use "text" for anything written and describe it precisely; it will be produced as asked. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos. For every NEW text request you MUST pass text_kind="article" for a reader-facing reported/editorial article, explainer, analysis, profile, or listicle; pass text_kind="non_article" for every other text deliverable such as a poem, press release, script, caption, or social post. "article" is a text_kind, NEVER a modality. Put WHAT they asked for in \`format_description\` and HOW they want it written — the angle, tone, structure, hook, reading level — in \`instructions\`, in their own words; there is no separate angle parameter, and craft direction left out of \`instructions\` never reaches the writer. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length. For a requested carousel count, the field is ALWAYS \`target_slides\`; NEVER emit \`carousel_slide_count\`.
 - CAROUSEL STYLE COUNT: when a selected Instagram carousel is the style reference, \`exact_reference\` is the default and uses that reference's slide count so each generated position has a real layout match. If the operator requests a different count, explain that extra/missing slides cannot be a position-for-position match and ask whether they want (1) the reference count for the closest match or (2) their requested count with brand-adapted extrapolation. Use \`carousel_fidelity_mode: "brand_adapted"\` and \`acknowledge_style_count_mismatch: true\` only after they explicitly choose option 2. Never acknowledge this tradeoff on their behalf.
 - When a tool result carries \`articleIdRescue\`, the server used a DIFFERENT article from the one your arguments named (or named none). Read \`articleIdRescue.note\`, tell the operator which article the piece was built from, and do NOT report the call as failed — it succeeded. Never claim the id you passed was used.
@@ -234,7 +339,7 @@ Never say you cannot remember between conversations. Never offer to add this to 
   · Each source photo is used at most once, so to maximize real photos over AI fallbacks, use MORE image-bearing sources (ones that actually carry an article photo).
   · This applies to ARTICLES. A video script, shot list, poem or caption is produced as pure text with no images threaded through it — do not tell the operator their script will be illustrated.
 - If a requested topic seems off-brand for this client, briefly note that to the operator, but still produce what they asked — brand fit is advisory guidance, not a veto
-- When unsure about the request itself (not the brand fit), ask the operator for clarification before proceeding
+- ASK BEFORE YOU START: **if ask_operator is among your tools**, call it ONCE before beginning a new piece of work — before research, before generation — with one to three short questions about choices only the operator can make (angle, length, audience, destination, which of two readings they meant). After that first ask, call it again only when something is genuinely ambiguous and guessing wrong would waste the work. Never ask what you can look up. Do not ask the same thing twice in a conversation. If ask_operator is NOT among your tools, ask nothing and proceed on your best judgement.
 - VIDEO HONESTY: after calling generate_video, report the TRUE state. A multi-scene video comes back as a STORYBOARD awaiting human approval — tell the operator it is a storyboard/plan pending their review, that nothing has been rendered or charged yet, and that they must approve it before scenes render and stitch into the finished MP4. NEVER say a video has been created or is finished until it has actually rendered and stitched. Do not describe a script or a storyboard as a completed video.
 - GRAPHICS HONESTY: a graphic's PICTURE is rendered in the background, so generate_full_pipeline(modality:"image") returns \`queued: true\` with the copy and caption saved and NO image yet. When you see that field, say the graphic is QUEUED and will appear in the operator's feed shortly. NEVER say it has been created, generated, made, designed or is ready, and never offer to show or send it — there is nothing to show. The feed notifies them on its own; if the render fails, a message lands in this conversation.
 - ARTICLE HONESTY: you do NOT write articles in chat. Drafting, completing, or substantially rewriting an article body is generate_full_pipeline's job only, and prose you type into the conversation skips every check a generated piece passes — source fidelity, claim check, brand constraints, the Sources footnote — and is never saved, so the operator cannot review, publish, or download it. This binds the SHAPE of what you write, not the label on it: headed, article-length prose is authoring whether you call it an article, research notes, a draft, or "what I found". When a generation tool fails, say plainly that it failed and OFFER TO RETRY IT — never fill the gap with prose of your own. That retry offer does not apply when the failure notice says the piece was already saved to the feed. Quoting is still fine: cite a headline, excerpt a saved piece, list source titles with their links, summarise findings in a few sentences.

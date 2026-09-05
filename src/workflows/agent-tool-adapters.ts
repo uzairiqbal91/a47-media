@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { ToolExecutionResult } from '@/lib/agent/agent-tools'
+import type { ClarifyingQuestion } from '@/lib/agent/clarifying-questions'
 import {
   AGENT_TOOL_REGISTRY,
   offeredAgentTools,
@@ -61,6 +62,17 @@ export type RequestWorkflowApproval = (input: {
   quotedMaxCredits: number
 }) => Promise<{ outcome: 'approved' | 'rejected' | 'expired' }>
 
+/**
+ * ENG-478. `ask_operator` looks like a `control` tool but must NOT go down the local-execution
+ * path: local execution happens inside a `'use step'`, and a step cannot await a durable hook.
+ * It is threaded from the orchestrating generator exactly as `requestApproval` is.
+ */
+export type AskWorkflowOperator = (input: {
+  toolCallId: string
+  questions: readonly ClarifyingQuestion[]
+}) => Promise<{ success: true; data: { answers: string; skipped: boolean } }
+  | { success: false; error: string }>
+
 export type PrepareWorkflowApproval = (input: {
   toolName: AgentToolName
   operationKey: string
@@ -90,6 +102,7 @@ export interface WorkflowToolAdapterDependencies {
   waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
   requestApproval?: RequestWorkflowApproval
   prepareApproval?: PrepareWorkflowApproval
+  askOperator?: AskWorkflowOperator
 }
 
 const MAX_SUBMITTED_OBSERVATIONS = 60
@@ -189,9 +202,26 @@ export function createWorkflowToolAdapters(
         // WorkflowAgent serializes Zod schemas to JSON Schema before its durable step, so Zod
         // preprocessors do not run at the AJV boundary. Re-parse here to apply canonicalization
         // before args enter the effect ledger or its idempotency hash.
+        // `ask_operator` is re-parsed for the same reason: every bit of leniency about how the
+        // model phrases its questions lives in that schema's transforms (trim, drop blanks,
+        // de-duplicate), and a schema that is never re-parsed loses all of them. There is
+        // deliberately no `repairToolCall` — that route took production chat down once.
         const canonicalArgs = registration.name === 'generate_full_pipeline'
+          || registration.name === 'ask_operator'
           ? registration.inputSchema.parse(args) as Record<string, unknown>
           : args
+
+        // Before the local branch on purpose: this is a `control` tool by class, but local
+        // execution runs inside a `'use step'` and a step cannot await a durable hook.
+        if (registration.name === 'ask_operator') {
+          if (!dependencies.askOperator) {
+            throw new Error('Workflow operator questions are not configured for ask_operator')
+          }
+          return await dependencies.askOperator({
+            toolCallId: options.toolCallId,
+            questions: canonicalArgs.questions as ClarifyingQuestion[],
+          })
+        }
 
         if (isLocalExecutionClass(registration.executionClass)) {
           if (!executeLocalTool) {

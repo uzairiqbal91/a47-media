@@ -1,5 +1,6 @@
 /**
- * U3 (plan 2026-07-22-004) — reference blending with the reserved brand slot (R7/R8, AE1/AE2).
+ * U3 (plan 2026-07-22-004) — reference blending. The reserved brand slot was REMOVED on
+ * 2026-08-30: an attached reference now leads and fills the slots. See the AE2 suite's docblock.
  *
  * The invariant this file protects: **a reference set NEVER loses the brand look.** With no
  * attachment the ranked brand selection fills every slot (AE1). With an attachment the ad-hoc
@@ -137,7 +138,20 @@ describe('AE1 — no attachment: brand images + style directive (R7/R8)', () => 
   })
 })
 
-describe('AE2 — attachment present: ad-hoc priority + ≥1 brand image retained (R7/R8/R10)', () => {
+describe('attachment present: REFERENCE-LED — the attachment takes every slot', () => {
+  /**
+   * This suite asserts the REVERSAL of the original reserved-brand-slot rule (Andre, 2026-08-30).
+   *
+   * The reserve was deliberate: it kept >=1 brand image in the slots so "make it like THIS" could
+   * never erase the brand look, which matters most for a client whose `visual_identity` is empty,
+   * because the palette directive is '' for them. The trade was accepted knowingly — an operator
+   * who attaches a reference has chosen that look on purpose, and being silently overruled by a
+   * slot they cannot see is the worse failure. These tests exist so the reversal is a decision on
+   * the record rather than a regression someone "fixes" back.
+   *
+   * What an attachment must NEVER take is the LOGO, which does not travel through this module at
+   * all — see the logo test at the end.
+   */
   const assets = [
     uploadedAsset(`${WS}/kit-1/a.jpg`),
     uploadedAsset(`${WS}/kit-1/b.jpg`),
@@ -145,22 +159,23 @@ describe('AE2 — attachment present: ad-hoc priority + ≥1 brand image retaine
     uploadedAsset(`${WS}/kit-1/d.jpg`),
   ]
 
-  it('ad-hoc leads, brand fills the remainder, directive still applied', async () => {
+  it('ONE attachment stands alone — brand images do not fill the remainder', async () => {
+    // The 2026-08-30 regression, as a test. The first cut let brand photos take the leftover slots,
+    // so a single attachment ran 1-against-3 and the house look won on numbers: the operator saw a
+    // carousel in the client's palette and concluded the reference had been ignored.
     const { client } = makeClient({ visualIdentity: VI, assets })
     const branding = await loadClientImageBranding(WS, client, {
       adHocReferences: [{ bucket: TRANSIENT_ATTACHMENT_BUCKET, path: `${WS}/att-1.png` }],
     })
     expect(branding.referenceImageUrls).toEqual([
-      `signed:${TRANSIENT_ATTACHMENT_BUCKET}:${WS}/att-1.png`, // priority slot
-      `signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/a.jpg`,
-      `signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/b.jpg`,
-      `signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/c.jpg`,
+      `signed:${TRANSIENT_ATTACHMENT_BUCKET}:${WS}/att-1.png`,
     ])
+    expect(branding.referenceImageUrls.some((u) => u.includes(BRAND_KIT_BUCKET))).toBe(false)
     expect(branding.adHocCount).toBe(1)
-    expect(branding.paletteDirective).toContain('BRAND LOOK')
+    expect(branding.refTier).toBe('none')
   })
 
-  it('ad-hoc count exceeding cap−1 is TRUNCATED so a brand slot is preserved', async () => {
+  it('attachments FILL the cap — no brand slot is held back any more', async () => {
     const { client } = makeClient({ visualIdentity: VI, assets })
     const branding = await loadClientImageBranding(WS, client, {
       adHocReferences: [1, 2, 3, 4, 5].map((n) => ({
@@ -169,20 +184,43 @@ describe('AE2 — attachment present: ad-hoc priority + ≥1 brand image retaine
       })),
     })
     expect(branding.referenceImageUrls).toHaveLength(4)
-    expect(branding.adHocCount).toBe(3) // cap − 1
-    // The LAST slot is a brand image — the reserve held.
-    expect(branding.referenceImageUrls[3]).toBe(`signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/a.jpg`)
-    expect(branding.referenceImageUrls.some((u) => u.includes(BRAND_KIT_BUCKET))).toBe(true)
+    expect(branding.adHocCount).toBe(4) // was cap − 1 while the reserve stood
+    expect(branding.referenceImageUrls.some((u) => u.includes(BRAND_KIT_BUCKET))).toBe(false)
+    // Honest provenance: nothing from the kit conditioned this render.
+    expect(branding.refTier).toBe('none')
   })
 
-  it('an EMPTY visual_identity + an attachment still yields ≥1 brand image (no zero-brand-signal render)', async () => {
-    const { client } = makeClient({ visualIdentity: null, assets })
+  it('the brand palette directive yields to the reference, and says the logo still applies', async () => {
+    const { client } = makeClient({ visualIdentity: VI, assets })
     const branding = await loadClientImageBranding(WS, client, {
       adHocReferences: [{ bucket: TRANSIENT_ATTACHMENT_BUCKET, path: `${WS}/att-1.png` }],
     })
-    expect(branding.paletteDirective).toBe('') // no visual identity → empty directive (the P1 that motivated the reserve)
-    expect(branding.adHocCount).toBe(1)
-    expect(branding.referenceImageUrls.some((u) => u.includes(BRAND_KIT_BUCKET))).toBe(true)
+    expect(branding.paletteDirective).not.toContain('BRAND LOOK')
+    expect(branding.paletteDirective).toContain('REFERENCE-LED LOOK')
+    // Not merely blanked — an empty directive would leave the model unguided.
+    expect(branding.paletteDirective).toMatch(/logo/i)
+  })
+
+  it('with NO attachment the brand look is untouched — every automated run takes this path', async () => {
+    const { client } = makeClient({ visualIdentity: VI, assets })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.paletteDirective).toContain('BRAND LOOK')
+    expect(branding.referenceImageUrls.every((u) => u.includes(BRAND_KIT_BUCKET))).toBe(true)
+    expect(branding.adHocCount).toBe(0)
+  })
+
+  it('an empty visual_identity plus an attachment now yields NO brand signal — the accepted trade', async () => {
+    const { client } = makeClient({ visualIdentity: null, assets })
+    const branding = await loadClientImageBranding(WS, client, {
+      adHocReferences: [1, 2, 3, 4].map((n) => ({
+        bucket: TRANSIENT_ATTACHMENT_BUCKET,
+        path: `${WS}/att-${n}.png`,
+      })),
+    })
+    // Stated rather than hidden: this client's piece will not resemble them, by the operator's
+    // own instruction. The reserve existed for exactly this case.
+    expect(branding.referenceImageUrls.some((u) => u.includes(BRAND_KIT_BUCKET))).toBe(false)
+    expect(branding.paletteDirective).toContain('REFERENCE-LED LOOK')
   })
 
   it('an EXPIRED attachment (object gone at render time) degrades to brand-only — never fails', async () => {
@@ -197,9 +235,11 @@ describe('AE2 — attachment present: ad-hoc priority + ≥1 brand image retaine
     expect(branding.adHocCount).toBe(0)
     expect(branding.referenceImageUrls).toHaveLength(4)
     expect(branding.referenceImageUrls.every((u) => u.includes(BRAND_KIT_BUCKET))).toBe(true)
+    // Nothing was actually overridden, so the brand look must come back with it.
+    expect(branding.paletteDirective).toContain('BRAND LOOK')
   })
 
-  it('no brand assets at all → ad-hoc fills up to the cap (nothing to reserve)', async () => {
+  it('no brand assets at all → ad-hoc fills up to the cap', async () => {
     const { client } = makeClient({ visualIdentity: null, assets: [] })
     const branding = await loadClientImageBranding(WS, client, {
       adHocReferences: [1, 2, 3, 4, 5].map((n) => ({
@@ -207,11 +247,11 @@ describe('AE2 — attachment present: ad-hoc priority + ≥1 brand image retaine
         path: `${WS}/att-${n}.png`,
       })),
     })
-    expect(branding.adHocCount).toBe(4) // full cap, no brand image exists to reserve
+    expect(branding.adHocCount).toBe(4)
     expect(branding.refTier).toBe('none')
   })
 
-  it('text-heavy brand assets (is_usable=false) stay excluded under blending', async () => {
+  it('text-heavy brand assets stay excluded — and with an attachment, so do the clean ones', async () => {
     const { client } = makeClient({
       visualIdentity: VI,
       assets: [
@@ -224,8 +264,24 @@ describe('AE2 — attachment present: ad-hoc priority + ≥1 brand image retaine
     })
     expect(branding.referenceImageUrls).toEqual([
       `signed:${TRANSIENT_ATTACHMENT_BUCKET}:${WS}/att-1.png`,
+    ])
+    // Without an attachment the clean asset is still selected — the exclusion rule is untouched.
+    const noAttachment = await loadClientImageBranding(WS, client)
+    expect(noAttachment.referenceImageUrls).toEqual([
       `signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/clean.jpg`,
     ])
+  })
+
+  it('THE LOGO IS NOT THIS MODULE\'S TO OVERRIDE — it never appears in these slots', async () => {
+    // "Everything except the logo" holds because the logo travels a different road entirely:
+    // `theme.brandMarkUrl` → the carousel reference manifest's own `logo` role. If a future change
+    // ever routes the mark through here, this fails and the exception stops being true silently.
+    const { client } = makeClient({ visualIdentity: VI, assets })
+    const branding = await loadClientImageBranding(WS, client, {
+      adHocReferences: [{ bucket: TRANSIENT_ATTACHMENT_BUCKET, path: `${WS}/att-1.png` }],
+    })
+    expect(branding.referenceImageUrls.some((u) => /logo|brandmark|brand-mark/i.test(u))).toBe(false)
+    expect(branding.paletteDirective).toMatch(/logo is applied separately/i)
   })
 })
 

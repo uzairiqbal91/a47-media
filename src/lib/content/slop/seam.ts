@@ -34,6 +34,7 @@ import { createFilterBudget, filterText, type FilterInput, type SlopFilterBudget
  */
 export { createFilterBudget, type SlopFilterBudget }
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from './lens-exemptions'
+import { resolveSlopFilterConfig } from './live-switch'
 import type { DerivedConstraints } from '../../lens/writer-constraints'
 import {
   emptyRecord,
@@ -44,6 +45,24 @@ import {
   type SlopChangeRecord,
 } from './record'
 import { ceilingFor, type SeamId } from './seam-ceilings'
+
+/**
+ * ONE artifact budget for a seam that has to make several `filterFieldsAtSeam` calls (ENG-447 U4).
+ *
+ * `filterFieldsAtSeam` creates its own budget when a caller passes none, which is right for a seam
+ * with one call. The pipeline video shape needs TWO calls — narration on the spoken surface,
+ * on-screen text on the written one — and letting each mint its own would arm the rewrite cap and
+ * the deadline twice against one 45s residual: exactly the defect the per-artifact budget exists to
+ * prevent between fields, one level up.
+ *
+ * Exported from here rather than having the caller read `seam-ceilings.ts` itself, so the ceiling
+ * table stays behind the seam helper (the module-graph guard's boundary) and there is one place
+ * that turns a seam id into a clock.
+ */
+export function createSeamBudget(seam: SeamId): SlopFilterBudget {
+  const ceiling = ceilingFor(seam)
+  return createFilterBudget(ceiling.inFilterDeadline ? ceiling.residualBudgetMs : undefined)
+}
 
 export interface SeamContext {
   readonly seam: SeamId
@@ -58,6 +77,21 @@ export interface SeamContext {
   readonly metadata: unknown
   readonly disclaimerTexts: readonly string[]
   readonly outletNames: readonly string[]
+  /**
+   * ENG-447 (R14, KTD8) — the piece's resolved language, threaded to the filter. `'en'` edits;
+   * anything else, `null` included, records and never edits.
+   *
+   * REQUIRED on purpose, and the plan's "optional" was overruled here. Six seams call this helper,
+   * and an optional field means five of them can forget it — at which point the feature either
+   * applies English rules to Malay prose or goes silently inert, with no way to tell which from the
+   * outside. This repo has shipped the optional-field version of this mistake before
+   * (`enforceConstraints`'s `workspaceId` and `articleText` carry the same note). A seam that
+   * genuinely cannot resolve a language answers `null`, which is a real answer with a real
+   * consequence.
+   */
+  readonly language: string | null
+  /** ENG-447 U6 (KTD3) — forwarded to `filterText`. The article branch passes `'deterministic'`. */
+  readonly stages?: 'deterministic' | 'both'
   readonly charCap?: number
   /**
    * Resolved once per ARTIFACT by `filterFieldsAtSeam` and passed down, rather than re-read per
@@ -107,6 +141,12 @@ export async function filterAtSeam(text: string, context: SeamContext): Promise<
   const filteredAt = new Date().toISOString()
   const runFilter = context.filter ?? filterText
   const loader = context.loadDeclaration ?? loadWorkspaceDeclaration
+  // ENG-447 (KTD2) — resolved ONCE at seam entry, from the server-owned workspace id, and used for
+  // both the filter call and every record this function can write. A fallback record that hard-codes
+  // a config name tells whoever reads it the piece went down a path it did not: the record is the
+  // operator's only trace when a client complains, and the tile keeps only live-config records, so a
+  // failure stamped `shipped` under the live switch disappears from the "left in" count as well.
+  const config = resolveSlopFilterConfig(context.workspaceId)
 
   // A failure here must be recorded WITHOUT the marker, so a retry can still enter. Stamping it
   // turned a transient Supabase blip into a permanent exemption for that artifact.
@@ -116,7 +156,7 @@ export async function filterAtSeam(text: string, context: SeamContext): Promise<
     metadata: withFilterRecordOnly(
       context.metadata,
       {
-        ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
+        ...emptyRecord({ filteredAt, configName: config.name, surface: context.surface }),
         refusals: [{ guard, detail }],
       },
       context.seam,
@@ -145,6 +185,9 @@ export async function filterAtSeam(text: string, context: SeamContext): Promise<
     const filterInput: FilterInput = {
       text,
       surface: context.surface,
+      config,
+      language: context.language,
+      ...(context.stages === undefined ? {} : { stages: context.stages }),
       declaration,
       disclaimerTexts: context.disclaimerTexts,
       outletNames: context.outletNames,
@@ -199,6 +242,10 @@ export async function filterFieldsAtSeam(
   }
 
   const filteredAt = new Date().toISOString()
+  // One resolution for the artifact, for the reason the declaration is resolved once: the answer is
+  // a property of the workspace, and a per-field read could straddle a deploy and write one record
+  // under each config name for a single carousel.
+  const config = resolveSlopFilterConfig(context.workspaceId)
 
   // Fail safe for the WHOLE artifact rather than half of it, and WITHOUT the marker so a retry
   // re-enters. Shared by the ceiling lookup and the declaration load.
@@ -207,7 +254,7 @@ export async function filterFieldsAtSeam(
     metadata: withFilterRecordOnly(
       context.metadata,
       {
-        ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
+        ...emptyRecord({ filteredAt, configName: config.name, surface: context.surface }),
         refusals: [{ guard, detail }],
       },
       context.seam,
@@ -261,7 +308,7 @@ export async function filterFieldsAtSeam(
   // Assigning each field's metadata in turn kept only the last field's record — and worse, a field
   // that is empty returns the metadata untouched, so a carousel whose caption was blank persisted
   // no marker at all after filtering ten slides.
-  const merged = mergeRecords(records, emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }))
+  const merged = mergeRecords(records, emptyRecord({ filteredAt, configName: config.name, surface: context.surface }))
   // R27, same as the single-field path: a kill-switched pass must not claim the artifact was filtered.
   const metadata = merged.disabled
     ? withFilterRecordOnly(context.metadata, merged, context.seam)

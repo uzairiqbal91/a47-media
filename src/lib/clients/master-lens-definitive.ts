@@ -47,26 +47,28 @@ export const WORKSPACE_UNLOCK_FAILURE_KIND = 'workspace_unlock_failure'
  * route layer can map them to 500.
  */
 
-export type DefinitiveResult =
+/**
+ * Promotion alone — the voice guide is settled; the workspace's liveness is untouched.
+ *
+ * ENG-477 split this out of {@link DefinitiveResult}. See {@link promoteMasterLens}.
+ */
+export type PromotionResult =
   | {
       status: 'ok'
       definitiveVersionId: string
       definitiveAt: string
       amName: string | null
-      unlock: UnlockOutcome
     }
-  | { status: 'not_found'; unlock: UnlockOutcome }
-  | { status: 'stale'; unlock: UnlockOutcome }
-  | {
-      status: 'already_definitive'
-      definitiveVersionId: string
-      amName: string | null
-      unlock: UnlockOutcome
-    }
+  | { status: 'not_found' }
+  | { status: 'stale' }
+  | { status: 'already_definitive'; definitiveVersionId: string; amName: string | null }
   // U6 (2026-05-12): the parent client_workspaces row has am_user_id IS NULL.
   // Enforced inside `promote_master_to_definitive` — the CRM cannot ship a
   // content-generation lens for a client without naming who owns it.
-  | { status: 'no_am'; unlock: UnlockOutcome }
+  | { status: 'no_am' }
+
+/** Promotion, plus what the go-live attempt that follows it did. */
+export type DefinitiveResult = PromotionResult & { unlock: UnlockOutcome }
 
 /** Shape of a single row returned by the `promote_master_to_definitive` fn. */
 interface PromoteRow {
@@ -207,15 +209,42 @@ async function reportUnlockFailure(
   }).catch(() => {})
 }
 
-export async function markMasterDefinitive(
+export interface PromoteParams {
+  workspaceId: string
+  lensId: string
+  targetVersionId: string
+  changedByUserId: string
+}
+
+/**
+ * Promote a Master House Lens version to Definitive, and do NOTHING else.
+ *
+ * ─── Why this exists separately from {@link markMasterDefinitive} ───
+ *
+ * ENG-477, fourth run-through. Andre: *"Where in the house lens screen do we mark the house lens as
+ * definitive? For me, something would become definitive once it passes the lens review."*
+ *
+ * He is right, and the two acts had been fused. "Definitive" means *this is the settled voice, the
+ * writer may work from it*. "Live" means *this workspace may be driven at all* — the O6 gate. They
+ * had one caller because, before the seven-screen flow, they happened to occur at the same moment:
+ * the receipt promoted the lens and took the client live in one click.
+ *
+ * The onboarding flow now separates them by three screens. The voice guide is settled when the
+ * operator leaves screen 4 — the review is cleared, or there was nothing to review — and the client
+ * goes live on screen 7, with the button that writes their first article. Between those two the
+ * guide is definitive and the workspace is still locked, which is exactly the state the guideline
+ * and verdict screens are built to work in.
+ *
+ * ⚠ Going live is the irreversible half. It opens the O6 gate: agent turns, generation, publishing
+ * and automation all become possible for this client. That is why the split is a SEPARATE FUNCTION
+ * rather than a boolean on this one — a flag defaulting either way makes a caller that forgot it
+ * indistinguishable from one that decided, and the direction it would fail in is "took a client
+ * live by accident". Reach for `markMasterDefinitive` only where going live is the intent.
+ */
+export async function promoteMasterLens(
   client: SupabaseClient,
-  params: {
-    workspaceId: string
-    lensId: string
-    targetVersionId: string
-    changedByUserId: string
-  }
-): Promise<DefinitiveResult> {
+  params: PromoteParams,
+): Promise<PromotionResult> {
   const { data, error } = await client.rpc('promote_master_to_definitive', {
     p_lens_id: params.lensId,
     p_version_id: params.targetVersionId,
@@ -240,21 +269,16 @@ export async function markMasterDefinitive(
 
   switch (row.status) {
     case 'not_found':
-      return { status: 'not_found', unlock: 'not_applicable' }
+      return { status: 'not_found' }
     case 'stale':
-      return { status: 'stale', unlock: 'not_applicable' }
+      return { status: 'stale' }
     case 'no_am':
-      return { status: 'no_am', unlock: 'not_applicable' }
+      return { status: 'no_am' }
     case 'already_definitive':
       return {
         status: 'already_definitive',
         definitiveVersionId: row.definitive_version_id ?? params.targetVersionId,
         amName: row.am_name,
-        unlock: await unlockWorkspaceForPromotedLens(
-          client,
-          params.lensId,
-          params.changedByUserId,
-        ),
       }
     case 'ok':
       return {
@@ -262,15 +286,33 @@ export async function markMasterDefinitive(
         definitiveVersionId: row.definitive_version_id ?? params.targetVersionId,
         definitiveAt: row.definitive_at ?? new Date().toISOString(),
         amName: row.am_name,
-        unlock: await unlockWorkspaceForPromotedLens(
-          client,
-          params.lensId,
-          params.changedByUserId,
-        ),
       }
     default:
       throw new Error(
         `promote_master_to_definitive returned unknown status: ${String(row.status)}`
       )
+  }
+}
+
+/**
+ * Promote the lens AND take its workspace live.
+ *
+ * The composition of {@link promoteMasterLens} and the go-live flip. Unchanged in behaviour: the
+ * unlock fires on `ok` and on `already_definitive` (see `unlockWorkspaceForPromotedLens` for why
+ * both), and answers `not_applicable` on every status that did not reach a promoted state.
+ */
+export async function markMasterDefinitive(
+  client: SupabaseClient,
+  params: PromoteParams,
+): Promise<DefinitiveResult> {
+  const promotion = await promoteMasterLens(client, params)
+
+  if (promotion.status !== 'ok' && promotion.status !== 'already_definitive') {
+    return { ...promotion, unlock: 'not_applicable' }
+  }
+
+  return {
+    ...promotion,
+    unlock: await unlockWorkspaceForPromotedLens(client, params.lensId, params.changedByUserId),
   }
 }

@@ -173,7 +173,7 @@ describe('end to end, through the path production actually takes', () => {
     expect(fired.has('lens-paragraph-too-long')).toBe(true)
   })
 
-  it('and edits nothing, because all 31 are detect-only', () => {
+  it('and edits nothing, because all 32 are detect-only', () => {
     const result = deterministic(SHIPPED_SLOP_CONFIG.detectOnly)
     expect(result.text).toBe(BODY)
     expect(result.applied).toEqual([])
@@ -221,6 +221,7 @@ describe('end to end, through the path production actually takes', () => {
       const result = await filterText({
         text,
         surface: 'written',
+        language: 'en',
         config: SHIPPED_SLOP_CONFIG,
         disclaimerTexts: [],
         outletNames: [],
@@ -234,7 +235,7 @@ describe('end to end, through the path production actually takes', () => {
   })
 })
 
-describe('all 31 stay detect-only IN THE FILTER; the four edit at the text seam via the loop (U14)', () => {
+describe('all 32 stay detect-only IN THE FILTER; the four edit at the text seam via the loop (U14)', () => {
   it('keeps the four in the filter\'s detect-only — the loop, not the span-rewriter, is their editor', () => {
     // ENG-245's withdrawn exemption would have routed them to `rewriteSentence` (Haiku, no limit
     // in the prompt, no re-score, right-to-left budget) — every reason it was withdrawn still
@@ -253,7 +254,8 @@ describe('all 31 stay detect-only IN THE FILTER; the four edit at the text seam 
     const others = PATTERN_IDS.filter(
       (id) => !(LENS_CONSTRAINT_PATTERN_IDS as readonly string[]).includes(id),
     )
-    expect(others.length).toBe(27)
+    // 27 until ENG-447 added `emoji-anywhere`.
+    expect(others.length).toBe(28)
     for (const id of others) {
       expect(isDetectOnly(SHIPPED_SLOP_CONFIG, id), id).toBe(true)
     }

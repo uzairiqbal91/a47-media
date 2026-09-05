@@ -35,6 +35,8 @@
  *       strip and no budget at all)
  *   - transcript-extractor.ts (lens Q&A):
  *       transcript
+ *   - clients/first-topics.ts (ENG-477 U6, first-article topic suggestion):
+ *       topics_covered
  *   - ingest/visual-identity.ts:
  *       scraped_content
  *   - research-topic.ts (topic synthesis sink, source-verification U3):
@@ -129,6 +131,11 @@ export const STRIPPED_TAG_NAMES = [
   // is loaded into the agent's system prompt as ground truth. A wrapper whose tag is NOT
   // stripped can simply be closed and escaped from.
   'scraped_content',
+  // First-article topic suggestion (ENG-477 U6 / clients/first-topics.ts). The client's own
+  // `topics_covered` interview answer — their words, typed or pasted by staff — is wrapped before
+  // it reaches the angle-proposing prompt. Same trust class as `transcript`: it originates outside
+  // A47 and reaches a model whose output is then put in front of that client on a call.
+  'topics_covered',
   // Topic-synthesis source block (U3 / research-topic.ts). Each verified survivor's outlet/url/page
   // body is wrapped in `<web_source>` before it enters TOPIC_SYNTHESIS_PROMPT; U1 widened that sink
   // from a snippet to a full attacker-controlled page body, so an unregistered tag could be closed

@@ -75,10 +75,14 @@ import {
   isGraphicImageStillOutstanding,
 } from '@/lib/agent/graphic-queued-honesty'
 import {
+  lengthOverrideFields,
+  lengthOverrideFromReceipt,
+} from '@/lib/agent/length-override-notice'
+import {
   carouselQaHasHardBlocker,
-  carouselQaSummarySchema,
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
+  readCarouselQaSummary,
   summarizeCarouselQa,
   type CarouselQaSummary,
 } from '@/lib/content/carousel-qa-snapshot'
@@ -764,7 +768,25 @@ async function prepareInputFromArgs(
       args.reference_images.filter((value): value is string => typeof value === 'string').slice(0, 6),
       context.workspaceId,
     )
-    if (!checked.ok) throw new Error('Reference image is not owned by this workspace.')
+    if (!checked.ok) {
+      // Name the offending path and FORBID the silent retry.
+      //
+      // The bare "Reference image is not owned by this workspace." said neither. On prod
+      // 2026-08-30 the model read that, dropped `reference_images`, regenerated, and told the
+      // operator the piece was in the style they asked for — it was not. That is the same failure
+      // as a run that looks successful while citing a source it never read: the operator cannot
+      // see that their reference was discarded.
+      //
+      // So the message states the remedy (attach it again) and rules out the one thing the model
+      // must not do. The local executor already named the path; only the durable path — the one
+      // production actually takes — did not.
+      throw new Error(
+        `Reference image "${checked.bad}" is not one of this workspace's own uploads, so the piece was NOT generated. `
+        + 'Do NOT retry this generation without reference_images, and do NOT tell the operator the '
+        + 'piece matches their reference. Use only a path from the attachment list in their message; '
+        + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.',
+      )
+    }
     adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
   }
 
@@ -1214,6 +1236,17 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
     async finalize(input) {
       // Include runs.status — the generate-content checkpoint strips `isGraphicQueued`, so
       // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
+      // ENG-548 — `constraint_receipt` is selected in a SECOND, TOLERATED read, not added to the
+      // select below.
+      //
+      // Adding it there was the first attempt and it is a trap: only `data` is destructured, so a
+      // PostgREST "column does not exist" (merge-then-apply, the order R14/KTD4 says this code must
+      // survive) yields `output = null` SILENTLY. Then `runStatus` is null,
+      // `isGraphicImageStillOutstanding(null)` is false, and the ENG-217 queued-graphic honesty
+      // markers vanish — the model reports a queued graphic as created, which is the exact incident
+      // those markers exist to prevent. The title and format degrade to 'Article'/'Content' too.
+      //
+      // An observability column must not be able to do that. Its own read fails on its own.
       const { data: output } = await input.client
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
@@ -1223,6 +1256,22 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .eq('is_current', true)
         .single()
       const outputRecord = output as Record<string, unknown> | null
+
+      // `.single()`, matching every other read in this handler: the row was just written, so it
+      // exists, and any error is tolerated below rather than thrown.
+      const receiptRead = await input.client
+        .from('content_outputs')
+        .select('constraint_receipt')
+        .eq('id', input.contentOutputId)
+        .single()
+      if (receiptRead.error) {
+        // Never fatal, and never silent: the notice is missing, the article is not.
+        console.warn('[content.finalize] constraint receipt unreadable — no length-override notice', {
+          contentOutputId: input.contentOutputId,
+          error: receiptRead.error.message,
+        })
+      }
+      const storedReceipt = (receiptRead.data as { constraint_receipt?: unknown } | null)?.constraint_receipt
       const run = Array.isArray(outputRecord?.runs)
         ? outputRecord?.runs[0]
         : outputRecord?.runs
@@ -1256,10 +1305,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         const renderCheckpoint = await input.context.effects.getPriorCheckpoint('render-carousel')
         const checkpointQa = renderCheckpoint.qa
         if (checkpointQa) {
-          const parsed = carouselQaSummarySchema.safeParse(checkpointQa)
-          if (parsed.success) {
-            qaSummary = parsed.data
-          }
+          // ENG-526 — the THIRD spelling of this projection, and the one PR #791 missed. Parsing
+          // `carouselQaSummarySchema` directly here skipped the version guard the other two got,
+          // so a checkpoint stamped with a version we do not understand would have been read under
+          // v1 semantics instead of refused.
+          qaSummary = readCarouselQaSummary(checkpointQa) ?? undefined
         }
       } catch {
         // Unit-test stubs omit `effects`; fall through to carousel_copy / synthetic paths.
@@ -1303,6 +1353,16 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             reviewStatus: 'pending_review' as const,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
+            // ENG-548 — and for the SAME reason the graphic markers sit here. Live chat is
+            // external_effect → this finalize, so a notice wired only into
+            // `executeGenerateFullPipeline` never reaches a chat user. That is exactly what
+            // happened: the receipt recorded the override, the operator was told nothing, and the
+            // smoke test caught it. `graphic-queued-honesty.ts` warns in its own header that this
+            // result has TWO producers which must emit the same shape.
+            //
+            // BEFORE the graphic fields: both set `note`, and if a run somehow produced both, the
+            // queued-graphic honesty note is the more urgent one to survive.
+            ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
             // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
             // Without these markers the model reports a queued graphic as created (ENG-217).
             ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),
@@ -1336,6 +1396,10 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const result = await researchTopicToArticle({
         topic: input.topic,
         userId: input.context.actorUserId,
+        // ENG-442 — the durable twin of the inline producer's `workspaceId`. The two research paths
+        // must scope reuse identically or the same ask caches differently depending on which runtime
+        // served it.
+        workspaceId: input.context.workspaceId,
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
         fromLibraryArticleId: input.fromLibraryArticleId,

@@ -11,6 +11,14 @@ vi.mock('@/app/w/[workspaceId]/actions', () => ({
   uploadChatAttachment: (...a: unknown[]) => uploadMock(...a),
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
+// ENG-477 U7 — `ChatPanel` now reads the URL, because it consumes `?prompt=first-piece` (the param
+// the onboarding receipt had been emitting to nobody). Rendering an app-router client component
+// outside a router therefore throws "invariant expected app router to be mounted". No search params
+// here means the first-article path stays dormant, which is what these attachment cases want.
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}))
 vi.mock('../WorkspaceProvider', () => ({
   useWorkspace: () => ({
     workspace: { id: 'ws-1', name: 'Client' },

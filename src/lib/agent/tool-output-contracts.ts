@@ -2,10 +2,12 @@ import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
+import { CAROUSEL_STYLE_CONTRACT_REASONS } from '@/lib/content/carousel-style-contract-reasons'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { MAX_LINKS_PER_TOPIC, MAX_SCAN_TOPICS, SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -34,23 +36,9 @@ const carouselStyleContractOutputSchema = z.object({
   fidelityMode: z.enum(['exact_reference', 'brand_adapted']),
   countMismatch: z.boolean(),
   exactPositionMapping: z.boolean(),
-  // Every member of `CarouselStyleContractReason` must appear here. This enum is the STRICT layer;
-  // the safe projection below types `reasonCode` as a plain status string, so a code missing HERE
-  // alone fails the whole `generate_full_pipeline` output union and the model gets nothing.
-  // `single_image_seed_adapted` was already missing when ENG-427 added its own code — a
-  // single-image-seed carousel could not report its contract at all. `carousel-style-contract`'s
-  // own test asserts these two lists agree.
-  reasonCode: z.enum([
-    'selected_style_slide_count_enforced',
-    'selected_style_count_defaulted',
-    'selected_style_count_matches',
-    'selected_style_count_override_confirmed',
-    'brand_adapted_acknowledgement_missing',
-    'partial_style_reference_adapted',
-    'single_image_seed_adapted',
-    'requested_count_exceeded_supported_max',
-    'no_selected_style_count',
-  ]),
+  // ENG-420 — derived, never restated. A missing member here rejects the whole
+  // generate_full_pipeline result at finalize.
+  reasonCode: z.enum(CAROUSEL_STYLE_CONTRACT_REASONS),
   warning: z.string().max(1_000).nullable(),
 })
 
@@ -177,6 +165,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     queuedWork: z.literal('graphic_image').optional(),
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
+    // ENG-548 — the requested length REPLACED one the client confirmed. Declared here for the same
+    // reason the queued markers above are: this schema strips what it does not declare, so omitting
+    // it would delete the notice before the model ever saw it.
+    lengthOverride: z.object({
+      requested: z.number(),
+      confirmedBand: z.string().max(200),
+    }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
     // ENG-217 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Finalize emits this when
@@ -297,11 +292,44 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     bytes: z.number().int().nonnegative(),
     note: z.string(),
   })),
+  read_attachment: outputSchema(z.object({
+    description: z.string(),
+    path: z.string(),
+    note: z.string(),
+  })),
   watch_video: outputSchema(z.object({
     transcript: z.string(),
     breakdown: z.string(),
     source_url: z.string(),
     model: z.string(),
+    note: z.string(),
+  })),
+  /**
+   * ENG-482 — note what is NOT here: no `article_id`, no `source_urls`, no `sources`. The scan is
+   * structurally incapable of being handed to generation as if it were research, which is the
+   * property the issue asks for. `discussion_links` is chatter and is named so it cannot be
+   * mistaken for the source list every other tool calls `source_urls`.
+   */
+  scan_trending: outputSchema(z.object({
+    status: z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable']),
+    platform: z.enum(SCAN_PLATFORMS),
+    platform_label: z.string(),
+    window_hours: z.number(),
+    window_enforced: z.boolean(),
+    topics: z.array(z.object({
+      rank: z.number(),
+      topic: z.string(),
+      why_trending: z.string(),
+      traction: z.string(),
+      discussion_links: z.array(z.string()),
+    })),
+    unreadable_reason: z.string().optional(),
+    discarded_uncorroborated: z.number().optional(),
+    // ENG-482 follow-up — the beat block. Declared in BOTH layers or the model never sees it.
+    subject_scanned: z.string(),
+    subject_source: z.enum(['operator', 'workspace_beat']),
+    beat: z.string().nullable(),
+    off_beat: z.boolean(),
     note: z.string(),
   })),
   remember_desk_habit: outputSchema(z.object({
@@ -311,6 +339,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     signature: z.string(),
     drop_reason: z.string(),
     operator_note: z.string(),
+  })),
+  // ENG-478. `answers` is the prose the model acts on; `skipped` tells it to say what it assumed
+  // rather than quietly inventing an answer the operator never gave.
+  ask_operator: outputSchema(z.object({
+    answers: z.string(),
+    skipped: z.boolean(),
   })),
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
 }
@@ -614,6 +648,15 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     queuedWork: safeOptional(safeValue(z.literal('graphic_image'))),
     status: safeOptional(safeValue(z.literal('queued'))),
     note: safeOptional(safeText),
+    // ENG-548 — declared HERE TOO, for the reason stated four lines up. It was declared only in
+    // TOOL_OUTPUT_SCHEMAS at first, and this layer duly deleted it: the operator still got the
+    // `note` (declared in both) but the model never saw the FIELD. That is the wrong half to lose —
+    // the field exists precisely because a model compresses a two-part result into the shape it
+    // already knows, and prose is the part that gets compressed away.
+    lengthOverride: safeOptional(safeObject({
+      requested: safeCount,
+      confirmedBand: safeStatus,
+    })),
     carouselStyleContract: safeOptional(safeObject({
       slideCount: safeCount,
       requestedSlideCount: safeCount,
@@ -771,11 +814,42 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
     note: safeText,
   })),
+  read_attachment: safeOutputContract(safeObject({
+    description: safeText,
+    path: safeUrl,
+    note: safeText,
+  })),
   watch_video: safeOutputContract(safeObject({
     transcript: safeText,
     breakdown: safeText,
     source_url: safeUrl,
     model: safeStatus,
+    note: safeText,
+  })),
+  /** ENG-482 — the strict twin of the loose shape above. Both layers or the model sees neither. */
+  scan_trending: safeOutputContract(safeObject({
+    status: safeValue(z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable'])),
+    platform: safeValue(z.enum(SCAN_PLATFORMS)),
+    platform_label: safeString(40),
+    window_hours: safeCount,
+    window_enforced: safeBoolean,
+    topics: safeArray(safeObject({
+      rank: safeCount,
+      topic: safeString(200),
+      why_trending: safeString(500),
+      traction: safeString(200),
+      discussion_links: safeArray(safeUrl, MAX_LINKS_PER_TOPIC),
+    }), MAX_SCAN_TOPICS),
+    unreadable_reason: safeOptional(safeText),
+    discarded_uncorroborated: safeOptional(safeCount),
+    // 400, not 200: on a generic ask this field carries the BEAT, capped at BEAT_MAX_CHARS = 400.
+    // `safeString(200)` silently `slice`d it mid-word, so the model was shown a fragment of the
+    // subject it searched while the adjacent `beat` field showed the full string — two contradictory
+    // values in one result, with nothing raising an error.
+    subject_scanned: safeString(400),
+    subject_source: safeValue(z.enum(['operator', 'workspace_beat'])),
+    beat: safeNullable(safeString(400)),
+    off_beat: safeBoolean,
     note: safeText,
   })),
   remember_desk_habit: safeOutputContract(safeObject({
@@ -785,6 +859,10 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     signature: safeString(64),
     drop_reason: safeString(120),
     operator_note: safeString(400),
+  })),
+  ask_operator: safeOutputContract(safeObject({
+    answers: safeString(8_000),
+    skipped: safeValue(z.boolean()),
   })),
   complete_task: safeOutputContract(
     safeObject({ summary: safeString(4_000) }),

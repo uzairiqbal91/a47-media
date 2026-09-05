@@ -19,6 +19,9 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([
+  // ENG-416: required copy that leaves its safe region is a render defect. Overlapping a detected
+  // logo is NOT — the selected reference owns that placement — so it stays a review note.
+  'required_copy_outside_safe_area',
   'body_incomplete',
   'headline_required',
   'body_required',
@@ -53,6 +56,45 @@ const slotMetricSchema = z.object({
   overflow: z.boolean(),
 })
 
+const normalizedBoxSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+})
+
+/** ENG-416 evidence: what the resolver decided, and what the renderer actually placed. */
+const safeAreaSnapshotSchema = z.object({
+  status: z.enum(['pass', 'needs_review', 'fail', 'unknown']),
+  reasonCodes: z.array(reasonCodeSchema).max(50),
+  margins: z.object({
+    top: z.number(),
+    right: z.number(),
+    bottom: z.number(),
+    left: z.number(),
+  }),
+  safeArea: normalizedBoxSchema,
+  protectedRegions: z.array(z.object({
+    kind: z.string().trim().min(1).max(40),
+    box: normalizedBoxSchema,
+  })).max(16),
+  slots: z.array(z.object({
+    name: z.string().trim().min(1).max(40),
+    presence: z.string().trim().min(1).max(20),
+    box: normalizedBoxSchema,
+    requestedBox: normalizedBoxSchema,
+    maxLines: z.number().int().min(0),
+    maxWords: z.number().int().min(0),
+    maxCharacters: z.number().int().min(0),
+    minFontSizePx: z.number().min(0),
+    language: z.string().trim().min(1).max(20),
+    lines: z.number().int().min(0).nullable(),
+    fontSizePx: z.number().nullable(),
+    truncated: z.boolean(),
+    adjustments: z.array(z.string().trim().min(1).max(60)).max(6),
+  })).max(8),
+})
+
 export const carouselQaSlideSnapshotSchema = z.object({
   position: z.number().int().positive(),
   status: qaStatusSchema,
@@ -67,6 +109,10 @@ export const carouselQaSlideSnapshotSchema = z.object({
   asset: z.object({
     type: optionalText,
     reasonCode: optionalText,
+    /** ENG-476 — medium asked of a generated image (`illustration`). Absent on real photos. */
+    imageRegister: z.enum(['illustration']).optional(),
+    /** ENG-476 — researched photo pool size when this slide fell back. */
+    candidateCount: z.number().int().min(0).nullable().optional(),
     sourceUrl: optionalText,
     candidateId: optionalText,
     matchScore: z.number().nullable().optional(),
@@ -79,6 +125,7 @@ export const carouselQaSlideSnapshotSchema = z.object({
     bodyBold: fontSnapshotSchema,
     accent: fontSnapshotSchema,
   }),
+  safeArea: safeAreaSnapshotSchema.optional(),
   copyFit: z.object({
     status: z.enum(['pass', 'rewrite_failed', 'blocked', 'unknown']),
     reasons: z.array(reasonCodeSchema).max(50),
@@ -171,6 +218,69 @@ function fontSnapshot(input: {
   }
 }
 
+function normalizedBox(value: unknown): { x: number; y: number; width: number; height: number } {
+  const box = record(value)
+  return {
+    x: number(box.x) ?? 0,
+    y: number(box.y) ?? 0,
+    width: number(box.width) ?? 0,
+    height: number(box.height) ?? 0,
+  }
+}
+
+/**
+ * ENG-416 evidence read off `layout_metrics[].safeArea`. Absent for legacy renders and for the
+ * AI whole-slide path before its own OCR verification lands — the snapshot stays valid either way.
+ */
+function safeAreaSnapshot(
+  metric: Record<string, unknown>,
+): z.infer<typeof safeAreaSnapshotSchema> | undefined {
+  const audit = record(metric.safeArea)
+  if (!audit.slots && !audit.safeArea) return undefined
+  const margins = record(audit.margins)
+  const status = audit.status === 'pass' || audit.status === 'needs_review' || audit.status === 'fail'
+    ? audit.status
+    : 'unknown'
+  const parsed = safeAreaSnapshotSchema.safeParse({
+    status,
+    reasonCodes: boundedReasonCodes(
+      Array.isArray(metric.safeAreaReasonCodes) ? metric.safeAreaReasonCodes : [],
+    ),
+    margins: {
+      top: number(margins.top) ?? 0,
+      right: number(margins.right) ?? 0,
+      bottom: number(margins.bottom) ?? 0,
+      left: number(margins.left) ?? 0,
+    },
+    safeArea: normalizedBox(audit.safeArea),
+    protectedRegions: records(audit.protectedRegions).map((region) => ({
+      kind: text(region.kind) ?? 'unknown',
+      box: normalizedBox(region.box),
+    })),
+    slots: records(audit.slots).map((slot) => {
+      const budget = record(slot.budget)
+      return {
+        name: text(slot.name) ?? 'unknown',
+        presence: text(slot.presence) ?? 'optional',
+        box: normalizedBox(slot.box),
+        requestedBox: normalizedBox(slot.requestedBox),
+        maxLines: Math.max(0, Math.trunc(number(budget.maxLines) ?? 0)),
+        maxWords: Math.max(0, Math.trunc(number(budget.maxWords) ?? 0)),
+        maxCharacters: Math.max(0, Math.trunc(number(budget.maxCharacters) ?? 0)),
+        minFontSizePx: Math.max(0, number(budget.minFontSizePx) ?? 0),
+        language: text(budget.language) ?? 'latin',
+        lines: number(slot.lines) ?? null,
+        fontSizePx: number(slot.fontSizePx) ?? null,
+        truncated: boolean(slot.truncated) ?? false,
+        adjustments: Array.isArray(slot.adjustments)
+          ? slot.adjustments.map(text).filter((value): value is string => Boolean(value)).slice(0, 6)
+          : [],
+      }
+    }).slice(0, 8),
+  })
+  return parsed.success ? parsed.data : undefined
+}
+
 function safeSummary(
   status: CarouselQaStatus,
   renderedCount: number,
@@ -213,6 +323,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       reasons.push('copy_fit_exhausted', 'required_copy_unrenderable')
       if (Array.isArray(metric.copyFitReasons)) reasons.push(...metric.copyFitReasons)
     }
+    const safeArea = safeAreaSnapshot(metric)
+    if (safeArea) reasons.push(...safeArea.reasonCodes)
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
     if ((number(metric.fitScale) ?? 1) < 0.94) reasons.push('copy_fit_below_threshold')
@@ -267,6 +379,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       asset: {
         type: text(decision.asset_type),
         reasonCode: text(decision.reason_code),
+        imageRegister: decision.image_register === 'illustration' ? 'illustration' : undefined,
+        candidateCount: number(decision.candidate_count) ?? null,
         sourceUrl: text(decision.source_url),
         candidateId: text(decision.candidate_id),
         matchScore: number(decision.match_score) ?? null,
@@ -292,6 +406,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
           loaded: metric.accentFontLoaded,
         }),
       },
+      ...(safeArea ? { safeArea } : {}),
       copyFit: {
         status: metric.copyFitStatus === 'pass' ||
           metric.copyFitStatus === 'rewrite_failed' ||
@@ -340,7 +455,12 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
   })
 }
 
-export function summarizeCarouselQa(snapshot: CarouselQaSnapshot): CarouselQaSummary {
+// Takes either shape: it reads only the five fields `carouselQaSummarySchema` requires, which
+// every renderer writes. ENG-526 widened the parameter so an `ai_reference` snapshot — which
+// satisfies the summary but not the layered per-slide schema — can be summarized too.
+export function summarizeCarouselQa(
+  snapshot: CarouselQaSnapshot | CarouselQaSummary,
+): CarouselQaSummary {
   return carouselQaSummarySchema.parse({
     status: snapshot.status,
     renderedCount: snapshot.renderedCount,
@@ -355,10 +475,70 @@ export function readCarouselQaSnapshot(value: unknown): CarouselQaSnapshot | nul
   return parsed.success ? parsed.data : null
 }
 
-export function readCarouselQaFromCarouselCopy(value: unknown): CarouselQaSnapshot | null {
+/**
+ * Read the five fields EVERY renderer writes, whatever else its snapshot carries.
+ *
+ * One spelling of a projection that existed in three places — `deriveQaFromSnapshot`
+ * (`render-carousel-variants.ts`), the agent's checkpoint read (`handlers/content.ts`) and the
+ * gate reader below. They were not identical, so they could drift on the next schema change, which
+ * is the divergence `carouselRequiresQaEvidence` exists to prevent.
+ *
+ * Fails CLOSED on a version it does not know. `carouselQaSummarySchema` carries no `version`
+ * field, so without this guard a future `version: 2` snapshot — or a v1 snapshot invalidated by a
+ * later tightening of `carouselQaSlideSnapshotSchema` — would silently degrade to five fields and
+ * be judged under v1 semantics. Declaring a version means declaring THIS one.
+ */
+export function readCarouselQaSummary(value: unknown): CarouselQaSummary | null {
+  const snapshot = record(value)
+  if ('version' in snapshot && snapshot.version !== CAROUSEL_QA_SNAPSHOT_VERSION) return null
+  const parsed = carouselQaSummarySchema.safeParse({
+    status: snapshot.status,
+    renderedCount: snapshot.renderedCount,
+    expectedCount: snapshot.expectedCount,
+    reasonCodes: snapshot.reasonCodes,
+    safeSummary: snapshot.safeSummary,
+  })
+  return parsed.success ? parsed.data : null
+}
+
+/**
+ * ENG-526 — read the evidence, whichever renderer wrote it.
+ *
+ * `carouselQaSnapshotSchema` describes what `html_css` can measure: it lays the slide out itself,
+ * so every slide carries `style`, `asset`, `fonts` and `copyFit`. `ai_reference` asks the model to
+ * draw the whole slide — there is no text object to measure — so it writes none of those four and
+ * its snapshot never satisfied the full schema. The reader returned null, the gate read null as
+ * "not rendered yet", and 254 of 277 gated carousels on production could be neither approved nor
+ * published. Re-rendering, the remedy the gate's own comment recommends, reproduced it exactly.
+ *
+ * The per-slide shape is the whole cause for most of them and not quite all of it: measured on
+ * production 2026-09-04, 236 of 259 `ai_reference` snapshots DO carry `runId`, `generatedAt`,
+ * `contentOutputId` and `paletteStatus`, and fail the full schema only on their slides; the
+ * remaining 23 lack those four as well. Either way the summary is the part all 259 do write.
+ *
+ * This is not a relaxation. `carouselQaHasHardBlocker` reads `status`, `reasonCodes` and the two
+ * counts — all required by `carouselQaSummarySchema` — and is already typed to accept a summary. A
+ * failed or short render is still refused. Evidence that is genuinely absent, too thin to satisfy
+ * even the summary, or stamped with a version we do not know still returns null and still blocks,
+ * which is what keeps the ENG-197 gate a gate.
+ *
+ * What it does NOT establish is anything measured per slide. `ai_reference` writes no
+ * `layout_metrics`, so `buildCarouselQaSnapshot` never runs for it and it can emit no safe-area
+ * evidence: `required_copy_outside_safe_area` (ENG-416) is unreachable on this path, and for a
+ * COMPLETE `ai_reference` render no reason code it can produce is in
+ * `HARD_CAROUSEL_QA_REASON_CODES`. The gate here therefore means "every slide rendered, under a
+ * version we understand" — which is the whole of what this renderer can evidence — and the visual
+ * check remains a human one. Do not read a passing gate as a measured layout.
+ *
+ * The agent path at `handlers/content.ts` already parsed its checkpoint QA this way. The HTTP
+ * routes disagreeing with it is the divergence `carouselRequiresQaEvidence` exists to prevent.
+ */
+export function readCarouselQaFromCarouselCopy(
+  value: unknown,
+): CarouselQaSnapshot | CarouselQaSummary | null {
   const copy = record(value)
   const metadata = record(copy.render_metadata)
-  return readCarouselQaSnapshot(metadata.qa_snapshot)
+  return readCarouselQaSnapshot(metadata.qa_snapshot) ?? readCarouselQaSummary(metadata.qa_snapshot)
 }
 
 /**
@@ -394,5 +574,11 @@ export function carouselQaHasHardBlocker(
 ): boolean {
   if (!qa) return false
   if (qa.status === 'failed') return true
+  // A short render is a blocker on its own arithmetic. The full schema's mandatory `slides` array
+  // was the only structural corroboration that an incomplete render also says `status: 'failed'`,
+  // and a summary does not carry it — so check the counts the summary DOES carry, rather than
+  // trusting a writer we have not seen to set the status. Measured on production 2026-09-04:
+  // 0 of 277 gated carousels are newly blocked by this line, so it guards the future, not the past.
+  if (qa.renderedCount < qa.expectedCount) return true
   return qa.reasonCodes.some((reason) => HARD_CAROUSEL_QA_REASON_CODES.has(reason))
 }

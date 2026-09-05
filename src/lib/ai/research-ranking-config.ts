@@ -131,6 +131,21 @@ export const AUTHORITY_SIGNAL_WEIGHTS = Object.freeze({
   pressReleaseWire: -0.25,
   /** An aggregator or roundup page — someone else's reporting, one hop removed. */
   aggregator: -0.2,
+  /**
+   * ENG-339 — the client's own CONFIRMED tier-1 outlet for their region.
+   *
+   * Sized between the aggregator penalty and the primary-source bonus, deliberately. In news
+   * posture (authority weight 0.24) it moves total score by 0.06: more than the aggregator penalty
+   * costs (0.048), less than the gap between an on-topic and a tangential source (0.12). So a
+   * declared outlet outranks an undeclared one of equal quality, and never outranks a source that
+   * is actually more about the topic. In evergreen (authority 0.40) it is worth 0.10, which is
+   * right — evergreen zeroes recency and leans on authority to carry the ordering.
+   *
+   * This is NOT a masthead tier list (R8/KD3). The only outlets that can ever score it are the ones
+   * a named client wrote down and a person confirmed. A workspace that has confirmed nothing scores
+   * exactly as ENG-335 shipped it, which is every workspace in production as of 2026-08-31.
+   */
+  clientDeclaredTier1: 0.25,
 })
 
 /**

@@ -6,11 +6,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { FULL_AGGRESSION_CONFIG } from './config'
 import { filterForBaseline, filterText, selectSentencesToRewrite, type FilterInput } from './filter'
 import { MAX_STRUCTURAL_REWRITES } from './rewrite-span'
-import { scanText } from './rules'
+import { countWords, scanText } from './rules'
 
 const base = (over: Partial<FilterInput> & { text: string }): FilterInput => ({
   surface: over.surface ?? 'written',
   config: over.config ?? FULL_AGGRESSION_CONFIG,
+  language: over.language === undefined ? 'en' : over.language,
   disclaimerTexts: over.disclaimerTexts ?? [],
   outletNames: over.outletNames ?? [],
   ...over,
@@ -57,26 +58,52 @@ describe('R11 — a declaration exempts a pattern for this piece only (AE6)', ()
 })
 
 describe('R25 — an ambiguous instance routes only when its sentence carries another flag', () => {
-  it('routes an ambiguous dash when the sentence is itself flagged (AE9)', () => {
-    // Three dashes to trip the em dash rate gate; the first sentence also carries a vague
-    // attribution, so its dash has company and the sentence qualifies.
+  /**
+   * ENG-447 (R7, KTD6) TOOK EM DASHES OUT OF THIS RULE, AND NOTHING ELSE.
+   *
+   * R25's cost rule still governs every genuinely ambiguous instance: a word like `robust`, which
+   * has no context-free replacement, is recorded and left unless its sentence is flagged for some
+   * other reason. What changed is that an unrepairable em dash is no longer *ambiguous* — R7 says
+   * it must go, so it is `structural` and routes by itself. These two tests keep asserting R25 on a
+   * pattern R25 still owns, and the pair below asserts the carve-out, so the diff shows the policy
+   * moving rather than a deleted guard.
+   */
+  it('routes an ambiguous instance when the sentence is itself flagged (AE9)', () => {
     const text =
-      'Analysts say the budget passed — the clinics had already closed. Costs rose — the schools shut. Aid fell — the wards emptied.'
-    const flags = scanText(text, ['em-dash', 'vague-attribution'])
-    expect(flags.some((f) => f.patternId === 'em-dash' && f.disposition === 'ambiguous')).toBe(true)
+      'Analysts say the robust package passed. Costs rose in a robust way, quietly, over the year.'
+    const flags = scanText(text, ['banned-vocabulary', 'vague-attribution'])
+    expect(flags.some((f) => f.patternId === 'banned-vocabulary' && f.disposition === 'ambiguous')).toBe(true)
     const targets = selectSentencesToRewrite(text, flags)
+    // Only the first sentence qualifies: its ambiguous `robust` has company.
     expect(targets).toHaveLength(1)
-    expect(targets[0]!.flags.map((f) => f.patternId).sort()).toEqual(['em-dash', 'vague-attribution'])
+    expect(targets[0]!.flags.map((f) => f.patternId).sort()).toEqual(['banned-vocabulary', 'vague-attribution'])
   })
 
-  it('leaves a lone ambiguous dash in place, with NO model call (AE18)', async () => {
-    // Three dashes to trip the rate gate, none of them repairable, and nothing else flagged.
-    const text =
-      'The budget passed — the clinics had already closed. Costs rose — the schools had shut too. Aid fell — the wards had emptied.'
+  it('leaves a lone ambiguous instance in place, with NO model call (AE18)', async () => {
+    const text = 'The robust package passed on Tuesday afternoon without a recorded vote.'
     const result = await filterText(base({ text, rewrite: neverCalled as never }))
     expect(result.text).toBe(text)
     expect(neverCalled).not.toHaveBeenCalled()
-    expect(result.record.unfiltered.some((u) => u.patternId === 'em-dash')).toBe(true)
+    expect(result.record.unfiltered.some((u) => u.patternId === 'banned-vocabulary')).toBe(true)
+  })
+
+  it('ENG-447: a LONE unrepairable dash now routes on its own, and costs a model call', async () => {
+    // The behaviour this block used to forbid. It is the price of R7: seven of the eight em-dash
+    // sub-classes reach zero only through sentence repair, so a dash with no company has to be
+    // allowed to pay for one. The per-piece cap and the seam deadline are the cost bound now.
+    const text = 'The budget passed — the clinics had already closed.'
+    const result = await filterText(
+      base({ text, rewrite: stubRewriter((s) => s.replace(' — ', '. ')) as never }),
+    )
+    expect(result.text).toBe('The budget passed. the clinics had already closed.')
+    expect(result.record.rewrites.attempted).toBe(1)
+  })
+
+  it('ENG-447: an appositive dash is still repaired for free, never sent to a model', async () => {
+    const text = 'The regulator moved first — a rare step.'
+    const result = await filterText(base({ text, rewrite: neverCalled as never }))
+    expect(result.text).toBe('The regulator moved first, a rare step.')
+    expect(neverCalled).not.toHaveBeenCalled()
   })
 })
 
@@ -205,5 +232,56 @@ describe('the residual entry point (R21)', () => {
   it('never edits inside a protected region', () => {
     const text = 'Run `utilized()` first and then the team utilized a tool.'
     expect(filterForBaseline(text)).toContain('`utilized()`')
+  })
+})
+
+describe('ENG-447 U1 (KTD10) — the record carries what the tile has to count', () => {
+  /**
+   * `fired` counts the WRITER'S DRAFT. A post-generation filter can only ever lower the number of
+   * tells a reader meets, and never lowers `fired`, so a tile built on it would show a flat line
+   * through a successful switch-on. `shippedFired` is a re-scan of the text that actually ships.
+   */
+  it('shippedFired re-scans the FINAL text: a swapped tell is absent from it, a left-in one present', async () => {
+    // `utilized` has a context-free replacement and is swapped. The lone appositive-free dash in
+    // the second sentence has no mechanical repair here, so it stays and must still be counted.
+    const text = 'The team utilized a tool. Analysts say the market moved.'
+    // The identity rewriter stands in for the real one failing to remove the tell: the sentence
+    // comes back as it went in, so the vague attribution SHIPS and must be counted as shipped.
+    const result = await filterText(base({ text, rewrite: stubRewriter() as never }))
+
+    expect(result.text).toContain('used')
+    const fired = new Map(result.record.fired.map((f) => [f.patternId, f.instances]))
+    const shipped = new Map((result.record.shippedFired ?? []).map((f) => [f.patternId, f.instances]))
+
+    // The draft had the banned word; the shipped text does not.
+    expect(fired.get('banned-vocabulary')).toBe(1)
+    expect(shipped.get('banned-vocabulary')).toBeUndefined()
+    // The vague attribution is structural with no rewriter available, so it ships and is counted.
+    expect(fired.get('vague-attribution')).toBe(1)
+    expect(shipped.get('vague-attribution')).toBe(1)
+  })
+
+  it('records the shipped word count, so a rate is computable without re-reading the body', async () => {
+    const text = 'The team utilized a robust framework to deliver the result on time today.'
+    const result = await filterText(base({ text, rewrite: neverCalled as never }))
+    expect(result.record.words).toBe(countWords(result.text))
+    expect(result.record.words).toBeGreaterThan(0)
+  })
+
+  it('a piece the filter left alone still carries both fields', async () => {
+    const text = 'The central bank raised its policy rate by 25 basis points on Tuesday.'
+    const result = await filterText(base({ text, rewrite: neverCalled as never }))
+    expect(result.text).toBe(text)
+    expect(result.record.words).toBe(countWords(text))
+    expect(result.record.shippedFired).toEqual([])
+  })
+
+  it('a kill-switched pass reports zero words and zero shipped tells, not undefined', async () => {
+    // The tile divides by words. A disabled pass that recorded `words: undefined` would either
+    // crash the loader or, worse, be coerced to a rate of zero and read as a clean workspace.
+    const text = 'The team utilized a robust framework — finally.'
+    const result = await filterText(base({ text, declaration: { disabled: true }, rewrite: neverCalled as never }))
+    expect(result.record.words).toBe(0)
+    expect(result.record.shippedFired).toEqual([])
   })
 })

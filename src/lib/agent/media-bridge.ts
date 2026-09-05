@@ -30,6 +30,7 @@ import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { categoryForModality, type ContentModality } from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
 import type { ContentClass } from '@/lib/content/content-class'
+import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 export type MediaGenerationTable = 'ai_avatar_generations' | 'ai_video_generations'
@@ -277,16 +278,29 @@ export async function linkGenerationToWorkspace(params: {
       status: videoStatus,
       client_workspace_id: workspaceId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
-      metadata: {
-        agent_media: {
-          table: generationRef.table,
-          id: genId,
-          modality,
-          // The recorded half of the no-pin policy: WHY this run carries no voice. Absent on a
-          // pinned run, so its presence is itself the marker.
-          ...(anchors.lensVersionId === null ? { lens_unpinned_reason: anchors.lensReason } : {}),
+      // ENG-447 U4 (R18, KTD9) — the explicit NO-TEXT record, written where the run is created.
+      //
+      // This payload is a POINTER to a generated media file: `kind`, `modality`,
+      // `source_generation_id` and a title, with no reader-facing prose in it at all. It never
+      // reaches the pipeline's seam block, so it never writes a filter record — and five completed
+      // video runs in the 30 days to 2026-08-29 are exactly this shape.
+      //
+      // "No record" cannot say whether the piece had no text or whether a field reader is missing
+      // for a shape that does. Writing the claim down turns a silence into a checkable fact, which
+      // is the same rule this repo applies to a correct skip anywhere else.
+      metadata: withNoReaderFacingTextRecord(
+        {
+          agent_media: {
+            table: generationRef.table,
+            id: genId,
+            modality,
+            // The recorded half of the no-pin policy: WHY this run carries no voice. Absent on a
+            // pinned run, so its presence is itself the marker.
+            ...(anchors.lensVersionId === null ? { lens_unpinned_reason: anchors.lensReason } : {}),
+          },
         },
-      },
+        { payloadKind: AGENT_MEDIA_CONTENT_KIND },
+      ),
     })
     .select('id')
     .single()

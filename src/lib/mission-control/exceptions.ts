@@ -22,6 +22,7 @@ export type ExceptionKind =
   | 'content_review'
   | 'failed_run'
   | 'failed_task'
+  | 'automation_barren'
   | 'agent_dispatch_stuck'
   | 'agent_wait_stuck'
   | 'agent_effect_indeterminate'
@@ -41,10 +42,18 @@ export interface WorkspaceException {
   createdAt: string
 }
 
-/** Most urgent first: a blocked publish beats an unreviewed draft beats a dead run. */
+/**
+ * Most urgent first: a blocked publish beats an unreviewed draft beats a dead run.
+ *
+ * `automation_barren` outranks `failed_run` deliberately. A failed run is one lost attempt inside a
+ * turn that usually retries and delivers seconds later — on 2026-08-30 every one of the eight did.
+ * A barren automation is a client receiving nothing, hour after hour, and it is the only lane here
+ * that already knows it is repeating.
+ */
 const KIND_PRIORITY: Record<ExceptionKind, number> = {
   compliance_approval: 0,
   content_review: 1,
+  automation_barren: 1,
   failed_run: 2,
   failed_task: 3,
   agent_dispatch_stuck: 3,
@@ -68,6 +77,33 @@ const KIND_PRIORITY: Record<ExceptionKind, number> = {
  * get newer"), so the cap and the sort agree rather than fight.
  */
 const LANE_LIMIT = 100
+
+/**
+ * How far back the barren-automation lane looks, in hours.
+ *
+ * ─── Why this lane is time-boxed when no other lane is ───
+ *
+ * Every other lane holds rows that STAY true until someone acts: a failed run is failed forever,
+ * which is why `runs` has accumulated 68 of them and none will ever clear. A barren automation is
+ * a rate, not an event, and the only useful question about it is "is this client getting nothing
+ * RIGHT NOW". A rolling window answers that and — uniquely here — clears itself once the
+ * automation starts delivering again, so a fixed client stops shouting without anyone dismissing
+ * anything.
+ *
+ * 24h also matches the slowest schedule that exists (daily), so a daily automation gets exactly
+ * one chance to appear rather than none.
+ */
+const BARREN_WINDOW_HOURS = 24
+
+/**
+ * Ceiling on the barren-automation scan.
+ *
+ * Deliberately far above the real rate — 68 unattended turns in the last SEVEN days — because this
+ * lane counts rather than samples: unlike the capped lanes, a truncated fetch here would understate
+ * "9 of 9" as "4 of 4" and quietly turn a total outage into a rounding error. If the cap is ever
+ * reached the queue reports `partial`, because at that point the count is a floor.
+ */
+const BARREN_SCAN_LIMIT = 1000
 
 function agentExceptionKind(row: {
   status: string | null
@@ -193,9 +229,11 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
 
   const workspaceIds = Array.from(workspaces.keys())
 
+  const barrenSince = new Date(Date.now() - BARREN_WINDOW_HOURS * 60 * 60 * 1000).toISOString()
+
   // `count: 'exact'` gives the TRUE size of each lane even though we only fetch LANE_LIMIT of it.
   // That is what lets the cap be honest instead of silent.
-  const [approvals, reviews, failures, failedTasks, agentTasks] = await Promise.all([
+  const [approvals, reviews, failures, failedTasks, agentTasks, doneTasks, recentRuns] = await Promise.all([
     service
       .from('compliance_pieces')
       .select('id, client_workspace_id, created_at, language', { count: 'exact' })
@@ -240,6 +278,39 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       .in('status', ['waiting', 'cancelling', 'needs_reconciliation'])
       .order('created_at', { ascending: true })
       .limit(LANE_LIMIT),
+
+    // ─── The barren-automation lane (Shahroz outage, 2026-08-30) ───
+    //
+    // `completed`, not `failed`. That word is the whole reason this lane exists: an unattended turn
+    // that tried nine times, produced nothing and apologised to the client is recorded as COMPLETED,
+    // because the agent's turn did finish — it just finished by giving up. It never reached
+    // `generate` successfully, so no `runs` row was ever written either. Nine consecutive hours of a
+    // client receiving nothing therefore matched the failed-runs lane (no run), the failed-tasks
+    // lane (not failed) and the stuck-agent lane (not stuck) — three lanes, and it fell between all
+    // of them. Meanwhile the queue confidently surfaced eight run failures that had all already
+    // retried and delivered.
+    //
+    // The test is deliberately "did any content come out", not "did an error occur": an outcome
+    // lane cannot be talked out of firing by an agent that believes it succeeded.
+    service
+      .from('agent_tasks')
+      .select('id, workspace_id, conversation_id, created_at')
+      .in('workspace_id', workspaceIds)
+      .eq('status', 'completed')
+      .in('trigger_type', ['automation', 'cron'])
+      .gte('created_at', barrenSince)
+      .order('created_at', { ascending: true })
+      .limit(BARREN_SCAN_LIMIT),
+
+    // Which conversations actually produced a run in the window. Fetched by workspace + time rather
+    // than by a list of conversation ids: the id list would be an unbounded `in(...)` in a URL, and
+    // this is the same handful of rows either way.
+    service
+      .from('runs')
+      .select('conversation_id')
+      .in('client_workspace_id', workspaceIds)
+      .gte('created_at', barrenSince)
+      .limit(BARREN_SCAN_LIMIT),
   ])
 
   const exceptions: WorkspaceException[] = []
@@ -359,18 +430,99 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
     })
   }
 
+  /**
+   * One row per CLIENT, not per firing.
+   *
+   * An hourly automation that is dead produces 24 barren turns a day and would bury every other
+   * lane inside two days — the queue would technically be correct and practically unreadable. What
+   * an operator has to act on is the client, and the repeat count is the evidence that it is not a
+   * one-off: "9 of 9" is a different sentence from "1 of 9" and only the rollup can say either.
+   *
+   * `agent_tasks` carries no automation id, so the workspace is also the finest grouping available.
+   * A client with two automations, one healthy, reads as "9 of 17" — still true, still worth
+   * opening, and the workspace is where the operator lands to tell them apart.
+   */
+  const producedConversations = new Set(
+    ((recentRuns.data ?? []) as Array<{ conversation_id: string | null }>)
+      .map((r) => r.conversation_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0),
+  )
+
+  const barrenByWorkspace = new Map<
+    string,
+    { barren: number; attempted: number; oldest: string }
+  >()
+  for (const task of (doneTasks.data ?? []) as Array<{
+    id: string
+    workspace_id: string
+    conversation_id: string | null
+    created_at: string
+  }>) {
+    if (!workspaces.has(task.workspace_id)) continue
+    const entry = barrenByWorkspace.get(task.workspace_id)
+      ?? { barren: 0, attempted: 0, oldest: task.created_at }
+    entry.attempted += 1
+    // A turn whose conversation produced a run delivered something. Every automation firing opens
+    // its OWN conversation (68 firings, 68 conversations over the last week), so a run carrying
+    // this conversation id belongs to this turn and to no other.
+    if (!task.conversation_id || !producedConversations.has(task.conversation_id)) {
+      entry.barren += 1
+      // Oldest BARREN firing — when this client's silence started, which is the age the queue
+      // sorts on. The attempted count must not drag the age older than the actual problem.
+      if (entry.barren === 1 || task.created_at < entry.oldest) entry.oldest = task.created_at
+    }
+    barrenByWorkspace.set(task.workspace_id, entry)
+  }
+
+  for (const [workspaceId, entry] of barrenByWorkspace) {
+    if (entry.barren === 0) continue
+    const name = workspaces.get(workspaceId)
+    if (!name) continue
+    const allOfThem = entry.barren === entry.attempted
+    exceptions.push({
+      id: `barren:${workspaceId}`,
+      kind: 'automation_barren',
+      workspaceId,
+      workspaceName: name,
+      title: allOfThem && entry.attempted > 1
+        ? 'Automations are producing nothing'
+        : 'An automated run produced nothing',
+      detail:
+        `${entry.barren} of ${entry.attempted} automated run${entry.attempted === 1 ? '' : 's'} in the `
+        + `last ${BARREN_WINDOW_HOURS} hours finished without creating any content. `
+        + 'The runs report themselves as completed, so nothing else here reports them.',
+      href: `/w/${workspaceId}`,
+      createdAt: entry.oldest,
+    })
+  }
+
   // The true size of every lane, BEFORE the cap — so a truncated queue can say so.
+  //
+  // The barren lane contributes the number of CLIENTS it emits, not the number of barren runs it
+  // counted, so `total` keeps matching what the queue actually renders.
   const total =
     (approvals.count ?? 0) +
     (reviews.count ?? 0) +
     (failures.count ?? 0) +
     (failedTasks.count ?? 0) +
-    (agentTasks.count ?? 0)
+    (agentTasks.count ?? 0) +
+    [...barrenByWorkspace.values()].filter((e) => e.barren > 0).length
 
   // A lane that errored contributed zero items AND zero to `total`, so the sum above is a floor.
-  const partial = [approvals, reviews, failures, failedTasks, agentTasks].some(
+  //
+  // The barren lane is a floor for a SECOND reason the other lanes do not have: it is derived from
+  // two queries, and a failure in EITHER direction lies quietly. If `doneTasks` fails there is
+  // nothing to judge; if `recentRuns` fails the produced-set is empty and every turn in the window
+  // looks barren. Both are read as partial rather than trusted.
+  //
+  // Hitting the scan ceiling is also partial: past it, "9 of 9" is no longer a count.
+  const barrenScanTruncated =
+    (doneTasks.data?.length ?? 0) >= BARREN_SCAN_LIMIT
+    || (recentRuns.data?.length ?? 0) >= BARREN_SCAN_LIMIT
+
+  const partial = [approvals, reviews, failures, failedTasks, agentTasks, doneTasks, recentRuns].some(
     (lane) => lane.error != null,
-  )
+  ) || barrenScanTruncated
   if (partial) {
     console.error('[exceptions] at least one lane failed to load; counts are a floor', {
       approvals: approvals.error?.message,
@@ -378,6 +530,9 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       failures: failures.error?.message,
       failedTasks: failedTasks.error?.message,
       agentTasks: agentTasks.error?.message,
+      doneTasks: doneTasks.error?.message,
+      recentRuns: recentRuns.error?.message,
+      barrenScanTruncated,
     })
   }
 

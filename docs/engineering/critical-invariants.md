@@ -1,7 +1,7 @@
 # Critical Engineering Invariants
 
 **Status:** Current cross-cutting safety reference
-**Last reviewed:** August 29, 2026
+**Last reviewed:** September 1, 2026
 
 This document records engineering hazards that are difficult to infer from one implementation site. Read the relevant section before changing database access, authorization, publishing, source handling, writing constraints, durable agent effects, media billing, or deployment boundaries.
 
@@ -10,7 +10,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 ## Database
 
 - Never query `brand_kits` directly. Use `resolvePersonalBrandKit` for reads and `getOrCreatePersonalBrandKitId` for writes in `src/lib/brand/personal-brand-kit.ts`; direct legacy `publisher_id` filtering breaks after workspace migration.
-- Article privacy depends on the app-code filter `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`; `news` RLS does not provide a backstop.
+- `news` RLS (ENG-340) enforces `source_type = 'editorial' OR publisher_id = auth.uid()` for authenticated reads. Keep the matching app-code `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` on user-facing queries as explicit product scope; service-role pipelines bypass RLS by design.
 - Validate cursor timestamps and UUIDs before interpolation.
 - Every `credits` column is shipped to browsers through Supabase Realtime; never add sensitive columns.
 - The writer reads the current saved editorial guideline, not the last approved version. Approval is a recorded milestone, not a switch; never restore an `is_approved` read filter.
@@ -30,14 +30,16 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 - A pasted URL is the source. If unreadable, return no content; never replace it with a search fallback.
 - Social-host exemptions require a reader adapter. Social-only cited sets are `factual_unverified`, never `creative`.
 - `ClaimCheckResult.overridable` is true only for a completed adverse verdict, never a judge failure or skip. The server recomputes `body_hash`; the agent cannot self-acknowledge. Opus 5 claim checks need calling surfaces longer than the judge's 60-second timeout.
-- Constraint enforcement runs only at the writer article seam through the whole-piece loop. Keep every shipped slop pattern detect-only; do not revive the Haiku span rewriter.
+- Constraint enforcement runs only at the writer article seam through the whole-piece annotation loop. Do not revive the Haiku span rewriter.
+- Two named slop configs exist (ENG-447). `SHIPPED_SLOP_CONFIG` keeps every pattern detect-only; do not edit that literal — tests pin it. `LIVE_SLOP_CONFIG` edits catalogue tells and leaves the four lens ids detect-only so the annotation loop repairs them. The live switch is `SLOP_FILTER_LIVE_ENABLED === 'true'` AND `SLOP_FILTER_LIVE_WORKSPACES` naming the workspace (fail closed; `*` only as the sole entry). Unset means shipped behaviour everywhere.
+- The same live switch widens the loop's licence from four lens ids to twenty. It must not widen the seam, and it must not annotate mechanical tells — swaps run first.
 - Constraint enforcement is enabled only when both `CONSTRAINT_ENFORCEMENT_ENABLED === 'true'` and `CONSTRAINT_ENFORCEMENT_WORKSPACES` include the workspace. Both halves fail closed.
 - Every decline writes a record. Preserve the explicit `declarationLoadFailed` flag. Unconfirmed workspaces receive `HOUSE_DEFAULT_CONSTRAINTS`, with both forbid flags false.
 - The fidelity comparator must not fire on a sentence split produced by the loop's own repair.
 
 ## Durable agent and media
 
-- Newsroom chat uses Vercel Workflow DevKit, never Trigger.dev. `WorkflowAgent` is the only chat runtime; do not restore a request-bound loop or runtime flag.
+- Newsroom chat uses Vercel Workflow DevKit, never Trigger.dev. `WorkflowAgent` is the only chat runtime; do not restore a request-bound loop or runtime flag. Discover tools from the registry: `ask_operator` is the only question path and is headless-forbidden; `read_attachment` vision-reads an operator-attached image as context, never as a source.
 - Side effects go through the durable effect ledger. `indeterminate` is not `failed`: escalate it for human review and do not refund automatically.
 - An `idempotencyKey` does not guarantee exactly-once execution. `registration.timeoutMs` only covers the isolated executor path.
 - Agent routing reuses existing generators; do not add parallel generators or store chain-of-thought.
@@ -50,6 +52,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 ## Build and merge safety
 
 - Do not use `next/dynamic` with `{ ssr: false }` in Server Components.
+- The workflow runtime admits no Node.js built-ins. `src/lib/agent/tool-registrations.ts` and everything it statically imports must stay pure; Node-only modules are reached by dynamic import from `agent-tools.ts`. Neither `tsc` nor the test suite can see a violation — only `npm run build`.
 - `/api/webhook/n8n-images` must await its response; `imageUrls` and `sourceImageUrls` are JSON arrays, and source URLs need `/public/`.
 - The template manifest lives in `S-W-Leong/a47-10x-team-plugins`. An expired Vercel `GITHUB_TOKEN` breaks prebuild.
 - After merging upstream, inspect `git diff HEAD~1 HEAD --stat`; never resolve the whole merge by accepting one side.

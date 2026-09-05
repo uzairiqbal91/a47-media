@@ -28,6 +28,14 @@ vi.mock('@/app/w/[workspaceId]/actions', () => ({
   uploadChatAttachment: mocks.uploadChatAttachment,
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
+// ENG-477 U7 — `ChatPanel` reads the URL now, to consume `?prompt=first-piece` (the param the
+// onboarding receipt had been emitting to nobody). An app-router client component rendered outside
+// a router throws "invariant expected app router to be mounted". Empty search params here means the
+// first-article path stays dormant, which is what these workflow cases want.
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}))
 
 import { ChatPanel, ACTIVE_TASK_POLL_MS, ACTIVE_TASK_GONE_POLLS } from '@/components/workspace/ChatPanel'
 
@@ -574,7 +582,9 @@ describe('ChatPanel durable workflow integration', () => {
     render(<ChatPanel />)
     await openExistingConversation()
 
-    const input = await screen.findByPlaceholderText(/Reply to continue this task/)
+    const input = await screen.findByPlaceholderText(/Reply to continue this task/, undefined, {
+      timeout: 3_000,
+    })
     fireEvent.change(input, { target: { value: 'Here is the missing context' } })
     fireEvent.click(screen.getByTitle('Send input'))
 

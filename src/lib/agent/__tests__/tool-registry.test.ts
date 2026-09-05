@@ -20,6 +20,28 @@ import {
 } from '@/lib/content/carousel-style-contract'
 
 const SAFE_SUCCESS_DATA: Record<string, unknown> = {
+  // ENG-482 — deliberately carries NO article_id and NO source_urls. A scan is discovery: if this
+  // fixture ever grows either field, the round-trip suites below would start proving the opposite of
+  // the property the tool exists to guarantee.
+  scan_trending: {
+    status: 'found',
+    platform: 'x',
+    platform_label: 'X',
+    window_hours: 48,
+    window_enforced: true,
+    topics: [{
+      rank: 1,
+      topic: 'UAE open finance licensing',
+      why_trending: 'CBUAE published new participant rules.',
+      traction: 'low',
+      discussion_links: ['https://x.com/a/status/1'],
+    }],
+    subject_scanned: 'UAE banking and fintech regulation',
+    subject_source: 'operator',
+    beat: 'banking, fintech — for GCC finance professionals',
+    off_beat: false,
+    note: 'Leads, not sources.',
+  },
   research_topic: {
     article_id: 'a',
     title: 't',
@@ -211,6 +233,11 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     bytes: 1024,
     note: 'Temporary reference.',
   },
+  read_attachment: {
+    description: 'A screenshot of a revenue chart.',
+    path: 'agent-chat-attachments/ws/image.png',
+    note: 'Conversation context only, never a source.',
+  },
   watch_video: {
     transcript: 'Transcript',
     breakdown: 'Breakdown',
@@ -225,6 +252,10 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     signature: 'default_format_linkedin',
     drop_reason: '',
     operator_note: 'Saved. Confirm you will follow this on future turns.',
+  },
+  ask_operator: {
+    answers: 'The operator answered your questions:\n- Which angle? — The regulatory angle',
+    skipped: false,
   },
   complete_task: { summary: 'done' },
 }
@@ -241,7 +272,7 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 22-tool inventory', () => {
+  it('is the exact duplicate-free tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
@@ -255,10 +286,19 @@ describe('production agent tool registry', () => {
     expect(offeredAgentTools()).not.toContain('generate_avatar')
     expect(offeredAgentTools()).toContain('research_topic')
     expect(offeredAgentTools()).toContain('complete_task')
+    // ENG-478 — `ask_operator` MUST be here. This list is half the unattended guard: a stripped
+    // tool is one a cron's model never sees. The other half is the executor's independent refusal,
+    // asserted in tool-policy's own suite, because this strip is a hint and not a boundary.
     expect(HEADLESS_FORBIDDEN_TOOLS).toEqual([
+      // ENG-482 — a scan PROPOSES work to a human. An unattended run has nobody to pick from the
+      // list, so it would spend a live search to produce leads no one reads. ENG-529 (the daily
+      // editorial routine, which superseded ENG-483) must revisit this deliberately rather than
+      // inherit it by omission.
+      'scan_trending',
       'publish_content',
       'reframe_as_opinion',
       'remember_desk_habit',
+      'ask_operator',
     ])
   })
 
@@ -612,6 +652,14 @@ describe('production agent tool registry', () => {
       read_image_url: {
         analyze_image: { completed: true },
       },
+      // ENG-482 — the scan is an inspection: nothing is persisted, so the checkpoint records only
+      // that the paid search ran, which is exactly what a replay must not repeat.
+      scan_trending: {
+        scan_social: { completed: true },
+      },
+      read_attachment: {
+        analyze_attachment: { completed: true },
+      },
       watch_video: {
         analyze_video: { completed: true },
       },
@@ -700,15 +748,11 @@ describe('production agent tool registry', () => {
   })
 
   /**
-   * ENG-427 — EVERY carousel style-contract reason must survive both layers, not just the ones
-   * someone remembered. The strict layer enumerates `reasonCode`; the safe layer types it as a
-   * plain status string. So a code that exists in `CarouselStyleContractReason` but not in the
-   * strict enum fails the whole output union, and the agent is handed `INVALID_TOOL_RESULT`
-   * instead of the contract — with no partial degradation to notice.
-   *
-   * `single_image_seed_adapted` was in exactly that state when this test was written: shipped in
-   * the resolver, absent from the strict enum. Iterating the exported reason set rather than a
-   * hand-written list is the point — a reason added to the resolver alone reds this test.
+   * ENG-427 / ENG-420 — EVERY carousel style-contract reason must survive both layers.
+   * The strict layer is `z.enum(CAROUSEL_STYLE_CONTRACT_REASONS)`; iterating that
+   * tuple (not a hand-copied list) is the point — a reason added to the producer
+   * without updating the tuple cannot typecheck, and a tuple member missing from
+   * the schema cannot compile.
    */
   it.each([...CAROUSEL_STYLE_CONTRACT_REASONS])(
     'lets a carousel style contract with reasonCode %s through both pipeline output layers',
@@ -743,6 +787,36 @@ describe('production agent tool registry', () => {
       expect(pipeline.renderSafeResult(result)).toEqual(result)
     },
   )
+
+  it('still rejects a reason code the producer cannot emit', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselStyleContract: {
+          slideCount: 10,
+          requestedSlideCount: 10,
+          requestedSlideCountSource: 'operator_request',
+          selectedReferenceCount: 0,
+          referenceSlideCount: 0,
+          referenceComplete: null,
+          source: 'request_or_preset',
+          fidelityMode: 'exact_reference',
+          countMismatch: false,
+          exactPositionMapping: false,
+          reasonCode: 'not_a_real_reason',
+          warning: null,
+        },
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(false)
+  })
 
   /**
    * ENG-427 — the production shape, end to end: a 13-slide request resolves to 10 and the sentence
@@ -1140,7 +1214,7 @@ describe('production agent tool registry', () => {
     }
   })
 
-  it('validates representative success and invalid success results for all 22 tools', () => {
+  it('validates representative success and invalid success results for every tool', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,

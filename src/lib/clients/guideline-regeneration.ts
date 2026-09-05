@@ -8,6 +8,7 @@ import {
   upsertEditorialGuideline,
 } from './editorial-guideline-persistence'
 import { carryConfirmedResearchFields } from './guideline-research'
+import { mergeGuidelineOntoStored } from './guideline-merge'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from './editorial-guideline-schema'
 import { writeAuditLog } from './audit-log'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
@@ -126,9 +127,23 @@ export async function regenerateEditorialGuideline(
 
   if (result.status !== 'ok') return result
 
-  const { payload, carriedFields } = carryConfirmedResearchFields(
-    (previous?.json_payload as EditorialGuidelinePayload | undefined) ?? null,
+  const storedPayload = (previous?.json_payload as EditorialGuidelinePayload | undefined) ?? null
+
+  const { payload: carried, carriedFields } = carryConfirmedResearchFields(
+    storedPayload,
     result.payload,
+  )
+
+  // ENG-471 — the draft is an OVERLAY on the stored document, never a replacement for it.
+  //
+  // Inserting `carried` directly deleted every field the draft did not cover. Harmless while the
+  // stored shape matched the draft's; not harmless since the generator was slimmed around
+  // 2026-08-09, after which a regeneration over a pre-08-09 guideline dropped ~100 fields on seven
+  // live workspaces — and the Refresh button runs this path as its first leg. See
+  // `guideline-merge.ts` for the measurement and the two rules.
+  const { payload, keptFields, refusedEmptyOverwrites } = mergeGuidelineOntoStored(
+    storedPayload,
+    carried,
   )
 
   let guidelineId: string
@@ -156,6 +171,12 @@ export async function regenerateEditorialGuideline(
       // Recorded so "why does my confirmed competitor list still say that" has an answer that is
       // not a guess. A carry that silently happened is indistinguishable from one that did not.
       carried_fields: carriedFields,
+      // ENG-471 — the same argument for the merge. `kept_fields` is what the draft did not cover
+      // and would previously have DELETED; `refused_empty_overwrites` is where it returned nothing
+      // for a field that holds something. Both are counts a reader can compare against the stored
+      // document, so a regeneration that quietly stopped preserving is visible in the audit trail.
+      kept_fields: keptFields,
+      refused_empty_overwrites: refusedEmptyOverwrites,
     },
     changedByUserId: createdByUserId,
   })

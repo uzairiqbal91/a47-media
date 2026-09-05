@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { StatusMarkerPill } from './StatusMarkerPill'
+import { WiredFieldNotice } from './WiredFieldNotice'
 import { cn } from '@/lib/utils'
 import type {
   FieldDescriptor,
@@ -80,6 +81,13 @@ export function EditorialGuidelineFieldControl({
       {field.helperText && (
         <p className="text-xs text-muted-foreground mt-1">{field.helperText}</p>
       )}
+
+      {/*
+        ENG-466 — what confirming this field actually DOES, for the fields that do something.
+        Renders nothing for the majority that are notes. Placed after the helper text because
+        helper text describes what to type; this describes the consequence of saving it.
+      */}
+      <WiredFieldNotice fieldKey={field.key} marker={marker} />
     </div>
   )
 }

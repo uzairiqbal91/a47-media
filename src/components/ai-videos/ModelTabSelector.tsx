@@ -106,7 +106,10 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
                 type="button"
                 role="option"
                 aria-selected={isActive}
-                onClick={() => { onSelect(id); setOpen(false) }}
+                onClick={() => {
+                  if (!isActive) onSelect(id)
+                  setOpen(false)
+                }}
                 className={cn(
                   'w-full flex items-start gap-3 border-b border-border px-3 py-2.5 text-left transition-colors last:border-b-0',
                   isActive ? 'bg-primary/5' : 'hover:bg-muted/50',

@@ -8,6 +8,7 @@ import {
 import { reapStaleGuidelineRegens } from '@/lib/clients/guideline-regen-runs'
 import { enqueueGuidelineRegen } from '@/lib/clients/enqueue-guideline-regen'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
@@ -78,16 +79,29 @@ export async function GET(request: NextRequest) {
       .eq('id', run.workspaceId)
       .maybeSingle()
 
+    // Safe to read fresh here: unlike the save route, nothing in this flow has written
+    // `onboarding_status` before this point.
+    const live = isWorkspaceUnlocked(
+      (workspaceRow as { onboarding_status?: string | null } | null)?.onboarding_status ?? null,
+    )
+
+    // ENG-481 round 2 — on a live workspace the current version may be a DRAFT held for review.
+    // The workflow's first step promotes whatever version it is handed, so seeding it with the
+    // draft would put an unreviewed voice in front of the writer from a maintenance cron. Rebuild
+    // from the version the writer actually reads instead.
+    let versionId = current.versionId
+    if (live) {
+      const approved = await resolveApprovedLensVersion(client, current.lensId).catch(() => null)
+      if (!approved || approved.outcome !== 'definitive') continue
+      versionId = approved.version.id
+    }
+
     const { started } = await enqueueGuidelineRegen({
       workspaceId: run.workspaceId,
       lensId: current.lensId,
-      versionId: current.versionId,
+      versionId,
       savedByUserId: run.startedByUserId,
-      // Safe to read fresh here: unlike the save route, nothing in this flow has written
-      // `onboarding_status` before this point.
-      savedFromLiveWorkspace: isWorkspaceUnlocked(
-        (workspaceRow as { onboarding_status?: string | null } | null)?.onboarding_status ?? null,
-      ),
+      savedFromLiveWorkspace: live,
     })
     if (started) regensRestarted += 1
   }

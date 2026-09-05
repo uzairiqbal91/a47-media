@@ -152,6 +152,14 @@ export interface RouteByFormatResult {
    * `/api/cron/graphics-queue`. Callers must report "queued", never a finished graphic.
    */
   isGraphicQueued: boolean
+  /**
+   * ENG-548 — the requested length REPLACED one the client confirmed.
+   *
+   * Threaded out to the caller for the same reason `isGraphicQueued` is: the pipeline has no
+   * conversation, and the operator only learns their client's agreed length was not used if the
+   * chat layer is told. Absent when no confirmed band existed to override.
+   */
+  lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
 }
 
 export const CONTENT_PIPELINE_OPERATIONS = [
@@ -211,6 +219,8 @@ export interface GenerateContentOperationOutput {
   format: string
   isCarousel: boolean
   isAudio: boolean
+  /** ENG-548 — a client-confirmed length that this run's requested length replaced. See `RouteByFormatResult`. */
+  lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
   contentData: Record<string, unknown>
   isGraphicQueued: boolean
   /**
@@ -338,6 +348,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         isAudio: contentResult.isAudio,
         contentData: contentResult.data,
         isGraphicQueued: contentResult.isGraphicQueued,
+        ...(contentResult.lengthOverride ? { lengthOverride: contentResult.lengthOverride } : {}),
         ...(contentResult.guideline ? { guideline: contentResult.guideline } : {}),
       }
     },
@@ -791,5 +802,6 @@ export async function runContentPipelineOperations(input: {
     storyboardData: storyboard.storyboardData,
     gatedForApproval: compliance.gatedForApproval,
     isGraphicQueued: content.isGraphicQueued,
+    ...(content.lengthOverride ? { lengthOverride: content.lengthOverride } : {}),
   }
 }

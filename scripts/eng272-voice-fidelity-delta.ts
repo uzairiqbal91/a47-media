@@ -44,6 +44,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { callOpenRouter, parseAIResponse } from '../src/lib/ai/openrouter'
 import { looksPlatformGenerated } from '../src/lib/content/slop/human-corpus'
+import type { SlopEditRecord } from '../src/lib/content/slop/record'
+import { reverseDeterministicSwaps } from '../src/lib/content/slop/reverse-swaps'
 
 const DIR = '/tmp/voicefid-272'
 const CORPUS = `${DIR}/corpus.json`
@@ -112,9 +114,42 @@ interface SpendEntry {
   outTokens: number
   costUsd: number
 }
-function readSpend(): { total: number; entries: SpendEntry[] } {
-  if (!existsSync(SPEND)) return { total: 0, entries: [] }
-  return JSON.parse(readFileSync(SPEND, 'utf8'))
+/**
+ * The budget ledger, SCOPED TO ONE MEASUREMENT (ENG-448, 2026-08-31).
+ *
+ * `BUDGET_USD` is a per-measurement ceiling from the prereg — "abort and report rather than exceed
+ * it". The ledger it read was never scoped to anything, so it accumulated across every run the
+ * instrument had ever made: by the third measurement it held 302 entries from three separate runs,
+ * and round 2 aborted at $24.85 having spent **$7.28 of its own**. The other $17.58 was history.
+ *
+ * A per-run ceiling charged against a lifetime total means the instrument works about twice and
+ * then never again — and the failure arrives HALF WAY THROUGH a run, after the money for round 1 is
+ * already spent and before there is anything scoreable.
+ *
+ * Scoped by the sealed corpus fingerprint: one corpus is one measurement. A new measurement starts
+ * at zero; a runaway *within* a measurement still aborts exactly as before, which is what the
+ * ceiling is actually for. The previous ledger is archived beside it rather than discarded — it is
+ * the spend record for measurements that have been reported.
+ */
+function currentCorpusFingerprint(): string {
+  if (!existsSync(SCREEN_MARKER)) return 'unsealed'
+  try {
+    return (JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { corpusFingerprint?: string }).corpusFingerprint ?? 'unsealed'
+  } catch {
+    return 'unsealed'
+  }
+}
+
+function readSpend(): { corpus?: string; total: number; entries: SpendEntry[] } {
+  const fp = currentCorpusFingerprint()
+  if (!existsSync(SPEND)) return { corpus: fp, total: 0, entries: [] }
+  const stored = JSON.parse(readFileSync(SPEND, 'utf8')) as { corpus?: string; total: number; entries: SpendEntry[] }
+  if (stored.corpus === fp) return stored
+  // A different measurement's ledger. Archive it, then start this one at zero.
+  const archive = `${SPEND.replace(/\.json$/, '')}-${stored.corpus ?? 'legacy'}.json`
+  if (!existsSync(archive)) writeFileSync(archive, JSON.stringify(stored, null, 2))
+  console.log(`  [spend] previous ledger ($${stored.total.toFixed(2)}, ${stored.entries.length} calls) archived → ${archive}`)
+  return { corpus: fp, total: 0, entries: [] }
 }
 function chargeOrAbort(phase: string, label: string, model: string, inChars: number, expectedOutTokens: number): void {
   const ledger = readSpend()
@@ -134,6 +169,7 @@ function recordSpend(phase: string, label: string, model: string, inChars: numbe
   const costUsd = (inTokens / 1e6) * price.inPerM + (outTokens / 1e6) * price.outPerM
   ledger.entries.push({ phase, label, model, inTokens, outTokens, costUsd })
   ledger.total += costUsd
+  ledger.corpus = currentCorpusFingerprint()
   writeFileSync(SPEND, JSON.stringify(ledger, null, 2))
   console.log(`  [spend] ${label}: ~${inTokens} in / ~${outTokens} out ≈ $${costUsd.toFixed(3)} (total ~$${ledger.total.toFixed(2)})`)
 }
@@ -172,10 +208,26 @@ interface RawPair {
   workspace: string
   createdAt: string
   title: string | null
-  original: string
+  /**
+   * The loop's stored pre-edit text. Under ENG-447 this is the ALREADY-SWAPPED body, not the
+   * writer's — see `reconstructWriterOriginal` — and it is null for a run the swaps changed and the
+   * loop did not.
+   */
+  original: string | null
   shipped: string | null
   versions: number
   anyStale: boolean
+  /**
+   * ENG-447 — the filter's `pipeline-text` record, needed to undo the deterministic swaps and
+   * recover the text the WRITER produced. Null on a pre-ENG-447 run, where `original` already IS
+   * the writer's text because nothing ran before the loop.
+   */
+  slopRecord: {
+    edits: SlopEditRecord[]
+    rewrites: { applied: number }
+    /** ENG-448 — the writer's text, recorded at the article seam. Absent on pre-ENG-448 runs. */
+    preSwapText?: string
+  } | null
 }
 interface ClientRow {
   workspace: string
@@ -183,6 +235,8 @@ interface ClientRow {
 }
 interface Corpus {
   pulledAt: string
+  /** ENG-448 — the `--since` cut this corpus was pulled with, when one was given. */
+  since?: string
   rawTriggerCount: number
   pairs: RawPair[]
   clients: ClientRow[]
@@ -195,11 +249,45 @@ interface Corpus {
 const PULL_SQL = `
 with pair_runs as (
   select r.id, w.name as ws, r.created_at,
-         r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText' as original
+         r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText' as original,
+         -- Includes ENG-448's preSwapText when present; the whole record rides through.
+         r.metadata->'slop_filter_record'->'pipeline-text' as slop_record
   from runs r
   join client_workspaces w on w.id = r.client_workspace_id
-  where (r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText') is not null
-    and w.name not ilike 'xyz%' and w.name not ilike '%test%'
+  -- ENG-447 - a run qualifies when EITHER editor touched it. Requiring originalText alone silently
+  -- dropped every run the deterministic swaps repaired and the loop then left alone, which after U6
+  -- is a large share of them: a piece whose only tells were an em dash and an emoji is fully
+  -- repaired before the loop is even called, so the loop stores no original and the old predicate
+  -- yielded no pair at all. The trigger count would never have been reached.
+  --
+  -- THE OUTCOME CLAUSE IS THE ARTICLE FILTER, and it is not decoration. The old predicate filtered
+  -- to articles BY SIDE EFFECT: only the loop writes originalText, and the loop only edits article
+  -- text. Widening the predicate lost that filter, and a check against production returned a
+  -- CAROUSEL as its first row - "**SLIDE 1**" as a body, which the voice judge would have rated for
+  -- how much it sounds like the masthead's prose. The loop records an outcome for every text-seam
+  -- call including its declines, so an explicit allowlist of the ARTICLE outcomes says the thing the
+  -- old predicate only implied.
+  -- (No backticks in here: this SQL sits inside a TS template literal, and one would close it.)
+  where (
+      (r.metadata->'constraint_enforcement'->'pipeline-text'->>'originalText') is not null
+      or (r.metadata->'slop_filter_record'->'pipeline-text'->'edits') is not null
+    )
+    and (r.metadata->'constraint_enforcement'->'pipeline-text'->>'outcome')
+        in ('clean', 'enforced', 'improved', 'original-kept')
+    and (
+      -- ENG-448 - the pinned ANCHOR control is EXEMPT from the name filter. Its workspace was
+      -- renamed to 'THR (test)' after the 2026-08-31 run, and the '%test%' clause then removed the
+      -- single row that proves the judge can still tell two voices apart, so the pair step refused
+      -- to run at all. That refusal was correct; the fix belongs here rather than in the guard.
+      --
+      -- Exempting it CANNOT contaminate the measurement: usablePairs drops this run id from the
+      -- measured population unconditionally (see 'the pinned anchor control - never measured as a
+      -- pair'), and buildReads reads the anchor from the RAW pairs. The name filter exists to keep
+      -- test workspaces out of what is MEASURED; the anchor is never measured.
+      -- (Still no backticks in here - one would close the enclosing template literal.)
+      r.id = '${ANCHOR_FOREIGN_RUN}'
+      or (w.name not ilike 'xyz%' and w.name not ilike '%test%')
+    )
 ),
 enriched as (
   select p.id, p.ws, p.created_at, p.original,
@@ -207,7 +295,8 @@ enriched as (
     (select co.content->'content'->>'body' from content_outputs co where co.run_id = p.id and co.is_current limit 1) as shipped,
     (select count(*)::int from content_outputs co where co.run_id = p.id) as versions,
     (select coalesce(bool_or(coalesce(co.guideline_verdict,'') = 'stale_after_violation'), false)
-       from content_outputs co where co.run_id = p.id) as any_stale
+       from content_outputs co where co.run_id = p.id) as any_stale,
+    p.slop_record
   from pair_runs p
 )
 select json_build_object(
@@ -215,7 +304,8 @@ select json_build_object(
   'rawTriggerCount', (select count(*) from pair_runs),
   'pairs', (select coalesce(json_agg(json_build_object(
       'runId', e.id, 'workspace', e.ws, 'createdAt', e.created_at, 'title', e.title,
-      'original', e.original, 'shipped', e.shipped, 'versions', e.versions, 'anyStale', e.any_stale
+      'original', e.original, 'shipped', e.shipped, 'versions', e.versions, 'anyStale', e.any_stale,
+      'slopRecord', e.slop_record
     ) order by e.ws, e.created_at, e.id), '[]'::json) from enriched e),
   'clients', (select coalesce(json_agg(json_build_object('workspace', w.name, 'samples', w.sample_inputs)
       order by w.name), '[]'::json)
@@ -223,16 +313,77 @@ select json_build_object(
 );
 `.trim()
 
+/**
+ * ENG-448 — `--since <ISO>` narrows the pulled population to pairs created at or after a timestamp.
+ *
+ * ENG-447's R16 does not ask "is the edited text closer to the client's voice"; ENG-272 answered
+ * that in August for the four-rule loop. It asks the question about pieces generated AFTER the live
+ * filter was switched on. Those two populations now sit in the same table, and a pooled run would
+ * dilute the new signal with the old one and report the mixture as the answer.
+ *
+ * A FLAG RATHER THAN A HAND-EDITED CORPUS FILE. The cut is then stated in the command that produced
+ * the result, recorded in the corpus, and reproducible by anyone re-running it. Editing the file
+ * between `pull` and `screen` would have produced the same numbers with no way to say what
+ * population they came from — and the screen's sealed marker would have certified the edit.
+ *
+ * Absent, the behaviour is unchanged: every qualifying row.
+ */
 function pull(): void {
   loadEnv()
   const dbUrl = requireEnv('SUPABASE_DB_URL')
+  const sinceIdx = process.argv.indexOf('--since')
+  const since = sinceIdx >= 0 ? process.argv[sinceIdx + 1] : undefined
+  // Compared as INSTANTS, never as text. Postgres renders createdAt in the psql session's
+  // timezone, so `'2026-08-29T22:00:00+08:00' >= '2026-08-29T15:00:00Z'` is true as a string and
+  // false as a time. A non-UTC session would mis-cut the population by the offset and the run
+  // would still print a clean count — the wrong number with nothing to show it was wrong.
+  //
+  // AN EXPLICIT OFFSET IS REQUIRED for the same reason. `Date.parse` reads an offsetless
+  // '2026-08-29T18:15:00' as LOCAL time, so the same command would cut a different population on a
+  // laptop in Kuala Lumpur than on one in London — and the corpus would record the ambiguous string
+  // as if it named a moment. Demanding `Z` or `±HH:MM` makes the recorded cut mean one instant.
+  const sinceMs = since === undefined ? undefined : Date.parse(since)
+  if (sinceIdx >= 0) {
+    if (!since || sinceMs === undefined || Number.isNaN(sinceMs)) {
+      throw new Error(`--since expects an ISO timestamp, got ${JSON.stringify(since)}`)
+    }
+    if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(since)) {
+      throw new Error(
+        `--since must carry an explicit UTC offset so the cut names one instant, got ` +
+          `${JSON.stringify(since)} — write it as e.g. 2026-08-29T18:15:00Z or 2026-08-30T02:15:00+08:00`,
+      )
+    }
+  }
   const res = spawnSync('psql', [dbUrl, '-At', '-c', PULL_SQL], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   if (res.status !== 0) throw new Error(`psql failed: ${res.stderr}`)
-  const corpus = JSON.parse(res.stdout.trim()) as Corpus
+  const pulled = JSON.parse(res.stdout.trim()) as Corpus
+  // The pinned ANCHOR run is a CONTROL, not a measured pair, so the population cut must never
+  // remove it. It is pinned by run id in the prereg precisely so it does not vary between runs, and
+  // it predates any post-flip cut by construction. Dropping it made `pair` refuse outright —
+  // correctly, and loudly, before spending anything: an instrument without its validity control
+  // cannot say whether its own reads mean anything (see ENG-394, voided for exactly that).
+  const kept =
+    sinceMs === undefined
+      ? pulled.pairs
+      : pulled.pairs.filter((p) => Date.parse(p.createdAt) >= sinceMs || p.runId === ANCHOR_FOREIGN_RUN)
+  const corpus: Corpus = {
+    ...pulled,
+    pairs: kept,
+    // Recorded ON the corpus, so `screen`'s sealed fingerprint covers the population as well as its
+    // contents and a later reader can see which question the numbers answer.
+    ...(since === undefined ? {} : { since }),
+  }
   writeFileSync(CORPUS, JSON.stringify(corpus, null, 2))
   console.log(
     `pulled ${corpus.pairs.length} pair rows (raw trigger count ${corpus.rawTriggerCount}), ${corpus.clients.length} client workspaces → ${CORPUS}`,
   )
+  if (since !== undefined && sinceMs !== undefined) {
+    const anchorKept = kept.some((p) => p.runId === ANCHOR_FOREIGN_RUN && Date.parse(p.createdAt) < sinceMs)
+    console.log(
+      `  --since ${since}: kept ${kept.length} of ${pulled.pairs.length} pulled rows` +
+        (anchorKept ? ' (+ the pinned anchor control, which predates the cut)' : ''),
+    )
+  }
 }
 
 function loadCorpus(): Corpus {
@@ -278,24 +429,98 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
  * empty or unchanged body), then story dedupe within a workspace (Jaccard ≥ 0.5 on normalized
  * title tokens keeps the EARLIEST pair). Pure — `pair` re-derives it and the selftest certifies it.
  */
-export function usablePairs(pairs: RawPair[]): { usable: RawPair[]; excluded: Exclusion[] } {
+/**
+ * ENG-447 — THE PRE ARM IS THE WRITER'S TEXT, WHICH IS NO LONGER THE SAME THING AS `originalText`.
+ *
+ * Until ENG-447 the enforcement loop was the only editor and ran first, so its stored `originalText`
+ * WAS the writer's text and the instrument could pair it against the shipped body directly.
+ *
+ * U6 put the filter's deterministic swaps in front of the loop. Two consequences, both of which
+ * quietly weaken this instrument rather than failing it:
+ *
+ *   1. `originalText` is now the ALREADY-SWAPPED body. Every em dash, emoji, heading and vocabulary
+ *      swap would sit on BOTH sides of the comparison, so none of them would ever be judged. The
+ *      instrument would return a confident answer about a strictly smaller change than shipped.
+ *   2. A run the swaps repaired and the loop then left alone stores no `originalText` at all, so it
+ *      yields no pair. After U6 that is a large share of runs — a piece whose only tells were a dash
+ *      and an emoji never reaches the loop with anything to do.
+ *
+ * So the PRE arm is RECONSTRUCTED: take the loop's `originalText` when it exists (else the shipped
+ * body, for a swaps-only run) and reverse-apply the filter record's edits.
+ *
+ * A reconstruction that cannot be verified returns null and the pair is EXCLUDED with the reason
+ * printed. A half-undone body is the one string it would be worst to judge — half the writer's and
+ * half the filter's, and the judge would rate its voice without complaint.
+ */
+export function reconstructWriterOriginal(p: RawPair): { text: string } | { error: string } {
+  // ENG-448 — the recorded writer text wins outright when it exists. It IS the answer; everything
+  // below is reconstruction from a later copy, which only works when that copy is still the string
+  // the filter produced.
+  if (p.slopRecord?.preSwapText) return { text: p.slopRecord.preSwapText }
+
+  // The loop's own basis when it ran; the shipped body when only the swaps did.
+  //
+  // ⚠ THE SHIPPED FALLBACK IS UNSOUND FOR A SWAPS-ONLY RUN and is kept only for pre-ENG-448 runs,
+  // where it is the sole option. Between the seam and storage the pipeline appends the Sources
+  // footnote, inserts inline images, and may repair the body for article requirements — so the
+  // record's offsets point at different characters, or at an image placeholder that did not exist
+  // when the record was written. Measured on the first 22 post-flip runs: 7 refused, all of them
+  // swaps-only. The refusal is correct; `preSwapText` is what removes the need for it.
+  const swapped = p.original ?? p.shipped
+  if (swapped === null || swapped.trim() === '') return { error: 'no text to reconstruct from' }
+  if (!p.slopRecord) {
+    // A pre-ENG-447 run: nothing ran before the loop, so `originalText` already IS the writer's.
+    return p.original === null
+      ? { error: 'no loop original and no filter record — nothing identifies the writer’s text' }
+      : { text: p.original }
+  }
+  const back = reverseDeterministicSwaps(swapped, {
+    edits: p.slopRecord.edits ?? [],
+    rewrites: { attempted: 0, applied: p.slopRecord.rewrites?.applied ?? 0, refused: 0, failed: 0, cappedOut: 0 },
+  })
+  return back.ok ? { text: back.text } : { error: `swap reconstruction refused: ${back.reason}` }
+}
+
+/**
+ * A pair that survived screening. Distinct from {@link RawPair} in exactly one field, and that field
+ * is the point: `original` is NON-NULL here and holds the RECONSTRUCTED writer's text, not the raw
+ * `originalText` the loop stored. Every downstream phase reads this type, so nothing can reach the
+ * judge with an un-reconstructed PRE arm — the compiler refuses it.
+ */
+export interface UsablePair extends Omit<RawPair, 'original'> {
+  original: string
+}
+
+export function usablePairs(pairs: RawPair[]): { usable: UsablePair[]; excluded: Exclusion[] } {
   const excluded: Exclusion[] = []
-  const afterExclusions: RawPair[] = []
+  const afterExclusions: UsablePair[] = []
   for (const p of pairs) {
-    if (p.shipped === null || p.shipped.trim() === '') {
+    const pre = reconstructWriterOriginal(p)
+    if (p.runId === ANCHOR_FOREIGN_RUN) {
+      // ENG-448 — the anchor's foreign piece is a CONTROL and must never also be a measured
+      // observation. `buildReads` reads it from the RAW pairs for exactly that reason ("the foreign
+      // piece must exist even if its own pair was deduped or excluded"), so excluding it here costs
+      // nothing and removes two problems at once: the same text being both the thing judged and the
+      // thing proving the judge works, and — under `--since` — a pre-cut run sitting inside a
+      // post-cut population.
+      excluded.push({ runId: p.runId, reason: 'the pinned anchor control — never measured as a pair' })
+    } else if (p.shipped === null || p.shipped.trim() === '') {
       excluded.push({ runId: p.runId, reason: 'no current output body (run failed or empty)' })
     } else if (p.versions !== 1) {
       excluded.push({ runId: p.runId, reason: `output has ${p.versions} versions — post-enforcement edit, shipped text unrecoverable` })
     } else if (p.anyStale) {
       excluded.push({ runId: p.runId, reason: 'stale_after_violation verdict — body edited after enforcement' })
-    } else if (p.shipped === p.original) {
-      excluded.push({ runId: p.runId, reason: 'shipped body is byte-identical to the original — nothing to judge' })
+    } else if ('error' in pre) {
+      excluded.push({ runId: p.runId, reason: pre.error })
+    } else if (p.shipped === pre.text) {
+      excluded.push({ runId: p.runId, reason: 'shipped body is byte-identical to the writer’s — nothing to judge' })
     } else {
-      afterExclusions.push(p)
+      // Carry the reconstruction forward so no later phase re-derives it and gets a different answer.
+      afterExclusions.push({ ...p, original: pre.text })
     }
   }
   const sorted = [...afterExclusions].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.runId.localeCompare(b.runId))
-  const usable: RawPair[] = []
+  const usable: UsablePair[] = []
   for (const p of sorted) {
     const tokens = normTitleTokens(p.title)
     const dupOf = usable.find((k) => k.workspace === p.workspace && jaccard(tokens, normTitleTokens(k.title)) >= DEDUPE_JACCARD)
@@ -323,14 +548,37 @@ function screen(): void {
     })
   }
   // A workspace whose eligible pool (screened + Amendment 1 extraction + word floor) falls below
-  // 3 cannot supply 2 references (nor the anchor's held-out sample) — a STOP, not a silent skip.
+  // 3 cannot supply 2 references (nor the anchor's held-out sample), so its pairs cannot be judged
+  // at all — there is nothing to show a judge.
+  //
+  // This threw until 2026-08-29, on the reasoning "a STOP, not a silent skip". Amendment 2 of the
+  // pre-registration keeps the concern and changes the remedy: the pairs are EXCLUDED with a
+  // recorded reason, like every other exclusion, and the run continues. Halting the whole
+  // measurement over one unjudgeable pair does not protect the result, it only prevents one from
+  // existing. The exclusion is decided on a property of the CLIENT'S reference samples, before any
+  // judge sees anything, so it cannot favour either arm.
+  const noRefWorkspaces = new Set<string>()
   for (const c of corpus.clients) {
     const eligible = screenedSamples(corpus, c.workspace)
     const shortLeads = c.samples.length - eligible.length - c.samples.filter((s) => looksPlatformGenerated(s)).length
     if (shortLeads > 0) console.log(`NOTE ${c.workspace}: ${shortLeads} sample(s) ineligible as reference (Latin lead under ${MIN_REF_WORDS} words)`)
     if (usable.some((p) => p.workspace === c.workspace) && eligible.length < 3) {
-      throw new Error(`${c.workspace}: only ${eligible.length} eligible reference samples after screen + extraction — cannot build references, STOP`)
+      noRefWorkspaces.add(c.workspace)
+      console.log(`EXCLUDE-WORKSPACE ${c.workspace} — only ${eligible.length} eligible reference samples; its pairs cannot be judged`)
     }
+  }
+  for (let i = usable.length - 1; i >= 0; i -= 1) {
+    if (!noRefWorkspaces.has(usable[i].workspace)) continue
+    const [dropped] = usable.splice(i, 1)
+    const eligible = screenedSamples(corpus, dropped.workspace).length
+    excluded.push({
+      runId: dropped.runId,
+      reason: `workspace has no eligible reference pool (${eligible} eligible samples)`,
+    })
+    console.log(`EXCLUDE ${dropped.runId.slice(0, 8)} — workspace has no eligible reference pool (${eligible} eligible samples)`)
+  }
+  if (usable.length === 0) {
+    throw new Error('every usable pair was excluded for want of a reference pool — STOP, nothing to measure')
   }
 
   const fingerprint = corpusFingerprint(corpus)
@@ -356,7 +604,7 @@ function screen(): void {
 
 function requireScreenMarker(corpus: Corpus): string {
   if (!existsSync(SCREEN_MARKER)) throw new Error('screen has not passed for this corpus — run the screen phase first (it is binding)')
-  const marker = JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { corpusFingerprint?: string }
+  const marker = JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { corpusFingerprint?: string; usableRunIds?: string[] }
   const fp = corpusFingerprint(corpus)
   if (marker.corpusFingerprint !== fp) {
     throw new Error(
@@ -465,7 +713,7 @@ function styl(texts: string[]) {
 function mech(): void {
   const corpus = loadCorpus()
   const { usable } = usablePairs(corpus.pairs)
-  const byWs = new Map<string, RawPair[]>()
+  const byWs = new Map<string, UsablePair[]>()
   for (const p of usable) {
     const list = byWs.get(p.workspace) ?? []
     list.push(p)
@@ -504,8 +752,25 @@ interface KeyEntry {
   targetIs: 'A' | 'B'
 }
 
+function readSealedUsableIds(): Set<string> {
+  const marker = JSON.parse(readFileSync(SCREEN_MARKER, 'utf8')) as { usableRunIds?: string[] }
+  if (!marker.usableRunIds?.length) throw new Error('screen marker carries no usableRunIds — re-run screen')
+  return new Set(marker.usableRunIds)
+}
+
 function buildReads(corpus: Corpus): { round1: Read[]; round2: Read[]; key: KeyEntry[] } {
-  const { usable } = usablePairs(corpus.pairs)
+  // The SEALED list from the screen marker, not a re-derivation.
+  //
+  // `usablePairs` knows only about pairs, so it cannot see Amendment 2's workspace-level exclusion
+  // (a workspace with no eligible reference pool) — that is decided in `screen`, which has the
+  // samples. Re-deriving here silently re-admitted the excluded pair and then died inside
+  // `chooseRefs` with "only 0 eligible samples". The screen marker is the authority: it is sealed,
+  // fingerprint-bound, and records every exclusion with its reason.
+  const sealed = readSealedUsableIds()
+  const usable = usablePairs(corpus.pairs).usable.filter((p) => sealed.has(p.runId))
+  if (usable.length !== sealed.size) {
+    throw new Error(`sealed marker names ${sealed.size} usable pairs but ${usable.length} resolve in this corpus — STOP, re-screen`)
+  }
   const round1: Read[] = []
   const round2: Read[] = []
   const key: KeyEntry[] = []
@@ -533,7 +798,15 @@ function buildReads(corpus: Corpus): { round1: Read[]; round2: Read[]; key: KeyE
   // foreign piece must exist even if its own pair was deduped or excluded).
   const foreignPair = corpus.pairs.find((p) => p.runId === ANCHOR_FOREIGN_RUN)
   if (!foreignPair) throw new Error(`anchor foreign run ${ANCHOR_FOREIGN_RUN} is not in the corpus — STOP, amend the prereg before spending`)
-  const foreign = foreignPair.original
+  // ENG-447: the anchor's foreign piece is a PRE-EDIT original too, so it needs the same
+  // reconstruction. Left as the raw `originalText` it would be a partly-filtered body standing in
+  // for a piece of writing, and the anchor's whole job is to be obviously foreign for a reason the
+  // judge can name — not to be foreign because it is half-edited.
+  const foreignReconstructed = reconstructWriterOriginal(foreignPair)
+  if ('error' in foreignReconstructed) {
+    throw new Error(`anchor foreign run ${ANCHOR_FOREIGN_RUN}: ${foreignReconstructed.error} — STOP`)
+  }
+  const foreign = foreignReconstructed.text
   const menaSamples = screenedSamples(corpus, ANCHOR_CLIENT)
   const heldOut = [...menaSamples].sort(
     (a, b) => Math.abs(words(a.text) - words(foreign)) - Math.abs(words(b.text) - words(foreign)) || a.idx - b.idx,
@@ -707,6 +980,35 @@ export function kappaCategorical(rows: Array<[string, string]>): number {
   return (po - pe) / (1 - pe)
 }
 
+/**
+ * ENG-457 — WHICH QUESTION THE GATE ASKS, chosen before the numbers exist.
+ *
+ * The instrument was built for ENG-272, where the loop REWROTE sentences and could plausibly make a
+ * piece read more like its author. `improvement` is that question: pass only on q ≤ 0.30.
+ *
+ * ENG-457 ships deterministic swaps and nothing else — a dash becomes a comma, an emoji is deleted,
+ * a heading is down-cased, a word with a context-free synonym is substituted. **None of that can
+ * make writing sound more like its author.** Judged on `improvement`, a perfectly harmless change
+ * fails, and it fails for a reason that has nothing to do with whether it is safe. Asking a question
+ * the change cannot answer and then reporting the answer as a verdict is how a measurement misleads
+ * the person who ordered it.
+ *
+ * `no-harm` asks the question the change can answer: pass unless the judge CLEARLY prefers the
+ * writer's original — the same q ≥ 0.70 boundary the improvement bar already used to declare
+ * COSTING, so the threshold is inherited rather than invented for the occasion.
+ *
+ * Both figures are reported either way. Only the pass/fail differs, and the run says which bar it
+ * used. Andre's decision, 2026-08-30, taken before any post-ENG-457 pair had been judged.
+ */
+export type Bar = 'improvement' | 'no-harm'
+
+export const BAR: Bar = process.argv.includes('--bar-improvement') ? 'improvement' : 'no-harm'
+
+/** Does this branch PASS under the bar in force? */
+export function passesBar(branch: Branch, bar: Bar): boolean {
+  return bar === 'improvement' ? branch === 'IMPROVING' : branch !== 'COSTING'
+}
+
 export type Branch = 'COSTING' | 'NO-DIRECTION' | 'IMPROVING'
 export function branchOfQ(q: number): Branch {
   if (Number.isNaN(q)) return 'NO-DIRECTION'
@@ -804,6 +1106,11 @@ function score(): void {
   const result = {
     void: false,
     verdict: lowPower ? 'EDITS-TOO-SMALL-TO-RANK (pre-declared low-power outcome)' : bindingBranch(branches),
+    // ENG-457 — the branch is what the reads say; `bar` and `passed` are what it MEANS under the
+    // question this run was set to ask. Recorded together so a later reader cannot mistake one for
+    // the other, and cannot discover the bar only by reading the code that scored it.
+    bar: BAR,
+    passed: lowPower ? false : passesBar(bindingBranch(branches), BAR),
     lowPower,
     fieldPairs: rows.length,
     round1: { ...r1, branch: branchOfQ(r1.q) },
@@ -818,6 +1125,16 @@ function score(): void {
   writeFileSync(RESULT, JSON.stringify(result, null, 2))
   console.log(JSON.stringify(result, null, 2))
   console.log(`\nVERDICT: ${result.verdict} — q pooled ${(pooled.q * 100).toFixed(0)}% over ${pooled.decisive} decisive pair-rounds (n=${rows.length} pairs)`)
+  // The branch alone does not say whether the run PASSED — that depends on the question this run was
+  // set to ask, so both are printed and the bar is named. A reader who sees only "NO-DIRECTION" and
+  // assumes failure would be wrong under `no-harm`, and wrong in the direction that turns a working
+  // change off.
+  console.log(
+    `BAR: ${BAR} — ${result.passed ? 'PASSED' : 'FAILED'}` +
+      (BAR === 'no-harm'
+        ? `  (passes unless the judge clearly prefers the writer's own text, q ≥ ${Q_COSTING})`
+        : `  (passes only on a clear improvement, q ≤ ${Q_IMPROVING})`),
+  )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -825,17 +1142,88 @@ function score(): void {
 // anything real. No env, no network.
 // ─────────────────────────────────────────────────────────────────────────────
 function selftest(): void {
-  const mkPair = (runId: string, workspace: string, createdAt: string, title: string, original = 'orig text', shipped: string | null = 'ship text', versions = 1, anyStale = false): RawPair => ({
+  const mkPair = (runId: string, workspace: string, createdAt: string, title: string, original: string | null = 'orig text', shipped: string | null = 'ship text', versions = 1, anyStale = false, slopRecord: RawPair['slopRecord'] = null): RawPair => ({
     runId,
     workspace,
     createdAt,
+    slopRecord,
     title,
     original,
     shipped,
     versions,
     anyStale,
   })
+  // ── ENG-447: the PRE arm is the WRITER's text, reconstructed ────────────────────────────────
+  const DASH_ORIGINAL = 'The regulator moved first — a rare step. It utilized a robust tool.'
+  const DASH_SWAPPED = 'The regulator moved first, a rare step. It used a robust tool.'
+  const swapsOnlyRecord = {
+    edits: [
+      { patternId: 'em-dash' as const, start: 25, end: 28, before: ' — ', after: ', ' },
+      { patternId: 'banned-vocabulary' as const, start: 44, end: 52, before: 'utilized', after: 'used' },
+    ],
+    rewrites: { applied: 0 },
+  }
+
   const checks: Array<[string, () => boolean]> = [
+    // The defect this guards: after U6 the swaps run BEFORE the loop, so a run the swaps repaired
+    // and the loop then left alone stores no `originalText` at all. Under the old predicate it
+    // yielded NO PAIR, and a workspace whose pieces are all repaired by swaps would have
+    // contributed nothing to a measurement that needs 30 of them.
+    [
+      'ENG-447: a SWAPS-ONLY run yields a pair, and its PRE arm carries the original em dash',
+      () => {
+        const { usable, excluded } = usablePairs([
+          mkPair('run-swaps-only', 'ws', '2026-08-30T00:00:00Z', 'A story', null, DASH_SWAPPED, 1, false, swapsOnlyRecord),
+        ])
+        if (usable.length !== 1) return false
+        if (excluded.length !== 0) return false
+        return usable[0]!.original === DASH_ORIGINAL && usable[0]!.original.includes('—')
+      },
+    ],
+    [
+      'ENG-447: a LOOPED run’s PRE arm undoes the swaps too, so the judge sees the writer’s text',
+      () => {
+        // `originalText` here is the already-swapped body the loop was handed. Left as-is, every
+        // swap would sit on BOTH sides of the comparison and none would ever be judged.
+        const { usable } = usablePairs([
+          mkPair('run-looped', 'ws', '2026-08-30T00:00:00Z', 'B story', DASH_SWAPPED, 'A shipped body.', 1, false, swapsOnlyRecord),
+        ])
+        return usable.length === 1 && usable[0]!.original === DASH_ORIGINAL
+      },
+    ],
+    [
+      'ENG-448: a recorded preSwapText WINS over any reconstruction, including a broken one',
+      () => {
+        // The reconstruction path would refuse this pair — the offsets do not match the body, which
+        // is exactly the live failure `preSwapText` exists to remove. The recorded text must be used
+        // without consulting them at all.
+        const { usable } = usablePairs([
+          mkPair('run-recorded', 'ws', '2026-08-30T00:00:00Z', 'E story', null, 'a body the offsets do not match', 1, false, {
+            ...swapsOnlyRecord,
+            preSwapText: DASH_ORIGINAL,
+          }),
+        ])
+        return usable.length === 1 && usable[0]!.original === DASH_ORIGINAL
+      },
+    ],
+    [
+      'ENG-447: a pre-ENG-447 run with no filter record keeps its stored original',
+      () => {
+        const { usable } = usablePairs([
+          mkPair('run-legacy', 'ws', '2026-08-30T00:00:00Z', 'C story', 'the writer text', 'the shipped text', 1, false, null),
+        ])
+        return usable.length === 1 && usable[0]!.original === 'the writer text'
+      },
+    ],
+    [
+      'ENG-447: an unverifiable reconstruction EXCLUDES the pair rather than judging a half-undone body',
+      () => {
+        const { usable, excluded } = usablePairs([
+          mkPair('run-bad', 'ws', '2026-08-30T00:00:00Z', 'D story', null, 'a body that does not match', 1, false, swapsOnlyRecord),
+        ])
+        return usable.length === 0 && excluded.some((e) => e.reason.includes('reconstruction refused'))
+      },
+    ],
     ['outcome: both orders pick PRE → PRE', () => outcomeOf(true, true) === 'PRE'],
     ['outcome: both orders pick POST → POST', () => outcomeOf(false, false) === 'POST'],
     ['outcome: order-driven flip → NONE, never signal', () => outcomeOf(true, false) === 'NONE' && outcomeOf(false, true) === 'NONE'],
@@ -854,6 +1242,18 @@ function selftest(): void {
       },
     ],
     ['kappa of systematic disagreement is negative', () => kappaCategorical([['PRE', 'POST'], ['POST', 'PRE'], ['PRE', 'POST'], ['POST', 'PRE']]) < 0],
+    [
+      'ENG-457 bar: no-harm passes NO-DIRECTION, improvement does not — the whole point of the flag',
+      () =>
+        passesBar('NO-DIRECTION', 'no-harm') &&
+        !passesBar('NO-DIRECTION', 'improvement') &&
+        passesBar('IMPROVING', 'no-harm') &&
+        passesBar('IMPROVING', 'improvement'),
+    ],
+    [
+      'ENG-457 bar: COSTING fails under BOTH — a no-harm bar is not a no-bar',
+      () => !passesBar('COSTING', 'no-harm') && !passesBar('COSTING', 'improvement'),
+    ],
     ['branch: q=0.70 is COSTING, 0.69 is not', () => branchOfQ(0.7) === 'COSTING' && branchOfQ(0.69) === 'NO-DIRECTION'],
     ['branch: q=0.30 is IMPROVING, 0.31 is not', () => branchOfQ(0.3) === 'IMPROVING' && branchOfQ(0.31) === 'NO-DIRECTION'],
     ['branch: NaN (zero decisive) is NO-DIRECTION', () => branchOfQ(NaN) === 'NO-DIRECTION'],
@@ -955,6 +1355,17 @@ function selftest(): void {
     ['seeded rng is deterministic', () => mulberry32(SEED)() === mulberry32(SEED)()],
     ['latinDominant keeps English prose', () => latinDominant('A perfectly ordinary English paragraph about markets and policy.')],
     ['looksPlatformGenerated fires on our Sources footnote', () => looksPlatformGenerated('Body text.\n\nSources:\n1. example.com')],
+    [
+      // This pin exists because the fix was RECORDED as done and was not done. 58cc021e retained the
+      // anchor through the --since cut and stopped it being a measured observation; the name filter
+      // still removed it, and `pair` refused again a run later for the identical reason. A shape
+      // test is weak evidence in general, but the thing that failed here is precisely the shape:
+      // the exemption must survive inside the SQL, where no unit test reaches without a database.
+      'PULL_SQL exempts the pinned anchor from the test-workspace name filter',
+      () =>
+        PULL_SQL.includes(`r.id = '${ANCHOR_FOREIGN_RUN}'`) &&
+        /r\.id = '[0-9a-f-]+'\s*\n\s*or \(w\.name not ilike/.test(PULL_SQL),
+    ],
   ]
   let failed = 0
   for (const [name, fn] of checks) {
@@ -973,8 +1384,19 @@ function selftest(): void {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+/**
+ * ENTRY-POINT GUARD. Everything below runs ONLY when this file is executed directly.
+ *
+ * Without it, `import`ing this module for its pure helpers runs the CLI: another harness importing
+ * `cohenKappa` or `latinLead` while itself invoked as `... generate` would dispatch THIS script's
+ * `generate` too — real model calls, against this script's own /tmp corpus, silently. Found while
+ * building `eng394-voice-fidelity-absolute.ts`, which imports the ENG-255 decision rule from here
+ * precisely so it cannot drift into a second definition.
+ */
+const IS_ENTRY = require.main === module
+
 mkdirSync(DIR, { recursive: true })
-const cmd = process.argv[2]
+const cmd = IS_ENTRY ? process.argv[2] : undefined
 const main: Record<string, () => void | Promise<void>> = {
   selftest,
   pull,
@@ -990,6 +1412,6 @@ if (cmd && main[cmd]) {
     console.error(err)
     process.exit(1)
   })
-} else {
+} else if (IS_ENTRY) {
   console.log('usage: selftest | pull | screen | mech | pair | judge1 | judge2 | score')
 }

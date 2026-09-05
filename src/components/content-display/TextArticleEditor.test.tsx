@@ -665,7 +665,16 @@ describe('SelectionRewritePopover (U6)', () => {
     expect(editor.getText()).toContain('Assets reached RM3.06bn.')
     expect(editor.getText()).not.toContain('RM3.1bn')
     // The decision is reachable from the keyboard without hunting for it.
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Retry' }))
+    //
+    // AWAITED, like the two other focus assertions in this file (the input ones above). The focus is
+    // set in an effect — `if (phase.kind === 'flagged') firstActionRef.current?.focus()` — while the
+    // `findByRole` that got us here resolves as soon as the button is in the DOM, one beat earlier.
+    // A bare `expect` therefore asserts on a render that has not finished settling, and it lost that
+    // race on CI (unit run 33595739915) while passing everywhere with more headroom: the assertion
+    // saw the rewrite input still focused. Waiting for the effect is what the test always meant.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Retry' })),
+    )
   })
 
   it('AE19: a refusal carrying three invented figures renders all three', async () => {

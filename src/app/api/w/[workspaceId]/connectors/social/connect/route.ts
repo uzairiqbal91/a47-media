@@ -5,7 +5,10 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { setWorkspaceConnectContext } from '@/lib/social/workspace-connect-context'
+import {
+  safeReturnTo,
+  setWorkspaceConnectContext,
+} from '@/lib/social/workspace-connect-context'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
 /**
@@ -55,7 +58,11 @@ export async function POST(
       auth_url: result.url,
       platform: result.platform,
     })
-    setWorkspaceConnectContext(response, { workspaceId, platform })
+    setWorkspaceConnectContext(response, {
+      workspaceId,
+      platform,
+      returnTo: safeReturnTo(body.returnTo),
+    })
     return response
   } catch (error) {
     console.error('[workspace social connect]', error)

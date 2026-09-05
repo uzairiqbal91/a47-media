@@ -5,6 +5,7 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { applyLensReview } from '@/lib/clients/lens-review-apply'
+import type { DraftPromotionOutcome } from '@/lib/clients/lens-draft-promotion'
 
 /**
  * ENG-404 U13 (R22, R23, R24; KD14, KD19; KTD10) — finish the walk-through.
@@ -51,9 +52,14 @@ export async function POST(_req: NextRequest, { params }: Params) {
         version_number: result.versionNumber,
         is_definitive: result.isDefinitive,
         applied: result.applied,
+        ...promotionFields(result.promotion),
       })
     case 'nothing_to_apply':
-      return NextResponse.json({ status: 'nothing_to_apply', applied: 0 })
+      return NextResponse.json({
+        status: 'nothing_to_apply',
+        applied: 0,
+        ...promotionFields(result.promotion),
+      })
     case 'run_not_found':
       return NextResponse.json({ error: 'not_found' }, { status: 404 })
     case 'run_not_finished':
@@ -121,4 +127,32 @@ export async function POST(_req: NextRequest, { params }: Params) {
         { status: 422 },
       )
   }
+}
+
+/**
+ * ENG-481 round 2 — what the promotion did, in the response.
+ *
+ * On a live workspace applying (or clearing) a review is what puts the held draft in front of the
+ * writer. That promotion can legitimately refuse: `no_am` when nobody is named to attribute it to,
+ * `stale` when a newer save arrived first, `not_found` when the version is gone. Returning 200
+ * with no mention of it told the operator the draft was live when it was not — they would go back
+ * to a rail still reading "Draft, not live" with nothing saying why.
+ *
+ * `null` means the workspace is not live: onboarding promotes on settle, and there is nothing to
+ * report here.
+ */
+function promotionFields(
+  promotion: DraftPromotionOutcome | null,
+): Record<string, unknown> {
+  if (!promotion) return {}
+  if (promotion.status === 'promoted') {
+    return { promotion: 'promoted', regen_started: promotion.regenStarted }
+  }
+  const detail =
+    promotion.status === 'no_am'
+      ? 'The voice guide was updated, but nobody is named as this client\u2019s account manager, so it could not be put in front of the writer. Appoint one, then apply without review.'
+      : promotion.status === 'stale'
+        ? 'The voice guide was updated, but someone saved another change first, so it was not put in front of the writer. Reload and apply the newest draft.'
+        : 'The voice guide was updated, but the version could not be found to put in front of the writer. Reload and try again.'
+  return { promotion: promotion.status, promotion_detail: detail }
 }

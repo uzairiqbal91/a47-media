@@ -40,6 +40,7 @@ import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
+import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
 import {
   parseBrandColorOverrides,
@@ -169,6 +170,16 @@ export interface BrandIdentity {
   referenceImageUrls: string[]
   /** Provenance of `referenceImageUrls` (R10 metadata): 'uploaded' | 'scraped' | 'none'. */
   referenceTier: 'uploaded' | 'scraped' | 'none'
+  /**
+   * How many LEADING entries of `referenceImageUrls` are the operator's chat attachments.
+   *
+   * REQUIRED, not optional, and that is the point. `ClientImageBranding` always carried this and
+   * `BrandIdentity` silently dropped it, so a caller reading `brand.adHocCount` got `undefined`
+   * forever — and because the reader typed its parameter as optional, TypeScript accepted it and
+   * the carousel's whole reference-led path was dead while its tests passed. Declared here so the
+   * compiler, not a smoke test, catches the next caller that forgets it.
+   */
+  adHocReferenceCount: number
   /** Brand palette hexes (the graphic text-layer accent). */
   palette: string[]
   /** Per-workspace video defaults (presenter · voice · style · aspect · model). ALWAYS present:
@@ -220,6 +231,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',
+    adHocReferenceCount: 0,
     palette: [],
     video: defaultVideoConfig(),
     voice: { tts: null, narrationSlug: null },
@@ -249,12 +261,35 @@ export async function resolveClonedVoiceConfig(
 }
 
 /**
- * The WORKSPACE's linked TTS clone voice, or null. HARD-FENCED to the workspace kit
- * (`client_workspaces.brand_kit_id → brand_kits.cloned_voice_id`) — it NEVER reads a publisher-keyed
- * personal kit, which is the whole point of #343 (a client run must not use the triggerer's clone).
- * Never throws.
+ * THE workspace's brand voice — the one voice every narrated output uses.
+ *
+ * ─── Why this exists ───
+ *
+ * Until ENG-481 PR 2 a workspace had two unrelated voice settings on two unrelated code paths:
+ * `brand_kits.cloned_voice_id` (a DashScope clone) reached AUDIO pieces only, and
+ * `video_config.voiceSlug` (an ElevenLabs stock voice) reached VIDEO narration only. They were
+ * disjoint — neither path ever consulted the other — so a client could hear one voice in a
+ * podcast and a different one in a video, with nothing on any screen explaining why.
+ *
+ * Andre's decision: one brand voice, and whatever is chosen narrates everything. The two columns
+ * survive as STORAGE for the two provider shapes; this resolver is the single answer, and the
+ * brand-kit write keeps them mutually exclusive so there is only ever one to give.
+ *
+ * ─── The clone wins a state the UI cannot produce ───
+ *
+ * Picking a stock voice clears the clone link and vice versa, so at most one is set. If a row
+ * somehow carries both — a hand-edited kit, a partial write — the clone is served, because it is
+ * the client's own voice and the more specific claim. That is a defensive tiebreak, not a
+ * precedence rule anyone should design against.
+ *
+ * ─── What null means ───
+ *
+ * "This workspace has not chosen a brand voice", NOT "be silent". Each caller keeps the fallback
+ * it already documented: video drops to the default `video_voices` row, audio to its stock voice.
+ * A read failure also yields null, so a bad minute at the database costs the house voice rather
+ * than the piece.
  */
-export async function resolveWorkspaceTtsVoice(
+export async function resolveWorkspaceBrandVoice(
   workspaceId: string,
   client: SupabaseClient,
 ): Promise<VoiceConfig | null> {
@@ -266,16 +301,96 @@ export async function resolveWorkspaceTtsVoice(
       .maybeSingle()
     const kitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id
     if (!kitId) return null
+
+    // One read for both shapes: two reads could serve a clone and a slug from different moments.
     const { data: kit } = await client
       .from('brand_kits')
-      .select('cloned_voice_id')
+      .select('cloned_voice_id, video_config')
       .eq('id', kitId)
       .maybeSingle()
-    const clonedVoiceId = (kit as { cloned_voice_id?: string | null } | null)?.cloned_voice_id
-    return clonedVoiceId ? resolveClonedVoiceConfig(clonedVoiceId, client) : null
+    const row = kit as { cloned_voice_id?: string | null; video_config?: unknown } | null
+    if (!row) return null
+
+    if (row.cloned_voice_id) {
+      const clone = await resolveClonedVoiceConfig(row.cloned_voice_id, client)
+      // A clone that is not READY yet is not a voice. Fall through rather than fail the piece.
+      if (clone) return clone
+    }
+
+    const { voiceSlug, voiceSource } = resolveVideoConfig(row.video_config)
+    if (!voiceSlug) return null
+    return voiceSource === 'voice_samples'
+      ? await resolveStudioCatalogueVoice(voiceSlug, client)
+      : await resolveVideoCatalogueVoice(voiceSlug, client)
   } catch {
     return null
   }
+}
+
+/**
+ * The ElevenLabs narration list the video pipeline was built on (`video_voices`).
+ *
+ * Still resolved because every voice stored before ENG-481 PR 2 named this catalogue, and three of
+ * its voices exist nowhere else. It is no longer what the picker OFFERS: only one of its four rows
+ * has a sample anyone can play.
+ */
+async function resolveVideoCatalogueVoice(
+  slug: string,
+  client: SupabaseClient,
+): Promise<VoiceConfig | null> {
+  const { data } = await client
+    .from('video_voices')
+    .select('elevenlabs_voice_id')
+    .eq('slug', slug)
+    .eq('status', 'active')
+    .maybeSingle()
+  const voiceId = (data as { elevenlabs_voice_id?: string | null } | null)?.elevenlabs_voice_id
+  return voiceId ? { type: 'elevenlabs', voiceId } : null
+}
+
+/**
+ * The studio catalogue (`voice_samples`) — what Brand Setup offers, because every row has a
+ * playable preview.
+ *
+ * The provider decides the shape. DashScope rows carry the voice NAME ("Cherry", "Aiden"), which
+ * is the `QwenTTSVoice` id the renderer looks its model up by, so `{type:'stock'}` is complete
+ * without carrying `voice_samples.model` — and must be, since the code's own table is the
+ * authority on which qwen model a voice needs.
+ *
+ * ILMU is refused rather than returned. `getProvider` and `getProviderName` both throw for it —
+ * deliberately, so an ILMU voice cannot be silently mislabelled as DashScope in stored audio
+ * metadata — which means returning one here would turn a voice choice into a failed generation.
+ * Whoever wires ILMU into the shared audio pipeline widens those two and this together.
+ */
+/**
+ * The `voice_samples` providers a brand voice may use — the closed set
+ * {@link resolveStudioCatalogueVoice} can turn into a `VoiceConfig`.
+ *
+ * Exported so the WRITE gate admits exactly what this resolver can serve. If the gate merely
+ * excluded the providers it knew were bad, any provider added to the catalogue later would store
+ * happily, show as "in use", and resolve to null — every piece falling back to the house narrator
+ * with nothing reporting it.
+ */
+export const RESOLVABLE_VOICE_PROVIDERS = ['dashscope', 'elevenlabs'] as const
+
+async function resolveStudioCatalogueVoice(
+  slug: string,
+  client: SupabaseClient,
+): Promise<VoiceConfig | null> {
+  const { data } = await client
+    .from('voice_samples')
+    .select('voice_id, provider')
+    .eq('slug', slug)
+    .maybeSingle()
+  const row = data as { voice_id?: string | null; provider?: string | null } | null
+  const voiceId = row?.voice_id
+  if (!voiceId) return null
+  if (row?.provider === 'elevenlabs') return { type: 'elevenlabs', voiceId }
+  if (row?.provider === 'dashscope') return { type: 'stock', voiceId: voiceId as QwenTTSVoice }
+  // Anything else is a provider this function has not learned to shape. Null, not a guess: the
+  // write gate admits only RESOLVABLE_VOICE_PROVIDERS, so reaching here means the catalogue grew
+  // and both halves need widening together.
+  return null
 }
 
 /**
@@ -909,6 +1024,7 @@ export async function loadBrandIdentity(
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
       referenceTier: imageBranding.refTier,
+      adHocReferenceCount: imageBranding.adHocCount,
       palette,
       video,
       voice: { tts, narrationSlug: video.voiceSlug },

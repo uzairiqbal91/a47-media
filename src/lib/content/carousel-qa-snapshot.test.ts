@@ -166,6 +166,40 @@ describe('carousel QA snapshot', () => {
     ]))
   })
 
+  it('ENG-476 — carries image_register and candidate_count from asset_decisions into the QA asset', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-eng-476',
+      contentOutputId: 'output-eng-476',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          asset_type: 'ai_fallback',
+          image_register: 'illustration',
+          candidate_count: 12,
+          reason_code: 'no_semantic_image_match',
+          image_assigned: true,
+          image_rendered: true,
+          source_url: undefined,
+        }],
+      },
+    })
+
+    expect(snapshot.slides[0].asset).toMatchObject({
+      type: 'ai_fallback',
+      imageRegister: 'illustration',
+      candidateCount: 12,
+      reasonCode: 'no_semantic_image_match',
+    })
+    expect(snapshot.slides[0].reasonCodes).toEqual(expect.arrayContaining([
+      'ai_fallback_used',
+      'no_semantic_image_match',
+    ]))
+  })
+
   it('flags an unusable uploaded heading face from layout metrics', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-3',
@@ -256,5 +290,219 @@ describe('carouselRequiresQaEvidence — who the ENG-197 gate binds', () => {
     expect(carouselRequiresQaEvidence({ render_metadata: { renderer: 'html_css' } })).toBe(false)
     expect(carouselRequiresQaEvidence({ slides: [], render_metadata: { renderer: 'html_css' } })).toBe(false)
     expect(carouselRequiresQaEvidence(null)).toBe(false)
+  })
+})
+
+describe('carousel safe-area evidence (ENG-416)', () => {
+  const safeAreaAudit = {
+    version: 1,
+    status: 'pass',
+    margins: { top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 },
+    safeArea: { x: 0.05, y: 0.05, width: 0.9, height: 0.9 },
+    protectedRegions: [
+      { id: 'logo', kind: 'logo', box: { x: 0.82, y: 0.04, width: 0.14, height: 0.12 }, source: 'workspace_logo_default', confidence: null },
+    ],
+    slots: [{
+      name: 'headline', presence: 'required',
+      box: { x: 0.07, y: 0.08, width: 0.745, height: 0.14 },
+      requestedBox: { x: 0.07, y: 0.08, width: 0.86, height: 0.14 },
+      budget: { maxLines: 3, maxWords: 11, maxCharacters: 69, minFontSizePx: 32, measuredAtFontSizePx: 54, language: 'latin' },
+      adjustments: ['avoided_protected_region'],
+      lines: 2, fontSizePx: 54, truncated: false,
+    }],
+    violations: [],
+  }
+
+  const snapshotWith = (audit: Record<string, unknown>, reasonCodes: string[]) => buildCarouselQaSnapshot({
+    runId: 'run-1',
+    contentOutputId: 'output-1',
+    phase: 'complete',
+    expectedSlideCount: 1,
+    imageUrls: ['https://example.com/slide-1.png'],
+    renderMetadata: {
+      ...baseMetadata,
+      layout_metrics: [{
+        ...baseMetadata.layout_metrics[0],
+        safeArea: audit,
+        safeAreaStatus: audit.status,
+        safeAreaReasonCodes: reasonCodes,
+      }],
+    },
+  })
+
+  it('records the resolved margins, slot bounds and copy budgets', () => {
+    const snapshot = snapshotWith(safeAreaAudit, [])
+
+    expect(snapshot.status).toBe('pass')
+    expect(snapshot.slides[0].safeArea?.status).toBe('pass')
+    expect(snapshot.slides[0].safeArea?.margins).toEqual({ top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 })
+    expect(snapshot.slides[0].safeArea?.slots[0]).toMatchObject({
+      name: 'headline',
+      maxWords: 11,
+      maxCharacters: 69,
+      adjustments: ['avoided_protected_region'],
+    })
+    expect(snapshot.slides[0].safeArea?.protectedRegions[0].kind).toBe('logo')
+  })
+
+  it('needs review when copy overruns its measured budget', () => {
+    const snapshot = snapshotWith(
+      { ...safeAreaAudit, status: 'needs_review' },
+      ['copy_over_budget'],
+    )
+
+    expect(snapshot.status).toBe('needs_review')
+    expect(snapshot.reasonCodes).toContain('copy_over_budget')
+    expect(carouselQaHasHardBlocker(snapshot)).toBe(false)
+  })
+
+  it('hard-blocks required copy that leaves the safe area', () => {
+    const outside = snapshotWith(
+      { ...safeAreaAudit, status: 'fail' },
+      ['text_outside_safe_area', 'required_copy_outside_safe_area'],
+    )
+
+    expect(carouselQaHasHardBlocker(outside)).toBe(true)
+  })
+
+  it('does not block on a logo overlap — the selected reference owns that placement', () => {
+    const covered = snapshotWith(
+      { ...safeAreaAudit, status: 'needs_review' },
+      ['text_overlaps_protected_region'],
+    )
+
+    expect(covered.status).toBe('needs_review')
+    expect(carouselQaHasHardBlocker(covered)).toBe(false)
+  })
+})
+
+/**
+ * ENG-526 / QA-028 — the approval gate read every renderer's evidence against ONE renderer's shape.
+ *
+ * `html_css` lays the slide out itself, so it can measure fonts, copy-fit and safe areas, and its
+ * snapshot carries `style` / `asset` / `fonts` / `copyFit` per slide. `ai_reference` asks the model
+ * to draw the whole slide — there is no text object to measure — so it writes none of those four.
+ *
+ * The reader demanded all four, so `ai_reference` evidence parsed as null and the gate answered
+ * "Render and verify every carousel slide before approval." Measured on production: 254 of 277
+ * gated carousels un-approvable and un-publishable, spanning 2026-07-28 to 2026-09-03, with
+ * re-rendering — the documented remedy — reproducing the same state.
+ *
+ * The evidence was never absent. It was unreadable.
+ */
+describe('ENG-526 — the gate reads ai_reference evidence, without loosening what blocks', () => {
+  /**
+   * The shape `render-ai-reference-carousel.ts` actually writes, from production run 3f85ee6a.
+   *
+   * One `slides` entry PER RENDERED SLIDE — measured across all 259 `ai_reference` snapshots on
+   * production 2026-09-04, `slides.length === renderedCount` without exception. A fixture that
+   * claims five rendered slides and carries one cannot catch a reader that starts checking the
+   * two against each other, which is a guard the summary fallback removes.
+   */
+  const aiSlide = (position: number) => ({
+    position,
+    status: 'needs_review',
+    model: 'gpt-image-2',
+    reason_codes: ['ai_generated_whole_slide'],
+    content_asset: { asset_type: 'real_photo', reason_code: 'verified_source_relevant_image' },
+    reference_trace: [{ index: 0, label: 'style', status: 'loaded', facesMasked: 1 }],
+  })
+
+  const aiReferenceSnapshot = {
+    version: 1,
+    status: 'needs_review',
+    renderedCount: 5,
+    expectedCount: 5,
+    reasonCodes: ['ai_generated_whole_slide', 'exact_copy_ocr_pending', 'reference_faces_masked'],
+    safeSummary: 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.',
+    slides: [1, 2, 3, 4, 5].map(aiSlide),
+  }
+
+  const copyFor = (qa: unknown) => ({
+    slides: [{ id: 'a' }],
+    render_metadata: { renderer: 'ai_reference', qa_snapshot: qa },
+  })
+
+  it('reads an ai_reference snapshot instead of discarding it as absent', () => {
+    const qa = readCarouselQaFromCarouselCopy(copyFor(aiReferenceSnapshot))
+    expect(qa).not.toBeNull()
+    expect(qa?.status).toBe('needs_review')
+    expect(qa?.reasonCodes).toContain('exact_copy_ocr_pending')
+  })
+
+  it('lets a complete ai_reference render through the gate', () => {
+    const copy = copyFor(aiReferenceSnapshot)
+    expect(carouselRequiresQaEvidence(copy)).toBe(true)
+    const qa = readCarouselQaFromCarouselCopy(copy)
+    expect(qa).not.toBeNull()
+    expect(carouselQaHasHardBlocker(qa)).toBe(false)
+  })
+
+  it('STILL refuses an incomplete ai_reference render — the safety rule does not move', () => {
+    const failed = {
+      ...aiReferenceSnapshot,
+      status: 'failed',
+      renderedCount: 3,
+      slides: [1, 2, 3].map(aiSlide),
+      reasonCodes: ['missing_rendered_slide', 'ai_reference_render_failed'],
+    }
+    const qa = readCarouselQaFromCarouselCopy(copyFor(failed))
+    expect(qa).not.toBeNull()
+    expect(carouselQaHasHardBlocker(qa)).toBe(true)
+  })
+
+  it('STILL refuses any renderer that REPORTS copy outside the safe area (ENG-416)', () => {
+    // What this asserts is that the fallback does not loosen `HARD_CAROUSEL_QA_REASON_CODES`.
+    // What it must NOT be read as is a guarantee about `ai_reference` — see the test below.
+    const escaped = {
+      ...aiReferenceSnapshot,
+      reasonCodes: ['ai_generated_whole_slide', 'required_copy_outside_safe_area'],
+    }
+    const qa = readCarouselQaFromCarouselCopy(copyFor(escaped))
+    expect(carouselQaHasHardBlocker(qa)).toBe(true)
+  })
+
+  it('does not pretend the gate MEASURES an ai_reference slide — it only counts them', () => {
+    // `required_copy_outside_safe_area` is produced by `safeAreaSnapshot`, reached only from
+    // `buildCarouselQaSnapshot`, which reads `renderMetadata.layout_metrics`.
+    // `render-ai-reference-carousel.ts` writes no `layout_metrics` and hand-writes its snapshot, so
+    // that code is UNREACHABLE on this path: spreading it onto a fixture proves the reason-code
+    // list still works, not that escaped copy on an AI-drawn slide is caught.
+    //
+    // For a COMPLETE ai_reference render the codes it can emit are `ai_generated_whole_slide`,
+    // `exact_copy_ocr_pending` and the three brand-isolation notes — none of them hard. So the
+    // gate here means "every slide rendered, under a version we understand", and nothing more.
+    // Pinning that keeps the next reader from mistaking a passing gate for a measured layout.
+    const complete = readCarouselQaFromCarouselCopy(copyFor(aiReferenceSnapshot))
+    expect(carouselQaHasHardBlocker(complete)).toBe(false)
+    expect(complete?.reasonCodes.some((code) => code.includes('safe_area'))).toBe(false)
+
+    // The one thing it does enforce, now from the counts rather than a status a writer must set.
+    const short = { ...aiReferenceSnapshot, status: 'needs_review', renderedCount: 3 }
+    expect(carouselQaHasHardBlocker(readCarouselQaFromCarouselCopy(copyFor(short)))).toBe(true)
+  })
+
+  it('refuses a snapshot stamped with a version it does not understand', () => {
+    // The summary schema carries no `version`, so without an explicit guard a v2 snapshot would
+    // degrade to five fields and be judged under v1 semantics — failing OPEN on exactly the day a
+    // version literal exists to make it fail closed.
+    const v2 = { ...aiReferenceSnapshot, version: 2 }
+    expect(readCarouselQaFromCarouselCopy(copyFor(v2))).toBeNull()
+  })
+
+  it('hands the client a shape it can render — the panel reads `slides` to decide', () => {
+    // The reader may now return a summary, and `CarouselQaDetails` narrows on `'slides' in qa`.
+    // Pinning that the summary genuinely lacks the key keeps the two ends of the wire agreeing.
+    const qa = readCarouselQaFromCarouselCopy(copyFor(aiReferenceSnapshot))
+    expect(qa).not.toBeNull()
+    expect('slides' in (qa as object)).toBe(false)
+    expect('paletteStatus' in (qa as object)).toBe(false)
+  })
+
+  it('still refuses evidence that is genuinely absent or too thin to be evidence', () => {
+    expect(readCarouselQaFromCarouselCopy(copyFor(undefined))).toBeNull()
+    expect(readCarouselQaFromCarouselCopy(copyFor(null))).toBeNull()
+    expect(readCarouselQaFromCarouselCopy(copyFor({ status: 'pass' }))).toBeNull()
+    expect(readCarouselQaFromCarouselCopy(copyFor({ slides: [] }))).toBeNull()
   })
 })

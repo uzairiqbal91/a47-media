@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { AlertTriangle, Bot, CircleStop, Eye, RadioTower, ShieldCheck, Wrench, ArrowRight } from 'lucide-react'
+import { AlertTriangle, Bot, CircleStop, Eye, RadioTower, ShieldCheck, Wrench, ArrowRight, BellOff } from 'lucide-react'
 import type { ExceptionKind, WorkspaceException } from '@/lib/mission-control/exceptions'
 
 /**
@@ -37,6 +37,14 @@ export const KIND_META: Record<
   failed_task: {
     icon: AlertTriangle,
     label: 'Failed',
+    className: 'text-destructive',
+  },
+  // Its own icon and word on purpose. This lane exists because a barren run looks EXACTLY like a
+  // healthy one from outside, so labelling it 'Failed' beside the runs that genuinely errored would
+  // re-merge the distinction the lane was added to draw.
+  automation_barren: {
+    icon: BellOff,
+    label: 'Silent',
     className: 'text-destructive',
   },
   agent_dispatch_stuck: {

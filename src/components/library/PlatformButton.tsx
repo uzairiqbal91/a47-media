@@ -10,6 +10,7 @@ interface PlatformButtonProps {
   uploading?: boolean
   postUrl?: string | null
   onClick?: () => void
+  connectionHint?: string
 }
 
 function TikTokIcon({ className }: { className?: string }) {
@@ -62,7 +63,7 @@ function getPlatformName(platform: SocialPlatform): string {
   }
 }
 
-export function PlatformButton({ platform, label, connected, posted, uploading, postUrl, onClick }: PlatformButtonProps) {
+export function PlatformButton({ platform, label, connected, posted, uploading, postUrl, onClick, connectionHint }: PlatformButtonProps) {
   const platformName = getPlatformName(platform)
   const canPost = connected && !posted && !uploading
 
@@ -72,7 +73,7 @@ export function PlatformButton({ platform, label, connected, posted, uploading, 
   } else if (posted) {
     title = `Already posted to ${platformName}`
   } else if (!connected) {
-    title = `Connect ${platformName} in Settings > Integrations`
+    title = connectionHint ?? `Connect ${platformName} in Settings > Integrations`
   }
 
   // When posted with a URL, avoid `disabled` on the button so the View link

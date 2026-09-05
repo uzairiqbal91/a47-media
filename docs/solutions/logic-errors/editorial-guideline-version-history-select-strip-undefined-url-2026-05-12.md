@@ -117,7 +117,7 @@ Restoring the field at the SELECT layer fixes all six downstream handlers becaus
 
 ## Prevention
 
-- **Forbid `as <FullDatabaseType>[]` casts on PostgREST responses.** This is the meta-rule. If the SELECT clause is hand-typed, the response shape is necessarily a subset of the full row type. Casting it to the full row type tells TypeScript "trust me, I included every column" — and when you didn't, downstream code silently dereferences `undefined`. Prefer one of:
+- **Never re-declare a value as the full type after something has projected it to a subset.** This is the meta-rule, and it is not specific to PostgREST. Anything that *selects* — a hand-typed SELECT clause, a zod `.object()` parse (which silently strips undeclared keys), a mapper, a code generator — makes the runtime shape a strict subset of the full type, and any later cast, or plain `NextResponse.json` inference, re-asserts the full type over it. Casting tells TypeScript "trust me, I included every column" — and when you didn't, downstream code silently dereferences `undefined`. Here the projector was the SELECT clause; in ENG-526 it was a fallback zod parse into a base schema, with no database and no cast at all, and the consumer crashed the same way (`../ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md`). Prefer one of:
   - Define a query-specific response interface that matches the SELECT clause column-for-column.
   - Use `infer-shape` typing (the response type is derived from the SELECT string, e.g., via supabase-js helpers).
   - At minimum, write the SELECT and the interface side-by-side in the same file so drift is visible at PR review time.
@@ -127,6 +127,7 @@ Restoring the field at the SELECT layer fixes all six downstream handlers becaus
 
 ## Related Issues
 
+- [a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md](../ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md) — the same defect with a different projector: a zod `.object()` strip instead of a SELECT clause, `NextResponse.json` inference instead of a cast, and a React `TypeError` instead of `/undefined/` in a URL.
 - [publishers-table-column-mismatch-silent-failure.md](./publishers-table-column-mismatch-silent-failure.md) — same family: hand-rolled query returned a different column shape than the consumer expected, TS didn't catch it. Direct precedent for placing this doc in `logic-errors/`.
 - [manifest-prebuild-generator-schema-drift-strips-fields.md](../integration-issues/manifest-prebuild-generator-schema-drift-strips-fields.md) — same shape at a different layer: a code generator stripped fields, downstream TS cast hid the gap. Three docs in the same pattern now (this + publishers + manifest) — strong candidate for elevation to a pattern doc on "type-cast hiding subset-query drift."
 - [pr-213-review-followup-cross-user-references-and-three-way-contract-drift.md](../integration-issues/pr-213-review-followup-cross-user-references-and-three-way-contract-drift.md) — "three-way contract drift" lens (DB ↔ TS type ↔ runtime usage), same diagnostic frame.

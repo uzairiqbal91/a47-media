@@ -5,6 +5,7 @@ import { listExceptions } from '@/lib/mission-control/exceptions'
 import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
 import { loadRosterComplianceStates } from '@/lib/mission-control/roster-compliance'
 import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-control/launchpad'
+import { loadSlopTells } from '@/lib/mission-control/slop-tells'
 
 /**
  * Mission Control — the launchpad (ENG-436).
@@ -25,9 +26,10 @@ import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-c
  * ─── "Live" is now UNLOCKED, not "Master Lens is Definitive" ───
  *
  * The page used to gate its scoreboard on a current Definitive master lens. It now keys on the same
- * predicate the workspace layout's front door enforces, so a tile always opens. The two rules can
- * disagree in both directions and the sidebar still uses the Definitive one — see the plan's
- * System-Wide Impact. A census run before this shipped found zero rows where they disagree.
+ * predicate the workspace layout's front door enforces, so a tile always opens. The sidebar made
+ * the same move (`listStaffClientWorkspaces`), so the Definitive gate has no callers at all now and
+ * `getDefinitiveLensIds` is deleted. A census run before this shipped found zero rows where the two
+ * rules disagree.
  *
  * ─── Why the query's `error` is checked rather than defaulted to [] ───
  *
@@ -47,11 +49,7 @@ export default async function MissionControlPage() {
 
   const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
 
-  if (!isStaff) {
-    // A plain staff-only note. The page used to render its empty state here, complete with a
-    // working-looking Add client button that 403s — an invitation to do something impossible.
-    return <MissionControlDashboard isStaff={false} userId={user.id} />
-  }
+  if (!isStaff) redirect('/dashboard')
 
   const service = await createServiceClient()
 
@@ -117,12 +115,21 @@ export default async function MissionControlPage() {
     exceptionsPartial: queue.partial,
   })
 
+  // ENG-447 U8 (R17) — the AI-tells tile, scoped to the SAME live partition the other tiles use.
+  //
+  // Loaded after the model rather than inside the `Promise.all` above, because it needs the live
+  // workspace ids that partition produces. Passing the ids in rather than re-deriving them here is
+  // the point: a test or onboarding workspace's throwaway drafts are excluded by exactly the
+  // mechanism that excludes them everywhere else, rather than by a second rule free to drift.
+  const slopTells = await loadSlopTells(service, model.live.map((c) => c.id))
+
   return (
     <MissionControlDashboard
       isStaff
       userId={user.id}
       model={model}
       opsAlerts={opsAlerts}
+      slopTells={slopTells}
     />
   )
 }

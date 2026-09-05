@@ -8,6 +8,7 @@ import {
   CATALOGUE,
   PATTERN_IDS,
   PILOT_PATTERN_IDS,
+  ENG447_PATTERN_IDS,
   R2_NEW_PATTERN_IDS,
   isPatternId,
   patternById,
@@ -23,16 +24,19 @@ const REPAIR_CLASSES: RepairClass[] = ['mechanical', 'structural']
 const AUDIENCE_CLASSES: AudienceClass[] = ['reader_only', 'audience_agnostic']
 
 describe('catalogue completeness (R1, R2)', () => {
-  it('carries 31: the pilot 12, R2’s 15, and ENG-245’s 4 lens constraints', () => {
-    // Was 27. ENG-245 added four MEASURING rules — word and sentence counts against thresholds from
-    // the client's own lens — which is a different kind of thing from the 27 that classify prose.
-    // They are counted separately here so the split stays visible rather than becoming a bare 31.
-    expect(CATALOGUE).toHaveLength(31)
+  it('carries 32: the pilot 12, R2’s 15, ENG-245’s 4 lens constraints, ENG-447’s 1', () => {
+    // Was 27, then 31. ENG-245 added four MEASURING rules — word and sentence counts against
+    // thresholds from the client's own lens — which is a different kind of thing from the 27 that
+    // classify prose. ENG-447 added `emoji-anywhere`, a classifying rule like the 27 but with the
+    // audience class its heading-only sibling could not have. Each cohort is counted separately so
+    // the splits stay visible rather than collapsing into a bare 32.
+    expect(CATALOGUE).toHaveLength(32)
     expect(PILOT_PATTERN_IDS).toHaveLength(12)
     expect(R2_NEW_PATTERN_IDS).toHaveLength(15)
     expect(LENS_CONSTRAINT_PATTERN_IDS).toHaveLength(4)
+    expect(ENG447_PATTERN_IDS).toHaveLength(1)
     expect([...PATTERN_IDS].sort()).toEqual(
-      [...PILOT_PATTERN_IDS, ...R2_NEW_PATTERN_IDS, ...LENS_CONSTRAINT_PATTERN_IDS].sort(),
+      [...PILOT_PATTERN_IDS, ...R2_NEW_PATTERN_IDS, ...LENS_CONSTRAINT_PATTERN_IDS, ...ENG447_PATTERN_IDS].sort(),
     )
   })
 

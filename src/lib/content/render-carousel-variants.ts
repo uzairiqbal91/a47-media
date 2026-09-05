@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
-  carouselQaSummarySchema,
+  readCarouselQaSummary,
   type CarouselQaSummary,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
@@ -112,15 +112,9 @@ async function renderHtmlVariant(params: {
 function deriveQaFromSnapshot(
   snap: Record<string, unknown> | null | undefined,
 ): CarouselQaSummary | undefined {
-  if (!snap) return undefined
-  const parsed = carouselQaSummarySchema.safeParse({
-    status: snap.status,
-    renderedCount: snap.renderedCount,
-    expectedCount: snap.expectedCount,
-    reasonCodes: snap.reasonCodes,
-    safeSummary: snap.safeSummary,
-  })
-  return parsed.success ? parsed.data : undefined
+  // One spelling, shared with the gate reader — a second copy of this projection is how the two
+  // drift apart on the next schema change (and how a version guard gets added to only one).
+  return readCarouselQaSummary(snap) ?? undefined
 }
 
 function qaEvidenceFromSources(
@@ -153,7 +147,6 @@ function qaEvidenceFromSources(
  * it), which broke `next build` while `vitest` stayed green.
  */
 function resolveCarouselQaEvidence(params: {
-  method: CarouselRenderMethod
   primary: RenderHtmlCarouselResult | RenderAiReferenceCarouselResult | null | undefined
   html: Awaited<ReturnType<typeof renderHtmlVariant>> | null
   ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null
@@ -165,13 +158,6 @@ function resolveCarouselQaEvidence(params: {
   const primaryQa = primaryWithQa?.qa
   const primarySnap = primaryWithQa?.qaSnapshot as Record<string, unknown> | undefined
   const aiSnap = (params.ai?.variant?.qaSnapshot ?? null) as Record<string, unknown> | null
-
-  if (params.method === 'compare') {
-    return qaEvidenceFromSources([
-      { qa: htmlQa, snap: htmlSnap },
-      { snap: aiSnap },
-    ])
-  }
 
   return qaEvidenceFromSources([
     { qa: primaryQa, snap: primarySnap },
@@ -232,7 +218,7 @@ export async function renderCarouselVariantsForRun(params: {
     }
   }
 
-  if (method === 'html_css' || method === 'compare') {
+  if (method === 'html_css') {
     html = await renderHtmlVariant({
       runId: params.runId,
       client: params.client,
@@ -242,7 +228,7 @@ export async function renderCarouselVariantsForRun(params: {
     if (html.variant) await autoSelect(html.variant.id, html.result)
   }
 
-  if (method === 'ai_reference' || method === 'compare') {
+  if (method === 'ai_reference') {
     ai = await renderAiReferenceCarouselForRun({
       runId: params.runId,
       serviceClient: params.client,
@@ -251,18 +237,14 @@ export async function renderCarouselVariantsForRun(params: {
       typographyMode: params.typographyMode,
       referenceMode: params.referenceMode,
     })
-    if (method === 'ai_reference' && ai.variant) {
-      await autoSelect(ai.variant.id, ai)
-    }
+    if (ai.variant) await autoSelect(ai.variant.id, ai)
   }
 
   const primary = method === 'ai_reference' ? ai : html?.result
   const variants = await listCarouselRenderVariants(params.client, output.id)
-  const ok = method === 'compare' ? Boolean(html?.result.ok && ai?.ok) : Boolean(primary?.ok)
-  const failure = method === 'compare'
-    ? html?.result.error ?? ai?.error
-    : primary?.error
-  const qaEvidence = resolveCarouselQaEvidence({ method, primary, html, ai })
+  const ok = Boolean(primary?.ok)
+  const failure = primary?.error
+  const qaEvidence = resolveCarouselQaEvidence({ primary, html, ai })
   return {
     ok,
     method,

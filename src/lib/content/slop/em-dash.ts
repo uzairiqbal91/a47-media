@@ -17,7 +17,7 @@
  *   colon-substitute    dash standing in for a colon              → ambiguous
  *   paired-with-comma   paired dashes, comma inside the span      → ambiguous
  *   paired-no-comma     paired dashes, no comma inside            → ambiguous
- *   numeric-range       dash between figures                      → ambiguous, and never edited
+ *   numeric-range       dash between figures                      → MECHANICAL, en dash
  *   cluster             three or more dashes in one sentence      → ambiguous
  *
  * WHY `paired-no-comma` IS AMBIGUOUS THOUGH KTD4 DOES NOT NAME IT
@@ -42,10 +42,6 @@ import { splitSentences, type SentenceSpan } from './sentences'
 
 export const EM_DASH = '—'
 
-/** Pilot thresholds, byte-identical to `scripts/slop-pilot.ts` at 661633cd. Comparability, not taste. */
-export const EM_DASH_RATE_THRESHOLD = 0.004
-export const EM_DASH_MIN_COUNT = 3
-
 export type EmDashSubclass =
   | 'appositive'
   | 'independent-clause'
@@ -56,8 +52,19 @@ export type EmDashSubclass =
   | 'numeric-range'
   | 'cluster'
 
-/** The only sub-class R25 admits as mechanically repairable. */
-export const MECHANICAL_EM_DASH_SUBCLASSES: readonly EmDashSubclass[] = ['appositive']
+/** The en dash a numeric range should have carried in the first place. */
+export const EN_DASH = '–'
+
+/**
+ * The sub-classes with an unambiguous mechanical repair.
+ *
+ * `appositive` is R25's original one: a single dash introducing a trailing fragment takes a comma.
+ * ENG-447 (KTD6) adds `numeric-range`, whose repair is a typographic correction rather than a
+ * grammatical choice — `2019—2021` becomes `2019–2021`, there is no clause to splice, and no
+ * reading of the sentence changes. Every other sub-class stays unrepairable HERE and reaches zero
+ * only through sentence repair.
+ */
+export const MECHANICAL_EM_DASH_SUBCLASSES: readonly EmDashSubclass[] = ['appositive', 'numeric-range']
 
 export interface EmDashInstance {
   readonly start: number
@@ -234,6 +241,15 @@ function looksLikeColonSubstitute(segment: string): boolean {
   return (segment.match(/,/g) ?? []).length >= 2
 }
 
+/**
+ * ENG-447 (KTD6) — the en-dash repair, applied to a span that may have absorbed its surrounding
+ * spaces. `2019 — 2021` and `2019—2021` are both ranges, and both come out as `2019–2021`: the
+ * substitution restores no space, because a range does not take one.
+ */
+function numericRange(instance: EmDashInstance): EmDashInstance {
+  return { ...instance, replacement: EN_DASH }
+}
+
 function isNumericRange(text: string, index: number): boolean {
   const before = text.slice(Math.max(0, index - 12), index)
   const after = text.slice(index + 1, index + 13)
@@ -241,23 +257,12 @@ function isNumericRange(text: string, index: number): boolean {
 }
 
 /**
- * True when the piece's dash density crosses the pilot's threshold. Below it no instance is
- * reported at all: an em dash is legitimate punctuation and this rule is about clusters.
- */
-export function emDashRuleFires(text: string): boolean {
-  const dashes = (text.match(/—/g) ?? []).length
-  const words = text.trim().split(/\s+/).filter(Boolean).length || 1
-  return dashes >= EM_DASH_MIN_COUNT && dashes / words > EM_DASH_RATE_THRESHOLD
-}
-
-/**
- * Classify every em dash in `text`. Returns [] when the rate gate does not fire.
+ * Classify EVERY em dash in `text` (ENG-447 R7 — there is no longer a rate gate to pass).
  *
  * Offsets are into `text`; each instance spans exactly the dash character, plus any single space
  * on either side so the comma substitution does not leave " , " behind.
  */
 export function classifyEmDashes(text: string): EmDashInstance[] {
-  if (!emDashRuleFires(text)) return []
   const sentences = splitSentences(text)
   const out: EmDashInstance[] = []
   for (const sentence of sentences) out.push(...classifyWithinSentence(text, sentence))
@@ -290,7 +295,7 @@ export function classifyWithinSentence(text: string, sentence: SentenceSpan): Em
   if (positions.length === 2) {
     const [a, b] = positions as [number, number]
     if (isNumericRange(body, a) || isNumericRange(body, b)) {
-      return [span(a, 'numeric-range'), span(b, 'numeric-range')]
+      return [numericRange(span(a, 'numeric-range')), numericRange(span(b, 'numeric-range'))]
     }
     const enclosed = body.slice(a + 1, b)
     const subclass: EmDashSubclass = enclosed.includes(',') ? 'paired-with-comma' : 'paired-no-comma'
@@ -298,7 +303,7 @@ export function classifyWithinSentence(text: string, sentence: SentenceSpan): Em
   }
 
   const only = positions[0]!
-  if (isNumericRange(body, only)) return [span(only, 'numeric-range')]
+  if (isNumericRange(body, only)) return [numericRange(span(only, 'numeric-range'))]
 
   const after = body.slice(only + 1)
   if (looksLikeColonSubstitute(after)) return [span(only, 'colon-substitute')]

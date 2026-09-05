@@ -1,3 +1,4 @@
+import { VOICE_CLONE_COST } from '@/lib/ai/voice-clones'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -754,7 +755,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
     expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation|usually ready/i)
@@ -800,7 +801,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     await waitFor(() => expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/still being prepared/i))
     expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/selected automatically when ready/i)
@@ -824,7 +825,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeEnabled()
@@ -851,7 +852,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Choose a voice' })).toBeVisible()
@@ -933,7 +934,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument())
     expect(listCalls).toBe(1)
   })

@@ -12,6 +12,8 @@ import { registerUploadedHeadingFont } from './carousel-satori-fonts'
 import { hasOverlayFont } from './overlay-text-layer'
 import type { CarouselRenderTheme } from './carousel-render-contract'
 import type { CarouselReferenceLayout, CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
+import { resolveCarouselSafeAreaContract } from './carousel-safe-areas'
 
 const W = 540
 const H = 675
@@ -257,5 +259,93 @@ describe('U2 — brand fonts', () => {
     const results = await Promise.all([render('condensed_sans'), render('serif'), render('heavy_sans'), render('sans')])
     expect(results).toHaveLength(4)
     for (const r of results) expect(r.metrics.headline!.lines).toBeGreaterThan(0)
+  })
+})
+
+describe('safe-area enforcement (ENG-416)', () => {
+  // The default archetypes are authored for the production 1080x1350 plane; a contract must be
+  // resolved against the canvas its copy budgets will be measured on.
+  const PW = 1080
+  const PH = 1350
+  const contract = resolveCarouselSafeAreaContract({
+    profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+    slide: { position: 3, kind: 'receipt', styleArchetypeRole: 'text_editorial' },
+    canvas: { width: PW, height: PH },
+    hasBrandMark: true,
+  })
+
+  it('paints into the resolved slot box, not the raw slot box that crosses the logo', async () => {
+    const raw = slot({ box: { x: 0.0, y: 0.0, width: 1, height: 0.3 }, maxLines: 2 })
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee' },
+      archetype, headlineSlot: raw, bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: PW, height: PH, safeArea: contract,
+    })
+
+    const headline = result.items[0]
+    expect(headline.x).toBeGreaterThanOrEqual(contract.slots.headline.box.x * PW)
+    expect(result.metrics.safeArea?.status).toBe('pass')
+  })
+
+  it('reports a geometry verdict for what was painted', async () => {
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee', body: 'Malaysia funds track preparation.' },
+      archetype,
+      headlineSlot: slot({ box: contract.slots.headline.requestedBox }),
+      bodySlot: slot({ box: contract.slots.body.requestedBox }),
+      theme, width: PW, height: PH, safeArea: contract,
+    })
+
+    const audit = result.metrics.safeArea!
+    expect(audit.status).toBe('pass')
+    expect(audit.slots.map((entry) => entry.name)).toContain('headline')
+    expect(audit.protectedRegions.some((region) => region.kind === 'logo')).toBe(true)
+  })
+
+  it('leaves the raw slot geometry alone when no contract is supplied', async () => {
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+
+    expect(result.metrics.safeArea).toBeNull()
+    expect(result.items[0].x).toBe(Math.round(0.08 * W))
+  })
+
+  /**
+   * ENG-416 pre-merge review, 2026-08-31. A `forbidden` eyebrow means the contract found no STRIP
+   * above the headline — which it does for any reference layout whose headline is the topmost
+   * measured box, since `margins.top` is derived from a union that includes the headline. Reading
+   * that as "this slide has no eyebrow" deleted copy: every non-cover slide is given one by
+   * default, and the compositor painted it above the headline before this contract existed.
+   */
+  it('still paints the eyebrow when the contract resolved no strip for it', async () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: { position: 2, kind: 'receipt' },
+      canvas: { width: W, height: H },
+    })
+    const noStrip = {
+      ...contract,
+      slots: {
+        ...contract.slots,
+        eyebrow: {
+          ...contract.slots.eyebrow,
+          presence: 'forbidden' as const,
+          box: { ...contract.slots.eyebrow.box, height: 0 },
+        },
+      },
+    }
+
+    const result = await layoutSatoriSlideText({
+      slide: { headline: 'Bahrain pays the fee', eyebrow: 'Why it matters' },
+      archetype,
+      headlineSlot: slot({ box: contract.slots.headline.requestedBox }),
+      bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H, safeArea: noStrip,
+    })
+
+    expect(result.items.map((item) => item.text)).toContain('Why it matters')
   })
 })

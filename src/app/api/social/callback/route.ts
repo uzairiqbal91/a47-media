@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { listAccounts } from '@/lib/social/postforme-client'
-import { SOCIAL_CONNECTION_CONFLICT } from '@/lib/social/connection-scope'
+import { getAccount } from '@/lib/social/postforme-client'
+import {
+  FACEBOOK_CHOOSE_ONE_PAGE_ERROR,
+  SOCIAL_CONNECTION_CONFLICT,
+  singleDestinationErrorCode,
+  singleDestinationNote,
+} from '@/lib/social/connection-scope'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -9,6 +14,7 @@ import {
 import {
   clearWorkspaceConnectContext,
   readWorkspaceConnectContext,
+  resolveConnectReturnUrl,
 } from '@/lib/social/workspace-connect-context'
 
 function redirectAndClear(url: URL) {
@@ -17,24 +23,46 @@ function redirectAndClear(url: URL) {
   return response
 }
 
+const MAX_CALLBACK_ACCOUNT_IDS = 50
+const ACCOUNT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+function readCallbackAccountIds(searchParams: URLSearchParams, key: string): string[] | null {
+  const values = searchParams.getAll(key)
+  if (values.length === 0) return []
+
+  const ids = [...new Set(values.flatMap((value) => value.split(',')).map((id) => id.trim()))]
+  if (
+    ids.length === 0
+    || ids.length > MAX_CALLBACK_ACCOUNT_IDS
+    || ids.some((id) => !ACCOUNT_ID_PATTERN.test(id))
+  ) {
+    return null
+  }
+  return ids
+}
+
 /**
  * GET /api/social/callback
  *
  * Post for Me redirects here after a user completes OAuth.
  * We sync the newly connected account from Post for Me into our
- * social_connections table, then redirect to Settings with a success indicator.
+ * social_connections table, then send the operator back to the page they
+ * started from (recorded in the connect-context cookie, since Post for Me's
+ * Quickstart mode allows only one fixed project-level callback URL).
  *
  * Post for Me's redirect includes query params with account info.
  * We also check Post for Me's account list to find the newly connected account
  * and store the postforme_account_id.
  */
 export async function GET(req: NextRequest) {
-  const workspaceContext = readWorkspaceConnectContext(req)
-  const settingsUrl = new URL(
-    workspaceContext ? `/w/${workspaceContext.workspaceId}/connectors` : '/dashboard/settings',
-    req.url,
-  )
-  settingsUrl.searchParams.set('tab', 'integrations')
+  const connectContext = readWorkspaceConnectContext(req)
+  // Only a context that actually carries a workspace id binds to a workspace.
+  // A personal connect now stores a context too (for `returnTo`), so presence
+  // of the cookie is no longer the same question as workspace scope.
+  const workspaceContext = connectContext?.workspaceId
+    ? { workspaceId: connectContext.workspaceId, platform: connectContext.platform }
+    : null
+  const settingsUrl = resolveConnectReturnUrl(connectContext, req.url)
 
   try {
     const supabase = await createClient()
@@ -71,21 +99,57 @@ export async function GET(req: NextRequest) {
       externalId = `workspace:${workspaceContext.workspaceId}`
     }
 
-    // Fetch accounts from Post for Me and scope to the current user.
-    //
-    // The Post for Me API key is tenant-wide, so `listAccounts()` returns
-    // every account anyone has connected. We MUST filter by the `external_id`
-    // we supplied at auth-url creation (user.id) — otherwise another user's
-    // newly-connected account could be bound to this user's social_connections
-    // row (cross-tenant account hijacking).
-    const accounts = (await listAccounts({ externalId })).filter((account) => {
+    const providerPlatform = mapPfmPlatform(req.nextUrl.searchParams.get('provider') ?? '')
+    const expectedPlatform = connectContext?.platform ?? providerPlatform
+    const accountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'accountIds')
+    const failedAccountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'failedAccountIds')
+
+    if (!expectedPlatform || !accountIds || !failedAccountIds || accountIds.length === 0) {
+      settingsUrl.searchParams.set('error', 'no_account_found')
+      return redirectAndClear(settingsUrl)
+    }
+
+    if (failedAccountIds.length > 0) {
+      settingsUrl.searchParams.set('error', singleDestinationRefusal(expectedPlatform) ?? 'connection_incomplete')
+      return redirectAndClear(settingsUrl)
+    }
+
+    // Callback ids identify this exact OAuth attempt. Each account is then fetched
+    // server-side and checked against the external_id ownership boundary before use.
+    const fetchedAccounts = await Promise.all(accountIds.map((accountId) => getAccount(accountId)))
+    const accounts = fetchedAccounts.filter((account, index) => {
+      if (account.id !== accountIds[index]) return false
       if (account.external_id !== externalId) return false
-      if (!workspaceContext) return true
-      return mapPfmPlatform(account.platform) === workspaceContext.platform
+      if (account.status === 'disconnected') return false
+      return mapPfmPlatform(account.platform) === expectedPlatform
     })
 
-    if (accounts.length === 0) {
+    if (accounts.length !== fetchedAccounts.length) {
+      // The upstream connection succeeded (Post for Me redirected here with
+      // account ids) but nothing matched the identity we looked under. The
+      // usual cause is a lost connect context: without it a workspace connect
+      // is searched for under the operator's user id rather than
+      // `workspace:<id>`, so a genuinely connected client account reads as
+      // "Not connected" on the Connectors page. Log what we searched for —
+      // otherwise the only symptom is a card that never flips.
+      console.error('[social-callback] connected upstream but nothing matched', {
+        searchedExternalId: externalId,
+        hadConnectContext: !!connectContext,
+        workspaceScoped: !!workspaceContext,
+        accountIdsFromProvider: req.nextUrl.searchParams.get('accountIds'),
+      })
       settingsUrl.searchParams.set('error', 'no_account_found')
+      return redirectAndClear(settingsUrl)
+    }
+
+    // More than one destination came back. There is exactly ONE row per (publisher, workspace,
+    // platform) to put it in, so the loop below would upsert each account over the last on the same
+    // conflict key and silently bind an ARBITRARY one — the account that happened to be fetched
+    // last. Refusing and naming the fix is the only honest option: a wrong Page bound without a
+    // word is far worse than a connection that did not complete.
+    const refusal = accounts.length > 1 ? singleDestinationRefusal(expectedPlatform) : null
+    if (refusal) {
+      settingsUrl.searchParams.set('error', refusal)
       return redirectAndClear(settingsUrl)
     }
 
@@ -99,9 +163,7 @@ export async function GET(req: NextRequest) {
       const platform = mapPfmPlatform(account.platform)
       if (!platform) continue
 
-      lastConnectedPlatform = platform
-
-      await serviceClient
+      const { error: upsertError } = await serviceClient
         .from('social_connections')
         .upsert(
           {
@@ -111,13 +173,16 @@ export async function GET(req: NextRequest) {
             client_workspace_id: workspaceContext?.workspaceId ?? null,
             platform,
             connected: true,
-            platform_user_id: account.platform_user_id || null,
-            platform_username: account.platform_username || null,
+            platform_user_id: account.user_id ?? account.platform_user_id ?? null,
+            platform_username: account.username ?? account.platform_username ?? null,
             postforme_account_id: account.id,
             connected_at: new Date().toISOString(),
           },
           { onConflict: SOCIAL_CONNECTION_CONFLICT }
         )
+      if (upsertError) throw upsertError
+
+      lastConnectedPlatform = platform
     }
 
     if (lastConnectedPlatform) {
@@ -130,6 +195,16 @@ export async function GET(req: NextRequest) {
     settingsUrl.searchParams.set('error', 'callback_failed')
     return redirectAndClear(settingsUrl)
   }
+}
+
+/**
+ * The error code for a platform that can only hold one destination, or null for one that has no
+ * multi-select consent screen (YouTube, TikTok, X) — those keep the generic incomplete-connection
+ * path rather than being told to pick one of something they were never offered.
+ */
+function singleDestinationRefusal(platform: string): string | null {
+  if (platform === 'facebook') return FACEBOOK_CHOOSE_ONE_PAGE_ERROR
+  return singleDestinationNote(platform) ? singleDestinationErrorCode(platform) : null
 }
 
 /** Map Post for Me platform names to our internal platform IDs. */

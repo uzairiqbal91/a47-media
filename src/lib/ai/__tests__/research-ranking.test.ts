@@ -249,7 +249,42 @@ describe('the persisted audit rows (R10 / KTD6)', () => {
       relevance: expect.any(Number),
       total: expect.any(Number),
       undated: false,
+      // ENG-339 — persisted on every row, including false, so a later study can ask how often a
+      // client's declared outlet fired without re-deriving it. `false` here is not incidental: this
+      // call passes no `declaredOutlets`, which is the ENG-335 behaviour ENG-338 measured.
+      client_declared: false,
     }])
+  })
+
+  it('ENG-339 — a client-declared outlet raises authority, and only for that client', () => {
+    // The guard that keeps ENG-338's measured ordering intact: identical source, identical clock,
+    // scored twice. Without a declared set the score must be byte-identical to what shipped.
+    const source = searched({
+      url: 'https://www.khaleejtimes.com/business/x', published: NOW.toISOString(),
+      provider: 'tavily', providerIndex: 0,
+    })
+    const opts = { posture: 'current_news' as const, effectiveDays: 30 as const, now: NOW }
+
+    const undeclared = rankSearchedSurvivors([source], opts)[0]!.ranking
+    const declared = rankSearchedSurvivors([source], {
+      ...opts, declaredOutlets: new Set(['khaleejtimes']),
+    })[0]!.ranking
+
+    expect(undeclared.clientDeclared).toBe(false)
+    expect(declared.clientDeclared).toBe(true)
+    expect(declared.authority).toBeGreaterThan(undeclared.authority)
+    expect(declared.total).toBeGreaterThan(undeclared.total)
+    // Nothing else may move — the boost is an authority signal, not a re-weighting.
+    expect(declared.recency).toBe(undeclared.recency)
+    expect(declared.depth).toBe(undeclared.depth)
+    expect(declared.relevance).toBe(undeclared.relevance)
+
+    // A different client's list must not touch it.
+    const otherClient = rankSearchedSurvivors([source], {
+      ...opts, declaredOutlets: new Set(['thestar', 'malaysiakini']),
+    })[0]!.ranking
+    expect(otherClient.authority).toBe(undeclared.authority)
+    expect(otherClient.total).toBe(undeclared.total)
   })
 
   it('ENG-276 — an UNJUDGED source persists relevance as null, never as a zero', () => {

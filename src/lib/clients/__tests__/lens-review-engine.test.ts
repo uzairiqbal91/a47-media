@@ -22,6 +22,16 @@ vi.mock('@/lib/clients/lens-persistence', () => ({
       : { lensId: 'l-q', versionId: 'v-q', versionNumber: 1, jsonPayload: { qa_lens_md: QA_MD } },
   ),
 }))
+// ENG-391 — the guideline arrives through the resolver the WRITER uses, so the reviewer judges the
+// string the writer is handed. Mocked at that seam rather than at the table for the same reason the
+// real code calls it: a test that queried `editorial_guideline_versions` itself would prove the
+// table can be read, not that this reads what production reads.
+vi.mock('@/lib/brand/brand-identity', () => ({
+  classifyEditorialGuidelineApproval: vi.fn(async () => ({
+    state: 'approved',
+    guideline: { versionId: 'g-1', markdown: GUIDELINE_MD },
+  })),
+}))
 
 import {
   runLensReview,
@@ -37,6 +47,7 @@ import {
   LENS_REVIEW_MAX_TOKENS,
   type LensReviewSourceTexts,
 } from '@/lib/clients/lens-review-engine'
+import { LENS_REVIEW_PROMPT } from '@/lib/ai/lens-prompts'
 
 // The planted contradiction: "never use the first person" against "write as we". Both are ordinary
 // sentences; only reading them together shows a writer cannot obey both.
@@ -59,11 +70,16 @@ const WS = '11111111-1111-4111-8111-111111111111'
 const LENS = '22222222-2222-4222-8222-222222222222'
 const VERSION = '33333333-3333-4333-8333-333333333333'
 
+const GUIDELINE_MD = `## 15. Recurring operational rules
+
+Do not use overly technical language or jargon. Where jargon is necessary, explain it.`
+
 const SOURCES: LensReviewSourceTexts = {
   master_lens: MASTER_MD,
   sample_lens: SAMPLE_MD,
   qa_lens: QA_MD,
   interview_answers: 'house_style: We never name a competitor.',
+  editorial_guideline: GUIDELINE_MD,
 }
 
 /** Records every write so a test can prove a finding was NOT persisted. */
@@ -432,5 +448,235 @@ describe('retention (KD22)', () => {
 
   it('the retention window is twelve months', () => {
     expect(LENS_REVIEW_RETENTION_MONTHS).toBe(12)
+  })
+})
+
+/**
+ * ENG-391 — the fifth source and the fifth category.
+ *
+ * The reviewer's four original sources are all descriptions of the client's VOICE, so it could find
+ * a Lens arguing with itself but never a Lens arguing with the client's operational RULES — which
+ * live in a different document, written by a different author, and handed to the writer alongside
+ * the Lens on every run.
+ *
+ * Daman Markets is the live case these tests are shaped from: guideline §15 says explain jargon for
+ * a beginner-level reader, the Master Lens names five terms to leave undefined. Each document is
+ * reasonable on its own. That is exactly why nothing caught it.
+ */
+describe('ENG-391 · guideline_conflict', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('hands the model the editorial guideline as a labelled block', async () => {
+    modelReturns([])
+    await runLensReview(makeClient(), REVIEW)
+    const userPrompt = mocks.callOpenRouter.mock.calls[0][1] as string
+    expect(userPrompt).toContain('<editorial_guideline>')
+    expect(userPrompt).toContain('</editorial_guideline>')
+    // The guideline's CONTENT, not just the tag: an empty labelled block would satisfy a tag-only
+    // assertion while showing the reviewer nothing to find a conflict against.
+    expect(userPrompt).toContain('Do not use overly technical language or jargon')
+  })
+
+  it('reads the guideline through the resolver the writer uses, not a second query', async () => {
+    // ENG-170 is the recorded case of a writer and a gate reading two derivations of one document
+    // and silently disagreeing. The reviewer must judge the string the writer is handed.
+    const { classifyEditorialGuidelineApproval } = await import('@/lib/brand/brand-identity')
+    modelReturns([])
+    await runLensReview(makeClient(), REVIEW)
+    expect(classifyEditorialGuidelineApproval).toHaveBeenCalledWith(REVIEW.workspaceId, expect.anything())
+  })
+
+  it('stores a conflict quoting BOTH documents', async () => {
+    modelReturns([
+      {
+        category: 'guideline_conflict',
+        summary: 'The guideline asks for jargon to be explained; the Lens says to leave it undefined.',
+        evidence: [
+          { source: 'master_lens', quote: 'Never use the first person.' },
+          { source: 'editorial_guideline', quote: 'Do not use overly technical language or jargon' },
+        ],
+        proposedRewrite: 'Explain any specialist term on first use.',
+      },
+    ])
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+    expect(r.status).toBe('ok')
+    const rows = findingsInsert(c)[0].payload as Array<{ category: string; evidence: unknown[] }>
+    expect(rows).toHaveLength(1)
+    expect(rows[0].category).toBe('guideline_conflict')
+    // Both documents, not just the Lens — a conflict quoting one side is not a conflict.
+    expect(rows[0].evidence).toHaveLength(2)
+  })
+
+  it('fails the whole run on a quote the guideline does not contain', async () => {
+    // The same rule the other four sources get. A fabricated guideline quote is the most costly
+    // kind here: it reads as the CLIENT's own words, so an operator has no reason to doubt it.
+    modelReturns([
+      {
+        category: 'guideline_conflict',
+        summary: 'Invented rule.',
+        evidence: [
+          { source: 'master_lens', quote: 'Never use the first person.' },
+          { source: 'editorial_guideline', quote: 'Always write at a fifth-grade reading level' },
+        ],
+        proposedRewrite: null,
+      },
+    ])
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+    expect(r.status).toBe('failed')
+    expect(findingsInsert(c)).toHaveLength(0)
+  })
+
+  it('a quote real in the guideline but LABELLED master_lens still fails', async () => {
+    // Wrong-source, the failure that reads as correct: the card would send an operator to edit a
+    // Lens passage that does not exist.
+    modelReturns([
+      {
+        category: 'guideline_conflict',
+        summary: 'Mislabelled.',
+        evidence: [{ source: 'master_lens', quote: 'Do not use overly technical language or jargon' }],
+        proposedRewrite: null,
+      },
+    ])
+    expect((await runLensReview(makeClient(), REVIEW)).status).toBe('failed')
+  })
+
+  it('refuses a rewrite aimed at the guideline instead of the Lens', async () => {
+    // The apply path substitutes the rewrite for evidence[0]. For a guideline_conflict that must
+    // never be the guideline: it is the client's own instruction, not our synthesis, and it is not
+    // ours to overwrite. The engine's existing evidence[0] rule already carries this — asserted
+    // here because THIS category is the one where a model is most tempted to break it.
+    modelReturns([
+      {
+        category: 'guideline_conflict',
+        summary: 'Proposes editing the client own rule.',
+        evidence: [
+          { source: 'editorial_guideline', quote: 'Do not use overly technical language or jargon' },
+          { source: 'master_lens', quote: 'Never use the first person.' },
+        ],
+        proposedRewrite: 'Jargon is fine for this audience.',
+      },
+    ])
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+    expect(r.status).toBe('failed')
+    if (r.status !== 'failed') return
+    expect(r.reason).toMatch(/not master_lens/)
+    expect(findingsInsert(c)).toHaveLength(0)
+  })
+
+  it('allows a null-rewrite conflict, so "this is the client\'s call" is reportable', async () => {
+    modelReturns([
+      {
+        category: 'guideline_conflict',
+        summary: 'The two documents disagree about the audience; only the client can settle it.',
+        evidence: [
+          { source: 'master_lens', quote: 'Never use the first person.' },
+          { source: 'editorial_guideline', quote: 'Do not use overly technical language or jargon' },
+        ],
+        proposedRewrite: null,
+      },
+    ])
+    const c = makeClient()
+    expect((await runLensReview(c, REVIEW)).status).toBe('ok')
+    expect(findingsInsert(c)).toHaveLength(1)
+  })
+
+  it('an absent guideline is an empty block, not a missing one', async () => {
+    // Same reasoning the other four blocks carry: "the guideline says nothing about X" and "there
+    // is no guideline" must not become the same input, or the reviewer reports conflicts against a
+    // document that does not exist.
+    const { classifyEditorialGuidelineApproval } = await import('@/lib/brand/brand-identity')
+    vi.mocked(classifyEditorialGuidelineApproval).mockResolvedValueOnce({
+      state: 'none', guideline: null,
+    } as never)
+    modelReturns([])
+    await runLensReview(makeClient(), REVIEW)
+    const userPrompt = mocks.callOpenRouter.mock.calls[0][1] as string
+    expect(userPrompt).toContain('<editorial_guideline>')
+    expect(userPrompt).toContain('(none supplied)')
+  })
+})
+
+/**
+ * ENG-469 — a finding may nominate MORE THAN ONE lens passage for rewriting.
+ *
+ * The parser is where this is made safe: a rewrite may only ever attach to a `master_lens` quote,
+ * because the apply path writes the lens and nothing else. A rewrite aimed at the client's own
+ * guideline, samples or interview is a model error that must FAIL rather than be dropped — dropping
+ * it would leave an operator believing an edit applied when nothing could have.
+ */
+describe('ENG-469 · per-passage rewrites', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const withEvidence = (evidence: unknown[]) => JSON.stringify({
+    findings: [{
+      category: 'self_contradiction',
+      summary: 'two passages disagree',
+      evidence,
+      proposedRewrite: 'Write in the first person plural.',
+    }],
+  })
+
+  it('accepts a rewrite on a second master_lens passage', () => {
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we', rewrite: 'Write as the publication' },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBe('Write as the publication')
+  })
+
+  it('leaves rewrite ABSENT when the model did not supply one', () => {
+    // Absent must stay absent rather than becoming '' or null: "this passage is fine" and "this
+    // passage should become nothing" are different instructions about a client's document.
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we' },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBeUndefined()
+    expect('rewrite' in parsed[0].evidence[1]).toBe(false)
+  })
+
+  it('REJECTS a rewrite aimed at a document we may not edit', () => {
+    expect(() => parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'editorial_guideline', quote: 'their rule', rewrite: 'not ours to write' },
+    ]))).toThrow(LensReviewParseError)
+  })
+
+  it('treats an explicit null as absent, because it fails the WHOLE run otherwise', () => {
+    // A model told a field exists routinely emits `null` for the case it was told to omit, and null
+    // means exactly what absence means. `LensReviewParseError` is caught by the runner and marks
+    // the review `failed`, discarding every OTHER finding with it — so throwing here turned one
+    // out-of-spec field into a wholesale loss of reviews that pass today.
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we', rewrite: null },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBeUndefined()
+    expect('rewrite' in parsed[0].evidence[1]).toBe(false)
+  })
+
+  it('a null rewrite on a NON-lens source is also just absent, not a rejection', () => {
+    const parsed = parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'editorial_guideline', quote: 'their rule', rewrite: null },
+    ]))
+    expect(parsed[0].evidence[1].rewrite).toBeUndefined()
+  })
+
+  it('REJECTS an empty rewrite rather than treating it as a deletion', () => {
+    expect(() => parseLensReviewFindings(withEvidence([
+      { source: 'master_lens', quote: 'Never use the first person.' },
+      { source: 'master_lens', quote: 'Write as we', rewrite: '   ' },
+    ]))).toThrow(LensReviewParseError)
+  })
+
+  it('tells the model how to nominate a second passage', () => {
+    // The capability is worthless if the prompt never asks for it — the shipped default would stay
+    // one-passage-per-finding forever and this whole change would be inert.
+    expect(LENS_REVIEW_PROMPT).toContain('"rewrite"')
+    expect(LENS_REVIEW_PROMPT).toMatch(/Only `master_lens` entries may carry a `rewrite`/)
   })
 })

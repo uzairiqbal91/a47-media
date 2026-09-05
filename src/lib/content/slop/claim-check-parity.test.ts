@@ -17,7 +17,7 @@
  * THIS ARGUMENT EXPIRES THE MOMENT `detectOnly` IS EMPTIED — AND AT THE TEXT SEAM, IT HAS (U14).
  * ----------------------------------------------------------------------------------------------
  * ENG-250 turned the four lens constraints ON at `pipeline-text` — NOT through `filterText`
- * (whose `detectOnly` still holds all 31; every assertion below still proves the FILTER cannot
+ * (whose `detectOnly` still holds all 32; every assertion below still proves the FILTER cannot
  * move a body) but through the enforcement annotation loop (`enforce-constraints.ts`), which runs
  * beside it at that one seam. So the structural claim narrows: the filter's input-invariance holds
  * everywhere, and at the text seam the claim check's input CAN now move — bounded by the loop's
@@ -28,7 +28,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { PATTERN_IDS } from './catalogue'
+import { PATTERN_IDS, patternById } from './catalogue'
 import {
   CONSTRAINT_ENFORCEMENT_VERSION,
   type EnforcementOutcome,
@@ -36,7 +36,8 @@ import {
 import { judgedFigures } from './judged-content'
 import { LENS_CONSTRAINT_PATTERN_IDS } from './lens-constraints-rules'
 import { readRecord } from './record'
-import { FULL_AGGRESSION_CONFIG, SEAM_EDITABLE_PATTERN_IDS, SHIPPED_SLOP_CONFIG } from './config'
+import { FULL_AGGRESSION_CONFIG, LIVE_SLOP_CONFIG, SEAM_EDITABLE_PATTERN_IDS, SHIPPED_SLOP_CONFIG } from './config'
+import { resolveSlopFilterConfig } from './live-switch'
 import { filterText } from './filter'
 import { scanText } from './rules'
 import { filterAtSeam, filterFieldsAtSeam } from './seam'
@@ -65,6 +66,7 @@ const shipped = (text: string) =>
   filterText({
     text,
     surface: 'written',
+    language: 'en',
     config: SHIPPED_SLOP_CONFIG,
     disclaimerTexts: [],
     outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
@@ -87,6 +89,7 @@ const throughDefault = (text: string) =>
   filterText({
     text,
     surface: 'written',
+    language: 'en',
     disclaimerTexts: [],
     outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
     rewrite: (async () => ({ outcome: { status: 'rewritten' as const, sentence: 'CORRUPTED' }, recorded: [] })) as never,
@@ -140,6 +143,7 @@ describe('R22 — every seam’s own entry point is byte-identical under the shi
     const result = await filterAtSeam(text, {
       seam,
       surface: 'written',
+      language: 'en',
       // null: no declaration read, so this exercises the filter path rather than Supabase.
       workspaceId: null,
       client: null as never,
@@ -157,6 +161,7 @@ describe('R22 — every seam’s own entry point is byte-identical under the shi
     const result = await filterAtSeam(CALIBRATION_SHAPES[3]!, {
       seam: 'pipeline-text',
       surface: 'written',
+      language: 'en',
       workspaceId: null,
       client: null as never,
       metadata: null,
@@ -190,6 +195,7 @@ describe('R22 — the MULTI-FIELD entry point is byte-identical under the shippe
     const result = await filterFieldsAtSeam(fields, {
       seam,
       surface: 'written',
+      language: 'en',
       workspaceId: null,
       client: null as never,
       metadata: null,
@@ -210,6 +216,7 @@ describe('R22 — the MULTI-FIELD entry point is byte-identical under the shippe
       {
         seam: 'carousel',
         surface: 'written',
+        language: 'en',
         workspaceId: null,
         client: null as never,
         metadata: null,
@@ -280,7 +287,7 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
    * ENG-245 added four MEASURING rules and proposed exempting them from `detectOnly` so they could
    * reach the rewriter; the exemption was withdrawn before merge. ENG-250 (U14) then built the
    * mechanism the withdrawal asked for: the four act at `pipeline-text` through the annotation
-   * loop — NOT through `filterText`, whose `detectOnly` still holds all 31 everywhere. So this
+   * loop — NOT through `filterText`, whose `detectOnly` still holds all 32 everywhere. So this
    * file's filter-half claim survives intact (the FILTER cannot move a body), and the loop's
    * exposure is bounded separately: its furniture gate rejects any pass that moves judged content,
    * and `scripts/evidence/2026-08-07-enforcement-parity-recheck.md` re-measures the shipped loop's
@@ -298,7 +305,49 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // be a test. Independent literals, not a mirror of the expression `config.ts` uses.
     const editing = new Set(PATTERN_IDS.filter((id) => !SHIPPED_SLOP_CONFIG.detectOnly.includes(id)))
     expect(editing.size).toBe(0)
-    expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(31)
+    // 31 until ENG-447 added `emoji-anywhere`. The number is a tripwire, not a fact about the
+    // catalogue: it moves only when someone has read this comment.
+    expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(32)
+  })
+
+  /**
+   * ENG-447 — THE EVENT THIS FILE'S TRIPWIRE WAS BUILT TO CATCH HAS HAPPENED, IN A SECOND CONFIG.
+   *
+   * `LIVE_SLOP_CONFIG` switches 28 of the 32 patterns ON in the filter. Everything the tripwire
+   * above says about that exposure is true of it: filter output changes at every seam, and the
+   * claim check's calibration was measured on text the filter did not move.
+   *
+   * What discharges it is a RE-MEASUREMENT, not this test. Two of them, because there are now two
+   * repair paths: `scripts/eng270-claim-check-remeasure.ts` covers the enforcement loop, and
+   * `scripts/slop-live-claim-check-remeasure.ts` covers the filter's own edits, which the first
+   * script cannot see because it pairs on the loop's record and imports only the loop. Both must
+   * hold — false-flag rate within 6 points of the unfiltered arm, detection not falling — before
+   * `SLOP_FILTER_LIVE_ENABLED` is set anywhere. Until then the exposure is zero by construction:
+   * the switch is fail-closed and unset means every seam resolves the shipped config.
+   *
+   * This test pins the SIZE of the exposure so that widening it later is a reviewed act.
+   */
+  it('pins the live config’s exposure: only SIX patterns can move a character', () => {
+    // Was 28 under ENG-447. ENG-457 removed the model rewriter (structuralStage: false), so the 14
+    // structural ids can no longer edit whatever `detectOnly` says, and then withheld the 8
+    // word-changing swaps after the voice measurement came back at q = 0.641 with an interval
+    // containing the failure line. What is left can only change punctuation, casing or markers.
+    const editingLive = PATTERN_IDS.filter((id) => !LIVE_SLOP_CONFIG.detectOnly.includes(id))
+    const canActuallyEdit = editingLive.filter((id) => patternById(id).repair === 'mechanical')
+    expect([...canActuallyEdit].sort()).toEqual([
+      'curly-quotes',
+      'em-dash',
+      'emoji-anywhere',
+      'emoji-in-heading',
+      'mid-sentence-bold',
+      'title-case-heading',
+    ])
+    expect(LIVE_SLOP_CONFIG.structuralStage).toBe(false)
+    for (const id of LENS_CONSTRAINT_PATTERN_IDS) expect(LIVE_SLOP_CONFIG.detectOnly).toContain(id)
+    // And the switch that selects it is OFF unless an operator sets both halves.
+    delete process.env.SLOP_FILTER_LIVE_ENABLED
+    delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+    expect(resolveSlopFilterConfig('any-workspace-at-all')).toBe(SHIPPED_SLOP_CONFIG)
   })
 
   it('red-flags the enforcement loop widening past the text seam or the four measuring ids (U14/R44)', () => {
@@ -403,7 +452,23 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     //
     // The rule for the NEXT ship-rule change stands undiminished, and so does its sharper form:
     // answer this tripwire with a number over production, not with a paragraph.
-    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(5)
+    //
+    // ENG-447 (U5) moved this to 6, and the tripwire fired again, exactly as designed. The exposure
+    // is the largest yet: under the live switch the loop annotates and repairs SIXTEEN catalogue
+    // tells beside the four measurements, so more pieces reach the claim check having been
+    // rewritten, and each rewritten piece has moved further from the writer's text than any
+    // previous version of this loop could move it.
+    //
+    // THE DEBT IS NAMED HERE AND PAID IN U7, NOT ARGUED AWAY. Two scripts must both hold before
+    // `SLOP_FILTER_LIVE_ENABLED` is set anywhere: `scripts/eng270-claim-check-remeasure.ts` for the
+    // loop's own edits, and `scripts/slop-live-claim-check-remeasure.ts` for the filter's, which the
+    // first cannot see because it pairs on the loop's record and imports only the loop. The bar is
+    // R20's: false flags within 6 points of the unfiltered arm, detection not falling.
+    //
+    // Until then the exposure is ZERO BY CONSTRUCTION rather than by argument — the switch is
+    // fail-closed and unset, so every seam resolves the shipped config and this loop's licence is
+    // the same four ids it has had since 2026-08-08.
+    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(6)
     // The outcomes that REPLACE the writer's text. Adding a third is the same exposure as
     // narrowing `detectOnly`: more pieces reach the claim check having been rewritten.
     //
@@ -480,6 +545,7 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     const result = await filterText({
       text: 'The team utilized a tool.',
       surface: 'written',
+      language: 'en',
       config: FULL_AGGRESSION_CONFIG,
       disclaimerTexts: [],
       outletNames: [],

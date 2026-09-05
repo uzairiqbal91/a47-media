@@ -65,6 +65,17 @@ export class ElevenLabsProvider implements TTSProvider {
   modelName = 'eleven_multilingual_v2'
   defaultChunkSize = 2000 // ElevenLabs handles much longer text than DashScope
 
+  /**
+   * `options.instructions` is DELIBERATELY unused, and that is a real behaviour difference.
+   *
+   * `synthesizeAudio` passes a delivery note on every chunk — per-format pacing, per-turn cues —
+   * and DashScope honours it on the models that support instructions. The ElevenLabs API has no
+   * equivalent free-text parameter; delivery there is a property of the voice and its settings.
+   * So an ElevenLabs brand voice reads the same script more evenly than the DashScope voice it
+   * replaced. Since ENG-481 PR 2 a workspace can choose one, which makes this reachable rather
+   * than theoretical: it is a known limitation of that choice, not an oversight to be silently
+   * patched over.
+   */
   async synthesize(text: string, voiceId: string, _options?: TTSOptions): Promise<ArrayBuffer> {
     const apiKey = process.env.ELEVENLABS_API_KEY
     if (!apiKey) throw new Error('ELEVENLABS_API_KEY is not configured. Add it to your environment variables.')

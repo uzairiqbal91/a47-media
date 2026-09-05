@@ -48,7 +48,7 @@ export type TextKind = 'article' | 'non_article'
  * different requested count.
  */
 export type CarouselFidelityMode = 'exact_reference' | 'brand_adapted'
-export type CarouselRenderMethod = 'html_css' | 'ai_reference' | 'compare'
+export type CarouselRenderMethod = 'html_css' | 'ai_reference'
 export const DEFAULT_CAROUSEL_RENDER_METHOD: CarouselRenderMethod = 'ai_reference'
 
 export function isCarouselFidelityMode(value: unknown): value is CarouselFidelityMode {
@@ -56,7 +56,7 @@ export function isCarouselFidelityMode(value: unknown): value is CarouselFidelit
 }
 
 export function isCarouselRenderMethod(value: unknown): value is CarouselRenderMethod {
-  return value === 'html_css' || value === 'ai_reference' || value === 'compare'
+  return value === 'html_css' || value === 'ai_reference'
 }
 
 /**

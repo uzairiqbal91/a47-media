@@ -59,6 +59,7 @@ import {
   PLAUSIBLE_OPENING_SUMMARY_WORDS,
   type ArticleRequirements,
   PLAUSIBLE_SENTENCE_WORDS,
+  suggestedArticleWordBand,
   type ResearchPosture,
   type DerivedConstraints,
   type ResolvedWriterConstraints,
@@ -904,10 +905,34 @@ export function prefillFromExtraction(
    * It still only PRE-FILLS. Nothing here is in force until a person confirms it.
    */
   stated?: GuidelineCountableLimits | null,
+  /**
+   * The measured average length of the client's OWN samples, from `seedTargetFromSampleAverage`.
+   *
+   * ENG-477. Andre, sixth run-through: *"For the writing constraints part, it should have
+   * placeholders already in the box, as guided by the sample articles themselves, so that the user
+   * doesn't have to type in the wording on their own."* The shortest/longest boxes were the two
+   * that came up blank, because the band had no source but §15.
+   *
+   * Passing it seeds the band through {@link suggestedArticleWordBand} — a helper written for
+   * exactly this job in ENG-317 and never wired to anything until now.
+   *
+   * ⚠ This does NOT contradict the "no house default for the band" rule below it. That rule exists
+   * because a band the client never agreed to would hold them to a word cap on a gate that refuses
+   * publishing. A number derived from three pieces of their own writing is not a house default —
+   * it is evidence about this client, of exactly the kind the target is already seeded from. And it
+   * still only PRE-FILLS: the band reaches nothing until a person clicks confirm, which is once
+   * again an explicit act.
+   *
+   * Omit it and the band stays null, which is what every caller did before this existed.
+   */
+  sampleAverageWords?: number | null,
 ): WriterConstraintValues {
   const source = extracted ?? HOUSE_DEFAULT_CONSTRAINTS
   const from = (limit: GuidelineLimit | null | undefined, fallback: number): number =>
     limit ? limit.value : fallback
+  // Their own §15 outranks it, for the reason `stated` documents: that is the client writing their
+  // own rule, and this is arithmetic over three samples.
+  const seeded = suggestedArticleWordBand(sampleAverageWords)
   return {
     maxSentenceWords: from(stated?.maxSentenceWords, source.maxSentenceWords),
     maxParagraphSentences: from(stated?.maxParagraphSentences, source.maxParagraphSentences),
@@ -918,11 +943,15 @@ export function prefillFromExtraction(
     openingSummaryBulletCount: 3,
     openingSummaryMaxWordsPerBullet: from(stated?.openingSummaryMaxWordsPerBullet, 35),
     researchPosture: 'evergreen',
-    // NO house default for the band: an unstated band is `null`, which checks nothing. Filling one
-    // in would hold a client to a word cap they never agreed to, on a gate that refuses publishing
-    // — the `HOUSE_DEFAULT_CONSTRAINTS` mistake in the one place it would actually cost a client.
-    articleMinWords: stated?.articleMinWords?.value ?? null,
-    articleMaxWords: stated?.articleMaxWords?.value ?? null,
+    // NO house default for the band: an unstated band with no samples behind it is `null`, which
+    // checks nothing. Filling one in from a house number would hold a client to a word cap they
+    // never agreed to, on a gate that refuses publishing — the `HOUSE_DEFAULT_CONSTRAINTS` mistake
+    // in the one place it would actually cost a client.
+    //
+    // Their §15 first, then a band measured off their own samples, then nothing. See
+    // `sampleAverageWords` for why the middle step is evidence rather than a default.
+    articleMinWords: stated?.articleMinWords?.value ?? seeded?.min ?? null,
+    articleMaxWords: stated?.articleMaxWords?.value ?? seeded?.max ?? null,
   }
 }
 
@@ -998,4 +1027,38 @@ function pickConstraintColumns(
     out[col] = row[col] ?? null
   }
   return out
+}
+
+/**
+ * Has a person confirmed this client's writing limits? (ENG-477)
+ *
+ * ─── Why this is a named function and not an expression at the call site ───
+ *
+ * Because the obvious expression is wrong, and it was wrong in production. The onboarding page
+ * gated on `Boolean(applied)`, reading {@link AppliedWriterConstraints} as "the limits are
+ * confirmed". It is not: `applied` is non-null whenever the approved-version READ SUCCEEDED,
+ * including for a workspace with no promoted version and no confirmation anywhere. So the gate was
+ * open from the moment the page could resolve a lens.
+ *
+ * Andre found it from the far side: *"the editorial rule has not been written, and the writing
+ * limits have not even been confirmed yet. But yet I could still go over to the next article."*
+ *
+ * The attestation is the only thing that answers this. `loadConfirmedConstraints` returns it under
+ * `status: 'confirmed'`, and {@link WriterConstraintsState} carries it as `confirmed` — non-null
+ * exactly when a person clicked. Anything else is a different question wearing this one's clothes.
+ *
+ * ─── A failed read answers FALSE ───
+ *
+ * `ok: false` means we could not find out. That resolves to "not confirmed", because the gate on
+ * the other side of this answer takes a client live, and "we could not find out" must never open
+ * it. Same fail-toward-safety discipline as {@link confirmingWouldArmRequirements}, in the opposite
+ * direction — that one asks for consent when unsure, this one withholds a release when unsure.
+ *
+ * Structurally typed so the page can call it without value-importing the card component.
+ */
+export function constraintsAreConfirmed(
+  state: { ok: false } | { ok: true; confirmed: unknown } | null | undefined,
+): boolean {
+  if (!state || !state.ok) return false
+  return state.confirmed != null
 }

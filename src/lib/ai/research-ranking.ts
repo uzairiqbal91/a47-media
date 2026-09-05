@@ -38,6 +38,7 @@
  * ticket and is now audited by {@link undatedDropRecords}.
  */
 
+import { isClientDeclaredOutlet } from '@/lib/ai/client-tier1-outlets'
 import { EXCERPT_MAX_CHARS, MIN_EXCERPT_CHARS } from '@/lib/content/source-budget'
 import { EXCERPT_VERSION } from '@/lib/ai/verify-sources'
 import { YEAR_WINDOW_DAYS, type WindowDays } from '@/lib/ai/recency-window'
@@ -76,6 +77,14 @@ export type RankingComponents = Readonly<{
   total: number
   /** No usable publish date at all — the fact R9's partition and drop key off. */
   undated: boolean
+  /**
+   * ENG-339 — did the client's CONFIRMED tier-1 list name this outlet?
+   *
+   * Recorded on every source, including when it is false and when the client declared nothing, so
+   * the persisted audit can answer "how often does this fire, and did it change the order" without
+   * a second pass. Today it is false everywhere: no workspace has confirmed a list.
+   */
+  clientDeclared: boolean
 }>
 
 export interface RankedSource extends SearchedSource {
@@ -83,6 +92,9 @@ export interface RankedSource extends SearchedSource {
 }
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value))
+
+/** ENG-339 — the default for every caller that has no client, which is all of them today. */
+const EMPTY_DECLARED: ReadonlySet<string> = new Set()
 
 /** The publish instant, or null when the provider gave none or gave something unparseable. */
 function publishedAt(source: SearchedSource): number | null {
@@ -154,9 +166,17 @@ export function relevanceScore(source: SearchedSource): number | null {
  * R8 — structural authority. Additive onto a neutral base and clamped, so an outlet that trips no
  * signal is neither rewarded nor punished for being one this codebase has never heard of.
  */
-export function authorityScore(source: SearchedSource): number {
+export function authorityScore(
+  source: SearchedSource,
+  declaredOutlets: ReadonlySet<string> = EMPTY_DECLARED,
+): number {
   const { host, path } = hostOf(source)
   let score = AUTHORITY_BASE
+  // ENG-339 — the client's own confirmed tier-1 outlets. Default-empty, so every existing caller
+  // and ENG-338's study import score exactly as ENG-335 shipped them.
+  if (isClientDeclaredOutlet(source.finalUrl || source.candidate.url, declaredOutlets)) {
+    score += AUTHORITY_SIGNAL_WEIGHTS.clientDeclaredTier1
+  }
   if (publishedAt(source) !== null) score += AUTHORITY_SIGNAL_WEIGHTS.hasMachineReadableDate
   if (matchesHost(host, PRESS_RELEASE_HOSTS)) score += AUTHORITY_SIGNAL_WEIGHTS.pressReleaseWire
   if (
@@ -200,10 +220,15 @@ export function scoreSearchedSource(
   posture: ResearchPosture,
   effectiveDays: WindowDays,
   now: Date,
+  declaredOutlets: ReadonlySet<string> = EMPTY_DECLARED,
 ): RankingComponents {
   const weights = RESEARCH_RANKING_WEIGHTS[posture]
   const recency = recencyScore(source, effectiveDays, now)
-  const authority = authorityScore(source)
+  const clientDeclared = isClientDeclaredOutlet(
+    source.finalUrl || source.candidate.url,
+    declaredOutlets,
+  )
+  const authority = authorityScore(source, declaredOutlets)
   const depth = depthScore(source)
   const relevance = relevanceScore(source)
 
@@ -224,6 +249,7 @@ export function scoreSearchedSource(
     relevance,
     total,
     undated: publishedAt(source) === null,
+    clientDeclared,
   }
 }
 
@@ -260,12 +286,18 @@ function isDroppedUndated(
  */
 export function rankSearchedSurvivors(
   sources: readonly SearchedSource[],
-  options: { posture: ResearchPosture; effectiveDays: WindowDays; now: Date },
+  options: {
+    posture: ResearchPosture
+    effectiveDays: WindowDays
+    now: Date
+    /** ENG-339 — omit for the ENG-335 behaviour this was measured under. */
+    declaredOutlets?: ReadonlySet<string>
+  },
 ): RankedSource[] {
-  const { posture, effectiveDays, now } = options
+  const { posture, effectiveDays, now, declaredOutlets = EMPTY_DECLARED } = options
   const scored: RankedSource[] = []
   for (const source of sources) {
-    const ranking = scoreSearchedSource(source, posture, effectiveDays, now)
+    const ranking = scoreSearchedSource(source, posture, effectiveDays, now, declaredOutlets)
     if (isDroppedUndated(source, ranking, posture, effectiveDays)) continue
     scored.push({ ...source, ranking })
   }
@@ -296,6 +328,8 @@ export type ResearchRecencySourceRecord = Readonly<{
   relevance: number | null
   total: number
   undated: boolean
+  /** ENG-339 — the client's confirmed tier-1 list named this outlet. False everywhere today. */
+  client_declared: boolean
 }>
 
 /** Round to four places: enough to compare two rankings, short enough to keep the jsonb small. */
@@ -314,6 +348,7 @@ export function researchRecencySourceRecords(
     relevance: source.ranking.relevance === null ? null : round4(source.ranking.relevance),
     total: round4(source.ranking.total),
     undated: source.ranking.undated,
+    client_declared: source.ranking.clientDeclared,
   }))
 }
 

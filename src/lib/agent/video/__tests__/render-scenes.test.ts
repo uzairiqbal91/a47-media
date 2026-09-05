@@ -657,3 +657,48 @@ describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
     expect(db.run.storyboard.sections[0].clip_url).toBe('https://perm/new-0.mp4') // re-synced to permanent
   })
 })
+
+/**
+ * Regression: `runs.storyboard` is one jsonb column, so every write from this module MUST merge onto
+ * the object it read — a bare `{ sections }` silently drops `assembly_version`, and the review page
+ * (`/w/[workspaceId]/video/[id]`) hard-404s a storyboard without it. That 404 is invisible to the
+ * pipeline (rendering completes fine) and only surfaces when a human opens the link, which is how
+ * four production videos across three workspaces lost their review surface between Jul 23 and Aug 31.
+ * These assert the SIBLING KEY survives, which no scene/status assertion can see.
+ */
+describe('writeSections — storyboard sibling keys survive (assembly_version)', () => {
+  it('keeps assembly_version through a full approved render', async () => {
+    const db = freshDb()
+    db.run.storyboard = { assembly_version: 1, sections: sections() } as typeof db.run.storyboard
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO })
+    expect(res.ok).toBe(true)
+    expect(db.runsUpdates).toBeGreaterThan(0) // the storyboard really was rewritten
+    expect((db.run.storyboard as Record<string, unknown>).assembly_version).toBe(1)
+  })
+
+  it('keeps assembly_version through a failed-scene requeue', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.storyboard = {
+      assembly_version: 3,
+      sections: sections().map((s, i) => ({ ...s, render_status: i === 0 ? 'failed' : 'completed', generation_id: i === 0 ? null : `gen-${i}` })),
+    } as typeof db.run.storyboard
+    await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, retryFailed: true })
+    expect((db.run.storyboard as Record<string, unknown>).assembly_version).toBe(3)
+  })
+
+  it('keeps assembly_version through a reconcile that rewrites sections', async () => {
+    const db = freshDb({ video_status: 'rendering' })
+    db.run.storyboard = {
+      assembly_version: 2,
+      sections: sections().map((s, i) => ({ ...s, render_status: 'submitted' as const, generation_id: `gen-${i}`, clip_url: null })),
+    } as typeof db.run.storyboard
+    db.gens = {
+      'gen-0': { status: 'completed', video_url: 'https://perm/0.mp4', storage_path: 'p0' },
+      'gen-1': { status: 'processing', video_url: null, storage_path: null },
+      'gen-2': { status: 'processing', video_url: null, storage_path: null },
+    }
+    await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(db.run.storyboard.sections[0].clip_url).toBe('https://perm/0.mp4') // it DID rewrite
+    expect((db.run.storyboard as Record<string, unknown>).assembly_version).toBe(2)
+  })
+})

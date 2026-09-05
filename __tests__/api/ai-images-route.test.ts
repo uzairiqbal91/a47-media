@@ -264,6 +264,7 @@ describe('POST /api/ai-images — Nano Banana Pro direct Gemini', () => {
     expect(res.status).toBe(200)
     expect(state.inserted[0].model).toBe('gemini-3-pro-image')
     expect(callGeminiImageGen).toHaveBeenCalledWith('a yellow circle on navy', {
+      model: 'nano-banana-pro',
       aspectRatio: '16:9',
       referenceImageBase64s: undefined,
       timeoutMs: 240_000,

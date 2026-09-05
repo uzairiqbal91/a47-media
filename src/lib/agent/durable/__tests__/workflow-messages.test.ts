@@ -3,7 +3,9 @@ import {
   assistantTextFromModelMessages,
   historyToModelMessages,
   workflowAssistantEventKey,
+  workflowInterviewEventKey,
   workflowStepEventKey,
+  workflowToolCallMessageEventKey,
   workflowToolResultEventKey,
 } from '../workflow-messages'
 
@@ -12,6 +14,7 @@ describe('historyToModelMessages', () => {
     expect(historyToModelMessages([
       { role: 'user', message_type: 'text', content: 'one' },
       { role: 'agent', message_type: 'tool_call', content: 'Calling inspect' },
+      { role: 'agent', message_type: 'structured_choice', content: 'Asked and answered:\n- format → Article' },
       { role: 'agent', message_type: 'text', content: 'two' },
     ])).toEqual([
       { role: 'user', content: 'one' },
@@ -36,6 +39,12 @@ describe('workflowAssistantEventKey', () => {
     )
     expect(workflowToolResultEventKey(taskId, 3, 'call-abc')).toBe(
       '11111111-1111-4111-8111-111111111111:step:3:end:tool:call-abc',
+    )
+    expect(workflowToolCallMessageEventKey(taskId, 'call-abc')).toBe(
+      '11111111-1111-4111-8111-111111111111:tool-call:call-abc',
+    )
+    expect(workflowInterviewEventKey(taskId, 2)).toBe(
+      '11111111-1111-4111-8111-111111111111:interview:2',
     )
   })
 })

@@ -97,7 +97,10 @@ export function articleNotFoundGuidance(suppliedArticleId: string | null): strin
     return (
       'No article_id was supplied and no research ran in this message, so there is no article to '
       + 'generate from. Call research_topic first, then generate — or pass the exact article_id of an '
-      + 'existing article. Do not retry this call unchanged.'
+      + 'existing article. Do not retry this call unchanged. Holding a style reference from earlier in '
+      + 'the conversation does not substitute for research: a reference says how the piece should LOOK, '
+      + 'never what it is about. Do NOT tell the operator this is a backend fault or that the error has '
+      + 'no details — the cause is stated here and the fix is yours to make.'
     )
   }
   return (

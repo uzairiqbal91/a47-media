@@ -128,6 +128,55 @@ export function platformCaptionLimit(platform: string | null | undefined): numbe
   return PLATFORM_CAPTION_LIMIT[platform.toLowerCase()] ?? 3000
 }
 
+const X_LIKE = new Set(['x', 'twitter'])
+const X_URL_WEIGHT = 23
+const X_SINGLE_WEIGHT_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0, 4351],
+  [8192, 8205],
+  [8208, 8223],
+  [8242, 8247],
+]
+const CAPTION_URL_PATTERN = /\b(?:(?:https?:\/\/|www\.)\S+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?:\/\S*)?)/gi
+const X_EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F|\u200D/u
+
+function xTextWeight(text: string): number {
+  let total = 0
+  const graphemes = typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (part) => part.segment)
+    : Array.from(text)
+  for (const grapheme of graphemes) {
+    if (X_EMOJI_GRAPHEME.test(grapheme)) {
+      total += 2
+      continue
+    }
+    for (const char of grapheme) {
+      const codePoint = char.codePointAt(0) ?? 0
+      total += X_SINGLE_WEIGHT_RANGES.some(([lo, hi]) => codePoint >= lo && codePoint <= hi) ? 1 : 2
+    }
+  }
+  return total
+}
+
+/** Length in the units enforced by the destination platform. */
+export function captionLength(text: string, platform: string | null | undefined): number {
+  if (!X_LIKE.has((platform ?? '').toLowerCase())) return Array.from(text).length
+
+  const normalized = text.normalize('NFC')
+  let total = 0
+  let cursor = 0
+  CAPTION_URL_PATTERN.lastIndex = 0
+  for (const match of normalized.matchAll(CAPTION_URL_PATTERN)) {
+    const start = match.index ?? 0
+    const rawUrl = match[0]
+    const url = rawUrl.replace(/[.,!?;:'"\u201D\u2019\u2026]+$/u, '')
+    total += xTextWeight(normalized.slice(cursor, start))
+    total += url ? X_URL_WEIGHT : 0
+    total += xTextWeight(rawUrl.slice(url.length))
+    cursor = start + match[0].length
+  }
+  return total + xTextWeight(normalized.slice(cursor))
+}
+
 /** Extract a bare hostname (`www.` stripped) from a URL, or '' if it isn't a valid http(s) URL. */
 export function hostnameOf(url: string): string {
   try {
@@ -443,4 +492,42 @@ export function formatSourceCaption(sources: Source[], opts: { maxChars: number 
 
   // 3. Nothing fits.
   return ''
+}
+
+/**
+ * The deduped publisher hosts behind a source set, in first-seen order.
+ *
+ * A host that is a subdomain of another host already in the set collapses into it, so
+ * `africa.businessinsider.com` alongside `businessinsider.com` names one publisher, not two.
+ * Deliberately NOT a registrable-domain fold: doing that correctly needs the public suffix list,
+ * and without it `bbc.co.uk` becomes `co.uk`. Collapsing only against a host that is itself in the
+ * verified set cannot invent a publisher that was never cited.
+ */
+export function sourceDomains(sources: Source[]): string[] {
+  const hosts: string[] = []
+  const seen = new Set<string>()
+  for (const s of normalizeSources(sources)) {
+    const host = hostnameOf(s.url)
+    if (!host || seen.has(host)) continue
+    seen.add(host)
+    hosts.push(host)
+  }
+  return hosts.filter((host) => !hosts.some((other) => other !== host && host.endsWith(`.${other}`)))
+}
+
+/** Compact social-caption provenance using publisher hosts instead of article URLs. */
+export function formatSourceDomainLine(sources: Source[]): string {
+  const domains = sourceDomains(sources)
+  if (domains.length === 0) return ''
+  return `\n\n${SOURCES_MARKER} ${domains.join(' | ')}`
+}
+
+/** Every http(s) URL in a blob of text, in order. */
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]}]+/gu
+
+/** Derive the preview line from rendered text when the persisted source array is unavailable. */
+export function sourceDomainLineFromText(text: string | null | undefined): string {
+  if (!text) return ''
+  const urls = text.match(URL_IN_TEXT) ?? []
+  return formatSourceDomainLine(urls.map((url) => ({ url })))
 }

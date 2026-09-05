@@ -7,8 +7,9 @@
  *   keyframe  → `generateStoryImage` (GPT Image 2, best-effort; text→video fallback on failure)
  *   clip      → `routeShot`/`autoModel` + the provider submit via `drainPendingJobs` (charge-once
  *               `ai_video_generations` pending row + refund-on-failure)
- *   narration → the `dashscope-tts` SUBSTRATE (`synthesizeSpeech` + `chunkTextForTTS`/
- *               `concatenateWavBuffers` + `narrationTone`) — NOT `generateEpisodeNarration`.
+ *   narration → the workspace's BRAND VOICE through the provider-agnostic TTS seam
+ *               (`getProvider` + `chunkTextForTTS`/`concatenateWavBuffers`) — NOT
+ *               `generateEpisodeNarration`.
  *
  * SECURITY (R4): {@link renderApprovedScenes} re-reads the `content_outputs` item and REFUSES unless it
  * is `review_status='approved'` (server-side approval re-check — same rule as `publish_content`); a
@@ -16,10 +17,13 @@
  * row-lease advisory lock, and each scene is pre-claimed on `runs.storyboard.sections[i].render_status`
  * BEFORE the paid provider call, so a crash-resume (the cron) never double-charges a scene.
  *
- * NARRATION VOICE (honest boundary): `synthesizeSpeech` is DashScope/Qwen (stock voices, e.g. Vincent).
- * The Brand Kit `voiceSlug` (U1) resolves to an ElevenLabs id (`video_voices` is ElevenLabs-only) and
- * drives the AVATAR path (Phase 1a); a provider-agnostic narration voice is a follow-up. Scene narration
- * here uses a DashScope stock voice.
+ * NARRATION VOICE: the follow-up this docblock used to promise. ENG-481 PR 2 made narration
+ * provider-agnostic, so scene narration is now read in the workspace's BRAND VOICE — a cloned voice
+ * (DashScope) or a stock one (ElevenLabs), whichever the client chose on Brand Setup — resolved by
+ * `resolveWorkspaceBrandVoice` and synthesised through `getProvider`. A workspace that has chosen
+ * nothing still falls back to the default `video_voices` row, which is what every client was hearing
+ * before. Until then this file held an ElevenLabs singleton, which is exactly why a client could
+ * clone their own voice and never hear it over a video.
  *
  * FINAL STITCH IS U7 (DEFERRED): this unit ends at "every approved scene rendered + landed in the feed"
  * (`content_outputs.video_status='rendered'`). The single concatenated/muxed 9:16 MP4 is U7.
@@ -34,8 +38,8 @@ import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate
 import { bridgeImage } from '@/lib/story-studio/bucket-bridge'
 import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
 import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
-import { ElevenLabsProvider } from '@/lib/ai/elevenlabs-tts'
-import { resolveVideoConfig } from '@/lib/brand/video-config'
+import { getProvider, getVoiceIdFromConfig, type VoiceConfig } from '@/lib/ai/tts-provider'
+import { resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { triggerStitch, patchAgentVideoMeta, MAX_STITCH_REDISPATCHES, STITCH_FAILED_RETRYABLE_STAGE, type AgentVideoMeta } from './stitch'
 import { AGENT_VIDEO_SOURCE } from './submit-single-scene'
@@ -44,11 +48,19 @@ import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 
 /** Narration WAVs live in the same public bucket the clips reupload to. */
 const NARRATION_BUCKET = 'ai_videos'
-/** Narration voiceover = the Brand Kit ElevenLabs voice (R2 — "narrated in the Brand Kit voice"), with
- *  the workspace default `video_voices` row as the fallback. ElevenLabs handles much longer text than
- *  DashScope, so narration is usually a single chunk. */
-const TTS_CHUNK_SIZE = 2000
-const elevenLabs = new ElevenLabsProvider()
+/**
+ * Narration voiceover = the workspace's BRAND VOICE (ENG-481 PR 2), with the default
+ * `video_voices` row as the fallback when a client has not chosen one.
+ *
+ * It used to be an ElevenLabs id and an ElevenLabs singleton, which is why a client could clone
+ * their own voice and still hear a stock reader over every video: the clone lives with a different
+ * provider and this file never asked for it. The voice now arrives as a `VoiceConfig` and the
+ * provider comes from `getProvider`, so a clone and a stock voice travel the same path.
+ *
+ * Chunk size comes from the PROVIDER, not from a constant here: ElevenLabs takes 2000 characters a
+ * call and DashScope 500, so a hardcoded 2000 would have made every cloned narration fail at the
+ * provider the moment this bridge opened.
+ */
 /** Scenes rendered per call — bounds request latency (keyframe gen is synchronous). The cron
  *  drains the rest across ticks, so a large storyboard still completes. */
 export const SCENES_PER_RENDER_CALL = 2
@@ -76,10 +88,17 @@ export interface RenderApprovedScenesResult {
   rendered?: boolean
 }
 
+/**
+ * The storyboard column. `sections` is the only key this module owns — but the object also carries
+ * `assembly_version` (stamped at build time; the review page 404s without it), so it is modelled as
+ * open and every write MUST merge rather than replace. See {@link writeSections}.
+ */
+type Storyboard = { sections?: StoryboardSection[] } & Record<string, unknown>
+
 interface RunRow {
   id: string
   publisher_id: string
-  storyboard: { sections?: StoryboardSection[] } | null
+  storyboard: Storyboard | null
 }
 
 interface ContentOutputRow {
@@ -111,9 +130,24 @@ function needsSubmit(s: StoryboardSection): boolean {
  * Persist the whole (mutated) sections array back onto the run's storyboard, under the held lock.
  * Returns the write error (if any) rather than swallowing it — a silently-failed persist of the
  * pre-claim or generation_id link would let the next tick re-submit and double-charge the scene.
+ *
+ * MERGES onto the storyboard read under this same lock — it must NEVER write a bare `{ sections }`.
+ * `storyboard` is a whole jsonb column, so replacing the object drops every sibling key, and
+ * `assembly_version` is one: the review page (`/w/[workspaceId]/video/[id]`) hard-404s a storyboard
+ * without it, so a bare write silently un-renders the review surface for the rest of the item's life
+ * — visible only once a human opens the link. The lock is what makes the merge safe: the read that
+ * produced `storyboard` and this write are inside the same critical section.
  */
-async function writeSections(serviceClient: SupabaseClient, runId: string, sections: StoryboardSection[]): Promise<{ error: unknown }> {
-  const { error } = await serviceClient.from('runs').update({ storyboard: { sections } }).eq('id', runId)
+async function writeSections(
+  serviceClient: SupabaseClient,
+  runId: string,
+  storyboard: Storyboard | null,
+  sections: StoryboardSection[],
+): Promise<{ error: unknown }> {
+  const { error } = await serviceClient
+    .from('runs')
+    .update({ storyboard: { ...(storyboard ?? {}), sections } })
+    .eq('id', runId)
   if (error) console.error('[render-scenes] writeSections failed:', (error as { message?: string })?.message ?? error)
   return { error }
 }
@@ -204,7 +238,7 @@ export async function renderApprovedScenes(params: {
               s.error = null
             }
           }
-          const requeueWrite = await writeSections(serviceClient, run.id, sections)
+          const requeueWrite = await writeSections(serviceClient, run.id, run.storyboard, sections)
           if (requeueWrite.error) {
             // The requeue never became durable — continuing on in-memory state would report a retry
             // that silently never happens (the cron never passes retryFailed, so the DB's `failed`
@@ -224,7 +258,7 @@ export async function renderApprovedScenes(params: {
       // resolution is now WORKSPACE-deterministic — no actor arm — so every triggerer (owner, or any
       // staff retrying) resolves the SAME configured voice; a video can no longer mix voices by who
       // pressed render.
-      const narrationVoiceId = await resolveNarrationVoiceId(serviceClient, workspaceId)
+      const narrationVoice = await resolveNarrationVoice(serviceClient, workspaceId)
 
       let submitted = 0
       let failed = 0
@@ -238,7 +272,7 @@ export async function renderApprovedScenes(params: {
         // (it stays needsSubmit and is retried next tick), so a write failure can't double-charge.
         sections[i].render_status = 'submitted'
         sections[i].error = null
-        const claim = await writeSections(serviceClient, run.id, sections)
+        const claim = await writeSections(serviceClient, run.id, run.storyboard, sections)
         if (claim.error) {
           sections[i].render_status = undefined
           continue
@@ -253,7 +287,7 @@ export async function renderApprovedScenes(params: {
           section: sections[i],
           aspectRatio,
           visualStyle,
-          narrationVoiceId,
+          narrationVoice,
           // Persist the generation-id link (with a timestamp) the instant the id is minted — BEFORE the
           // charge and the insert (KTD2). needsSubmit() then returns false immediately, so a concurrent
           // cron tick / crash-resume can never re-submit this scene and double-charge. A crash after this
@@ -261,7 +295,7 @@ export async function renderApprovedScenes(params: {
           onGenerationLinked: async (generationId) => {
             sections[i].generation_id = generationId
             sections[i].linked_at = new Date().toISOString()
-            const link = await writeSections(serviceClient, run.id, sections)
+            const link = await writeSections(serviceClient, run.id, run.storyboard, sections)
             if (link.error) {
               // The claim never became durable — undo the local link so the failure patch (and the
               // next tick's re-read) see an unclaimed scene.
@@ -274,7 +308,7 @@ export async function renderApprovedScenes(params: {
         })
 
         sections[i] = { ...sections[i], ...outcome.patch }
-        await writeSections(serviceClient, run.id, sections)
+        await writeSections(serviceClient, run.id, run.storyboard, sections)
 
         if (outcome.status === 'submitted') submitted++
         else {
@@ -321,7 +355,8 @@ async function submitScene(params: {
   aspectRatio: StoryAspectRatio
   visualStyle: VisualStyle | null
   /** The resolved ElevenLabs voice id for narration (null → silent scene). */
-  narrationVoiceId: string | null
+  /** The workspace's brand voice, or the house default. Null → the scene renders silent. */
+  narrationVoice: VoiceConfig | null
   /** Persists the section↔generation link; resolves false when the persist FAILED (do not charge). */
   onGenerationLinked: (generationId: string) => Promise<boolean>
 }): Promise<SubmitSceneOutcome> {
@@ -462,7 +497,7 @@ async function submitScene(params: {
     contentOutputId,
     sceneIndex,
     text: section.narration,
-    voiceId: params.narrationVoiceId,
+    voice: params.narrationVoice,
   }).catch((e) => {
     console.error('[render-scenes] narration failed:', e instanceof Error ? e.message : e)
     return null
@@ -472,9 +507,14 @@ async function submitScene(params: {
 }
 
 /**
- * TTS one scene's narration (ElevenLabs, chunked + concatenated) → upload WAV → public URL. Empty text
- * or no resolved voice → null (silent scene). ElevenLabs returns a 24kHz/mono WAV compatible with the
- * stitch worker (which resamples to the mix format).
+ * TTS one scene's narration → upload WAV → public URL. Empty text or no resolved voice → null
+ * (a silent scene).
+ *
+ * Provider-agnostic since ENG-481 PR 2: the workspace's brand voice decides who reads, so this
+ * chunks at `provider.defaultChunkSize` rather than a constant. That is load-bearing — ElevenLabs
+ * takes 2000 characters and DashScope 500, and the old hardcoded 2000 would have failed every
+ * cloned narration. The stitch worker resamples to the mix format, so provider sample rates need
+ * not agree here.
  */
 async function synthesizeSceneNarration(params: {
   serviceClient: SupabaseClient
@@ -482,15 +522,19 @@ async function synthesizeSceneNarration(params: {
   contentOutputId: string
   sceneIndex: number
   text: string
-  voiceId: string | null
+  voice: VoiceConfig | null
 }): Promise<string | null> {
   const text = params.text?.trim()
-  if (!text || !params.voiceId) return null
+  if (!text || !params.voice) return null
 
-  const chunks = chunkTextForTTS(elevenLabs.prepareText(text), TTS_CHUNK_SIZE)
+  // Every chunk of one scene comes from one provider, so `concatenateWavBuffers`' format-match
+  // check (which hard-fails on a sample-rate mismatch) can never see two shapes here.
+  const provider = getProvider(params.voice)
+  const voiceId = getVoiceIdFromConfig(params.voice)
+  const chunks = chunkTextForTTS(provider.prepareText(text), provider.defaultChunkSize)
   const parts: ArrayBuffer[] = []
   for (const chunk of chunks) {
-    parts.push(await elevenLabs.synthesize(chunk, params.voiceId))
+    parts.push(await provider.synthesize(chunk, voiceId))
   }
   const wav = parts.length > 1 ? concatenateWavBuffers(parts) : parts[0]
 
@@ -503,53 +547,39 @@ async function synthesizeSceneNarration(params: {
 }
 
 /**
- * Resolve the narration voice: the Brand Kit video config's `voiceSlug` → its active `video_voices`
- * ElevenLabs id, falling back to the workspace's default active voice. Returns null when there is no
- * usable voice (scenes then render silent). Voice-id security: the raw `elevenlabs_voice_id` is only
- * read server-side here, never surfaced to the client.
+ * Resolve the narration voice for this workspace: the BRAND VOICE, falling back to the workspace
+ * default `video_voices` row. Returns null only when there is no usable voice at all (scenes then
+ * render silent).
  *
- * #343 (KTD3 — config-time validation, render-time trust): the configured-slug lookup has NO
- * `created_by` arm. Ownership was checked when the operator WROTE `voiceSlug` into the config, and
- * slugs are immutable by DB trigger, so a validated slug cannot be re-pointed. Resolution is therefore
- * WORKSPACE-deterministic — identical for every triggerer — instead of picking a different voice (or
- * silently dropping to the default) depending on who happened to own the row. System voices
- * (`created_by IS NULL`) were already available to all.
+ * Voice-id security: a raw `elevenlabs_voice_id` and a raw dashscope clone id are both read
+ * server-side only, and leave here inside a `VoiceConfig` consumed by the TTS provider — never
+ * surfaced to a client.
+ *
+ * #343 (KTD3 — config-time validation, render-time trust): the configured-slug lookup inside
+ * `resolveWorkspaceBrandVoice` has NO `created_by` arm. Ownership was checked when the operator
+ * WROTE the voice into the config, and slugs are immutable by DB trigger, so a validated slug
+ * cannot be re-pointed. Resolution is therefore WORKSPACE-deterministic — identical for every
+ * triggerer — instead of picking a different voice depending on who happened to own the row.
  */
-async function resolveNarrationVoiceId(
+async function resolveNarrationVoice(
   serviceClient: SupabaseClient,
   workspaceId: string,
-): Promise<string | null> {
-  const { data: ws } = await serviceClient
-    .from('client_workspaces')
-    .select('brand_kit_id')
-    .eq('id', workspaceId)
-    .maybeSingle()
-  const brandKitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null
+): Promise<VoiceConfig | null> {
+  // ENG-481 PR 2 — one question, asked of the brand: what voice does this client speak in? It
+  // answers a clone or a stock voice, and this path no longer cares which.
+  const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, serviceClient)
+  if (brandVoice) return brandVoice
 
-  let voiceSlug: string | null = null
-  if (brandKitId) {
-    const { data: bk } = await serviceClient.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
-    voiceSlug = resolveVideoConfig((bk as { video_config?: unknown } | null)?.video_config).voiceSlug
-  }
-
-  if (voiceSlug) {
-    const { data: v } = await serviceClient
-      .from('video_voices')
-      .select('elevenlabs_voice_id')
-      .eq('slug', voiceSlug)
-      .eq('status', 'active')
-      .maybeSingle()
-    const id = (v as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id
-    if (id) return id
-  }
-
+  // No brand voice chosen: the house default, exactly as before. Returning null here instead
+  // would render every existing client's video silent — the state most of them are in.
   const { data: def } = await serviceClient
     .from('video_voices')
     .select('elevenlabs_voice_id')
     .eq('status', 'active')
     .eq('is_default', true)
     .maybeSingle()
-  return (def as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id ?? null
+  const id = (def as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id
+  return id ? { type: 'elevenlabs', voiceId: id } : null
 }
 
 // ─── Reconcile (drain cron) ───
@@ -594,7 +624,8 @@ export async function reconcileAgentVideoScenes(params: {
         .select('storyboard, publisher_id, metadata')
         .eq('id', runId)
         .maybeSingle()
-      const sections = (runData as { storyboard?: { sections?: StoryboardSection[] } } | null)?.storyboard?.sections
+      const storyboard = (runData as { storyboard?: Storyboard | null } | null)?.storyboard ?? null
+      const sections = storyboard?.sections
       const publisherId = (runData as { publisher_id?: string } | null)?.publisher_id ?? null
       const agentVideoMeta = ((runData as { metadata?: { agent_video?: AgentVideoMeta } } | null)?.metadata?.agent_video ?? null)
       if (!Array.isArray(sections) || sections.length === 0) return { reconciled: 0, rendered: false }
@@ -693,7 +724,7 @@ export async function reconcileAgentVideoScenes(params: {
           allSettled = false // 'submitted' → still rendering
         }
       }
-      if (reconciled > 0) await writeSections(serviceClient, runId, sections)
+      if (reconciled > 0) await writeSections(serviceClient, runId, storyboard, sections)
 
       // Terminal when EVERY scene has settled (a provider-moderation/failure on one scene must not strand
       // the whole item in `rendering` forever) AND every COMPLETED clip is on a permanent URL (never flip

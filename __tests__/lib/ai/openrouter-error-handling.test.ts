@@ -86,6 +86,10 @@ describe('callOpenRouterBase data.error handling (via callOpenRouter)', () => {
       finishReason: 'stop',
       model: 'anthropic/claude-sonnet-4.5',
       usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      // ENG-482 — always present, and EMPTY on a non-search call like this one. The citation
+      // envelope only exists when the web plugin ran; an empty array here is the proof that a
+      // plain completion cannot smuggle one in.
+      annotationUrls: [],
     })
   })
 
