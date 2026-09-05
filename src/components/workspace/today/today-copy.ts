@@ -1,0 +1,404 @@
+/**
+ * ENG-533 (ENG-529 U3) — every word the morning card says about a status, in one pure module.
+ *
+ * ─── Why the wording is not inline in the JSX ───
+ *
+ * The card renders the same fact in three places: the status line at the top, the per-pick
+ * execution state after confirmation, and the history strip. Three inline ternaries is how the
+ * header ends up saying "confirmed" while a pick below it still reads "waiting for you". Every
+ * sentence on the card therefore comes from one of the functions here, and the component tests
+ * import these needles rather than retyping the strings — a copy edit then moves the assertion with
+ * the code instead of going red for a reason nobody can act on.
+ *
+ * ─── The reader is a client, not an operator ───
+ *
+ * `held`, `queued`, `execution_status` and `G3` are OUR vocabulary. None of them appears on screen.
+ * Andre's rule for this product is plain English and a next action, so every function below returns
+ * a sentence a person who has never seen this database could act on.
+ *
+ * ─── Unknown values degrade, they never blank ───
+ *
+ * The rejection-gate vocabulary belongs to the MORNING RUN (U2), which is being built separately.
+ * A gate code this file has never heard of must still render — as the code itself beside the run's
+ * own plain-language `rejection_reason` — because a passed-over story with no explanation is worse
+ * than one explained in a word the client has to ask about. Same for a format or bucket a later
+ * unit adds. Nothing here may return an empty string for an input it does not recognise.
+ */
+
+import type {
+  DailyPlanItemRow,
+  DailyPlanRow,
+  EditorialRoutineRow,
+} from '@/types/database'
+
+// ─── Chips and labels ────────────────────────────────────────────────────────────────────────────
+
+/** The playbook's four buckets, in the words the team uses for them. */
+export const BUCKET_LABELS: Record<string, string> = {
+  daily_brief: 'Daily brief',
+  gcc_hustle: 'GCC hustle',
+  global_footprint: 'Global footprint',
+  local_flavor: 'Local flavour',
+}
+
+export function bucketLabel(bucket: string | null | undefined): string | null {
+  if (!bucket) return null
+  return BUCKET_LABELS[bucket] ?? bucket.replace(/_/g, ' ')
+}
+
+/** What the piece will be. `slide_count` is folded in by {@link formatLine}, not here. */
+export const FORMAT_LABELS: Record<string, string> = {
+  carousel: 'Carousel',
+  single_card: 'Single card',
+  clip_reel: 'Clip reel',
+  video_brief: 'Video brief',
+}
+
+export function formatLabel(format: string | null | undefined): string {
+  if (!format) return 'Format not set'
+  return FORMAT_LABELS[format] ?? format.replace(/_/g, ' ')
+}
+
+/**
+ * "Carousel · 7 slides" / "Clip reel · 20s" / "Single card".
+ *
+ * The slide count rides with the format because a carousel's length is the single biggest thing a
+ * client wants to correct before it is made, and a number sitting alone in its own chip reads as
+ * something else entirely.
+ */
+export function formatLine(item: Pick<DailyPlanItemRow, 'format' | 'slide_count'>): string {
+  const base = formatLabel(item.format)
+  if (item.format === 'clip_reel') return `${base} · about 20s`
+  if (item.slide_count && item.slide_count > 0) {
+    return `${base} · ${item.slide_count} slide${item.slide_count === 1 ? '' : 's'}`
+  }
+  return base
+}
+
+/**
+ * The gates the card knows how to name.
+ *
+ * ⚠ THE MORNING RUN OWNS THIS VOCABULARY. U2 writes `rejection_gate`, and until it lands these
+ * codes are a display contract rather than an observed one — which is exactly why
+ * {@link rejectionGateLabel} falls back to the raw code instead of asserting a meaning it does not
+ * have. The sentence a client actually reads is the run's own `rejection_reason`; this is the chip
+ * above it.
+ */
+export const REJECTION_GATE_LABELS: Record<string, string> = {
+  G1: 'Only one source carries it',
+  G2: 'We ran it yesterday',
+  G3: 'Names a private individual',
+  G4: 'Outside what this brand covers',
+  G5: 'An off-limits topic for this client',
+  G6: 'Nothing solid enough to build on',
+  score: 'Other stories scored higher today',
+}
+
+/** `null` only when there is no gate at all — never for a gate this file has not heard of. */
+export function rejectionGateLabel(gate: string | null | undefined): string | null {
+  if (!gate) return null
+  return REJECTION_GATE_LABELS[gate] ?? gate
+}
+
+// ─── Times ───────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `13:00:00` → `13:00`. Postgres hands back `time` with seconds; nobody schedules to the second.
+ *
+ * Returns null rather than a guess for anything unparseable, so a broken slot renders as "no time
+ * set" instead of as midnight — a piece silently rescheduled to 00:00 is the failure
+ * `parseTimeOfDay` returns null for, and this is the same rule at the display end.
+ */
+export function shortTime(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const match = /^(\d{1,2}):(\d{2})/.exec(value.trim())
+  if (!match) return null
+  const hour = Number(match[1])
+  if (hour > 23) return null
+  return `${String(hour).padStart(2, '0')}:${match[2]}`
+}
+
+/**
+ * "Thursday 5 September" — the date header, in the ROUTINE'S zone.
+ *
+ * `plan_date` is a calendar date with no zone of its own, so it is formatted from its parts in UTC
+ * rather than parsed as an instant: `new Date('2026-09-05')` is midnight UTC, which renders as
+ * 4 September for anyone west of Greenwich. The client's own day must never shift under them.
+ */
+export function planDateHeading(planDate: string): string {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(planDate)
+  if (!parts) return planDate
+  const date = new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3])))
+  return new Intl.DateTimeFormat('en-GB', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+/** "Thu 5 Sep" — the compact form the history strip uses. */
+export function planDateShort(planDate: string): string {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(planDate)
+  if (!parts) return planDate
+  const date = new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3])))
+  return new Intl.DateTimeFormat('en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+/** `2026-09-05T09:12:00Z` → `09:12` in the routine's zone. Null for anything unreadable. */
+export function clockAt(iso: string | null | undefined, timezone: string): string | null {
+  if (!iso) return null
+  const instant = new Date(iso)
+  if (Number.isNaN(instant.getTime())) return null
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      timeZone: timezone,
+    }).format(instant)
+  } catch {
+    // An unusable stored zone. `resolveRoutineTimezone` reports the same fallback server-side; here
+    // the honest answer is the UTC clock rather than no time at all.
+    return new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      timeZone: 'UTC',
+    }).format(instant)
+  }
+}
+
+// ─── The status line under the date ──────────────────────────────────────────────────────────────
+
+export interface StatusLineInput {
+  plan: DailyPlanRow | null
+  routine: Pick<EditorialRoutineRow, 'status' | 'deadline_time' | 'timezone' | 'pause_reason'>
+  /** What silence at the deadline would do — from `decideConfirmation`, not a second count. */
+  preview: { willPublish: number; willHold: number } | null
+  /** Who confirmed it, resolved to a display name by the API. */
+  confirmedByName: string | null
+  /** True when this is a past card being read rather than today's live one. */
+  historical: boolean
+}
+
+/**
+ * The one sentence at the top that says where the day stands.
+ *
+ * Every branch is a DIFFERENT FACT and none may be collapsed into another:
+ *
+ *   paused        the routine is stopped — nothing publishes, and that is a choice someone made
+ *   empty         a thin day: the run happened and found nothing worth posting
+ *   failed        the run BROKE. Not the same as a thin day, and saying "nothing worth posting"
+ *                 for it would be a claim about the world that nobody established.
+ *   proposed      answerable, with the deadline and what silence would do
+ *   confirmed…    locked, and by WHOM — a human name, or "nobody answered"
+ *
+ * The silence sentence names the number that will publish rather than the number proposed, because
+ * the cap and the risk hold can make those different and the client is being asked to accept the
+ * first one.
+ */
+export function statusLine(input: StatusLineInput): string {
+  const { plan, routine, preview, confirmedByName, historical } = input
+
+  if (routine.status === 'paused') {
+    const why = routine.pause_reason?.trim()
+    return why
+      ? `Paused — nothing will publish. Reason given: ${why}`
+      : 'Paused — nothing will publish.'
+  }
+  if (routine.status === 'archived') {
+    return 'This newsroom routine has been switched off.'
+  }
+  if (!plan) {
+    return historical
+      ? 'No card was made for this day.'
+      : 'No card yet today — the morning run has not written one.'
+  }
+
+  switch (plan.status) {
+    case 'planning':
+      return 'Working on today’s card now.'
+    case 'empty':
+      return plan.thin_day_reason?.trim()
+        ? `Nothing worth posting today — ${plan.thin_day_reason.trim()}`
+        : 'Nothing worth posting today.'
+    case 'failed':
+      return plan.failure_reason?.trim()
+        ? `Today’s card could not be made: ${plan.failure_reason.trim()}`
+        : 'Today’s card could not be made. Nobody has seen a plan for today.'
+    case 'cancelled':
+      return plan.failure_reason?.trim()
+        ? `Stopped: ${plan.failure_reason.trim()}`
+        : 'This day was stopped — nothing went out.'
+    case 'proposed': {
+      const deadline = shortTime(routine.deadline_time) ?? shortTime(plan.deadline_at?.slice(11, 16))
+      const when = deadline ? `by ${deadline}` : 'by the deadline'
+      if (!preview) return `Approve ${when}.`
+      const going = `${preview.willPublish} ${preview.willPublish === 1 ? 'piece goes' : 'pieces go'} out`
+      if (preview.willHold > 0) {
+        return `Do nothing ${when} and ${going}; ${preview.willHold} ${
+          preview.willHold === 1 ? 'is' : 'are'
+        } held for you.`
+      }
+      return `Do nothing ${when} and ${going} as proposed.`
+    }
+    case 'confirmed':
+    case 'executing':
+    case 'completed': {
+      const at = clockAt(plan.confirmed_at, plan.timezone)
+      if (plan.confirmation_kind === 'silence') {
+        return at
+          ? `Went out as proposed at ${at} — nobody answered.`
+          : 'Went out as proposed — nobody answered.'
+      }
+      const who = confirmedByName?.trim() || 'someone on the team'
+      return at ? `Confirmed by ${who} at ${at}.` : `Confirmed by ${who}.`
+    }
+    default:
+      return 'This day is not in a state the card knows how to describe.'
+  }
+}
+
+// ─── Per-piece execution state, after confirmation ───────────────────────────────────────────────
+
+/** The reasons `confirmPlan` writes into `held_reason`, said the way a client would say them. */
+export const HELD_REASON_SENTENCES: Record<string, string> = {
+  risk_flagged_on_silence:
+    'Held because nobody answered and we flagged this one — it needs a person to say yes.',
+  silence_cap:
+    'Held because it was over the number we may publish without anyone answering.',
+}
+
+export function heldSentence(reason: string | null | undefined): string {
+  if (!reason) return 'Held — it needs a person to say yes.'
+  return HELD_REASON_SENTENCES[reason] ?? `Held: ${reason}`
+}
+
+/**
+ * What has happened to one piece since the day was confirmed, in plain words.
+ *
+ * `pending` deliberately returns null: before confirmation the pick's state is the DECISION row
+ * (Keep/Swap/Drop), and printing "Pending" beside it would be a second, contradictory answer to
+ * the question the buttons already ask.
+ */
+export function executionSentence(
+  item: Pick<
+    DailyPlanItemRow,
+    'execution_status' | 'held_reason' | 'failure_reason' | 'slot_time' | 'published_at' | 'format_delivered' | 'format'
+  >,
+  timezone: string,
+): string | null {
+  const slot = shortTime(item.slot_time)
+  switch (item.execution_status) {
+    case 'pending':
+      return null
+    case 'held':
+      return heldSentence(item.held_reason)
+    case 'queued':
+      return slot ? `Queued to be made, for ${slot}.` : 'Queued to be made.'
+    case 'making':
+      return 'Being made now.'
+    case 'made':
+      return slot ? `Made — going out at ${slot}.` : 'Made and waiting for its slot.'
+    case 'scheduled':
+      return slot ? `Scheduled for ${slot}.` : 'Scheduled.'
+    case 'publishing':
+      return 'Posting to Instagram now.'
+    case 'published': {
+      const at = clockAt(item.published_at, timezone)
+      return at ? `Published at ${at}.` : 'Published.'
+    }
+    case 'failed':
+      return item.failure_reason?.trim()
+        ? `Did not go out: ${item.failure_reason.trim()}`
+        : 'Did not go out. Nothing was posted.'
+    case 'cancelled':
+      return item.failure_reason?.trim()
+        ? `Dropped: ${item.failure_reason.trim()}`
+        : 'Dropped — this one is not being made.'
+    default:
+      return null
+  }
+}
+
+/**
+ * The delivered format differed from the planned one.
+ *
+ * D12's whole premise is that a clip reel outperforms a carousel roughly 100 to 1 on this account,
+ * so a plan that said `clip_reel` and produced a carousel is a result the client must be told
+ * about rather than a detail. Null when they match or when nothing has been made yet.
+ */
+export function formatMismatchSentence(
+  item: Pick<DailyPlanItemRow, 'format' | 'format_delivered'>,
+): string | null {
+  if (!item.format_delivered || !item.format) return null
+  if (item.format_delivered === item.format) return null
+  return `Planned as a ${formatLabel(item.format).toLowerCase()}, made as a ${formatLabel(
+    item.format_delivered,
+  ).toLowerCase()}.`
+}
+
+// ─── Footage ─────────────────────────────────────────────────────────────────────────────────────
+
+export interface FootageView {
+  status: string
+  source_account?: string | null
+  clip_url?: string | null
+  clip_storage_path?: string | null
+  licence_note?: string | null
+}
+
+/**
+ * What a clip reel has to work with, and what the client must do about it.
+ *
+ * The `unlicensed` sentence is the one that matters: the playbook's hard limit is that a clip is
+ * never used without a recorded permission, so "we have a clip" and "we may use this clip" are
+ * different facts and this is where the difference is said out loud.
+ */
+export function footageSentence(footage: FootageView | null | undefined, deadline: string | null): string | null {
+  if (!footage) return null
+  const by = deadline ? `before ${deadline}` : 'before the deadline'
+  switch (footage.status) {
+    case 'none':
+      return `No clip for this one yet — paste a link or upload one ${by}, or it becomes a carousel.`
+    case 'candidate':
+      return footage.source_account
+        ? `A clip from @${footage.source_account} looks usable — we will fetch it.`
+        : 'A clip has been spotted for this one — we will fetch it.'
+    case 'fetched':
+      return footage.source_account
+        ? `Clip fetched from @${footage.source_account}, which is on your cleared list.`
+        : 'Clip fetched from a cleared account.'
+    case 'supplied':
+      return footage.licence_note?.trim()
+        ? `You supplied the clip. Permission noted: ${footage.licence_note.trim()}`
+        : 'You supplied the clip.'
+    case 'unlicensed':
+      return `We found a clip but no permission is recorded, so we cannot use it. Paste a link you have the rights to ${by}, or it becomes a carousel.`
+    default:
+      return null
+  }
+}
+
+/** True while a client can still change what a clip reel is made from. */
+export function footageIsAnswerable(footage: FootageView | null | undefined): boolean {
+  if (!footage) return true
+  return footage.status === 'none' || footage.status === 'unlicensed' || footage.status === 'supplied'
+}
+
+// ─── The always-on caveat above the passed-over list ─────────────────────────────────────────────
+
+/**
+ * Copied in spirit from `ScanTrendingResult`'s leads header, and for the same reason: it is ALWAYS
+ * on, not only when something looks doubtful. A list of stories under the word "rejected" reads as
+ * a verdict about those stories. It is not one — it is what one run decided this morning, and the
+ * client is the person entitled to disagree with it.
+ */
+export const PASSED_OVER_CAVEAT =
+  'Passed over — the agent’s reasons, not verdicts. Disagree? Tell the chat.'
