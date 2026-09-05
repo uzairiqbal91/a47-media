@@ -12,6 +12,7 @@ import {
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
+import { CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
@@ -333,21 +334,26 @@ export async function GET(
     ? await isRegulatedWorkspace(service, row.client_workspace_id)
     : false
 
-  // ENG-535: an agent-media piece carries its OWN title on `content` — there is no `news` row
-  // behind a clip reel, so the else-branch below rendered every one of them "Untitled" in the
-  // panel. The text branch already consults the generated title; this gives the media branch the
-  // same courtesy before it falls back to the source headline.
-  const generatedTitle = generatedContentTitle(row.content)
+  // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it, so
+  // the media branch below rendered every one of them "Untitled" in the panel.
+  //
+  // Scoped to that one kind ON PURPOSE. Letting every non-text format prefer a generated title
+  // would change what a carousel or an audio piece shows, and `non-text detail title fallback` in
+  // `regulated-caption.test.ts` pins that legacy behaviour deliberately — including the case where
+  // a nested `content.content.title` exists and is still ignored.
+  const reelTitle = (row.content as { kind?: unknown; title?: unknown } | null)?.kind === CLIP_REEL_KIND
+    && typeof (row.content as { title?: unknown }).title === 'string'
+    && (row.content as { title: string }).title.trim()
+    ? (row.content as { title: string }).title
+    : null
   const title = fmt?.format === 'text'
     ? resolveArticleTextTitle({
         modality: fmt.format,
-        generatedTitle,
+        generatedTitle: generatedContentTitle(row.content),
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
         sourceTitle: news?.title ?? null,
       })
-    : (typeof generatedTitle === 'string' && generatedTitle.trim() ? generatedTitle : null)
-      ?? news?.title
-      ?? 'Untitled'
+    : reelTitle ?? news?.title ?? 'Untitled'
 
   return NextResponse.json({
     id: row.id,
