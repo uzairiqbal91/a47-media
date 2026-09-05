@@ -217,8 +217,16 @@ export const PLAN_EVENT_TYPES = [
   'publish_dispatched',
   'published',
   'publish_failed',
-  /** ENG-534: a submission has been in flight far longer than it should be. Observed, not failed. */
+  /**
+   * ENG-534: a submission has been in flight far longer than it should be. Observed, not failed.
+   *
+   * ⚠ Written ONLY when the client has been told. `publish-settlement.ts` reads its own presence as
+   * the "already notified" marker, so a second writer using this type for something else would
+   * silence the notice it exists to send.
+   */
   'publish_stalled',
+  /** ENG-534: a piece was returned to `made` because nothing was ever actually submitted. */
+  'publish_reset',
   /** ENG-534: every effective piece on the plan reached a terminal state. */
   'completed',
   'cancelled',
