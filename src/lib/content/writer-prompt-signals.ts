@@ -243,23 +243,110 @@ export function extractStrictGuidelineRules(
 }
 
 /**
+ * ─── VOICE, NOT OBEDIENCE (2026-08-31) ───
+ *
+ * The measurement above says plainly that restating a red line more forcefully does not move
+ * compliance — it sat at ~60% before the hoist and after it. So this block deliberately does NOT
+ * try again with louder wording. It adds the one thing the earlier attempt never supplied: the
+ * REFORMULATION that lets the writer keep the material and still honour the rule.
+ *
+ * Measured on Daman Markets (prod), 23 blocked pieces over 2026-08-22..30. Their red line is
+ * `Never advise readers to take an investment action`, and it drives 14 of the 40 flags — the
+ * largest single cause. Reading the flagged sentences in context, the facts were never the problem
+ * and neither was sourcing:
+ *
+ *   "Investors should group GCC countries that have less volatility connectedness while
+ *    assigning optimal portfolio weights.⁽¹⁾"
+ *
+ * That carries its citation. The study found that grouping this way worked; the sentence turns the
+ * finding into an instruction addressed to the reader. Same fact, same source, different speaker —
+ * and only one of the two is an investment recommendation.
+ *
+ * This is why the repair kept failing. 21 of the 23 blocks came back `fidelity_refused`: asked to
+ * remove advice, the repair DELETED the claim, which changes what the piece says, so the fidelity
+ * comparator correctly refused it. Re-attribution is the edit that removes the violation while
+ * leaving every fact standing, and nothing in the prompt ever asked for it.
+ *
+ * Scoped to clients that state red lines because that is where the failure lives, and because a
+ * writer with no prohibitions to honour has nothing to reformulate. Deliberately NOT phrased as
+ * "avoid advice" — an instruction to avoid a thing is what produces deletion. It names the
+ * rewrite.
+ */
+
+/**
  * The block hoisted into the writer prompt, or `''` when the client states no red lines.
  *
  * Phrased as an absolute and placed by the caller AFTER the requested format, so it is the last
  * thing read before the instruction to write. The wording deliberately does not say "if space
  * allows" or "where relevant" — the failure being fixed is a model treating this as negotiable.
  */
-export function redLinesPromptBlock(renderedGuideline: string | null | undefined): string {
+/**
+ * How this format treats length, which changes exactly ONE sentence of the block.
+ *
+ *   `may_run_long` — an article. The length is a target; a rule outranks it. (The default, so the
+ *                    free-form writer's prompt is byte-identical to what it has always received.)
+ *   `hard_limit`   — the format states a ceiling it cannot exceed: `Tweet Thread N` is "280
+ *                    characters HARD MAX — no exceptions", `LinkedIn Post` "150 words MAX (strict)",
+ *                    `Blog Post Short` "500 words MAX". Nothing downstream clamps any of them, so
+ *                    an overrun reaches the publish call.
+ *
+ * ENG-549. The gap this closes: the format-spec branch got the client's red lines as ordinary prose
+ * inside the guideline and never the frame that marks them ABSOLUTE and teaches how to honour one
+ * without deleting a fact. The frame is what makes a rule outrank the writer's convenience, and it
+ * is as true of a tweet as of an 800-word article.
+ *
+ * Only the run-long clause was ever unsafe there — "let the piece run long" is an authorisation to
+ * overrun a platform ceiling. So that clause is the parameter, and the rest of the frame, including
+ * the whole RE-ATTRIBUTE section, reaches every writer. Withholding the block wholesale to avoid one
+ * sentence traded the entire frame for it.
+ *
+ * ⚠ `hard_limit` says only "do not overrun a stated maximum". It deliberately does NOT name which
+ * length authority wins when a client's confirmed band and a format's own MAX disagree — that
+ * conflict predates all of this, ships on `main`, and is a product decision recorded on ENG-549. An
+ * earlier draft of this clause called the format's maximum the hard one, which would have settled
+ * that decision inside a refactor, in a sentence, without anyone choosing it.
+ */
+export type RedLinesLengthPosture = 'may_run_long' | 'hard_limit'
+
+export function redLinesPromptBlock(
+  renderedGuideline: string | null | undefined,
+  lengthPosture: RedLinesLengthPosture = 'may_run_long',
+): string {
   const redLines = extractRedLines(renderedGuideline)
   if (!redLines) return ''
+  const lengthClause = lengthPosture === 'hard_limit'
+    ? `Every one of them applies to this piece. Where honouring a rule and staying
+inside your length would conflict, honour the rule and make room by saying things the publication's
+way, as described below — never by dropping a rule, and never by overrunning a stated maximum.`
+    : `Every one of them applies to this piece. If honouring them and
+the target length conflict, honour these and let the piece run long.`
   return `
 ## RED LINES — ABSOLUTE, NOT NEGOTIABLE
 
 These are the publisher's own standing rules. They are not style preferences and they are not
-optional under a tight word count. Every one of them applies to this piece. If honouring them and
-the target length conflict, honour these and let the piece run long.
+optional under a tight word count. ${lengthClause}
 
 ${redLines}
+
+### How to honour these without losing the material
+
+A rule is almost never a reason to drop a fact. It is a reason to say the fact in the publication's
+own voice. When something you want to write would cross a line above, RE-ATTRIBUTE it — do not
+delete it:
+
+- A finding stays a finding. Say what the source established, not what the reader should do about
+  it. "The study found that grouping GCC markets by volatility connectedness improved portfolio
+  outcomes" reports the same result as "Investors should group GCC countries by volatility
+  connectedness" — but the first is reporting and the second is advice.
+- Keep the citation exactly where it was. Re-attributing changes who is speaking, never which
+  source the claim rests on.
+- Do not address the reader with an instruction about what to do, hold, buy, avoid, prioritise or
+  position. Describe what happened, what was measured, and what the people involved concluded.
+- If a whole section only works as guidance to the reader, rewrite it as analysis of the evidence.
+  Do not simply cut it, and do not hedge it into vagueness.
+
+Deleting the sentence is the wrong repair: it loses information the piece was built on. Say the
+same thing as the publication, about the world.
 `
 }
 

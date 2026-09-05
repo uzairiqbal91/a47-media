@@ -150,6 +150,14 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         label: 'Post images to LinkedIn',
         validator: hasCarouselImages,
       },
+      // TikTok photo post. TikTok takes an image set as well as video — Post for Me's TikTok
+      // configuration exposes `auto_add_music`, which exists only for photo posts.
+      {
+        platform: 'tiktok',
+        postType: 'multi_photo',
+        label: 'Post carousel to TikTok',
+        validator: hasCarouselImages,
+      },
     ]
   }
 
@@ -184,6 +192,12 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         label: 'Post image to X',
         validator: hasSingleImage,
       },
+      {
+        platform: 'tiktok',
+        postType: 'single_photo',
+        label: 'Post image to TikTok',
+        validator: hasSingleImage,
+      },
     ]
   }
 
@@ -194,6 +208,21 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
       platform: 'x',
       postType: 'text',
       label: 'Post to X',
+      validator: hasAnyText,
+    },
+    // Facebook and LinkedIn both take a plain text post. They were missing here, so a text output
+    // offered exactly one destination — X — whose 280-character limit is the worst fit of the three
+    // for the long-form text this pipeline produces.
+    {
+      platform: 'facebook',
+      postType: 'text',
+      label: 'Post text to Facebook',
+      validator: hasAnyText,
+    },
+    {
+      platform: 'linkedin',
+      postType: 'text',
+      label: 'Post text to LinkedIn',
       validator: hasAnyText,
     },
   ]

@@ -5,6 +5,7 @@ import { AlertTriangle, Check, Loader2, Pencil, RefreshCw, X } from 'lucide-reac
 import { Button } from '@/components/ui/button'
 import type { LensReviewRunRow, LensReviewFindingRow } from '@/lib/clients/lens-review-reader'
 import type { FindingOutcome } from '@/lib/clients/lens-review-decisions'
+import type { LensReviewCategory, LensReviewSource } from '@/lib/clients/lens-review-engine'
 
 /**
  * ENG-404 U13 (R22, R23, R24, R25; KD13, KD14) — the review walk-through.
@@ -35,20 +36,49 @@ export interface LensReviewCardProps {
   workspaceId: string
   /** Fired after a successful apply so the page can refresh the lens it shows. */
   onApplied?: (versionNumber: number) => void
+  /**
+   * ENG-477 — whether a human has edited this lens, so a review is worth offering.
+   *
+   * Andre, from the Torchlight AI run-through: *"this lens review section should only appear if the
+   * user has done any sort of edit on the lens itself. If they did not do any edit, then this lens
+   * review section should not even be there."*
+   *
+   * The card used to be permanently mounted, and the chain queued a run automatically, so a review
+   * greeted an operator who had touched nothing — and returned on every refresh, because the run
+   * row persists. The automatic trigger is gone (see `onboarding-lens-chain.ts`), and this prop
+   * decides whether the invitation is even shown.
+   *
+   * A card with **existing runs** still renders regardless: someone asked for that review, and its
+   * findings must not vanish on reload. So the two reveal conditions are "you edited" and "a review
+   * exists", never a version-number heuristic — a freshly generated lens and an edited one both sit
+   * at whatever version the chain left, and guessing from that is how this bug came back.
+   */
+  revealed?: boolean
 }
 
-const CATEGORY_LABEL: Record<string, string> = {
+/**
+ * Typed to the category union, not `Record<string, string>` (ENG-391).
+ *
+ * The call site falls back to the raw id, so a missing label degrades to `guideline_conflict` on an
+ * operator's screen rather than crashing — which is exactly why it needs the compiler's help: a
+ * silent degradation is the kind nobody reports. Keying on the union makes adding a category to
+ * `LENS_REVIEW_CATEGORIES` without a human sentence here a BUILD failure. The fallback stays as the
+ * runtime backstop for a row written by an older deploy.
+ */
+const CATEGORY_LABEL: Record<LensReviewCategory, string> = {
   self_contradiction: 'Contradicts itself',
   sample_disproves: 'Their own writing disagrees',
   interview_dropped: 'Something they said was lost',
   too_vague: 'Too vague to follow',
+  guideline_conflict: 'Fights their editorial guideline',
 }
 
-const SOURCE_LABEL: Record<string, string> = {
+const SOURCE_LABEL: Record<LensReviewSource, string> = {
   master_lens: 'Master Lens',
   sample_lens: 'From their published writing',
   qa_lens: 'From the interview summary',
   interview_answers: 'What they said in the interview',
+  editorial_guideline: 'From their editorial guideline',
 }
 
 /**
@@ -63,7 +93,7 @@ const SOURCE_LABEL: Record<string, string> = {
 const POLL_MS = 4_000
 const AWAIT_START_MS = 60_000
 
-export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) {
+export function LensReviewCard({ workspaceId, onApplied, revealed = false }: LensReviewCardProps) {
   const [runs, setRuns] = useState<LensReviewRunRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -146,6 +176,9 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
   }
 
   if (!runs) {
+    // Nothing at all while the first read is in flight when the card is not revealed — a spinner
+    // for a section that is about to decide it should not exist is worse than a beat of nothing.
+    if (!revealed) return null
     return (
       <section className="rounded-md border border-border p-4">
         <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />
@@ -153,6 +186,15 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
       </section>
     )
   }
+
+  /**
+   * ENG-477 — an unedited, never-reviewed lens shows NO review section.
+   *
+   * Both conditions matter. `revealed` covers "you just edited it, here is the offer"; a non-empty
+   * `runs` covers "you asked for a review earlier, and its findings must survive a reload". Hiding
+   * on the second would delete evidence an operator is mid-way through acting on.
+   */
+  if (!revealed && runs.length === 0) return null
 
   return (
     <section className="rounded-md border border-border">
@@ -223,11 +265,31 @@ function RunView({
   const [finishing, setFinishing] = useState(false)
 
   if (run.status === 'running') {
+    /**
+     * ENG-477 — the wait is minutes, and the screen has to say so and keep proving it.
+     *
+     * Andre, fifth run-through: *"it takes a very long time for the review questionnaire to come
+     * out at all... Even after five minutes, there are no questions."* The copy said "a couple of
+     * minutes", so by minute three an operator reasonably concludes it has died — in front of a
+     * client — and starts reloading.
+     *
+     * The honest number comes from the engine's own budget: `LENS_REVIEW_TIMEOUT_MS` is 280s with
+     * one retry, and it reads five documents on Opus 5. "A few minutes" is the truth; the running
+     * clock is what turns a silent wait into visible progress, and it is real elapsed time rather
+     * than a bar that fills on a guess.
+     */
     return (
-      <p className="flex items-center gap-2 px-4 py-6 font-sans text-sm text-muted-foreground">
-        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-        Reading the Lens. This usually takes a couple of minutes.
-      </p>
+      <div className="px-4 py-6">
+        <p className="flex items-center gap-2 font-sans text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Reading the Lens against their samples, interview and rules.
+          <RunningFor since={run.startedAt} />
+        </p>
+        <p className="mt-1.5 font-sans text-xs text-muted-foreground">
+          This takes a few minutes &mdash; it reads five documents end to end. It carries on if you
+          close the tab, and this card picks it up when it lands.
+        </p>
+      </div>
     )
   }
 
@@ -318,7 +380,9 @@ function RunView({
         <div className="flex items-center justify-between gap-3 border-t border-border px-4 py-3">
           <p className="font-sans text-xs text-muted-foreground">
             {accepted > 0
-              ? `Finishing saves ${accepted} change${accepted === 1 ? '' : 's'} as a new Lens version.`
+              // FINDINGS, not changes. One accepted finding now rewrites every passage it
+              // nominates (ENG-469), so "3 changes" understated an edit that touched five passages.
+              ? `Finishing applies ${accepted} accepted finding${accepted === 1 ? '' : 's'} as a new Lens version.`
               : 'Nothing is accepted, so finishing will not change the Lens.'}
           </p>
           <Button size="sm" onClick={() => void finish()} disabled={finishing || undecided > 0}>
@@ -395,8 +459,28 @@ function FindingCard({
               <dt className="font-sans text-[11px] uppercase tracking-wide text-muted-foreground">
                 {SOURCE_LABEL[ev.source] ?? ev.source}
                 {i === 0 && finding.proposedRewrite ? ' · this is the passage that changes' : ''}
+                {/* ENG-469 — a secondary passage this card ALSO rewrites. Said on the evidence
+                    itself rather than only in the replacement box below, because the operator's
+                    question while reading a quote is "does accepting change this one?" — and for
+                    four of six findings on Daman the honest answer used to be "no", silently.
+
+                    Gated on `finding.proposedRewrite` because `rewritesToApply` returns before it
+                    reads these: an ADVISORY card applies nothing at all, whatever its secondary
+                    passages carry. Ungated, such a card promised "this one changes too" beside the
+                    very words "No replacement suggested" — this PR's own defect, inverted. */}
+                {i > 0 && ev.rewrite && finding.proposedRewrite ? ' · this one changes too' : ''}
+                {/* And the converse, which is the actual defect: a Lens passage the finding named
+                    that accepting will NOT touch. Never left implicit again. */}
+                {i > 0 && !ev.rewrite && ev.source === 'master_lens' && finding.proposedRewrite
+                  ? ' · stays as it is'
+                  : ''}
               </dt>
               <dd className="mt-1 font-serif text-sm text-foreground">&ldquo;{ev.quote}&rdquo;</dd>
+              {i > 0 && ev.rewrite && finding.proposedRewrite ? (
+                <dd className="mt-2 border-t border-border pt-2 font-serif text-sm text-emerald-700">
+                  &rarr; &ldquo;{ev.rewrite}&rdquo;
+                </dd>
+              ) : null}
             </div>
           ))}
         </dl>
@@ -493,6 +577,36 @@ function OutcomeBadge({ outcome }: { outcome: 'accepted' | 'accepted_edited' | '
   return (
     <span className="shrink-0 rounded-sm border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-sans text-xs text-emerald-800">
       {outcome === 'accepted_edited' ? 'Accepted, your wording' : 'Accepted'}
+    </span>
+  )
+}
+
+/**
+ * How long the review has been going, counted from the run's own `started_at`.
+ *
+ * Server-anchored rather than counted from when this component mounted: an operator who reloads, or
+ * who comes back to the tab, must see the real elapsed time and not a clock that restarts and
+ * suggests the review did too.
+ */
+function RunningFor({ since }: { since: string }) {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1_000)
+    return () => clearInterval(id)
+  }, [])
+
+  const started = Date.parse(since)
+  // An unparseable timestamp renders nothing at all. A "0:00" that never moves would read as a
+  // stopped review, which is the opposite of what this exists to show.
+  if (!Number.isFinite(started)) return null
+
+  const seconds = Math.max(0, Math.floor((now - started) / 1000))
+  const label = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+
+  return (
+    <span className="tabular-nums" data-testid="lens-review-elapsed">
+      {label}
     </span>
   )
 }

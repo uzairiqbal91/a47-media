@@ -9,7 +9,11 @@ import {
   selectCarouselSlideArchetype,
   unresolvedCarouselPhotoReason,
 } from './render-html-carousel'
-import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  referenceLedStyleProfile,
+  type CarouselStyleProfile,
+} from './carousel-style-profile'
 
 describe('buildAiImagePrompt', () => {
   it('uses the unmatched slide copy and reserves the HTML/CSS text region', () => {
@@ -204,6 +208,64 @@ describe('slide url contracts — position-aligned out, compacted to the DB', ()
   })
 })
 
+/**
+ * ENG-476 — a slide with no real photograph is drawn as an ILLUSTRATION, not a fake photograph.
+ *
+ * When the matcher finds no photograph for a slide, the pipeline generates one. Until now it asked
+ * for "a text-free editorial news photograph", so the gap was filled with synthetic photorealism —
+ * generic AI stock at best, and at worst a fabricated depiction of a real event. On prod run
+ * b832690f the copy said "a green Ford Ranger" and the generated photograph showed a green SALOON
+ * CAR, directly beneath the reporting that names a pickup.
+ *
+ * Measured on that same slide, one variable changed: the photograph register drew a saloon car
+ * twice; the illustration register drew the pickup, with the cable coils the story describes. So
+ * illustration is not a concession — it was both more honest AND more accurate.
+ *
+ * Published newsroom policy points the same way. Deutsche Welle, VG and the Denver Post all refuse
+ * to generate photorealistic imagery while permitting illustration; AP requires AI imagery to be
+ * labelled and never presented as documentary evidence.
+ *
+ * A real photograph is untouched by any of this. The register only decides what a GENERATED image
+ * looks like, and generation only happens when the search for a real one came back empty.
+ */
+describe('buildAiImagePrompt — a generated image is an illustration, never a photograph', () => {
+  const base = {
+    position: 2,
+    total: 5,
+    articleTitle: 'Shots fired in car chase with cable thieves',
+    headline: 'Pursuit began on Kesas Highway',
+    body: 'Officers spotted suspected cable thieves in a green Ford Ranger.',
+    brandContext: 'Deep navy with gold accents.',
+  }
+
+  it('asks for an illustration and never for a photograph', () => {
+    const prompt = buildAiImagePrompt(base)
+
+    expect(prompt).toContain('ILLUSTRATION')
+    expect(prompt).toContain('not a photograph')
+    // The photograph lead is REPLACED. Leaving it in to be outvoted by a later line is how the
+    // register became whatever the model felt like — one slide came back photorealistic and another
+    // as flat silhouettes from this same function.
+    expect(prompt).not.toContain('editorial news photograph')
+  })
+
+  it('states the visual language rather than only forbidding photorealism', () => {
+    const prompt = buildAiImagePrompt(base)
+    expect(prompt).toContain('Flat vector-style shapes')
+    expect(prompt).toContain('no photorealistic texture')
+  })
+
+  it('still carries the slide copy, the text region and the identity policy', () => {
+    const prompt = buildAiImagePrompt({ ...base, protectedPersonNames: ['Fadil Marsus'] })
+
+    expect(prompt).toContain('Slide headline: Pursuit began on Kesas Highway')
+    expect(prompt).toContain('Slide meaning: Officers spotted suspected cable thieves')
+    expect(prompt).toContain('lower HTML/CSS text panel')
+    expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
+    expect(prompt).not.toContain('Fadil')
+  })
+})
+
 describe('buildAiReferencePayload', () => {
   it('keeps factual content references distinct from brand style references', () => {
     const payload = buildAiReferencePayload({
@@ -387,5 +449,170 @@ describe('unresolvedCarouselPhotoReason', () => {
       }],
       requirementKind: 'named_person',
     })).toBe('no_semantic_image_match')
+  })
+})
+
+describe("the carousel honours the operator's attachment (the wiring, not the helper)", () => {
+  /**
+   * A SOURCE assertion, deliberately, and worth explaining.
+   *
+   * The reference-led rule lives in `client-image-branding`, and its own suite passed throughout —
+   * because the bug was never in the rule. `buildHtmlCarouselContext` called `loadBrandIdentity`
+   * WITHOUT `adHocReferences`, so on the carousel path the option was permanently undefined, every
+   * branch took the no-attachment route, and the piece came out in the client's usual palette no
+   * matter what was attached. Verified on the preview 2026-08-30: the run carried
+   * `ad_hoc_references`, the render logged its brand selection, and the ad-hoc lead line never
+   * fired. Green tests, working helper, feature inert.
+   *
+   * `buildHtmlCarouselContext` is not unit-reachable (it opens with two Supabase reads and returns
+   * a fully resolved render context), so the honest cheap guard is to assert the CALL SHAPE. If
+   * this ever needs to become a behavioural test, that is an improvement — but an untestable seam
+   * is not a reason to leave the seam unasserted.
+   */
+  const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
+
+  it('passes ad-hoc references into loadBrandIdentity', () => {
+    const call = source.slice(
+      source.indexOf('const brand = await loadBrandIdentity('),
+      source.indexOf('const baseTheme = resolveCarouselTheme(brand)'),
+    )
+    expect(call).toContain('withImageBranding: true')
+    expect(call).toContain('adHocReferences')
+  })
+
+  it('selects runs.metadata, without which the references can never be read', () => {
+    // The original query selected only `client_workspace_id` and the joined news row, so even a
+    // correct call site would have had nothing to pass.
+    const query = source.slice(source.indexOf(".from('runs')"), source.indexOf('.eq(\'id\', runId)'))
+    expect(query).toContain('metadata')
+  })
+
+  it('re-validates that client-writable metadata against the acting workspace', () => {
+    // `runs.metadata` is writable under `runs_update_own` RLS, so a forged entry naming another
+    // workspace must not reach the signer. Same boundary every other reader applies.
+    expect(source).toContain('sanitizeAdHocReferencePaths')
+  })
+})
+
+describe('the attachment reaches the per-slide anchors, not just the palette text', () => {
+  /**
+   * Third time in this branch that the RULE was right and the SEAM was wrong, so both ends are
+   * asserted here rather than trusted:
+   *   1. `client-image-branding` learned the reference-led rule    → its own suite
+   *   2. the carousel asked for it                                 → the previous suite
+   *   3. it reaches `buildCarouselReferenceManifests`, which is what each slide is conditioned on
+   * Step 3 is this one. Without it, steps 1 and 2 pass while every slide still anchors on the
+   * brand's configured style assets — exactly what shipped and what the operator saw.
+   */
+  const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
+  const rendererSource = readFileSync(resolve(__dirname, 'render-ai-reference-carousel.ts'), 'utf8')
+
+  it('the carousel context carries the attachment urls', () => {
+    expect(source).toContain('adHocStyleReferenceUrls: string[]')
+    // Both construction sites, or one render mode silently keeps the brand style.
+    const constructed = source.split('adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand)').length - 1
+    expect(constructed).toBe(2)
+  })
+
+  it('the AI-reference renderer forwards them into the manifest builder', () => {
+    expect(rendererSource).toContain('adHocStyleReferenceUrls: context.adHocStyleReferenceUrls')
+  })
+
+  it('the helper reads a field BrandIdentity actually has', () => {
+    /**
+     * This assertion replaces one that checked the helper mentioned `adHocCount` and sliced by it.
+     * It passed while the feature was completely dead: `BrandIdentity` has no `adHocCount`, the
+     * parameter was typed `{ adHocCount?: number }`, so the read compiled, returned `undefined`,
+     * and the helper returned `[]` on every render. The attachment reached the branding layer and
+     * went no further — verified on staging run e6b1ebad, whose manifest carried a BRAND
+     * `source_asset_id` as its style anchor.
+     *
+     * Asserting the text of a helper says nothing about whether its input exists. So this now
+     * checks the field name against the interface that has to supply it, and the count is REQUIRED
+     * on `BrandIdentity` so the compiler catches the next one.
+     */
+    const helper = source.slice(
+      source.indexOf('function adHocStyleReferenceUrls('),
+      source.indexOf('function referenceLedStyleProfile('),
+    )
+    expect(helper).toContain('adHocReferenceCount')
+    expect(helper).not.toContain('adHocCount')
+
+    const identity = readFileSync(
+      resolve(__dirname, '..', 'brand', 'brand-identity.ts'),
+      'utf8',
+    )
+    // Required, not optional — an optional field is what let the dead read compile.
+    expect(identity).toContain('adHocReferenceCount: number')
+    expect(identity).not.toContain('adHocReferenceCount?:')
+    expect(identity).toContain('adHocReferenceCount: imageBranding.adHocCount')
+  })
+})
+
+describe("an attachment silences the brand's saved LOOK but keeps its skeleton", () => {
+  /**
+   * The fourth and deepest channel, found by comparing the rendered slides to the reference on
+   * staging 2026-08-30. Replacing the reference IMAGES was not enough: the brand's look also
+   * travels as STRUCTURED DATA in `visual_identity.carousel_style_profile` — exact hexes plus a
+   * per-slide-class layout spec — and the theme merge spreads `styleProfile.colors` OVER the theme.
+   * That profile's `background: '#586435'` painted the olive green the operator saw while their
+   * bright reference sat in the slots being ignored. A prompt cannot outvote a literal hex.
+   *
+   * The split is deliberate: the LOOK yields, the SKELETON stays. `copyCapacity` is a fit
+   * constraint a single poster cannot supply, and dropping it starves or overflows every slide.
+   */
+  const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
+
+  /**
+   * These read the RULE, not the file it happens to live in. They used to slice the helper out of
+   * this module's source; when the helper moved to `carousel-style-profile.ts` (its only dependency
+   * is `DEFAULT_CAROUSEL_STYLE_PROFILE`, and the copy pipeline needs it without importing `sharp`),
+   * two of them failed on an empty slice and the third — a `not.toContain` — started passing
+   * against nothing at all. A behavioural assertion cannot rot that way.
+   */
+  const brandProfile: CarouselStyleProfile = {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    colors: { background: '#586435', foreground: '#ffffff', accent: '#000000' },
+    referenceSequence: [{ position: 1, archetypeId: 'brand-cover', slideClass: 'content' as const }],
+    slideArchetypes: [
+      { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0], id: 'brand-cover' },
+    ],
+    middle: {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
+      copyCapacity: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle.copyCapacity, bodyMaxWords: 30 },
+    },
+  }
+
+  it('swaps the brand profile for the neutral one when a reference is attached', () => {
+    // The seam itself still lives here, and still gates on the sanitised attachment list.
+    expect(source).toContain('referenceLedStyleProfile(brandStyleProfile)')
+    expect(source).toMatch(
+      /adHocReferences\.length > 0\s*\?\s*referenceLedStyleProfile\(brandStyleProfile\)\s*:\s*brandStyleProfile/,
+    )
+    // The olive green that painted over the operator's bright reference on staging 2026-08-30.
+    expect(referenceLedStyleProfile(brandProfile).colors)
+      .toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.colors)
+  })
+
+  it('carries the copy capacity across — the skeleton is not thrown away with the look', () => {
+    expect(referenceLedStyleProfile(brandProfile).middle.copyCapacity.bodyMaxWords).toBe(30)
+  })
+
+  it('does NOT carry the brand deck mapping across', () => {
+    // referenceSequence / slideArchetypes anchor slides onto the brand's own reference deck.
+    // Keeping them while rendering from a different reference is how one carousel wore two
+    // different brand templates.
+    const swapped = referenceLedStyleProfile(brandProfile)
+    expect(swapped.referenceSequence).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.referenceSequence)
+    expect(swapped.slideArchetypes).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes)
+    expect(swapped.referenceSequence).not.toContainEqual(
+      expect.objectContaining({ archetypeId: 'brand-cover' }),
+    )
+    expect(swapped.slideArchetypes.map((a) => a.id)).not.toContain('brand-cover')
+  })
+
+  it('tells the prompt this render is reference-led, at both construction sites', () => {
+    const set = source.split('referenceLed: adHocReferences.length > 0').length - 1
+    expect(set).toBe(2)
   })
 })

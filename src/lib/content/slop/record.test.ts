@@ -143,6 +143,7 @@ describe('R19 — the record is advisory and changes no behaviour', () => {
     const honest = await filterText({
       text,
       surface: 'written',
+      language: 'en',
       config: FULL_AGGRESSION_CONFIG,
       disclaimerTexts: [],
       outletNames: [],
@@ -214,6 +215,7 @@ describe('the record keeps the per-instance sub-classification', () => {
     const result = await filterText({
       text,
       surface: 'written',
+      language: 'en',
       config: FULL_AGGRESSION_CONFIG,
       disclaimerTexts: [],
       outletNames: [],
@@ -232,6 +234,7 @@ describe('the record keeps the per-instance sub-classification', () => {
     const result = await filterText({
       text: 'Analysts say the market will move across every ministry in the country today.',
       surface: 'written',
+      language: 'en',
       config: FULL_AGGRESSION_CONFIG,
       disclaimerTexts: [],
       outletNames: [],
@@ -253,6 +256,7 @@ describe('a run with several outcomes records all of them', () => {
     const result = await filterText({
       text,
       surface: 'written',
+      language: 'en',
       config: FULL_AGGRESSION_CONFIG,
       disclaimerTexts: [],
       outletNames: [],

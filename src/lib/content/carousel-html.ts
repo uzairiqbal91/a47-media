@@ -14,6 +14,7 @@ import {
   resolveCarouselReferenceEntry,
   resolveCarouselSlideTextSlots,
 } from '@/lib/content/carousel-style-profile'
+import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 
 const escapeHtml = (value: string): string =>
   value
@@ -114,6 +115,8 @@ function sourceFooter(
   slide: CarouselRenderSlide,
   theme: CarouselRenderTheme,
   profile: CarouselStyleProfile,
+  /** Resolved footer geometry — already clamped inside the safe area (ENG-416). */
+  footerBox: CarouselNormalizedBox,
   referenceLayout?: CarouselReferenceLayout,
 ): string {
   const footer = referenceLayout?.sourceFooter
@@ -126,7 +129,7 @@ function sourceFooter(
         ? 'A47SelectedHeading,Arial Narrow,Arial Black,sans-serif'
         : 'A47SelectedBody,Helvetica Neue,Arial,sans-serif'
   const source = footer?.present && slide.sourceLine
-    ? `<div class="reference-source-footer" style="left:${percent(footer.box.x)}%;top:${percent(footer.box.y)}%;width:${percent(footer.box.width)}%;height:${percent(footer.box.height)}%;text-align:${footer.align};font-family:${family};font-size:${typography?.sizePx ?? 18}px;font-weight:${typography?.weight ?? 400};line-height:${typography?.lineHeight ?? 1.2};letter-spacing:${typography?.letterSpacingEm ?? 0}em;${typography?.color ? `color:${typography.color};` : ''}">${escapeHtml(slide.sourceLine)}</div>`
+    ? `<div class="reference-source-footer" style="left:${percent(footerBox.x)}%;top:${percent(footerBox.y)}%;width:${percent(footerBox.width)}%;height:${percent(footerBox.height)}%;text-align:${footer.align};font-family:${family};font-size:${typography?.sizePx ?? 18}px;font-weight:${typography?.weight ?? 400};line-height:${typography?.lineHeight ?? 1.2};letter-spacing:${typography?.letterSpacingEm ?? 0}em;${typography?.color ? `color:${typography.color};` : ''}">${escapeHtml(slide.sourceLine)}</div>`
     : ''
   const footerBrand = profile.frame.showBrand && !profile.frame.signatureDivider.enabled
     ? `<strong>${escapeHtml(theme.brandName)}</strong>`
@@ -176,6 +179,7 @@ function cover(
   profile: CarouselStyleProfile,
   archetype: CarouselSlideArchetype,
   referenceLayout: CarouselReferenceLayout | undefined,
+  footerBox: CarouselNormalizedBox,
 ): string {
   const decorations = referenceDecorations(slide, theme, referenceLayout)
   if (referenceLayout) {
@@ -192,7 +196,7 @@ function cover(
         ${headline}
         ${body}
       </main>
-      ${sourceFooter(slide, theme, profile, referenceLayout)}`
+      ${sourceFooter(slide, theme, profile, footerBox, referenceLayout)}`
   }
   return `<div class="cover-image-region">${imageLayer(slide)}</div>
     ${decorations}
@@ -206,7 +210,7 @@ function cover(
     ${profile.frame.bottomCta.enabled
       ? '<div class="bottom-cta">SWIPE FOR MORE</div>'
       : ''}
-    ${sourceFooter(slide, theme, profile, referenceLayout)}`
+    ${sourceFooter(slide, theme, profile, footerBox, referenceLayout)}`
 }
 
 function editorial(
@@ -214,7 +218,8 @@ function editorial(
   theme: CarouselRenderTheme,
   profile: CarouselStyleProfile,
   archetype: CarouselSlideArchetype,
-  referenceLayout?: CarouselReferenceLayout,
+  referenceLayout: CarouselReferenceLayout | undefined,
+  footerBox: CarouselNormalizedBox,
 ): string {
   const receiptClass = slide.kind === 'receipt' ? ' receipt' : ''
   const headline = archetype.slots.headline.presence !== 'forbidden' && slide.headline
@@ -231,7 +236,7 @@ function editorial(
       ${body}
       ${slide.attribution ? `<p class="attribution">${escapeHtml(slide.attribution)}</p>` : ''}
     </main>
-    ${sourceFooter(slide, theme, profile, referenceLayout)}`
+    ${sourceFooter(slide, theme, profile, footerBox, referenceLayout)}`
 }
 
 function imageExplainer(
@@ -239,7 +244,8 @@ function imageExplainer(
   theme: CarouselRenderTheme,
   profile: CarouselStyleProfile,
   archetype: CarouselSlideArchetype,
-  referenceLayout?: CarouselReferenceLayout,
+  referenceLayout: CarouselReferenceLayout | undefined,
+  footerBox: CarouselNormalizedBox,
 ): string {
   const headline = archetype.slots.headline.presence !== 'forbidden' && slide.headline
     ? `<div class="slot slot-headline" data-slot="headline" ${slotAttributes(archetype.slots.headline)}><h1 style="${typographyStyle(archetype.slots.headline, theme, 'headline')}">${highlightedHeadline(slide, profile, archetype.slots.headline)}</h1></div>`
@@ -256,13 +262,23 @@ function imageExplainer(
       ${body}
       ${slide.attribution ? `<p class="attribution">${escapeHtml(slide.attribution)}</p>` : ''}
     </main>
-    ${sourceFooter(slide, theme, profile, referenceLayout)}`
+    ${sourceFooter(slide, theme, profile, footerBox, referenceLayout)}`
 }
 
 export function buildCarouselSlideHtml(input: CarouselRenderInput, slide: CarouselRenderSlide): string {
   const { theme: baseTheme, width, height } = input
   const baseStyleProfile = input.styleProfile
   const resolvedSlots = resolveCarouselSlideTextSlots(baseStyleProfile, slide)
+  // ENG-416: the preview paints the SAME resolved geometry the layered renderer and the exports
+  // use — clamped inside the safe area — so what an operator reviews is what ships.
+  const safeAreaContract = resolveCarouselSafeAreaContract({
+    profile: baseStyleProfile,
+    slide,
+    canvas: { width, height },
+    hasBrandMark: Boolean(baseTheme.brandMarkUrl?.trim()),
+    copySample: `${slide.headline} ${slide.body ?? ''}`,
+  })
+  const footerBox = safeAreaContract.slots.footer.box
   const baseArchetype = resolvedSlots.archetype
   const referenceLayout = resolveCarouselReferenceEntry(baseStyleProfile, slide)?.layout
   const archetype: CarouselSlideArchetype = referenceLayout
@@ -314,10 +330,10 @@ export function buildCarouselSlideHtml(input: CarouselRenderInput, slide: Carous
   // detected media box must render even if the coarse archetype classified this position as text.
   const usesMiddleImageLayout = !usesCoverLayout && Boolean(mediaBox || archetype.mediaMode !== 'none')
   const body = usesCoverLayout
-    ? cover(slide, theme, styleProfile, archetype, referenceLayout)
+    ? cover(slide, theme, styleProfile, archetype, referenceLayout, footerBox)
     : usesMiddleImageLayout
-      ? imageExplainer(slide, theme, styleProfile, archetype, referenceLayout)
-      : editorial(slide, theme, styleProfile, archetype, referenceLayout)
+      ? imageExplainer(slide, theme, styleProfile, archetype, referenceLayout, footerBox)
+      : editorial(slide, theme, styleProfile, archetype, referenceLayout, footerBox)
   const pageLabel = `${slide.position.toString().padStart(2, '0')} / ${input.slides.length.toString().padStart(2, '0')}`
   const headingFamily =
     styleProfile.heading.family === 'serif'
@@ -356,8 +372,8 @@ export function buildCarouselSlideHtml(input: CarouselRenderInput, slide: Carous
   const gradientAlpha = Math.round(archetype.gradientOpacity * 255)
     .toString(16)
     .padStart(2, '0')
-  const headlineBox = archetype.slots.headline.box
-  const bodyBox = archetype.slots.body.box
+  const headlineBox = safeAreaContract.slots.headline.box
+  const bodyBox = safeAreaContract.slots.body.box
   const verticalAlignment = (value: 'top' | 'center' | 'bottom'): string =>
     value === 'center' ? 'center' : value === 'bottom' ? 'flex-end' : 'flex-start'
   const detectedTreatmentCss = backgroundTreatment

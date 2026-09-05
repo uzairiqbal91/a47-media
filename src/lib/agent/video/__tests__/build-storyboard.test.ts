@@ -9,6 +9,7 @@ vi.mock('@/lib/ai/openrouter', async () => {
   return { ...actual, callOpenRouter: (...a: unknown[]) => callOpenRouterMock(...a) }
 })
 
+import { GUIDELINE_SLOT_MAX_CHARS, LONGEST_LIVE_GUIDELINE_CHARS } from '@/lib/brand/brand-brief'
 import { buildAgentStoryboard, StoryboardError, MAX_SCENES } from '@/lib/agent/video/build-storyboard'
 import { hasFilteredMarker } from '@/lib/content/slop/record'
 import { LENS_BRIEF_MAX_CHARS } from '@/lib/lens/lens-brief'
@@ -216,5 +217,71 @@ describe('the agent-video seam actually runs when a client is supplied', () => {
     callOpenRouterMock.mockResolvedValue(JSON.stringify(threeScenes))
     const out = await buildAgentStoryboard(baseInput)
     expect(out.slopFilterMetadata).toBeNull()
+  })
+})
+
+/**
+ * ENG-481 round 2 — the client's rules reach the video script, as they reach every other format's
+ * words. Same bound and boundary-aware clamp as the brand brief; absent when there are none.
+ */
+describe('the <EDITORIAL_RULES> slot carries the guideline', () => {
+  const ONE_SCENE = JSON.stringify({ scenes: [{ title: 'S', imagePrompt: 'P', narration: 'N', durationSec: 5 }] })
+
+  function userPrompt(): string {
+    const [, user] = callOpenRouterMock.mock.calls[0] as [string, string, unknown]
+    return user
+  }
+
+  it('passes the guideline through inside its own tag, after the brand voice', async () => {
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({
+      ...baseInput,
+      brandContext: 'Tone: urgent and factual.',
+      guidelineContext: '## Never\n- promise a payout amount',
+    })
+    const user = userPrompt()
+    const m = /<EDITORIAL_RULES>\n([\s\S]*?)\n<\/EDITORIAL_RULES>/.exec(user)
+    expect(m).not.toBeNull()
+    expect(m![1]).toContain('promise a payout amount')
+    expect(user.indexOf('<BRAND_VOICE>')).toBeLessThan(user.indexOf('<EDITORIAL_RULES>'))
+  })
+
+  it('omits the block when there is no guideline', async () => {
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({ ...baseInput, guidelineContext: null })
+    expect(userPrompt()).not.toContain('<EDITORIAL_RULES>')
+  })
+
+  it('carries a REAL-SIZED rulebook whole — the bound is the guideline’s, not the lens brief’s', async () => {
+    // The defect this pins: the first cut clamped with `LENS_BRIEF_MAX_CHARS` (948, derived from
+    // the longest live lens CARD SUMMARY), so a 4,000-character guideline arrived about a fifth
+    // read while the Brand Setup page told the operator that video scripts read the rules.
+    // `LONGEST_LIVE_GUIDELINE_CHARS` is the measured prod maximum; a guideline that size must
+    // survive intact, last rule included.
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    const lastRule = 'Never promise a payout amount.'
+    const filler = 'Rule: name the takaful operator, never the insurer. '
+    const guideline =
+      `## Editorial rules\n` +
+      filler.repeat(Math.ceil(LONGEST_LIVE_GUIDELINE_CHARS / filler.length)) +
+      `\n${lastRule}`
+    expect(guideline.length).toBeGreaterThanOrEqual(LONGEST_LIVE_GUIDELINE_CHARS)
+    expect(guideline.length).toBeLessThanOrEqual(GUIDELINE_SLOT_MAX_CHARS)
+
+    await buildAgentStoryboard({ ...baseInput, guidelineContext: guideline })
+
+    const m = /<EDITORIAL_RULES>\n([\s\S]*?)\n<\/EDITORIAL_RULES>/.exec(userPrompt())
+    expect(m).not.toBeNull()
+    expect(m![1]).toContain(lastRule)
+    expect(m![1].length).toBeGreaterThan(LENS_BRIEF_MAX_CHARS)
+  })
+
+  it('still clamps a rulebook past the ceiling, at a boundary rather than mid-word', async () => {
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    const oversized = 'A complete sentence about the rules. '.repeat(1000)
+    await buildAgentStoryboard({ ...baseInput, guidelineContext: oversized })
+    const m = /<EDITORIAL_RULES>\n([\s\S]*?)\n<\/EDITORIAL_RULES>/.exec(userPrompt())
+    expect(m![1].length).toBeLessThanOrEqual(GUIDELINE_SLOT_MAX_CHARS)
+    expect(m![1]).toMatch(/[.\s]$|rules\.$/)
   })
 })

@@ -2,6 +2,9 @@ import type { z } from 'zod'
 
 export const EXPECTED_AGENT_TOOLS = [
   'research_topic',
+  // ENG-482 — DISCOVERY, and deliberately not research. Returns topic strings the operator picks
+  // from; `research_topic` is still the only thing that can turn one into something citable.
+  'scan_trending',
   'search_articles',
   'generate_full_pipeline',
   'edit_carousel_image',
@@ -18,8 +21,12 @@ export const EXPECTED_AGENT_TOOLS = [
   'resolve_partial_video',
   'reframe_as_opinion',
   'read_image_url',
+  'read_attachment',
   'watch_video',
   'remember_desk_habit',
+  // ENG-478 — the only way the agent asks the operator anything. Never offered to an unattended
+  // run: `headless: 'forbidden'` strips it, and the executor refuses it again independently.
+  'ask_operator',
   'complete_task',
 ] as const
 

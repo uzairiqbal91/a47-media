@@ -73,8 +73,9 @@ export async function GET(request: NextRequest) {
     // run_count / last_run_at come straight from the automations row. The agent-driven engine never
     // stamps `runs.automation_id` (the runner is never handed the automation id), so the old per-row
     // override against `runs` reported "0 runs / Never" for every agent-driven automation AND hid the
-    // cron-maintained counters — with an N+1 to boot. The cron stamps last_run_at + run_count at claim
-    // time, so the automations row is the source of truth for these now.
+    // cron-maintained counters — with an N+1 to boot. BOTH run legs (the cron tick and the "Run Now"
+    // endpoint) stamp last_run_at + run_count at claim time, so the automations row is the source of
+    // truth for these now.
     return NextResponse.json({
       success: true,
       automations: automations || [],

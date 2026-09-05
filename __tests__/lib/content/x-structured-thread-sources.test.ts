@@ -105,7 +105,7 @@ beforeEach(() => {
 })
 
 describe('X structured thread source emission', () => {
-  it('ships verified citations when client tweet_text already contains the exact canonical footnote', async () => {
+  it('ships the verified publisher line when client tweet_text already contains the exact canonical footnote', async () => {
     const clientText = `Operator preview${formatSourceFootnote(SOURCES)}`
     const response = await POST(new NextRequest('http://localhost/api/x/post', {
       method: 'POST',
@@ -119,8 +119,8 @@ describe('X structured thread source emission', () => {
       'Oil shaped the UAE economy.',
       'Revenue supported public investment.',
     ])
-    expect(postedSegments.join('\n')).toContain('https://reuters.com/a')
-    expect(postedSegments.join('\n')).toContain('https://bloomberg.com/b')
+    expect(postedSegments.join('\n')).toContain('Sources: reuters.com | bloomberg.com')
+    expect(postedSegments.join('\n')).not.toContain('https://reuters.com/a')
     expect(postedSegments.every((segment) => segment.length <= 280)).toBe(true)
   })
 })

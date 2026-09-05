@@ -37,6 +37,24 @@ export const INTENTIONAL_CHECKPOINT_STRIP_KEYS: ReadonlySet<string> = new Set([
   'isCarousel',
   'isAudio',
   'isGraphicQueued',
+  // ENG-548/549 — the length-override notice. Carried on the operation output so the chat layer can
+  // announce it, and DELIBERATELY not in the checkpoint: `finalize` re-reads it from the stored
+  // receipt, which is the single source of truth. Undeclared, it logged "unexpected checkpoint
+  // fields stripped … possible provider leak" on exactly the runs the feature exists to surface —
+  // defeating the mechanism that keeps that warning meaningful.
+  'lengthOverride',
+  // ENG-549 review round 4 — `lengthOverride`'s sibling, and it was stripped for the same reason on
+  // MORE runs: `pipeline.ts` emits it whenever a §15 verdict exists. Declaring one and not the other
+  // left the warning firing on every enforced article, which is how a leak warning stops meaning
+  // anything. `finalize` reads the verdict from the stored row, so neither belongs in a checkpoint.
+  'guideline',
+  //
+  // ⚠ `note` was here for one round and is deliberately NOT. `lengthOverrideFields` does return a
+  // `note` beside the object — but into the tool RESULT payload, which never passes through the
+  // checkpoint projection that reports stripped keys. It was added because a fabricated fixture key
+  // made the guard fail, i.e. to satisfy an invention. Declaring the most generic key name in the
+  // codebase would have silenced the ENG-218 leak warning for `note` across every operation, for a
+  // leak that cannot happen. A strip-list entry must name a key some operation really returns.
 ])
 
 const pipelineCheckpoint = <T extends z.ZodRawShape>(shape: T) => z.object(shape)
@@ -112,6 +130,15 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       sourceQuality: sourceQualityReportSchema.optional(),
       searchFillTarget: z.number().int().min(0).max(50).optional(),
     }).strict(),
+  },
+  /**
+   * ENG-482 — an inspection, exactly like `read_image_url` and `watch_video`: a PAID vendor read
+   * that persists nothing. It gets a durable operation anyway, and for their reason rather than for
+   * persistence — the charge is taken before the vendor call, so a replay that could not tell
+   * whether the search already ran would charge the operator twice for one question.
+   */
+  scan_trending: {
+    scan_social: z.object({ completed: z.literal(true) }).strict(),
   },
   search_articles: {},
   generate_full_pipeline: {
@@ -208,9 +235,14 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   read_image_url: {
     analyze_image: z.object({ completed: z.literal(true) }).strict(),
   },
+  read_attachment: {
+    analyze_attachment: z.object({ completed: z.literal(true) }).strict(),
+  },
   watch_video: {
     analyze_video: z.object({ completed: z.literal(true) }).strict(),
   },
   remember_desk_habit: {},
+  // No operation keys: the wait is durable in the workflow, not in the effect ledger.
+  ask_operator: {},
   complete_task: {},
 }

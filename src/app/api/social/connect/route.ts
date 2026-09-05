@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getAuthUrl } from '@/lib/social/postforme-client'
-import { clearWorkspaceConnectContext } from '@/lib/social/workspace-connect-context'
+import {
+  safeReturnTo,
+  setWorkspaceConnectContext,
+} from '@/lib/social/workspace-connect-context'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
 /**
@@ -28,7 +31,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { platform } = body as { platform?: string }
+    const { platform, returnTo } = body as { platform?: string; returnTo?: string }
 
     if (!platform || !VALID_SOCIAL_PLATFORMS.has(platform)) {
       return NextResponse.json(
@@ -57,11 +60,16 @@ export async function POST(req: NextRequest) {
     const result = await getAuthUrl(params)
 
     const response = NextResponse.json({ auth_url: result.url, platform: result.platform })
-    // Actively clear any workspace-connect cookie left behind by an abandoned
-    // per-client OAuth attempt. Without this, starting a workspace connect and
-    // then completing a PERSONAL one inside the cookie's 10-minute window would
-    // bind the personal account to that stale workspace instead.
-    clearWorkspaceConnectContext(response)
+    // Write a PERSONAL context (`workspaceId: null`). This both records where to
+    // send the operator back to and overwrites any workspace-connect cookie left
+    // behind by an abandoned per-client attempt — without that overwrite, starting
+    // a workspace connect and then completing a PERSONAL one inside the cookie's
+    // lifetime would bind the personal account to that stale workspace.
+    setWorkspaceConnectContext(response, {
+      workspaceId: null,
+      platform,
+      returnTo: safeReturnTo(returnTo),
+    })
     return response
   } catch (error) {
     console.error('Social connect error:', error)

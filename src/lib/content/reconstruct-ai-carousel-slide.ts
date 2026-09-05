@@ -11,6 +11,13 @@ import {
   type EditableCarouselElement,
   type EditableCarouselManifest,
 } from './editable-carousel-manifest'
+import {
+  DEFAULT_CAROUSEL_LOGO_BOX,
+  carouselBoxInside,
+  resolveCarouselSafeAreaContract,
+  type CarouselSafeAreaContract,
+  type CarouselTextSlotName,
+} from './carousel-safe-areas'
 import { isNativeCarouselDecoration } from './create-carousel-clean-plate'
 
 type Component = ReferenceSlideAnalysis['components'][number]
@@ -216,12 +223,56 @@ function unionBoxes(boxes: EditableCarouselBox[]): EditableCarouselBox {
   }
 }
 
-function fallbackTextBox(field: CarouselEditableSourceField): EditableCarouselBox {
+/** Which resolved text slot a reconstructed field belongs to, when it has one. */
+function slotNameFor(field: CarouselEditableSourceField): CarouselTextSlotName | null {
+  if (field === 'headline') return 'headline'
+  if (field === 'body') return 'body'
+  if (field === 'eyebrow') return 'eyebrow'
+  if (field === 'sourceLine' || field === 'attribution') return 'footer'
+  return null
+}
+
+function fallbackTextBox(
+  field: CarouselEditableSourceField,
+  contract: CarouselSafeAreaContract,
+): EditableCarouselBox {
+  const slot = slotNameFor(field)
+  // A field the scan missed falls back to the RESOLVED slot, not a hardcoded guess that could
+  // sit outside the safe area the render was held to.
+  if (slot && contract.slots[slot].box.height > 0) return contract.slots[slot].box
   if (field === 'progress') return { x: 0.82, y: 0.045, width: 0.12, height: 0.035 }
-  if (field === 'eyebrow' || field === 'dateLabel') return { x: 0.08, y: 0.09, width: 0.5, height: 0.04 }
-  if (field === 'body') return { x: 0.08, y: 0.34, width: 0.84, height: 0.16 }
-  if (field === 'sourceLine' || field === 'attribution') return { x: 0.08, y: 0.94, width: 0.84, height: 0.03 }
-  return { x: 0.08, y: 0.17, width: 0.84, height: 0.16 }
+  if (field === 'dateLabel') return { x: 0.08, y: 0.09, width: 0.5, height: 0.04 }
+  return contract.slots.headline.box
+}
+
+/**
+ * A detection rectangle is the source of truth for WHERE the AI actually set the text — the
+ * editable layer sits on top of that artwork, so moving a box would peel the text off its own
+ * design. What it must not do is claim the whole canvas: an over-broad union covers imagery and
+ * turns a headline into a picture-sized text frame in Canva. Only that case is clipped back.
+ */
+const OVERBROAD_DETECTION_RATIO = 1.6
+
+function narrowDetectionToSlot(
+  detected: EditableCarouselBox,
+  field: CarouselEditableSourceField,
+  contract: CarouselSafeAreaContract,
+): { box: EditableCarouselBox; narrowed: boolean } {
+  const slot = slotNameFor(field)
+  if (!slot) return { box: detected, narrowed: false }
+  const intended = contract.slots[slot].box
+  const intendedArea = intended.width * intended.height
+  if (intendedArea <= 0) return { box: detected, narrowed: false }
+  if (detected.width * detected.height <= intendedArea * OVERBROAD_DETECTION_RATIO) {
+    return { box: detected, narrowed: false }
+  }
+  const x = Math.max(detected.x, intended.x)
+  const y = Math.max(detected.y, intended.y)
+  const width = Math.min(detected.x + detected.width, intended.x + intended.width) - x
+  const height = Math.min(detected.y + detected.height, intended.y + intended.height) - y
+  return width > 0 && height > 0
+    ? { box: { x, y, width, height }, narrowed: true }
+    : { box: intended, narrowed: true }
 }
 
 function fieldValue(
@@ -316,7 +367,7 @@ function textElement(params: {
 function safeLogoBox(component: Component | undefined): EditableCarouselBox {
   const box = component?.box
   if (!component || !box || box.width * box.height < 0.002 || component.evidence.confidence < 0.7) {
-    return { x: 0.78, y: 0.035, width: 0.16, height: 0.09 }
+    return DEFAULT_CAROUSEL_LOGO_BOX
   }
   return box
 }
@@ -337,6 +388,13 @@ export function compilePostRenderEditableManifest(params: {
 }): ReconciledCarouselSlide {
   const bindings = bindDetectedCarouselComponents(params.analysis, params.slide)
   const reasonCodes = new Set<string>()
+  const safeArea = resolveCarouselSafeAreaContract({
+    profile: params.input.styleProfile,
+    slide: params.slide,
+    canvas: { width: params.input.width, height: params.input.height },
+    hasBrandMark: Boolean(params.input.theme.brandMarkUrl?.trim()),
+    copySample: `${params.slide.headline} ${params.slide.body ?? ''}`,
+  })
   const elements: EditableCarouselElement[] = [{
     id: `slide-${params.slide.position}-clean-background`,
     name: 'Clean generated background',
@@ -425,8 +483,18 @@ export function compilePostRenderEditableManifest(params: {
     if (components.length === 0 && required) {
       reasonCodes.add(`required_${field}_geometry_missing`)
     }
-    const box = components.length > 0 ? unionBoxes(components.map((component) => component.box)) : fallbackTextBox(field)
-    const element = textElement({ field, slide: params.slide, total: params.total, components, box, input: params.input })
+    const detected = components.length > 0
+      ? narrowDetectionToSlot(unionBoxes(components.map((component) => component.box)), field, safeArea)
+      : { box: fallbackTextBox(field, safeArea), narrowed: false }
+    if (detected.narrowed) reasonCodes.add(`${field}_detection_box_narrowed_to_slot`)
+    // The AI was told the safe area as a hard constraint. Text landing outside it is evidence the
+    // generator broke that rule — surfaced here, never silently corrected onto clean artwork.
+    if (slotNameFor(field) && !carouselBoxInside(detected.box, safeArea.safeArea)) {
+      reasonCodes.add(`${field}_outside_safe_area`)
+    }
+    const element = textElement({
+      field, slide: params.slide, total: params.total, components, box: detected.box, input: params.input,
+    })
     if (element) elements.push(element)
   }
 

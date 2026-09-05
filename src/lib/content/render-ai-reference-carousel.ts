@@ -175,6 +175,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       client: params.serviceClient,
       input: context.input,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
+      adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
       contentReferenceUrls,
       mode: referenceMode,
     })
@@ -247,12 +248,30 @@ export async function renderAiReferenceCarouselForRun(params: {
               'ai_generated_whole_slide',
               'exact_copy_ocr_pending',
               ...carouselBrandIsolationReasonCodes(manifest),
+              // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
+              // see at a glance that a likeness was removed from this slide's references.
+              ...(result.referenceTrace.some((entry) => (entry.facesMasked ?? 0) > 0)
+                ? ['reference_faces_masked']
+                : []),
+              ...(result.referenceTrace.some((entry) => entry.faceScanFailed)
+                ? ['reference_face_scan_failed']
+                : []),
             ],
             model: result.model,
             requested_model: requestedModel,
             fell_back_from: result.fellBackFrom,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
             reference_trace: result.referenceTrace,
+            // ENG-422. Two different code paths produce a slide's CONTENT image — a generated one
+            // (`ai_fallback`) and a researched photograph (`real_photo`) — and both arrive here as a
+            // data URI materialized to the same storage path. Without this the record cannot say
+            // which ran, and the question "where did that face come from?" is unanswerable after
+            // the fact. It was unanswerable for run 86c897a4, which is why it is recorded now.
+            content_asset: {
+              asset_type: slide.asset?.assetType,
+              reason_code: slide.asset?.reasonCode,
+              ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
+            },
             ...(guidance ? { guidance_contract: guidance } : {}),
             ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
             reference_mode: referenceMode,
@@ -329,7 +348,19 @@ export async function renderAiReferenceCarouselForRun(params: {
     client: params.serviceClient,
     variantId: variant.id,
     status: complete ? 'needs_review' : 'failed',
-    imageUrls: urls.filter(Boolean),
+    // ENG-454 — POSITION-ALIGNED, so a failed slide leaves a gap rather than shifting the rest up.
+    //
+    // This was `urls.filter(Boolean)`, which compacted the array. Proven on prod variant 52c13615
+    // (slides 1, 2 and 5 failed): `image_urls[0]` was slide-3.png and `[1]` was slide-4.png. Two
+    // slides rendered fine and neither appeared where it belonged, because every consumer pairs by
+    // index — `ContentDetailPanel` does `variant.imageUrls[index]`, and the regenerate-slide route
+    // does `result.imageUrls[slideIndex]`. That is why a failed render "reads as a styling bug":
+    // the pictures were not missing, they were in the wrong places.
+    //
+    // `select_content_render_variant` already documents this contract and depends on it — its
+    // `invalid_url_count` guard looks for exactly these '' entries and could never fire while they
+    // were being deleted before the row was written. One change repairs both.
+    imageUrls: urls,
     model: models.size === 1 ? [...models][0] : models.size > 1 ? 'mixed' : null,
     qaSnapshot: {
       version: 1,
@@ -397,7 +428,19 @@ export async function renderAiReferenceCarouselForRun(params: {
     ok: complete,
     rendered,
     total: context.input.slides.length,
-    imageUrls: urls.filter(Boolean),
+    // ENG-454 — POSITION-ALIGNED, so a failed slide leaves a gap rather than shifting the rest up.
+    //
+    // This was `urls.filter(Boolean)`, which compacted the array. Proven on prod variant 52c13615
+    // (slides 1, 2 and 5 failed): `image_urls[0]` was slide-3.png and `[1]` was slide-4.png. Two
+    // slides rendered fine and neither appeared where it belonged, because every consumer pairs by
+    // index — `ContentDetailPanel` does `variant.imageUrls[index]`, and the regenerate-slide route
+    // does `result.imageUrls[slideIndex]`. That is why a failed render "reads as a styling bug":
+    // the pictures were not missing, they were in the wrong places.
+    //
+    // `select_content_render_variant` already documents this contract and depends on it — its
+    // `invalid_url_count` guard looks for exactly these '' entries and could never fire while they
+    // were being deleted before the row was written. One change repairs both.
+    imageUrls: urls,
     variant: final,
     ...(!complete ? { error: `AI-reference render produced ${rendered}/${context.input.slides.length} slides` } : {}),
   }

@@ -95,6 +95,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       enabledTools: [],
     })),
     loadHistory: vi.fn(async () => []),
+    loadPriorAttachments: vi.fn(async () => null),
     generateConversationTitle: vi.fn(async () => 'Generated title'),
     enqueuePreferenceNap: vi.fn(async () => ({ started: false })),
     upsertMessage: vi.fn(async () => ({})),
@@ -114,6 +115,24 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       outcome: 'approved' as const,
       approvalId: '55555555-5555-4555-8555-555555555555',
       actionHash: 'sha256:approved',
+    })),
+    createQuestionSet: vi.fn(async () => ({ id: '66666666-6666-4666-8666-666666666666' })),
+    closeQuestionSet: vi.fn(async () => ({})),
+    loadTaskInput: vi.fn(async () => ({
+      wait_sequence: 1,
+      content: {
+        message: 'The regulatory angle',
+        answers: [{
+          questionIndex: 0,
+          source: 'option' as const,
+          optionIndex: 0,
+          answer: 'The regulatory angle',
+        }],
+      },
+    })),
+    waitForOperatorAnswers: vi.fn(async () => ({
+      outcome: 'received' as const,
+      inputId: '77777777-7777-4777-8777-777777777777',
     })),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
@@ -212,6 +231,7 @@ describe('production agent turn', () => {
       [production.resolveActor, 'resolveActorFromDatabase'],
       [production.buildSystemPrompt, 'buildSystemPromptFromDatabase'],
       [production.loadHistory, 'loadHistoryFromDatabase'],
+      [production.loadPriorAttachments, 'loadPriorAttachmentsFromDatabase'],
       [production.generateConversationTitle, 'generateConversationTitleFromDatabase'],
       [production.enqueuePreferenceNap, 'enqueuePreferenceNapFromStep'],
       [production.upsertMessage, 'upsertTaskMessageFromStep'],
@@ -291,6 +311,68 @@ describe('production agent turn', () => {
         { role: 'user', content: 'Write the story' },
       ],
     }))
+  })
+
+  /**
+   * The prod failure this closes (Myco Sports, 2026-08-30, conversation 0d1ef204): turn one
+   * attached an image, turn two said "make a carousel in this style" and attached nothing. The
+   * path was never written to history, so the model invented one, the workspace guard refused it,
+   * and the run died — then the agent regenerated WITHOUT the reference and called it that style.
+   *
+   * Asserting `attachmentsForTurn` in isolation would not have caught any of that: the bug was
+   * that nothing ever ASKED for the earlier attachment. So assert the wiring — what actually
+   * reaches the model.
+   */
+  it('carries an earlier attachment into a follow-up turn that attached nothing', async () => {
+    const deps = runtime({
+      loadPriorAttachments: vi.fn(async () => ({
+        attachments: [{ path: 'agent-chat-attachments/ws-1/118560f0.png', name: 'image.png' }],
+        uploadedAt: new Date().toISOString(),
+      })),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.loadPriorAttachments).toHaveBeenCalledWith(conversationId, taskId)
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { messages: Array<{ content: unknown }> }
+    const userTurn = String(sent.messages[sent.messages.length - 1].content)
+    expect(userTurn).toContain('agent-chat-attachments/ws-1/118560f0.png')
+    expect(userTurn).toMatch(/earlier in this conversation/i)
+    // The operator did not attach anything to THIS message; the model must not say they did.
+    expect(userTurn).toMatch(/did NOT attach anything to this message/i)
+  })
+
+  it('does NOT go looking for a prior attachment when this message brought its own', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: {
+          message: 'what does this say?',
+          attachments: [{ path: 'agent-chat-attachments/ws-1/fresh.png' }],
+        },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.loadPriorAttachments).not.toHaveBeenCalled()
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { messages: Array<{ content: unknown }> }
+    const userTurn = String(sent.messages[sent.messages.length - 1].content)
+    expect(userTurn).toContain('agent-chat-attachments/ws-1/fresh.png')
+    expect(userTurn).not.toMatch(/earlier in this conversation/i)
+  })
+
+  it('a turn with no attachment anywhere still sends a clean message', async () => {
+    const deps = runtime()
+    await runProductionAgent({ taskId, runtime: deps })
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { messages: Array<{ content: unknown }> }
+    expect(sent.messages[sent.messages.length - 1].content).toBe('Write the story')
   })
 
   it('persists assistant output with stable event keys after the stream result', async () => {
@@ -1329,6 +1411,97 @@ function assistantCall(deps: ProductionAgentRuntime, eventKey: string) {
   const calls = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
   return calls.map((call) => call[0]).find((arg) => arg.eventKey === eventKey)
 }
+
+describe('ENG-491 tool_call persistence at persistWorkflowStep', () => {
+  it('persists each tool the step ran as a tool_call chat row so history can render the chips', async () => {
+    const deps = runtime({
+      runAgentStream: turnWith({ success: true, reply: 'Here is the piece' }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:tool-call:gen-call-1`,
+      messageType: 'tool_call',
+      toolCallId: 'gen-call-1',
+      content: 'generate_full_pipeline: Done',
+      metadata: expect.objectContaining({
+        toolName: 'generate_full_pipeline',
+        toolCallId: 'gen-call-1',
+        done: true,
+        success: true,
+      }),
+    }))
+    expect(() => agentMessageMetadataSchema.parse(
+      assistantCall(deps, `${taskId}:tool-call:gen-call-1`)?.metadata,
+    )).not.toThrow()
+  })
+
+  it('writes Failed when the tool reported success: false, and Done when the runtime omitted outcome', async () => {
+    const failed = runtime({
+      runAgentStream: turnWith({ success: false, reply: FAILURE_REPORT }),
+    })
+    await runProductionAgent({ taskId, runtime: failed })
+    expect(failed.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      messageType: 'tool_call',
+      content: 'generate_full_pipeline: Failed',
+      metadata: expect.objectContaining({ success: false, done: true }),
+    }))
+
+    const nameOnly = runtime({
+      runAgentStream: vi.fn(async (input) => {
+        await input.onStepEnd?.(step({
+          stepNumber: 0,
+          text: '',
+          finishReason: 'tool-calls',
+          toolCalls: [{
+            type: 'tool-call',
+            toolCallId: 'research-1',
+            toolName: 'research_topic',
+          }] as never,
+          toolResults: [],
+        }))
+        await input.onStepEnd?.(
+          step({ stepNumber: 1, text: 'Here is what I found.', finishReason: 'stop' }),
+        )
+        return {
+          messages: [
+            { role: 'user' as const, content: 'Write the story' },
+            { role: 'assistant' as const, content: 'Here is what I found.' },
+          ],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+    await runProductionAgent({ taskId, runtime: nameOnly })
+    const chip = assistantCall(nameOnly, `${taskId}:tool-call:research-1`)
+    expect(chip).toMatchObject({
+      content: 'research_topic: Done',
+      metadata: { taskId, toolName: 'research_topic', toolCallId: 'research-1', done: true },
+    })
+    expect(chip?.metadata).not.toHaveProperty('success')
+  })
+
+  it('does not hang the turn when a tool_call row is refused', async () => {
+    const deps = runtime({
+      runAgentStream: turnWith({ success: true, reply: 'Here is the piece' }),
+      upsertMessage: vi.fn(async (input: { messageType?: string }) => {
+        if (input.messageType === 'tool_call') throw new Error('metadata is too large')
+        return {}
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:assistant:1`,
+      content: 'Here is the piece',
+    }))
+  })
+})
 
 describe('article-shape detection at the reply save seam (ENG-314)', () => {
   const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})

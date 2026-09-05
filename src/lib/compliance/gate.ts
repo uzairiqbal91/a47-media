@@ -27,6 +27,7 @@ import {
   captionCarriesDisclaimers,
   composeDisclosedCaption,
   graphicCaption,
+  carouselCaption,
   graphicScanContent,
   isGraphicContent,
   mergeGraphicScanContent,
@@ -216,8 +217,36 @@ export interface PieceArtifact {
    * The GRAPHIC's stored social caption, or null for every other format (ENG-185). The publish
    * chokepoint needs it as the fallback for the two surfaces that pass no caption of their own —
    * without it they would have nothing to verify and would have to refuse outright.
+   *
+   * ENG-451: prefer {@link publishableCaption}, which is this for a graphic and the equivalent for
+   * a carousel. This field is kept only for the one rule that is genuinely graphic-specific.
    */
   graphicCaption: string | null;
+  /**
+   * True iff this shape publishes a CAPTION BESIDE ITS MEDIA — graphic or carousel (ENG-451).
+   *
+   * This, not `isGraphic`, is the guard signal for the disclaimer controls. `isGraphic` reads as a
+   * hazard-presence test and its docblock claims to be one, but it asks "is this row shaped like an
+   * infographic?" The hazard is a caption that ships and that the approval hash does not bind —
+   * five of six publish surfaces take it from the request body. A carousel has exactly that hazard
+   * and `isGraphic` is false for it, so every caption control silently skipped.
+   *
+   * The existing defence one field up guards the FORMAT LADDER against reordering. It cannot help
+   * here: this signal going false is not a reordering, it is a shape the ladder never described.
+   */
+  carriesPublishableCaption: boolean;
+  /**
+   * The stored caption that will ship beside the media, or null when there is none (ENG-451).
+   * `infographic_image.caption` for a graphic, `carousel_copy.caption` for a carousel.
+   *
+   * **Null means different things for the two shapes, and the controls must not treat them alike.**
+   * A graphic's caption is its ENTIRE published text, so a missing one is a defect and submit
+   * refuses. A carousel's is optional commentary beside slides that carry their own copy — 933 of
+   * 1101 carousels in production have none — so refusing on it at submit or approve would block
+   * ~85% of carousels in a regulated workspace. The publish chokepoint still refuses, because by
+   * then "no caption anywhere" means nothing carries the disclaimer.
+   */
+  publishableCaption: string | null;
   persistScanContent: (updated: Record<string, unknown>) => Promise<void>;
 }
 
@@ -288,6 +317,8 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       hasVideo,
       isGraphic: false,
       graphicCaption: null,
+      carriesPublishableCaption: true,
+      publishableCaption: carouselCaption(data.carousel_copy),
       persistScanContent: async (updated) => {
         const { error: e } = await client.from('content_outputs').update({ carousel_copy: updated }).eq('id', contentOutputId);
         if (e) throw new GateError('disclaimer_inject_failed', e.message);
@@ -309,6 +340,8 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       hasVideo,
       isGraphic: true,
       graphicCaption: storedGraphicCaption,
+      carriesPublishableCaption: true,
+      publishableCaption: storedGraphicCaption,
       persistScanContent: async (updated) => {
         // Re-read before merging: the graphics queue writes this same column from its own cron, and
         // a wholesale write from the row we read at the top of this function would undo whatever it
@@ -355,6 +388,12 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     hasVideo,
     isGraphic: false,
     graphicCaption: null,
+    // Text and audio publish their BODY, which the approval hash binds and the advisory check
+    // already scans. There is no second, unhashed string riding alongside, so there is no caption
+    // hazard to guard — widening the controls here would enforce disclaimers on prose that already
+    // carries them under the reserved key.
+    carriesPublishableCaption: false,
+    publishableCaption: null,
     persistScanContent: async (updated) => {
       const { error: e } = await client.from('content_outputs').update({ content: updated }).eq('id', contentOutputId);
       if (e) throw new GateError('disclaimer_inject_failed', e.message);
@@ -521,6 +560,13 @@ export async function submitForApproval(
     // Scoped to "a disclaimer is actually required": with no disclaimer rule in force nothing would
     // be written, so a caption-less graphic is simply an un-captioned picture and not the gate's
     // business.
+    //
+    // ENG-451 deliberately did NOT widen this to `carriesPublishableCaption`. It is the one rule
+    // here that is genuinely graphic-specific: a graphic's caption is its ENTIRE published text, so
+    // its absence is a defect. A carousel's caption is optional commentary beside slides that carry
+    // their own copy — 933 of 1101 carousels in production have none — so refusing here would block
+    // ~85% of carousel submits in a regulated workspace. The carousel case is caught at the publish
+    // chokepoint instead, where the operator supplies the caption and can still act on the refusal.
     if (art.isGraphic && !art.graphicCaption) {
       throw new GateError(
         'graphic_caption_missing',
@@ -533,17 +579,26 @@ export async function submitForApproval(
     // text, so the disclaimer has to appear in the caption itself or it does not appear at all.
     // Re-derived every submit (not only when the block is missing) so a caption that had its
     // disclaimer stripped is repaired rather than passed through on a still-valid block.
+    //
+    // ENG-451: keyed on the CAPTION'S PRESENCE, not on the shape. A carousel ships the same kind of
+    // unhashed caption and was skipping this entirely. Presence is also what keeps the rule above
+    // intact — with no caption there is nothing to append to, and the gate must not author copy, so
+    // a caption-less carousel simply composes nothing and is caught at the publish chokepoint.
     const captionNeedsDisclaimer =
-      art.isGraphic && !captionCarriesDisclaimers(art.graphicCaption, required).ok;
+      art.publishableCaption != null
+      && !captionCarriesDisclaimers(art.publishableCaption, required).ok;
 
     if (!blockValid || captionNeedsDisclaimer) {
       const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
       const block = buildDisclaimerBlock(required, snapshot.id);
       scan = injectDisclaimerBlock(scan, block);
-      if (art.isGraphic) {
+      if (art.publishableCaption != null) {
+        // `scan.caption` is the right target for BOTH shapes: the graphic's scan surface is
+        // projected from `infographic_image` (caption + block), and a carousel's IS `carousel_copy`,
+        // whose caption lives at the same key.
         scan = {
           ...scan,
-          caption: composeDisclosedCaption(art.graphicCaption, block, GRAPHIC_CAPTION_MAX_CHARS),
+          caption: composeDisclosedCaption(art.publishableCaption, block, GRAPHIC_CAPTION_MAX_CHARS),
         };
       }
       await art.persistScanContent(scan);
@@ -562,7 +617,7 @@ export async function submitForApproval(
   // the OPERATOR wrote — quietly narrowing the advisory report on formats this change is not about.
   const scannable = collectScannableText(scan, new Set([COMPLIANCE_DISCLAIMER_KEY]));
   const report = runAdvisoryCheck(
-    art.isGraphic ? stripDisclaimerTexts(scannable, required) : scannable,
+    art.carriesPublishableCaption ? stripDisclaimerTexts(scannable, required) : scannable,
     resolved,
     dimension,
   );
@@ -652,17 +707,31 @@ export async function approvePiece(
     const v = validateDisclaimerContentEquality(art.scanContent, required);
     if (!v.ok) throw new GateError('disclaimer_invalid', `disclaimer ${v.reason} at approval`);
 
-    // ENG-185: a graphic's caption is the published text, so a valid block over a caption that does
-    // not carry the disclaimer is an approval of something that cannot legally ship. The publish
-    // chokepoint refuses it either way; failing here means the approver is told why now, instead of
-    // signing off on a piece that dead-ends at publish. A graphic with NO caption fails this too —
-    // there is nothing to disclaim on, which is the fail-closed answer, not an exemption.
-    if (art.isGraphic) {
-      const c = captionCarriesDisclaimers(art.graphicCaption, required);
+    // ENG-185: a caption that ships beside the media is published text, so a valid block over a
+    // caption that does not carry the disclaimer is an approval of something that cannot legally
+    // ship. The publish chokepoint refuses it either way; failing here means the approver is told
+    // why now, instead of signing off on a piece that dead-ends at publish.
+    //
+    // ENG-451: two conditions, not one, and the difference is load-bearing.
+    //
+    //   `art.isGraphic` — a graphic is refused even with NO caption. That is this guard's original
+    //   purpose and it must stay reachable INDEPENDENTLY of submit. An earlier version of submit
+    //   auto-authored a caption from the disclaimer text, which made this branch unreachable ("submit
+    //   always gave it something to find"); keying only on presence would recreate exactly that hole
+    //   from the other side, and a caption-less graphic would approve. Caught by
+    //   `gate-graphic-caption-disclaimer.test.ts`.
+    //
+    //   `publishableCaption != null` — extends the rule to any other shape that HAS a caption, which
+    //   is what brings carousels in. Deliberately not `carriesPublishableCaption`: that would refuse
+    //   every caption-less carousel, and 933 of 1101 carousels have none, so approval would stop for
+    //   ~85% of them. That case is caught at the publish chokepoint, the binding control and the one
+    //   place the operator can still fix it.
+    if (art.isGraphic || art.publishableCaption != null) {
+      const c = captionCarriesDisclaimers(art.publishableCaption, required);
       if (!c.ok) {
         throw new GateError(
           'disclaimer_invalid',
-          `the graphic's caption does not carry the required disclaimer (${c.missing.join('; ')}) — re-submit to re-inject it`,
+          `the caption does not carry the required disclaimer (${c.missing.join('; ')}) — re-submit to re-inject it`,
         );
       }
     }
@@ -687,7 +756,7 @@ export async function approvePiece(
   if (submitHash && submitHash !== snapshot.contentHash) {
     const scannable = collectScannableText(art.scanContent, new Set([COMPLIANCE_DISCLAIMER_KEY]));
     advisoryRecheck = runAdvisoryCheck(
-      art.isGraphic ? stripDisclaimerTexts(scannable, required) : scannable,
+      art.carriesPublishableCaption ? stripDisclaimerTexts(scannable, required) : scannable,
       resolved,
       { jurisdiction, format: art.format, category: null },
     );

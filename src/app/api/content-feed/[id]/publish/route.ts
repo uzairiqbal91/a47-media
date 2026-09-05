@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, requireOnboarded } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { checkClaims } from '@/lib/content/claim-check'
@@ -58,10 +59,22 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  // The request body is OPTIONAL — this route has always accepted a bare POST, and it still must.
-  // Its only content is ENG-171's `claim_check_override` acknowledgement; a missing or unparseable
-  // body reads as "no acknowledgement offered", which is exactly today's behavior.
+  // This internal-only action requires an explicit acknowledgement. A claim-check override, when
+  // present, travels in the same body and is still independently validated below.
   const overridePayload: unknown = await req.json().catch(() => null)
+  if (
+    !overridePayload ||
+    typeof overridePayload !== 'object' ||
+    (overridePayload as Record<string, unknown>).confirm_internal_only !== true
+  ) {
+    return NextResponse.json(
+      {
+        error: 'Confirm that this only changes the Workbench status and does not post anywhere.',
+        code: 'confirmation_required',
+      },
+      { status: 400 },
+    )
+  }
 
   // Service client for the reads/writes; authorization is done explicitly below, not via RLS.
   const service = await createServiceClient()
@@ -247,5 +260,97 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     published: 'internal',
     message:
       'Marked published in the Workbench. Nothing was posted to a live social account (dry run).',
+  })
+}
+
+/**
+ * Undo only the internal Workbench marker. External posts are deliberately untouched: the unified
+ * Post for Me integration has no reliable per-post delete operation, so this endpoint must never
+ * imply that a live social or WordPress post was removed.
+ */
+export async function DELETE(req: NextRequest, { params }: RouteParams) {
+  const { id } = await params
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const body: unknown = await req.json().catch(() => null)
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    (body as Record<string, unknown>).confirm_internal_only !== true
+  ) {
+    return NextResponse.json(
+      {
+        error: 'Confirm that this only changes the Workbench status and leaves external posts live.',
+        code: 'confirmation_required',
+      },
+      { status: 400 },
+    )
+  }
+
+  const service = await createServiceClient()
+  const { data: contentOutput } = await service
+    .from('content_outputs')
+    .select('id, review_status, client_workspace_id')
+    .eq('id', id)
+    .single()
+
+  const output = contentOutput as {
+    id: string
+    review_status: string | null
+    client_workspace_id: string | null
+  } | null
+  if (!output?.client_workspace_id) {
+    return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
+  }
+
+  const actor = await resolveWorkspaceActor(output.client_workspace_id, user.id, service)
+  if (!actor.ok) {
+    return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
+  }
+
+  // A regulated piece's publish state lives in `compliance_pieces`, and un-publishing it is a
+  // RETRACTION — an audited transition that also attempts the per-channel deletes. Flipping
+  // `review_status` here would leave the compliance record saying `published` while the Workbench
+  // says `approved`: the shadow flip the gate exists to prevent, and on the retraction side the
+  // more dangerous direction, because it makes a still-live regulated post look withdrawn.
+  if (await isRegulatedWorkspace(service, output.client_workspace_id)) {
+    return NextResponse.json(
+      {
+        error:
+          'This is a regulated workspace — published content must be withdrawn through the compliance gate’s retraction, which also records the audit entry and attempts to remove the live posts. This action cannot undo it.',
+      },
+      { status: 403 },
+    )
+  }
+
+  if (output.review_status === 'approved') {
+    return NextResponse.json({ success: true, reviewStatus: 'approved', changed: false })
+  }
+  if (output.review_status !== 'published') {
+    return NextResponse.json(
+      { error: 'Only content marked published can be returned to Approved.' },
+      { status: 409 },
+    )
+  }
+
+  const { error } = await service
+    .from('content_outputs')
+    .update({ review_status: 'approved' })
+    .eq('id', output.id)
+    .eq('review_status', 'published')
+  if (error) {
+    console.error('[content-feed/publish] undo internal mark failed:', error.message)
+    return NextResponse.json({ error: 'Could not undo the published mark.' }, { status: 500 })
+  }
+
+  return NextResponse.json({
+    success: true,
+    reviewStatus: 'approved',
+    changed: true,
+    message: 'Returned to Approved in the Workbench. External posts were not removed.',
   })
 }

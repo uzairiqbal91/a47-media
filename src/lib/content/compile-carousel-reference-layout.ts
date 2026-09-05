@@ -39,6 +39,199 @@ function strongest(
   )
 }
 
+/**
+ * ENG-515 — a title set on two lines is ONE headline, not two.
+ *
+ * Measured on prod 2026-09-02 (Daman Markets). The reference carries "The Illusion of / being
+ * busy" — five words on two staggered lines. The vision pass read both lines correctly and named
+ * them `headline_part_1` / `headline_part_2`, but `compileLayout` asks `strongest()` for a SINGLE
+ * headline component. Part 1 won on a confidence tie, part 2 was discarded, and every content
+ * slide compiled a 3-word, one-line headline with no body. The writer produced "Fed Probability"
+ * and the whole-slide model drew two words at hero scale.
+ *
+ * The analyser already has a line-merging rule (`mergeAdjacentOcrParagraphs`) and it could not
+ * have helped twice over: it runs only on Tesseract OCR paragraphs, and its thresholds (0.018
+ * vertical gap, 0.55 horizontal overlap) reject a STAGGERED title — this one gaps 0.040 and
+ * overlaps 0.52. So the join happens here instead, on whatever the analyser produced.
+ *
+ * Two ways in, deliberately different in strictness:
+ *   - The analyser SAID they are parts of one block (`<prefix>_part_N`). That is the strongest
+ *     evidence available, so geometry only has to be sane — three line-heights.
+ *   - No such claim: geometry alone has to carry it, so the gap is one and a half line-heights and
+ *     the two parts must be set at a comparable size. A title and a small kicker two-thirds down
+ *     the slide are two blocks, and merging them would invent a headline the reference never had.
+ */
+const STACKABLE_TEXT_ROLES: ReadonlySet<AnalysedComponent['role']> = new Set(['headline', 'body'])
+
+/** `headline_part_2` → `headline`; undefined for an id that is not a numbered part. */
+function stackedPartPrefix(componentId: string | undefined): string | undefined {
+  return /^([a-z][a-z0-9_]*?)_part_\d+$/.exec(componentId ?? '')?.[1]
+}
+
+function unionBox(
+  a: AnalysedComponent['box'],
+  b: AnalysedComponent['box'],
+): AnalysedComponent['box'] {
+  const x = Math.min(a.x, b.x)
+  const y = Math.min(a.y, b.y)
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  }
+}
+
+function horizontalOverlap(a: AnalysedComponent['box'], b: AnalysedComponent['box']): number {
+  return Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x))
+}
+
+/** The height of ONE line of a block, from the part that opened it — never from the grown union. */
+function lineHeightOf(component: AnalysedComponent): number {
+  return component.box.height / Math.max(1, component.lineCount ?? 1)
+}
+
+/**
+ * A block being accumulated. `unitLineHeight` and `blockId` are held OUTSIDE the component on
+ * purpose: re-deriving either from the merged component is how the rule loosens itself.
+ *
+ * - The union box grows to span the inter-line gaps, so `box.height / lineCount` gets larger with
+ *   every join and each successive comparison would tolerate a wider gap than the last.
+ * - Renaming the component to its prefix on the first join erases the `_part_N` declaration, so a
+ *   title on three declared lines would be judged by the STRICTER geometry rule from the second
+ *   join onwards and lose its third line — the very defect this merge exists to repair.
+ */
+type OpenTextBlock = {
+  component: AnalysedComponent
+  unitLineHeight: number
+  blockId: string | undefined
+  joined: boolean
+  /** False once any joined part arrived without a `wordCount`; the sum is then not a word count. */
+  wordCountKnown: boolean
+}
+
+function continuesTextBlock(open: OpenTextBlock, next: AnalysedComponent): boolean {
+  const previous = open.component
+  if (previous.role !== next.role) return false
+  if (!STACKABLE_TEXT_ROLES.has(previous.role)) return false
+  if (horizontalOverlap(previous.box, next.box) <= 0) return false
+
+  // A line we do not trust must not join a line we do. The merge takes the WEAKER confidence, so
+  // absorbing a faint second line can drop the block under `TEXT_CONFIDENCE` and `strongest()`
+  // then returns nothing at all — the slide loses its headline contract entirely, which is worse
+  // than the narrow budget this merge exists to widen.
+  if (next.evidence.confidence < TEXT_CONFIDENCE) return false
+
+  const declaredSameBlock = open.blockId != null && open.blockId === stackedPartPrefix(next.componentId)
+
+  const gap = next.box.y - (previous.box.y + previous.box.height)
+  // Two DETECTIONS of the same text (a vision pass and an OCR pass reconciling, or a nested
+  // emphasis run) overlap rather than stack. `mergeAdjacentOcrParagraphs` guards this with
+  // `verticalGap >= -0.006`; without a lower bound here any negative gap passed and the block
+  // doubled its own word and line count from text that appears once in the reference.
+  if (gap < -open.unitLineHeight * 0.5) return false
+  if (gap > open.unitLineHeight * (declaredSameBlock ? 3 : 1.5)) return false
+  if (declaredSameBlock) return true
+
+  const previousSize = previous.typography?.sizePx
+  const nextSize = next.typography?.sizePx
+  if (previousSize != null && nextSize != null) {
+    const larger = Math.max(previousSize, nextSize)
+    if (Math.abs(previousSize - nextSize) > larger * 0.25) return false
+  }
+  return true
+}
+
+/**
+ * Fold stacked parts of one text block into a single component, top to bottom.
+ *
+ * Returns copies — the caller's analysis is never mutated — and the number of joins made, so the
+ * slide can record what happened rather than silently reporting different geometry than it read.
+ */
+function mergeStackedTextComponents(
+  components: AnalysedComponent[],
+): { components: AnalysedComponent[]; merges: number } {
+  const ordered = [...components].sort((left, right) => left.box.y - right.box.y || left.box.x - right.box.x)
+  const taken = new Set(ordered.map((component) => component.componentId).filter(Boolean) as string[])
+  const blocks: OpenTextBlock[] = []
+  let merges = 0
+  for (const component of ordered) {
+    const open = blocks.at(-1)
+    if (!open || !continuesTextBlock(open, component)) {
+      blocks.push({
+        component: { ...component },
+        unitLineHeight: lineHeightOf(component),
+        blockId: stackedPartPrefix(component.componentId),
+        joined: false,
+        wordCountKnown: component.wordCount != null,
+      })
+      continue
+    }
+    merges += 1
+    const previous = open.component
+    // A part with no `wordCount` is an UNKNOWN count, not zero. Summing it as zero produced a
+    // budget narrower than either half on its own — `min 1 / max 2` for a five-word title — which
+    // is the same hero-scale symptom, reached through a different door.
+    if (component.wordCount == null) open.wordCountKnown = false
+    // The size the block is SET at comes from the part that opened it. `overrideSlot` infers it
+    // from `box.height / lineCount`, and the union box spans the inter-line gaps, so leaving it to
+    // be inferred later typeset the slot ~48% too large.
+    if (!previous.typography && !open.joined) {
+      previous.typography = {
+        family: 'sans',
+        sizePx: Math.max(16, Math.min(96, Math.round((open.unitLineHeight * 1350) / 1.32))),
+        weight: previous.role === 'headline' ? 700 : 400,
+        lineHeight: 1.32,
+        letterSpacingEm: 0,
+      }
+    }
+    open.joined = true
+    previous.box = unionBox(previous.box, component.box)
+    previous.lineCount = (previous.lineCount ?? 1) + (component.lineCount ?? 1)
+    previous.wordCount = (previous.wordCount ?? 0) + (component.wordCount ?? 0)
+    const text = [previous.text, component.text].filter(Boolean).join(' ').trim()
+    if (text) previous.text = text.slice(0, 500)
+    // The join is only as trustworthy as its weaker half.
+    previous.evidence = {
+      ...previous.evidence,
+      confidence: Math.min(previous.evidence.confidence, component.evidence.confidence),
+    }
+  }
+  return {
+    components: blocks.map((block) => {
+      if (!block.joined) return block.component
+      // An unknown total must READ as unknown; `overrideSlot` skips the observed budget without it.
+      if (!block.wordCountKnown) delete block.component.wordCount
+      // Rename LAST, and only to an id no other component on this slide already answers to — two
+      // components called `headline` make `evidenceComponentIds` and every `targetComponentId`
+      // relation ambiguous.
+      if (block.blockId && !taken.has(block.blockId)) {
+        taken.add(block.blockId)
+        block.component.componentId = block.blockId
+      }
+      return block.component
+    }),
+    merges,
+  }
+}
+
+/** Apply {@link mergeStackedTextComponents} to every analysed slide, recording each join. */
+function withStackedTextMerged(analysis: ReferenceCarouselAnalysis): ReferenceCarouselAnalysis {
+  return {
+    ...analysis,
+    slides: analysis.slides.map((slide) => {
+      if (slide.status !== 'analysed') return slide
+      const { components, merges } = mergeStackedTextComponents(slide.components)
+      if (merges === 0) return slide
+      return {
+        ...slide,
+        components,
+        warnings: [...slide.warnings, `stacked_text_parts_merged:${merges}`],
+      }
+    }),
+  }
+}
+
 function preferredRoleForSlideClass(
   slide: ReferenceCarouselAnalysis['slides'][number],
 ): CarouselSlideArchetype['role'] {
@@ -69,10 +262,20 @@ function overrideSlot(
     lineHeight: 1.32,
     letterSpacingEm: 0,
   }
+  // `observedWords` is capped at 160 by the schema, and the same parse that rejects an over-budget
+  // slot rejects an over-cap observation — clamp it for the same reason.
   const observedWords = component.wordCount && component.wordCount > 0
-    ? component.wordCount
+    ? Math.min(160, component.wordCount)
     : undefined
   const useObservedBudget = observedWords != null && component.evidence.confidence >= 0.8
+  // `carouselTextSlotSchema` caps these at 80 / 120 and `compileCarouselReferenceLayouts` ends in a
+  // `carouselStyleProfileSchema.parse`, which THROWS — and nothing between here and
+  // `generateContentForRun` catches it, so an over-budget slot failed the whole content run and
+  // returned Brand Setup a 422. A text-dense reference reaches these caps honestly (two stacked
+  // 65-word body blocks merge to 130), so clamp at the boundary rather than trusting every writer
+  // upstream to stay under it. `minWords <= maxWords` is preserved by construction.
+  const observedMax = observedWords != null ? Math.min(120, observedWords) : 0
+  const observedMin = Math.min(80, observedMax, Math.max(1, (observedWords ?? 1) - 1))
   return {
     ...base,
     presence: 'required',
@@ -82,8 +285,8 @@ function overrideSlot(
     ...(observedWords != null ? { observedWords } : {}),
     ...(useObservedBudget
       ? {
-          minWords: Math.max(1, observedWords - 1),
-          maxWords: observedWords,
+          minWords: observedMin,
+          maxWords: observedMax,
         }
       : {}),
     typography: component.typography ?? inferredTypography,
@@ -399,8 +602,11 @@ function compileSemanticStyleSystem(
 
 export function compileCarouselReferenceLayouts(
   profile: CarouselStyleProfile,
-  analysis: ReferenceCarouselAnalysis,
+  rawAnalysis: ReferenceCarouselAnalysis,
 ): CarouselStyleProfile {
+  // ENG-515 — join stacked title lines ONCE, here, so the compiled layout, the semantic style
+  // system and the stored `referenceAnalysis` cannot disagree about how many headlines a slide has.
+  const analysis = withStackedTextMerged(rawAnalysis)
   const referenceSequence = profile.referenceSequence.map((entry) => {
     const slide = analysis.slides.find((candidate) => candidate.position === entry.position)
     let archetype = profile.slideArchetypes.find(

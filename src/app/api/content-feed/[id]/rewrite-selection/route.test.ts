@@ -8,6 +8,7 @@
  * goes green exactly when the bypass is live.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -366,12 +367,37 @@ describe('rewrite-selection caller guard (KTD8, R10)', () => {
   /** Any source form that can issue a fetch, not just the two this repo happens to use today. */
   const SCANNED_FILES = /\.(ts|tsx|js|jsx|mjs|cjs)$/
 
+  /**
+   * Absolute paths git IGNORES here, so a developer's local scratch — a snapshot of deleted files,
+   * a scratch clone, anything named in `.gitignore` or the machine-local `.git/info/exclude` — can
+   * never fail this guard. The guard asserts about THE REPO; a file git does not consider part of
+   * the repo is not deployed, cannot be a caller, and is invisible to every other machine, so
+   * tripping on one makes the suite red for exactly one person. Resolved to absolute paths, so a
+   * scan rooted at a temp directory (the positive controls below) matches nothing and is unaffected.
+   * Empty when git is unavailable — the guard then simply scans everything, as it did before.
+   */
+  const GIT_IGNORED: ReadonlySet<string> = (() => {
+    try {
+      const out = execFileSync(
+        'git',
+        ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'],
+        { cwd: process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      )
+      return new Set(
+        out.split('\0').filter(Boolean).map((rel) => path.resolve(process.cwd(), rel.replace(/\/$/, ''))),
+      )
+    } catch {
+      return new Set<string>()
+    }
+  })()
+
   function filesReferencingRoutePath(root: string): string[] {
     const hits: string[] = []
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue
         const full = path.join(dir, entry.name)
+        if (GIT_IGNORED.has(full)) continue
         if (entry.isDirectory()) walk(full)
         else if (SCANNED_FILES.test(entry.name) && fs.readFileSync(full, 'utf8').includes(ROUTE_PATH_SEGMENT)) {
           hits.push(path.relative(process.cwd(), full))

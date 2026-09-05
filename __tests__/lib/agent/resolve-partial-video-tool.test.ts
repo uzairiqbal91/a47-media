@@ -88,7 +88,12 @@ describe('resolve_partial_video', () => {
   it('refuses without confirm=true — no side effect, and the message tells the model to ask the human', async () => {
     const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action: 'accept_partial' }, WS, USER, stubClient(), null, CONTEXT)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Ask them/i)
+    // ENG-478 D8 — the ask now routes through `ask_operator` so there is ONE way to ask. The
+    // CONDITIONAL half is the part to keep: `resolve_partial_video` is not headless-forbidden, so
+    // it runs on unattended turns where `ask_operator` has been stripped, and an unconditional
+    // instruction there would order a cron to call a tool it was never given.
+    expect(res.error).toMatch(/If you have ask_operator/i)
+    expect(res.error).toMatch(/otherwise ask in plain words/i)
     expect(acceptMock).not.toHaveBeenCalled()
     expect(renderMock).not.toHaveBeenCalled()
   })

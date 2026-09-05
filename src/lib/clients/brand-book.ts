@@ -3,7 +3,6 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { getCurrentLensVersion, getMasterLensMarkdown } from './lens-persistence'
 import { getCurrentGuidelineVersion } from './editorial-guideline-persistence'
 import { loadComplianceConfig } from './compliance-config'
-import { loadClientConfirmation } from './lens-client-confirmation'
 import {
   loadConfirmedConstraints,
   prefillFromExtraction,
@@ -58,19 +57,12 @@ export interface BrandBookData {
     versionNumber: number
     markdown: string
     isDefinitive: boolean
+    /**
+     * ENG-481 round 2 — the version the WRITER reads, which on a live workspace can be older than
+     * the current one (a held draft). Null when nothing is promoted or the read failed.
+     */
+    definitiveVersionNumber: number | null
   } | null
-  /**
-   * The CARD's three-way state, not the row.
-   *
-   * `{ ok: false }` is a real arm and must survive: the card's write is an unconditional UPDATE, so
-   * rendering a failed read as "nobody has confirmed" offers a button that overwrites a real
-   * record's name, note and timestamp. The onboarding page has carried this shape since U9a for
-   * exactly that reason; collapsing it here would reopen the defect on the other surface.
-   */
-  clientConfirmation:
-    | { ok: true; confirmation: Awaited<ReturnType<typeof loadClientConfirmation>> }
-    | { ok: false }
-
   /** Rules chapter (R15, R16, R20). */
   guidelineVersion: EditorialGuidelineVersion | null
   rulesReview: RulesReviewState
@@ -120,14 +112,14 @@ export async function loadBrandBook(
     ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterVersion.jsonPayload })
     : null
 
-  const [clientConfirmation, constraints, applied] = await Promise.all([
-    readClientConfirmation(client, workspaceId, masterVersion !== null),
+  const [constraints, applied] = await Promise.all([
     loadBookConstraints(client, workspaceId, masterVersion, markdown, guidelineVersion),
     masterVersion ? resolveApplied(client, workspaceId) : Promise.resolve(null),
   ])
 
   const visualIdentity = (brandIdentity?.visualIdentity ?? null) as VisualIdentity | null
-  const definitiveVersionId = await resolveDefinitiveVersionId(client, workspaceId)
+  const definitive = await resolveDefinitiveVersion(client, workspaceId)
+  const definitiveVersionId = definitive?.id ?? null
 
   return {
     workspaceId,
@@ -158,10 +150,9 @@ export async function loadBrandBook(
             // badge never rendered in the Book even for a promoted, live client. The promoted
             // version is what the resolver answers, which is the same fact the onboard page uses.
             isDefinitive: definitiveVersionId !== null && definitiveVersionId === masterVersion.versionId,
+            definitiveVersionNumber: definitive?.versionNumber ?? null,
           }
         : null,
-    clientConfirmation,
-
     guidelineVersion: (guidelineVersion as EditorialGuidelineVersion | null) ?? null,
     rulesReview,
     writerConstraints: constraints,
@@ -239,25 +230,6 @@ async function loadBookConstraints(
 }
 
 /**
- * The client's sign-off, keeping "we could not read it" apart from "nobody has signed off".
- *
- * The card's write is an unconditional UPDATE: presenting a failed read as an absent confirmation
- * offers a button that silently replaces a real record's name, note and timestamp.
- */
-async function readClientConfirmation(
-  client: SupabaseClient,
-  workspaceId: string,
-  hasMasterLens: boolean,
-): Promise<BrandBookData['clientConfirmation']> {
-  if (!hasMasterLens) return { ok: true, confirmation: null }
-  try {
-    return { ok: true, confirmation: await loadClientConfirmation(client, workspaceId) }
-  } catch {
-    return { ok: false }
-  }
-}
-
-/**
  * What the WRITER is generating from right now.
  *
  * Null on a failed read, deliberately: "we could not find out" is not "they agree", and the card
@@ -288,17 +260,23 @@ async function resolveApplied(
  * Which Master Lens version is promoted, or null when none is (or the read failed).
  *
  * Never throws and never guesses: `null` renders no Definitive badge, which is the safe direction —
- * claiming a draft is the live voice is worse than omitting a badge.
+ * claiming a draft is the live voice is worse than omitting a badge. The version number rides
+ * along so a held draft can say which version the writer is still on.
  */
-async function resolveDefinitiveVersionId(
+async function resolveDefinitiveVersion(
   client: SupabaseClient,
   workspaceId: string,
-): Promise<string | null> {
+): Promise<{ id: string; versionNumber: number | null } | null> {
   try {
     const lensRef = await findWorkspaceMasterLensId(client, workspaceId)
     if (!lensRef.ok || !lensRef.lensId) return null
     const resolution = await resolveApprovedLensVersion(client, lensRef.lensId)
-    return resolution.outcome === 'definitive' ? (resolution.version.id ?? null) : null
+    if (resolution.outcome !== 'definitive' || !resolution.version.id) return null
+    return {
+      id: resolution.version.id,
+      versionNumber:
+        typeof resolution.version.version_number === 'number' ? resolution.version.version_number : null,
+    }
   } catch {
     return null
   }

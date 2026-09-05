@@ -39,6 +39,23 @@ export const SOCIAL_HOST_SUFFIXES = [
   'tiktok.com',
   'twitter.com',
   'x.com',
+  /**
+   * ENG-482 — ADDED, which is the safe direction on this list: an entry makes a host LESS trusted.
+   * (Never REMOVE one to "enable" a platform; that re-opens the ENG-90 redirect hole.)
+   *
+   * `scan_trending` ships Reddit as its second platform, and the whole design rests on scan results
+   * being mechanically incapable of becoming sources. That was only true for the hosts already on
+   * this list: a Reddit thread returned by a scan, pasted back or re-fetched, passed
+   * `verify-sources.ts` and counted as a NON-social source in `content-class.ts` — so it could be
+   * cited and published as verified fact. LinkedIn had the same gap.
+   *
+   * Both are user-generated posts, which is the exact category this list exists to keep out of a
+   * citation. Blast radius measured on production before the change: 14 Reddit and 66 LinkedIn URLs
+   * across 95,342 cited sources (0.08%), and only FUTURE verification is affected — stored rows are
+   * not re-verified.
+   */
+  'reddit.com',
+  'linkedin.com',
 ] as const
 
 /** Suffix-matched social-host check on a URL. Non-throwing; an unparseable URL is "not social". */

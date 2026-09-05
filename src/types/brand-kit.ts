@@ -72,6 +72,12 @@ export interface BrandKitUpdateRequest {
   avatar_url?: string
   /** Raw video defaults; the route canonicalizes via resolveVideoConfig → serializeVideoConfig. */
   video_config?: unknown
+  /**
+   * The ONLY channel that may change the narration voice (ENG-481). `{slug, source}` sets it,
+   * `null` clears it, absent leaves it alone. Deliberately not part of `video_config`, which is
+   * written wholesale and therefore cannot distinguish intent from a stale client echo.
+   */
+  narration_voice?: { slug: string; source?: 'video_voices' | 'voice_samples' } | null
   /** Raw watermark settings; the route canonicalizes via serializeWatermarkSettings. */
   watermark?: unknown
 }

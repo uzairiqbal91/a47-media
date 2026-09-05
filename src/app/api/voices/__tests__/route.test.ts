@@ -200,6 +200,7 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({
 }))
 
 import { GET, POST } from '../route'
+import { VOICE_CLONE_COST } from '@/lib/ai/voice-clones'
 
 function cloneRequest(options: {
   mimeType?: string
@@ -609,7 +610,8 @@ describe('POST /api/voices', () => {
     const response = await POST(cloneRequest())
     expect(response.status).toBe(402)
     const body = await response.json()
-    expect(body).toMatchObject({ required: 2 })
+    // The number the 402 quotes must be the number the database refused below.
+    expect(body).toMatchObject({ required: VOICE_CLONE_COST })
     expect(mockRegister).not.toHaveBeenCalled()
     expect(mockDeleteProvider).not.toHaveBeenCalled()
     expect(objects.size).toBe(0)

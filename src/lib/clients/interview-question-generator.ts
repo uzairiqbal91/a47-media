@@ -7,6 +7,7 @@ import {
   CLIENT_INTERVIEW_QUESTIONS_PROMPT,
 } from '@/lib/ai'
 import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
+import { INTERVIEW_SECTION_LABEL_LIST } from '@/lib/clients/interview-sections'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import {
   getOrCreateCurrentInterview,
@@ -30,15 +31,14 @@ import {
 const QUESTION_GEN_MAX_TOKENS = 8192
 const QUESTION_GEN_TEMPERATURE = 0.3
 
-/** The six sections the prompt is contractually required to return. */
-const REQUIRED_SECTIONS = [
-  'Brand Voice & Personality',
-  'Target Audience',
-  'Topics Covered',
-  'Tone & Style',
-  'Editorial Perspective',
-  'Content Goals',
-] as const
+/**
+ * The six sections the prompt is contractually required to return.
+ *
+ * ENG-485 — derived, not re-typed. This was a hand-written fourth copy of the section list; the
+ * gap-fill reads the stored set back by the SAME labels, so a divergence would have surfaced as
+ * questions quietly attached to the wrong section rather than as anything an error could report.
+ */
+const REQUIRED_SECTIONS = INTERVIEW_SECTION_LABEL_LIST
 
 export type GenerateQuestionsResult =
   | {

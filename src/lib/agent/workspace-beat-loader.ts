@@ -1,0 +1,44 @@
+/**
+ * ENG-482 — the DB half of the workspace beat. Node-only, deliberately kept apart.
+ *
+ * ⚠ WHY THIS IS ITS OWN FILE. `loadBrandIdentity` reaches `net/safe-fetch`, which uses `undici`,
+ * `node:dns` and `node:crypto`. The pure half (`workspace-beat.ts`) is reached from
+ * `tool-registrations.ts` — the WORKFLOW-SAFE registry, bundled by the Workflow DevKit for a runtime
+ * with no Node.js modules. Keeping the two in one file put that whole chain into the workflow bundle
+ * and failed three deployments in a row:
+ *
+ *   [workflow-node-module-error] You are attempting to use "undici" which depends on Node.js modules
+ *
+ * Only `agent-tools.ts` imports this, and the workflow reaches THAT through
+ * `await import('@/lib/agent/agent-tools')` — a dynamic import, precisely so its Node dependencies
+ * stay out of the static graph. Import this from anywhere the registry can reach and the build
+ * breaks again, silently as far as `tsc` and vitest are concerned.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+
+import { beatFromLensPayload } from './workspace-beat'
+
+/**
+ * Load this workspace's beat. Never throws: a workspace with no lens simply has no beat, and the
+ * scan then behaves exactly as it did before this existed.
+ */
+export async function loadWorkspaceBeat(
+  workspaceId: string,
+  serviceClient: SupabaseClient,
+): Promise<string | null> {
+  try {
+    const brand = await loadBrandIdentity(workspaceId, serviceClient, {
+      withImageBranding: false,
+      // A scan is a READ, not a generation. Without this it would raise "generation ran without the
+      // approved guideline" every time somebody asked what was trending (ENG-316 KTD1).
+      suppressGuidelineApprovalAlert: true,
+    })
+    return beatFromLensPayload(brand.lensPayload)
+  } catch (error) {
+    console.warn('[scan_trending] could not load workspace beat:', (error as Error).message)
+    return null
+  }
+}

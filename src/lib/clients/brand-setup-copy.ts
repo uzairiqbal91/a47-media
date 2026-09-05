@@ -189,3 +189,43 @@ export const WRITING_RULES_CONFIRMED_CURRENT =
 /** A read that did not complete. Never phrased as either good or bad news. */
 export const RULES_REVIEW_UNKNOWN =
   'We could not check the review state just now. Refresh to try again.'
+
+/**
+ * ENG-481 — which outputs each Brand Setup section actually steers, as chips on the overview and
+ * on each screen.
+ *
+ * Static on purpose: the answer comes from reading the generation paths, not from a row. It was
+ * verified 2026-09-03 (see the ENG-481 scope comment) and changes only when a generation path
+ * changes — which is when this list must change with it, or the page lies.
+ *
+ *  - Voice: the House Lens reaches every prompt that writes words — the article writer, the
+ *    carousel and graphic copy passes (and the captions they produce), the audio-script prompts,
+ *    the video storyboard, and the chat assistant's system prompt.
+ *  - Rules: the editorial guideline reaches the same set. Round 2 of ENG-481 wired the three that
+ *    lacked it (the video storyboard, the standalone podcast path, the carousel text-fit rewriter).
+ *  - Look: visual identity, colour overrides, fonts and the logo reach carousels and single
+ *    graphics; the visual brief and watermark reach article hero and body images.
+ *  - Sound: the narration voice reaches video voiceovers; the cloned voice reaches audio pieces.
+ */
+export const BRAND_SECTION_USED_BY: Record<'voice' | 'rules' | 'look' | 'sound', readonly string[]> = {
+  voice: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Chat assistant'],
+  rules: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Chat assistant'],
+  look: ['Carousels', 'Graphics', 'Article images'],
+  sound: ['Video voiceovers', 'Audio'],
+}
+
+/**
+ * KTD10, stated on the Sound screen and its card: these settings shape narration and moving
+ * pictures only. The writer does not read them.
+ */
+export const SOUND_NOT_READ_BY_WRITER =
+  'These shape video and narration only. The writer does not read them, and the chat assistant ' +
+  'can tell you what they say but does not use them to write.'
+
+/** The four sections' names and one-line ledes, shared by the overview cards and the screens. */
+export const BRAND_SECTION_META: Record<'voice' | 'rules' | 'look' | 'sound', { title: string; lede: string }> = {
+  voice: { title: 'Voice', lede: 'How this client writes.' },
+  rules: { title: 'Rules', lede: 'What the writer must and must not do.' },
+  look: { title: 'Look', lede: 'Colours, typefaces, logo, watermark.' },
+  sound: { title: 'Sound', lede: 'The voice that narrates, and how video looks.' },
+}

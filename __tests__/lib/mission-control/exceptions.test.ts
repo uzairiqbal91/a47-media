@@ -64,6 +64,15 @@ function makeClient(tables: Tables, isStaff: boolean | null = true) {
       rows = rows.filter((r) => r[col] === val)
       return builder
     }
+    // The barren-automation lane time-boxes itself with `.gte('created_at', since)`. Applied for
+    // real rather than as a no-op chain, for the same reason `.eq` is: a double that ignored the
+    // bound would let a test "prove" the window while the window did nothing. Fixtures here carry
+    // no `created_at` at all, and an absent value must not silently drop the row — those rows
+    // belong to lanes that never bounded themselves — so a missing column passes the filter.
+    builder.gte = (col: string, val: unknown) => {
+      rows = rows.filter((r) => r[col] === undefined || String(r[col]) >= String(val))
+      return builder
+    }
     builder.then = (resolve: (v: unknown) => unknown) => {
       // count = the FULL matching set. data = at most `limit` of it.
       const count = rows.length

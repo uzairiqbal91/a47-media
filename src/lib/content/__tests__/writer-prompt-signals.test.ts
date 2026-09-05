@@ -228,6 +228,46 @@ describe('statesCountableLimit', () => {
   })
 })
 
+describe('redLinesPromptBlock — the length posture (ENG-549)', () => {
+  it('keeps the ARTICLE wording byte-identical when no posture is given', () => {
+    // The free-form writer takes this path on every chat article and it was already correct. A
+    // default that changed its bytes would be a silent prompt change to every client.
+    expect(redLinesPromptBlock(REAL_GUIDELINE)).toBe(redLinesPromptBlock(REAL_GUIDELINE, 'may_run_long'))
+    expect(redLinesPromptBlock(REAL_GUIDELINE)).toContain('let the piece run long')
+  })
+
+  it('never authorises an overrun on a format with a hard ceiling', () => {
+    // `Tweet Thread N` is "280 characters HARD MAX — no exceptions" and nothing downstream clamps
+    // it, so "let the piece run long" would reach the publish call as an overrun.
+    const hard = redLinesPromptBlock(REAL_GUIDELINE, 'hard_limit')
+    expect(hard).not.toContain('let the piece run long')
+    expect(hard).not.toContain('honour these and let')
+    expect(hard).toMatch(/never by overrunning a stated maximum/)
+  })
+
+  it('still marks the rules ABSOLUTE and still teaches re-attribution', () => {
+    // The whole point of splitting one sentence out instead of withholding the block: the frame is
+    // what makes a client's rule outrank the writer's convenience, and it is as true of a tweet as
+    // of an article. Round 1 of the ENG-549 review dropped all of this to avoid one clause.
+    const hard = redLinesPromptBlock(REAL_GUIDELINE, 'hard_limit')
+    expect(hard).toContain('ABSOLUTE, NOT NEGOTIABLE')
+    expect(hard).toMatch(/not\s+optional under a tight word count/)
+    expect(hard).toContain('RE-ATTRIBUTE it')
+    expect(hard).toMatch(/keep the citation/i)
+    // …and it says how to obey inside the ceiling rather than by dropping a rule.
+    expect(hard).toMatch(/never by dropping a rule/)
+    // It must NOT adjudicate the client-band vs format-MAX conflict — that is a product decision
+    // recorded on ENG-549, and a refactor settling it in one sentence is how such decisions get
+    // made by nobody.
+    expect(hard).not.toMatch(/your format's stated maximum length is a hard limit/i)
+  })
+
+  it('states nothing on either posture when the client has no red lines', () => {
+    expect(redLinesPromptBlock(null, 'hard_limit')).toBe('')
+    expect(redLinesPromptBlock('## §15\n\n- **Things we always do:** Lead with the fact.', 'hard_limit')).toBe('')
+  })
+})
+
 describe('redLinesPromptBlock', () => {
   it('emits an absolute block that outranks the word count', () => {
     const block = redLinesPromptBlock(REAL_GUIDELINE)
@@ -241,6 +281,44 @@ describe('redLinesPromptBlock', () => {
   it('emits nothing at all for a client with no red lines', () => {
     expect(redLinesPromptBlock('## §15\n\n- **Things we always do:** Lead with the fact.')).toBe('')
     expect(redLinesPromptBlock(null)).toBe('')
+  })
+
+  // ─── The 2026-08-31 reformulation (Daman Markets, 23 blocked pieces 08-22..30) ───
+
+  it('tells the writer to re-attribute a finding rather than delete it', () => {
+    const block = redLinesPromptBlock(REAL_GUIDELINE)
+    // 21 of Daman's 23 blocks were `fidelity_refused`: the repair removed the claim, which changes
+    // what the piece says. The prompt has to name the edit that keeps the fact — re-attribution —
+    // or the model reaches for deletion again.
+    expect(block).toMatch(/re-?attribute/i)
+    expect(block).toMatch(/do not delete|Deleting the sentence is the wrong repair/i)
+    expect(block).toMatch(/finding stays a finding/i)
+  })
+
+  it('keeps the citation with the claim when the voice changes', () => {
+    // Re-attribution changes WHO is speaking, never which source the claim rests on. A rewrite
+    // that drops the marker would trade a guideline violation for a sourcing one.
+    expect(redLinesPromptBlock(REAL_GUIDELINE)).toMatch(/keep the citation/i)
+  })
+
+  it('does not settle for telling the writer to avoid the forbidden thing', () => {
+    // NEGATIVE ASSERTION, and the point of this whole change. The measured finding in
+    // `writer-prompt-signals.ts` is that restating a prohibition does not move compliance (~60%
+    // before and after the hoist). A future edit that collapses this section back into "avoid
+    // giving advice" would reproduce the failure while still passing every other test here,
+    // because the ABSOLUTE block above already contains that instruction.
+    const block = redLinesPromptBlock(REAL_GUIDELINE)
+    const guidance = block.slice(block.indexOf('### How to honour these'))
+    expect(guidance.length).toBeGreaterThan(0)
+    // It must show the transformation, not just forbid the output.
+    expect(guidance).toMatch(/The study found|reports the same result/i)
+    expect(guidance).toMatch(/rewrite it as analysis|Describe what happened/i)
+  })
+
+  it('still says nothing for a client with no red lines, guidance included', () => {
+    // The reformulation is scoped to clients that state red lines. A client with none has no
+    // prohibition to reformulate around, and must keep a byte-identical prompt.
+    expect(redLinesPromptBlock('## §15\n\n- **Competitors:** Dawn')).toBe('')
   })
 })
 

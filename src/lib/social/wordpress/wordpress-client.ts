@@ -9,6 +9,7 @@
  */
 
 import { safeFetch, assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
+import { linkifyCitations } from '@/lib/content/citation-links'
 import sharp from 'sharp'
 
 const WORDPRESS_READ_TIMEOUT_MS = 30_000
@@ -90,9 +91,16 @@ function stripLeadingH1(markdown: string): string {
 }
 
 export function markdownToHtml(markdown: string): string {
-  const lines = stripLeadingH1(markdown).split('\n')
+  // Citations first: in-text markers (⁽¹⁾) and the appended `Sources:` list are plain text in the
+  // stored markdown — which is deliberate, since the publish route dedupes the footnote by exact
+  // string and the claim check hashes the body it judged. Linking them HERE keeps those bytes
+  // intact while the published post carries real anchors, so a crawler can see which outlet backs
+  // which claim instead of a paragraph of unlinked URLs.
+  const lines = stripLeadingH1(linkifyCitations(markdown)).split('\n')
   const html: string[] = []
-  let inList = false
+  // Which list we are inside, if any — the sources footnote is an ORDERED list and used to fall
+  // through to <p>, which is what turned the numbered citations into loose paragraphs.
+  let listTag: 'ul' | 'ol' | null = null
 
   // Escape ambient text FIRST, then apply markdown formatting. The generated tags
   // (<strong>/<em>/<code>/<a>) are intentional; anything else the source contained
@@ -109,14 +117,32 @@ export function markdownToHtml(markdown: string): string {
       .replace(/\*(.+?)\*/g, '<em>$1</em>')
       .replace(/`(.+?)`/g, '<code>$1</code>')
 
+  const closeList = () => {
+    if (listTag) { html.push(`</${listTag}>`); listTag = null }
+  }
+  const openList = (tag: 'ul' | 'ol', start?: number) => {
+    if (listTag === tag) return
+    closeList()
+    html.push(tag === 'ol' && start && start !== 1 ? `<ol start="${start}">` : `<${tag}>`)
+    listTag = tag
+  }
+
   for (const raw of lines) {
     const line = raw.trimEnd()
 
     const heading = line.match(/^(#{1,6})\s+(.*)/)
     if (heading) {
-      if (inList) { html.push('</ul>'); inList = false }
+      closeList()
       const level = heading[1].length
       html.push(`<h${level}>${inlineFormat(heading[2])}</h${level}>`)
+      continue
+    }
+
+    // A thematic break — the rule the sources footnote opens with. It used to render as a literal
+    // "---" paragraph above the citations.
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
+      closeList()
+      html.push('<hr />')
       continue
     }
 
@@ -125,7 +151,7 @@ export function markdownToHtml(markdown: string): string {
     // URL as literal text). Empty alt is allowed.
     const image = line.trimStart().match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/)
     if (image) {
-      if (inList) { html.push('</ul>'); inList = false }
+      closeList()
       html.push(
         `<figure style="margin:1.5rem 0;"><img src="${escapeXml(image[2])}" alt="${escapeXml(image[1] || 'Story image')}" style="display:block;width:100%;height:auto;max-width:100%;" /></figure>`,
       )
@@ -134,12 +160,21 @@ export function markdownToHtml(markdown: string): string {
 
     const listItem = line.match(/^[-*]\s+(.*)/)
     if (listItem) {
-      if (!inList) { html.push('<ul>'); inList = true }
+      openList('ul')
       html.push(`<li>${inlineFormat(listItem[1])}</li>`)
       continue
     }
 
-    if (inList) { html.push('</ul>'); inList = false }
+    // Ordered list — `1. …`. The numbers come from <ol>, not from the text, so a footnote that
+    // starts at 1 keeps its numbering even when WordPress's theme restyles the list.
+    const orderedItem = line.match(/^(\d{1,3})[.)]\s+(.*)/)
+    if (orderedItem) {
+      openList('ol', Number(orderedItem[1]))
+      html.push(`<li>${inlineFormat(orderedItem[2])}</li>`)
+      continue
+    }
+
+    closeList()
 
     if (line.trim() === '') {
       html.push('')
@@ -149,7 +184,7 @@ export function markdownToHtml(markdown: string): string {
     html.push(`<p>${inlineFormat(line)}</p>`)
   }
 
-  if (inList) html.push('</ul>')
+  closeList()
 
   return html.join('\n')
 }

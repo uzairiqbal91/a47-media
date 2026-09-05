@@ -105,6 +105,22 @@ export interface OpenRouterCompletion {
     completionTokens: number | null
     totalTokens: number | null
   } | null
+  /**
+   * ENG-482 — the `url_citation` URLs the live-search plugin actually retrieved, in order.
+   *
+   * ⚠ THIS IS THE SEARCH ENVELOPE, NOT THE MODEL'S ANSWER. Measured on 2026-09-03: a scan that
+   * correctly reported finding nothing still carried 8 x.com citations, and a Reddit scan that
+   * refused carried 29. Rendering this array as "what the answer is based on" therefore shows
+   * evidence under a result that has none.
+   *
+   * Its one honest use is the reverse: as an allow-list of URLs search genuinely returned, against
+   * which a URL the MODEL wrote can be checked before it is shown to anyone.
+   *
+   * OPTIONAL on the type, always emitted by the caller. A pure widening: every fixture that built an
+   * `OpenRouterCompletion` before this field existed still type-checks, and a consumer that treats a
+   * missing array as "search corroborated nothing" fails in the safe direction.
+   */
+  annotationUrls?: readonly string[]
 }
 
 /**
@@ -222,11 +238,27 @@ async function callOpenRouterBaseDetailed(
             totalTokens: typeof responseUsage.total_tokens === 'number' ? responseUsage.total_tokens : null,
           }
         : null
+      // ENG-482 — the live-search citation envelope. Absent on every non-search call, so this is
+      // an empty array for the existing callers rather than a shape change they can notice.
+      const rawAnnotations = data.choices[0].message.annotations
+      const annotationUrls: string[] = Array.isArray(rawAnnotations)
+        ? rawAnnotations
+            .map((a: unknown) => {
+              if (!a || typeof a !== 'object') return null
+              const entry = a as { type?: unknown; url_citation?: { url?: unknown } }
+              if (entry.type !== 'url_citation') return null
+              const url = entry.url_citation?.url
+              return typeof url === 'string' && url.length > 0 && url.length <= 4_000 ? url : null
+            })
+            .filter((u): u is string => u !== null)
+        : []
+
       return {
         content: messageContent,
         finishReason: data.choices[0].finish_reason ?? null,
         model: typeof data.model === 'string' ? data.model : null,
         usage,
+        annotationUrls,
       }
     } catch (error) {
       lastError = error as Error
@@ -429,6 +461,65 @@ export async function callOpenRouterWithFinishReason(
     ...(provider && { provider }),
   }
   return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries)
+}
+
+/**
+ * ENG-482 — a live-search completion that keeps its citations.
+ *
+ * ── Why this is not an option on `callOpenRouter` ──
+ * `plugins` and `x_search_filter` are search-only request fields, and the thing that makes them
+ * worth a separate entry point is the RETURN: every other caller throws the citation envelope away,
+ * and a trend scan is the one caller that must inspect it. Keeping it separate means no existing
+ * caller's payload grows a field the gateway would price.
+ *
+ * ── `x_search_filter` is why the window is a server value ──
+ * OpenRouter adds xAI's native `x_search` tool for Grok models, and `from_date`/`to_date` are the
+ * only enforceable recency bound available on any of these platforms. They are ISO dates, which is
+ * exactly the shape `research_topic`'s schema carries a scar about (ENG-335 R2: the model guessed
+ * the year, guessed wrong, and search returned a 17-month-old story). So the dates are DERIVED FROM
+ * THE CLOCK by the caller and never accepted from the model.
+ */
+export interface OpenRouterLiveSearchOptions {
+  temperature?: number
+  maxTokens?: number
+  model?: string
+  timeout?: number
+  maxRetries?: number
+  responseFormat?: OpenRouterResponseFormat
+  /** Server-derived ISO dates (YYYY-MM-DD). Applies to X search only; other hosts ignore it. */
+  xSearchFilter?: { from_date?: string; to_date?: string }
+}
+
+export async function callOpenRouterLiveSearch(
+  systemPrompt: string,
+  userPrompt: string,
+  options: OpenRouterLiveSearchOptions = {},
+): Promise<OpenRouterCompletion> {
+  const {
+    temperature = 0.2,
+    maxTokens = 4096,
+    model = GROK_SEARCH_MODEL,
+    timeout = 120_000,
+    maxRetries,
+    responseFormat,
+    xSearchFilter,
+  } = options
+
+  const payload = {
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+    plugins: [{ id: 'web' }],
+    ...(responseFormat && { response_format: responseFormat }),
+    ...(xSearchFilter && { x_search_filter: xSearchFilter }),
+  }
+
+  return callOpenRouterBaseDetailed(payload, timeout, 'live-search', maxRetries)
 }
 
 /**

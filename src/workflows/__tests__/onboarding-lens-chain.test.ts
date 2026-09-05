@@ -242,18 +242,29 @@ describe('the sample-voice stage (R2, R10)', () => {
 })
 
 describe('the master-lens stage (R11, R29, AE9)', () => {
-  it('runs Q&A then Master Lens and enqueues the advisory review', async () => {
+  it('runs Q&A then Master Lens', async () => {
     await run('master_lens')
 
     expect(generateQaLensForClient).toHaveBeenCalledTimes(1)
     expect(generateMasterLensForClient).toHaveBeenCalledTimes(1)
     expect(rowFor('master_lens')?.status).toBe('completed')
-    expect(enqueueLensReview).toHaveBeenCalledWith({
-      workspaceId: WS,
-      lensId: 'lens-3',
-      lensVersionId: 'v-master',
-      trigger: 'auto',
-    })
+  })
+
+  it('ENG-477: does NOT queue a review for a lens no human has touched', async () => {
+    // This inverts ENG-404 U12, deliberately. That version fired an advisory review on every
+    // generated Master Lens, on the reasoning that a contradiction is cheapest to fix early.
+    //
+    // What that produced on screen: a review task appearing before the operator had read the
+    // document, asking them to adjudicate something the generator had just written — and returning
+    // on every page refresh, because the run row persists. Reported from a live run-through: "why
+    // does the lens review screen come up again? I did not make any changes to the lens."
+    //
+    // A freshly generated lens contains nothing a human wrote. Checking it for coherence belongs
+    // inside generation. A REVIEW is what a human asks for after editing, behind an explicit
+    // control — which is the only remaining trigger.
+    await run('master_lens')
+
+    expect(enqueueLensReview).not.toHaveBeenCalled()
   })
 
   it('R14: builds the rulebook from the first Master Lens, so the board can complete', async () => {

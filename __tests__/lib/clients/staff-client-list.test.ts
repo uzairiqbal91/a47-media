@@ -1,6 +1,16 @@
 /**
  * `listStaffClientWorkspaces` — the cross-staff sidebar list, and the staff flag it returns.
  *
+ * ─── The gate is GO-LIVE, not the Definitive lens (ENG-477) ───
+ *
+ * Those were the same fact until the voice guide started being settled on onboarding screen 4,
+ * three screens before the client goes live. The sidebar then listed clients nobody had launched —
+ * Andre, fifth run-through: *"it should not feature on the sidebar until the go-live button on the
+ * last screen has been clicked."*
+ *
+ * So the fixtures below carry `onboarding_status`, and a workspace with a Definitive lens that has
+ * NOT gone live is the case that would have passed under the old gate and must fail under this one.
+ *
  * The flag exists because it CANNOT be inferred from the list. A staff member with no
  * Definitive-lens clients gets an empty list, and so does a non-staff user; a caller that read
  * "empty means not staff" would hide the Mission Control tab from exactly the staff member who has
@@ -20,6 +30,18 @@ import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 const USER = 'user-1'
 const LENS_DEFINITIVE = 'lens-definitive'
 const LENS_DRAFT = 'lens-draft'
+
+/** A workspace row as the query returns it. `onboarding_status` is what the gate reads. */
+function ws(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'w-1',
+    name: 'Live',
+    slug: 'live',
+    lens_id: LENS_DEFINITIVE,
+    onboarding_status: 'onboarded',
+    ...overrides,
+  }
+}
 
 interface Fixture {
   isStaff?: boolean | null
@@ -66,12 +88,12 @@ function makeService(fx: Fixture) {
 beforeEach(() => vi.clearAllMocks())
 
 describe('listStaffClientWorkspaces', () => {
-  it('returns isStaff true with the Definitive-lens clients', async () => {
+  it('returns isStaff true with the clients that have gone live', async () => {
     const service = makeService({
       workspaces: [
-        { id: 'w-1', name: 'Live', slug: 'live', lens_id: LENS_DEFINITIVE },
-        { id: 'w-2', name: 'Draft', slug: 'draft', lens_id: LENS_DRAFT },
-        { id: 'w-3', name: 'No lens', slug: 'none', lens_id: null },
+        ws({ id: 'w-1' }),
+        ws({ id: 'w-2', name: 'Draft', slug: 'draft', lens_id: LENS_DRAFT, onboarding_status: 'onboarding' }),
+        ws({ id: 'w-3', name: 'No lens', slug: 'none', lens_id: null, onboarding_status: 'onboarding' }),
       ],
       definitiveLensIds: [LENS_DEFINITIVE],
     })
@@ -81,6 +103,30 @@ describe('listStaffClientWorkspaces', () => {
 
     expect(result.isStaff).toBe(true)
     expect(result.workspaces.map((w) => w.id)).toEqual(['w-1'])
+  })
+
+  it('HIDES a client whose voice guide is settled but who has not gone live', async () => {
+    // The ENG-477 regression, exactly: onboarding screen 4 promotes the lens, so this workspace has
+    // a Definitive one while sitting three screens from go-live. Under the old Definitive gate it
+    // appeared in every staff member's sidebar mid-onboarding.
+    const service = makeService({
+      workspaces: [ws({ id: 'w-mid', name: 'Torchlight 7', onboarding_status: 'onboarding' })],
+      definitiveLensIds: [LENS_DEFINITIVE],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    expect((await listStaffClientWorkspaces(USER)).workspaces).toEqual([])
+  })
+
+  it('fails CLOSED on an unrecognised status', async () => {
+    // `isWorkspaceUnlocked` is an equality on 'onboarded'. A null, a typo or a future third value
+    // must keep the client out of the sidebar rather than into it.
+    for (const onboarding_status of [null, undefined, '', 'ONBOARDED', 'live']) {
+      const service = makeService({ workspaces: [ws({ onboarding_status })] })
+      vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+      expect((await listStaffClientWorkspaces(USER)).workspaces, String(onboarding_status)).toEqual([])
+    }
   })
 
   it('returns isStaff TRUE with an empty list for a staff member with no live clients', async () => {
@@ -94,9 +140,11 @@ describe('listStaffClientWorkspaces', () => {
     expect(result).toEqual({ isStaff: true, workspaces: [] })
   })
 
-  it('returns isStaff true when every client is still pre-Definitive', async () => {
+  it('returns isStaff true when no client has gone live yet', async () => {
     const service = makeService({
-      workspaces: [{ id: 'w-2', name: 'Draft', slug: 'draft', lens_id: LENS_DRAFT }],
+      workspaces: [
+        ws({ id: 'w-2', name: 'Draft', slug: 'draft', lens_id: LENS_DRAFT, onboarding_status: 'onboarding' }),
+      ],
       definitiveLensIds: [],
     })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)

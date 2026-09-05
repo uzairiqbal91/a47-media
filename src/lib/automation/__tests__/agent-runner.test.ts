@@ -9,6 +9,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
+  HEADLESS_DIRECTIVE,
   HEADLESS_FORBIDDEN_TOOLS,
   runWorkspaceAgentTurn,
 } from '@/lib/automation/agent-runner'
@@ -106,6 +107,79 @@ describe('runWorkspaceAgentTurn', () => {
       p_forbidden_tools: HEADLESS_FORBIDDEN_TOOLS,
     }))
     expect(dispatchTask).toHaveBeenCalledWith(TASK)
+  })
+
+  /**
+   * The nine-hour Shahroz outage (2026-08-30): a topic-less automation instruction, an agent that
+   * went straight to `generate`, a refusal it reissued unchanged, and "I'm experiencing a technical
+   * failure with the content generation system" told to the client nine times while nothing was
+   * broken.
+   *
+   * These assert the standing order that arrives WITH the instruction, because the refusal text
+   * that arrives after it demonstrably did not hold — `articleNotFoundGuidance` was written for an
+   * earlier instance of the same loop and the agent talked past it again.
+   *
+   * Asserting the CLAUSES, not the exact sentence: reword the directive freely, but a rewrite that
+   * drops research-first, drops the topic-less case, or stops forbidding the invented outage is the
+   * outage shipping again, and that is what must fail here.
+   */
+  describe('the headless standing order (Shahroz outage, 2026-08-30)', () => {
+    async function dispatchedInstruction(instruction: string): Promise<string> {
+      actorOk()
+      const c = client()
+      await runWorkspaceAgentTurn({
+        workspaceId: WS,
+        ownerUserId: OWNER,
+        instruction,
+        serviceClient: c.value,
+        dispatchTask: vi.fn().mockResolvedValue({ taskId: TASK, started: true, won: true }),
+      })
+      const [, args] = c.rpc.mock.calls[0] as [string, { p_instruction: string }]
+      return args.p_instruction
+    }
+
+    it("orders research BEFORE generate, so a topic-less brief cannot dead-end at the refusal", async () => {
+      const sent = await dispatchedInstruction('write a post about my expertise')
+      expect(sent).toMatch(/research_topic/)
+      expect(sent).toMatch(/before generate/i)
+    })
+
+    it('tells the agent a brief naming no story is still a research task — the exact Shahroz shape', async () => {
+      // "Create a linkedin post about my topics of expertise" names nothing to research, and the
+      // agent read that as permission to skip research entirely. Without this clause the
+      // research-first rule reads as inapplicable precisely when it is needed most.
+      const sent = await dispatchedInstruction('Create a linkedin post about my topics of expertise')
+      expect(sent).toMatch(/names no story/i)
+      expect(sent).toMatch(/never a reason to skip/i)
+    })
+
+    it('forbids the two behaviours that turned one refusal into nine silent hours', async () => {
+      const sent = await dispatchedInstruction('write a post')
+      // 1. Reissuing the identical call — the loop itself.
+      expect(sent).toMatch(/never reissue an identical failing call/i)
+      // 2. Reporting an outage that never happened — what reached the client.
+      expect(sent).toMatch(/never tell the operator a backend, system or technical fault/i)
+      // And a refusal is framed as actionable, not as breakage.
+      expect(sent).toMatch(/instruction to follow, not a fault to report/i)
+    })
+
+    it("keeps the operator's own instruction verbatim and first, with the directive appended", async () => {
+      // The directive must never displace or paraphrase the brief the client actually wrote.
+      const brief = 'Produce a roughly 600-word evergreen piece on GCC currency pegs.'
+      const sent = await dispatchedInstruction(brief)
+      expect(sent.startsWith(brief)).toBe(true)
+      expect(sent).toBe(`${brief}\n\n${HEADLESS_DIRECTIVE}`)
+    })
+
+    it('keeps the pre-existing guardrails that were already load-bearing', async () => {
+      // ENG-176 / the reframe-as-opinion ban and the never-publish rule predate this change and
+      // must survive it — a directive rewrite is exactly how a safety clause goes missing.
+      const sent = await dispatchedInstruction('write a post')
+      expect(sent).toMatch(/never publish/i)
+      expect(sent).toMatch(/stop rather than reframing the request as opinion/i)
+      expect(sent).toMatch(/do not ask clarifying questions/i)
+      expect(sent).toMatch(/exactly one on-brand draft/i)
+    })
   })
 
   it('reports dispatch failures without reviving the deleted in-request loop', async () => {

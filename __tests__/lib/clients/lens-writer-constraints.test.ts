@@ -19,6 +19,7 @@ import {
   COLUMNS_NOT_WRITTEN_BY_CONFIRMATION,
   confirmingWouldArmArticleBand,
   confirmingWouldArmRequirements,
+  constraintsAreConfirmed,
   WRITER_CONSTRAINT_COLUMNS,
   WRITER_CONSTRAINT_SELECT,
   buildConfirmationPatch,
@@ -982,5 +983,112 @@ describe('confirmingWouldArmArticleBand', () => {
   it('is TRUE when the promoted-version read failed, on the same fail-toward-consent discipline', () => {
     expect(confirmingWouldArmArticleBand(null, BAND)).toBe(true)
     expect(confirmingWouldArmArticleBand(undefined, BAND)).toBe(true)
+  })
+})
+
+
+/**
+ * ENG-477 — "have the writing limits been confirmed?"
+ *
+ * This predicate exists because the obvious expression was wrong in production. The onboarding page
+ * gated on `Boolean(applied)` — which is true whenever the approved-version read merely SUCCEEDED —
+ * so the gate that was meant to hold a client at the guideline screen was open from the start, and
+ * an operator reached the go-live screen with no rules written and nothing confirmed.
+ *
+ * The tests below are all about which input answers which question.
+ */
+describe('constraintsAreConfirmed', () => {
+  it('is true only when the attestation is present', () => {
+    expect(
+      constraintsAreConfirmed({ ok: true, confirmed: { confirmationCoverage: 'complete' } }),
+    ).toBe(true)
+  })
+
+  it('is false when nothing has been confirmed, however healthy the read was', () => {
+    // The state an onboarding workspace sits in for most of the flow: the read worked, and the
+    // answer it returned is "nobody has confirmed anything".
+    expect(constraintsAreConfirmed({ ok: true, confirmed: null })).toBe(false)
+  })
+
+  it('counts a LEGACY confirmation as confirmed', () => {
+    // A legacy confirmation is a real one: a person looked at the values that existed then. It arms
+    // fewer checkers (see `confirmingWouldArmRequirements`), which is a different question from
+    // whether anybody agreed.
+    expect(
+      constraintsAreConfirmed({ ok: true, confirmed: { confirmationCoverage: 'legacy' } }),
+    ).toBe(true)
+  })
+
+  it('is false when the read FAILED — "we could not find out" never releases a gate', () => {
+    // The other side of this answer takes a client live. Fail closed.
+    expect(constraintsAreConfirmed({ ok: false })).toBe(false)
+  })
+
+  it('is false for a missing state', () => {
+    expect(constraintsAreConfirmed(null)).toBe(false)
+    expect(constraintsAreConfirmed(undefined)).toBe(false)
+  })
+})
+
+
+/**
+ * ENG-477 — the shortest/longest boxes, seeded from the client's own samples.
+ *
+ * Andre, sixth run-through: *"it should have placeholders already in the box, as guided by the
+ * sample articles themselves."* Those two fields were the only ones that came up blank, because the
+ * band had no source but the client's §15.
+ *
+ * The precedence is the whole point: their own stated rule outranks arithmetic over three samples,
+ * and arithmetic over three samples outranks nothing at all. There is still NO house default — a
+ * band from nowhere would hold a client to a word cap they never agreed to, on a gate that refuses
+ * publishing.
+ */
+describe('prefillFromExtraction — the article band', () => {
+  it('leaves the band empty when there is nothing to derive it from', () => {
+    // Today's behaviour for every caller that passes no samples. Not a regression: an unstated band
+    // is `null`, which checks nothing.
+    const filled = prefillFromExtraction(null)
+
+    expect(filled.articleMinWords).toBeNull()
+    expect(filled.articleMaxWords).toBeNull()
+  })
+
+  it('seeds the band from the measured sample average', () => {
+    // ±15% around 1000, rounded to the nearest 25 — the band `suggestedArticleWordBand` was written
+    // for and which nothing called until now.
+    const filled = prefillFromExtraction(null, null, 1000)
+
+    expect(filled.articleMinWords).toBe(850)
+    expect(filled.articleMaxWords).toBe(1150)
+  })
+
+  it('lets the client\u2019s OWN stated band outrank the samples', () => {
+    // Their §15 is the client writing their own rule; the seed is arithmetic over three pieces of
+    // their writing. The rule wins.
+    const filled = prefillFromExtraction(
+      null,
+      {
+        articleMinWords: { value: 600, sourceLine: 'Articles run 600-800 words.' },
+        articleMaxWords: { value: 800, sourceLine: 'Articles run 600-800 words.' },
+      } as never,
+      1000,
+    )
+
+    expect(filled.articleMinWords).toBe(600)
+    expect(filled.articleMaxWords).toBe(800)
+  })
+
+  it('clamps an implausible average rather than seeding a band the save would refuse', () => {
+    // `suggestedArticleWordBand` clamps to the plausibility bounds the DB CHECK enforces.
+    const filled = prefillFromExtraction(null, null, 100_000)
+
+    expect(filled.articleMaxWords).toBeLessThanOrEqual(3000)
+  })
+
+  it('ignores a null average', () => {
+    const filled = prefillFromExtraction(null, null, null)
+
+    expect(filled.articleMinWords).toBeNull()
+    expect(filled.articleMaxWords).toBeNull()
   })
 })

@@ -26,6 +26,8 @@ tags: [master-lens, stale-client-state, json-payload-vs-column, prop-sync-effect
 
 > **Sequel (ENG-173, PR #456, merged 2026-07-25).** The duplicate this doc is about **no longer exists.** PR #442 (below) kept `json_payload.is_definitive` as a documented cache; ENG-173 deleted the key from every row and from every writer, leaving `lens_versions.is_definitive` as the only source of truth. Everything below is the incident as it happened and is preserved as such — but do not copy its Solution snippets into new code, and see the marked notes for what changed. A same-day re-measurement also showed the divergence was worse than this doc's numbers suggest.
 
+> **2026-08-26 (U10, commit `6b0075f2`).** The UI surfaces this doc describes are gone: `MasterLensStep.tsx`, `PipelineStepper.tsx`, `WizardAccordion` (`src/components/ui/wizard-accordion.tsx`) and the standalone promote route `/api/clients/[workspaceId]/master-lens/[lensId]/definitive` were all deleted with the onboarding wizard. `promote_master_to_definitive` is now reached from the onboarding receipt and the lens-saved workflow. Every code anchor below that names one of those four is historical. The Prevention rules are not — they are about JSONB duplication, fixture shape, optimistic-state placement and plpgsql field resolution, none of which depended on the wizard.
+
 ## Problem
 
 An account manager ticked "Mark this Master Lens as Definitive" and clicked Submit. The promotion succeeded and persisted, but the UI showed no change at all — so the AM clicked Submit a second time and got an HTTP 500. Two independent defects stacked: a plpgsql branch that referenced a column `lens_versions` does not have, and a UI that read `json_payload.is_definitive` — a stale generate-time copy — instead of the `lens_versions.is_definitive` COLUMN the promotion actually writes.
@@ -98,7 +100,7 @@ function masterLens(opts = {}) {
 }
 ```
 
-That shape does not exist in production. The prop is built by `getCurrentLensVersion`, whose select list is `'id, version_number, json_payload'` (`src/lib/clients/lens-persistence.ts:231`) — the `is_definitive` column is never read — and the payload's copy is seeded `false` at generate time and never updated. The test was hand-built, self-consistent, and green, and it certified exactly the behaviour that was broken. **A fixture is an assertion about the server's response shape, and this one was never checked against the server.** One `SELECT` (below) would have falsified it.
+That shape does not exist in production. The prop is built by `getCurrentLensVersion`, whose select list is `'id, version_number, json_payload'` (`src/lib/clients/lens-persistence.ts:241`) — the `is_definitive` column is never read — and the payload's copy is seeded `false` at generate time and never updated. The test was hand-built, self-consistent, and green, and it certified exactly the behaviour that was broken. **A fixture is an assertion about the server's response shape, and this one was never checked against the server.** One `SELECT` (below) would have falsified it.
 
 ### Smaller dead ends worth recording
 
@@ -180,7 +182,7 @@ const definitiveSet =
 **The root cause is a JSONB copy of a column, where only the column is ever updated.** Four code sites, each individually reasonable, compose into a value that is false for every Definitive lens in the database:
 
 1. `master-lens-generator.ts` seeded `is_definitive: false` into `json_payload` at generate time. *(ENG-173 removed this line; the generator no longer writes the key.)*
-2. `getCurrentLensVersion` selects only `id, version_number, json_payload` (`src/lib/clients/lens-persistence.ts:231`) — the column is never fetched into the UI's prop. *(Still true — this is why the flag has to arrive as a separate prop.)*
+2. `getCurrentLensVersion` selects only `id, version_number, json_payload` (`src/lib/clients/lens-persistence.ts:241`) — the column is never fetched into the UI's prop. *(Still true — this is why the flag has to arrive as a separate prop.)*
 3. The promotion RPC does `UPDATE lens_versions SET is_definitive = true` — the **column only**. Nothing rewrites the payload key.
 4. The UI read `payload.is_definitive`. *(No longer — see the superseded note above.)*
 
@@ -236,3 +238,4 @@ The corollary, learned the same day: **one measurement is a snapshot, not the sh
 - [`../integration-issues/mission-control-clients-definitive-lens-visibility.md`](../integration-issues/mission-control-clients-definitive-lens-visibility.md) — same `is_definitive` flag, read server-side by a list/gate query rather than client UI state. Different root cause; useful when auditing all consumers of the flag.
 - [`../security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](../security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md) — the other incident on this same RPC, a grants/privilege bug rather than a column-existence one. Also carries the corrected `CREATE OR REPLACE` ACL semantics that this PR's migration relied on.
 - [`../best-practices/structural-test-guards-that-match-the-import-not-the-call.md`](../best-practices/structural-test-guards-that-match-the-import-not-the-call.md) — the general treatment of vacuous guards. The green-against-a-fiction test above is one of its named mechanisms — the census has been extended several times since, so read it for the current set rather than a count transcribed here. ENG-173's follow-up review found two more in the very code that replaced this doc's fix.
+- [A stale copy of a wholesale-written JSONB column reverts the field another control just set](../logic-errors/a-stale-copy-of-a-wholesale-written-jsonb-column-reverts-the-field-another-control-just-set.md) — the descendant, and the case this doc's rule does **not** cover. "Read the writer, not the reader" assumes a JSONB key that *duplicates* a column. There, a JSONB key and a separate column were two **different** fields coupled by a server-side mutual-exclusion rule: nothing was duplicated, so there was no duplicate to drop, and the remedy is per-field ownership at the write instead.

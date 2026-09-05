@@ -22,39 +22,35 @@ import {
   resolveVideoConfig,
   serializeVideoConfig,
   defaultVideoConfig,
-  VIDEO_QUALITY_TIERS,
   type VideoConfig,
 } from '@/lib/brand/video-config'
-import type { StoryRenderModel } from '@/lib/story-studio/model-routing'
 
 /**
- * Brand tab · Video config — the operator sets the agent's native-video defaults (voice,
- * visual style, aspect ratio, preferred model + quality tier). Persisted to `brand_kits.video_config`
- * via the workspace brand-kit route; read by the agent through `loadBrandIdentity().video`. Any field
- * left "native default" resolves to the tooling default at read time (U1).
+ * Brand Setup · Sound — how video LOOKS: visual style and aspect ratio.
+ *
+ * The narration voice picker that used to live here is gone (ENG-481 PR 2). It wrote the same
+ * `video_config.voiceSlug` the brand voice now owns, so leaving it would have been two controls
+ * for one setting, on one screen, disagreeing. Persisted to `brand_kits.video_config` via the workspace brand-kit
+ * route; read by the agent through `loadBrandIdentity().video`. Any field left "native default"
+ * resolves to the tooling default at read time (U1).
+ *
+ * ─── Two fields are stored but no longer offered (ENG-481) ───
+ *
+ * `preferredModel` and `qualityTier` are read by NOTHING when a video is made
+ * (`submit-single-scene.ts` says so in a comment; the multi-scene path never picked them up). A
+ * control that saves a value no path reads is a promise the page cannot keep, so the two pickers
+ * are gone. The fields stay in `VideoConfig` and in the state this component holds, because the
+ * brand-kit route REPLACES `video_config` wholesale on save — dropping them from state would wipe
+ * a stored value on the next Save. Stored values round-trip untouched.
  *
  * Voice picker holds slug + display name only — the raw voice id stays server-side (voice-id security
  * rule).
  */
 
-interface VoiceOption {
-  slug: string
-  name: string
-}
-
-// Preferred-model choices (a picker, not the render truth — "Auto" passes no override and lets the
-// agent route per shot). `value` is typed to StoryRenderModel so this hand-curated subset can't
-// drift to a non-existent model id without a compile error.
-const MODEL_OPTIONS: Array<{ value: StoryRenderModel; label: string }> = [
-  { value: 'seedance-2-0', label: 'Seedance 2.0 (scene video)' },
-  { value: 'happyhorse-1.1-r2v', label: 'HappyHorse (photoreal + character)' },
-]
-
 const NONE = '__none__'
 
 export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
   const [config, setConfig] = useState<VideoConfig>(defaultVideoConfig())
-  const [voices, setVoices] = useState<VoiceOption[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
@@ -63,17 +59,15 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
     let cancelled = false
     async function load() {
       try {
-        const [kitRes, voicesRes] = await Promise.all([
-          fetch(`/api/w/${workspaceId}/brand-kit`),
-          fetch(`/api/video-voices`),
-        ])
+        const kitRes = await fetch(`/api/w/${workspaceId}/brand-kit`)
         if (!cancelled && kitRes.ok) {
           const data = await kitRes.json()
+          // The voice is NOT this panel's to hold. It lives on the brand voice picker, which can
+          // change it after this component mounted, leaving the copy here stale. The write
+          // DISCARDS any voice riding in `video_config` and keeps the stored one, whether or not
+          // this happens to name one, so nothing sent from here can move the voice — see the
+          // `narration_voice` note in `brand-kit/route.ts`.
           setConfig(resolveVideoConfig(data?.brandKit?.video_config))
-        }
-        if (!cancelled && voicesRes.ok) {
-          const data = await voicesRes.json()
-          setVoices(Array.isArray(data?.voices) ? data.voices : [])
         }
       } catch (err) {
         console.error('[VideoConfigSection] load error:', err)
@@ -124,40 +118,17 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
     <section className="space-y-4" aria-label="Video config">
       <div className="flex items-center gap-2">
         <Clapperboard className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-display text-base font-semibold text-foreground">Video</h3>
+        <h3 className="font-display text-base font-semibold text-foreground">How video looks</h3>
       </div>
       <p className="font-sans text-sm text-muted-foreground">
-        Defaults the agent uses when it makes a video in this workspace. Anything left on
-        &ldquo;Native default&rdquo; falls back to the tooling default.
+        How video looks. The voice that narrates it is the brand voice above.
       </p>
       <p className="font-sans text-xs text-muted-foreground">
-        Voice and aspect ratio apply now. Preferred model, quality tier and visual style
-        steer the multi-scene pipeline as it rolls out — quick single-scene clips use
-        the default engine for now.
+        Aspect ratio applies to every video. Visual style steers the multi-scene pipeline; quick
+        single-scene clips use the default engine for now.
       </p>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {/* Voice */}
-        <div className="space-y-1.5">
-          <Label htmlFor="vc-voice">Narration voice</Label>
-          <Select
-            value={config.voiceSlug ?? NONE}
-            onValueChange={(v) => update('voiceSlug', v === NONE ? null : v)}
-          >
-            <SelectTrigger id="vc-voice">
-              <SelectValue placeholder="Native default" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>Native default</SelectItem>
-              {voices.map((v) => (
-                <SelectItem key={v.slug} value={v.slug}>
-                  {v.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
         {/* Visual style */}
         <div className="space-y-1.5">
           <Label htmlFor="vc-style">Visual style</Label>
@@ -201,49 +172,6 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
           </Select>
         </div>
 
-        {/* Preferred model */}
-        <div className="space-y-1.5">
-          <Label htmlFor="vc-model">Preferred model</Label>
-          <Select
-            value={config.preferredModel ?? NONE}
-            onValueChange={(v) => update('preferredModel', v === NONE ? null : v)}
-          >
-            <SelectTrigger id="vc-model">
-              <SelectValue placeholder="Auto" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>Auto (recommended)</SelectItem>
-              {MODEL_OPTIONS.map((m) => (
-                <SelectItem key={m.value} value={m.value}>
-                  {m.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        {/* Quality tier */}
-        <div className="space-y-1.5">
-          <Label htmlFor="vc-quality">Quality tier</Label>
-          <Select
-            value={config.qualityTier ?? NONE}
-            onValueChange={(v) =>
-              update('qualityTier', v === NONE ? null : (v as VideoConfig['qualityTier']))
-            }
-          >
-            <SelectTrigger id="vc-quality">
-              <SelectValue placeholder="Native default" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>Native default</SelectItem>
-              {VIDEO_QUALITY_TIERS.map((q) => (
-                <SelectItem key={q} value={q}>
-                  {q}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
       </div>
 
       <div className="flex items-center gap-3">

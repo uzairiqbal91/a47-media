@@ -17,7 +17,17 @@ import {
   type AbsoluteTextItem,
 } from '@/lib/content/overlay-text-layer'
 import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/carousel-satori-fonts'
-import { wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
+import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
+import {
+  DEFAULT_CAROUSEL_LOGO_BOX,
+  type CarouselSafeAreaContract,
+  type CarouselTextSlotName,
+} from '@/lib/content/carousel-safe-areas'
+import {
+  evaluateCarouselSafeAreaFit,
+  type CarouselSafeAreaAudit,
+  type CarouselTextPlacement,
+} from '@/lib/content/carousel-safe-area-audit'
 import type { CarouselRenderSlide, CarouselRenderTheme } from '@/lib/content/carousel-render-contract'
 import type {
   CarouselReferenceLayout,
@@ -40,6 +50,8 @@ export interface SatoriSlideMetrics {
   /** The faces that actually typeset — the export's font report reads this, never guesses. */
   fontsUsed: { headline: string | null; body: string | null }
   uploadedFont: 'used' | 'unusable' | 'absent'
+  /** Geometry verdict for what was actually painted (ENG-416). Absent when no contract was supplied. */
+  safeArea: CarouselSafeAreaAudit | null
   /** Resolved semantic colours are persisted with render QA so audits can compare scan vs output. */
   colorsUsed: {
     headlineRequested: string | null
@@ -63,8 +75,9 @@ export interface ComposeSatoriSlideResult {
   metrics: SatoriSlideMetrics
 }
 
-/** Same default the Canva export uses when no measured logo slot exists. */
-export const DEFAULT_LAYERED_LOGO_BOX = { x: 0.82, y: 0.04, width: 0.14, height: 0.12 } as const
+/** Same default the Canva export uses when no measured logo slot exists. One spelling, shared
+ *  with the safe-area contract that keeps text off it. */
+export const DEFAULT_LAYERED_LOGO_BOX = DEFAULT_CAROUSEL_LOGO_BOX
 
 interface SlotLayout {
   lines: string[]
@@ -77,12 +90,12 @@ interface SlotLayout {
  *  the line count obeys maxLines, then ellipsize as the last resort. */
 function layoutSlot(
   text: string,
-  slot: CarouselTextSlotContract,
+  maxLinesAllowed: number,
   widthPx: number,
   baseSizePx: number,
   weight: number,
 ): SlotLayout {
-  const maxLines = Math.max(1, slot.maxLines || 1)
+  const maxLines = Math.max(1, maxLinesAllowed || 1)
   const overlayWt = overlayWeight(weight)
   let sizePx = baseSizePx
   let lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
@@ -98,12 +111,62 @@ function layoutSlot(
   return { lines, sizePx, fitScale: sizePx / baseSizePx, truncated }
 }
 
-function slotBoxPx(slot: CarouselTextSlotContract, width: number, height: number) {
+function slotBoxPx(
+  box: { x: number; y: number; width: number; height: number },
+  width: number,
+  height: number,
+) {
   return {
-    x: Math.round(slot.box.x * width),
-    y: Math.round(slot.box.y * height),
-    w: Math.max(1, Math.round(slot.box.width * width)),
-    h: Math.max(1, Math.round(slot.box.height * height)),
+    x: Math.round(box.x * width),
+    y: Math.round(box.y * height),
+    w: Math.max(1, Math.round(box.width * width)),
+    h: Math.max(1, Math.round(box.height * height)),
+  }
+}
+
+/** Where the ink actually landed — not the box it was offered. The audit judges this. */
+function paintedPlacement(params: {
+  slot: CarouselTextSlotName
+  box: { x: number; y: number; w: number; h: number }
+  lines: string[]
+  sizePx: number
+  lineHeight: number
+  weight: number
+  align: 'left' | 'center' | 'right'
+  verticalAlign: string
+  truncated: boolean
+  fontFallback: boolean
+  canvas: { width: number; height: number }
+}): CarouselTextPlacement {
+  const measuredWidthPx = params.lines.reduce(
+    (widest, line) => Math.max(widest, measureLineWidth(line, params.sizePx, overlayWeight(params.weight))),
+    0,
+  )
+  const stackHeightPx = params.lines.length * params.sizePx * params.lineHeight
+  const left = params.align === 'center'
+    ? params.box.x + (params.box.w - measuredWidthPx) / 2
+    : params.align === 'right'
+      ? params.box.x + params.box.w - measuredWidthPx
+      : params.box.x
+  const top = params.verticalAlign === 'bottom'
+    ? params.box.y + Math.max(0, params.box.h - stackHeightPx)
+    : params.verticalAlign === 'center'
+      ? params.box.y + Math.max(0, (params.box.h - stackHeightPx) / 2)
+      : params.box.y
+  return {
+    slot: params.slot,
+    box: {
+      x: Math.max(0, left / params.canvas.width),
+      y: Math.max(0, top / params.canvas.height),
+      width: Math.max(0, Math.min(1, measuredWidthPx / params.canvas.width)),
+      height: Math.max(0, Math.min(1, stackHeightPx / params.canvas.height)),
+    },
+    lines: params.lines.length,
+    fontSizePx: params.sizePx,
+    truncated: params.truncated,
+    fontFallback: params.fontFallback,
+    measuredWidthPx,
+    wordCount: params.lines.join(' ').trim().split(/\s+/).filter(Boolean).length,
   }
 }
 
@@ -336,6 +399,12 @@ export interface ComposeSatoriSlideParams {
   logo?: Buffer
   /** Reconciled scan geometry. Coordinates are normalized to the source slide's 4:5 plane. */
   referenceLayout?: CarouselReferenceLayout
+  /**
+   * Resolved safe-area geometry (ENG-416). When supplied, text is painted into the RESOLVED slot
+   * boxes — clamped to the safe margins and carved clear of the logo/header — never the raw slot
+   * boxes, and the returned metrics carry the geometry verdict.
+   */
+  safeArea?: CarouselSafeAreaContract
 }
 
 export interface LayoutSatoriSlideTextResult {
@@ -359,10 +428,12 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     source: theme.fontProvenance?.heading?.source,
   })
   const uploadedFace = uploaded.status === 'used' ? uploaded.name : null
+  const placements: CarouselTextPlacement[] = []
   const metrics: SatoriSlideMetrics = {
     headline: null, body: null, highlightRun: 'absent',
     fontsUsed: { headline: null, body: null },
     uploadedFont: uploaded.status,
+    safeArea: null,
     colorsUsed: {
       headlineRequested: null,
       headlineBase: null,
@@ -380,7 +451,9 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
   const headlineText = (params.slide.headline ?? '').trim()
   if (headlineText && params.headlineSlot.presence !== 'forbidden') {
     const slot = params.headlineSlot
-    const box = slotBoxPx(slot, width, height)
+    const resolved = params.safeArea?.slots.headline
+    const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
+    const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
     const family = slot.typography?.family ?? archetype.headingFamily
     const weight = slot.typography?.weight ?? archetype.headingWeight
     const sizeBase = slot.typography?.sizePx ?? archetype.headingSizePx
@@ -389,7 +462,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     const requestedEmphasisColor = slot.colorSemantics?.emphasisColor ?? theme.accent
     const sampledBackgrounds = await sampleBackgroundColors(
       legibilitySurface,
-      slot.box,
+      resolved?.box ?? slot.box,
       width,
       height,
     )
@@ -409,7 +482,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     const emphasisColor = resolvedEmphasis.color
     const fontFamily = uploadedFace ?? carouselFamilyFor(family)
     const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
-    const layout = layoutSlot(text, slot, box.w, sizeBase, weight)
+    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight)
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.headline = fontFamily
     const phrase = (params.slide.highlightPhrase ?? '').trim()
@@ -449,35 +522,64 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     })
     metrics.headline = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
     metrics.highlightRun = wantHighlight ? (highlightRendered ? 'rendered' : 'fallback_whole_headline') : 'absent'
+    placements.push(paintedPlacement({
+      slot: 'headline', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
+      weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,
+      fontFallback: uploaded.status !== 'used', canvas: { width, height },
+    }))
 
     const eyebrow = (params.slide.eyebrow ?? '').trim()
+    const rawEyebrowSlot = params.safeArea?.slots.eyebrow
+    // A `forbidden` eyebrow means the contract found no STRIP above the headline — not that the
+    // slide has no eyebrow. It resolves that way for any reference layout whose headline is the
+    // topmost measured box, because `margins.top` is derived from a union that includes the
+    // headline itself, leaving `headline.box.y - safeArea.y === 0`.
+    //
+    // Every non-cover slide is given an eyebrow by default ("What happened", "Why it matters",
+    // "The takeaway" — `render-html-carousel.ts`), and before ENG-416 the compositor always painted
+    // it above the headline box. Treating "no strip" as "no eyebrow" therefore deleted visible
+    // copy. Fall back to that legacy placement instead, and still record the placement so the
+    // audit reports the overlap rather than the render hiding it.
+    const eyebrowSlot = rawEyebrowSlot?.presence === 'forbidden' ? undefined : rawEyebrowSlot
     if (eyebrow) {
-      const eyebrowSize = 23
+      const eyebrowSize = eyebrowSlot?.typography.sizePx ?? 23
+      const eyebrowBox = eyebrowSlot ? slotBoxPx(eyebrowSlot.box, width, height) : null
       items.push({
         text: eyebrow,
-        x: box.x,
-        baseline: Math.max(eyebrowSize, box.y - Math.round(eyebrowSize * 1.2)),
+        x: eyebrowBox?.x ?? box.x,
+        baseline: eyebrowBox
+          ? eyebrowBox.y + eyebrowBox.h - Math.round(eyebrowSize * 0.14)
+          : Math.max(eyebrowSize, box.y - Math.round(eyebrowSize * 1.2)),
         fontSize: eyebrowSize,
         fontWeight: 700,
         color: theme.accent,
         fontFamily: carouselFamilyFor(slot.typography?.family ?? 'sans'),
         align: slot.align === 'right' ? 'right' : slot.align === 'center' ? 'center' : 'left',
-        boxWidth: box.w,
+        boxWidth: eyebrowBox?.w ?? box.w,
       })
+      if (eyebrowBox) {
+        placements.push(paintedPlacement({
+          slot: 'eyebrow', box: eyebrowBox, lines: [eyebrow], sizePx: eyebrowSize, lineHeight: 1,
+          weight: 700, align: slot.align, verticalAlign: 'bottom', truncated: false,
+          fontFallback: false, canvas: { width, height },
+        }))
+      }
     }
   }
 
   const bodyText = (params.slide.body ?? '').trim()
   if (bodyText && params.bodySlot.presence !== 'forbidden') {
     const slot = params.bodySlot
-    const box = slotBoxPx(slot, width, height)
+    const resolved = params.safeArea?.slots.body
+    const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
+    const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
     const weight = slot.typography?.weight ?? archetype.bodyWeight
     const sizeBase = slot.typography?.sizePx ?? 34
     const lineHeight = slot.typography?.lineHeight ?? 1.35
     const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
     const sampledBackgrounds = await sampleBackgroundColors(
       legibilitySurface,
-      slot.box,
+      resolved?.box ?? slot.box,
       width,
       height,
     )
@@ -489,7 +591,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     })
     const color = resolvedColor.color
     const bodyFamily = carouselFamilyFor(slot.typography?.family ?? 'sans')
-    const layout = layoutSlot(bodyText, slot, box.w, sizeBase, weight)
+    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight)
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.body = bodyFamily
     metrics.colorsUsed.bodyRequested = requestedColor
@@ -502,6 +604,15 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily: bodyFamily, ...anchor })
     })
     metrics.body = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
+    placements.push(paintedPlacement({
+      slot: 'body', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
+      weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,
+      fontFallback: false, canvas: { width, height },
+    }))
+  }
+
+  if (params.safeArea) {
+    metrics.safeArea = evaluateCarouselSafeAreaFit({ contract: params.safeArea, placements })
   }
 
   return { items, metrics }
@@ -525,7 +636,7 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
       const detected = params.referenceLayout?.logoSlot?.box
       const slot = detected
         ? normalizedBoxPx(detected, width, height)
-        : normalizedBoxPx(DEFAULT_LAYERED_LOGO_BOX, width, height)
+        : normalizedBoxPx(DEFAULT_CAROUSEL_LOGO_BOX, width, height)
       const resized = await sharp(params.logo)
         .resize(slot.width, slot.height, { fit: 'inside', withoutEnlargement: false })
         .png()

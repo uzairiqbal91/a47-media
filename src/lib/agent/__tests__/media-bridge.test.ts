@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ApprovedLensResolution } from '@/lib/lens/approved-lens'
+import { SLOP_NO_TEXT_KEY, hasNoReaderFacingTextRecord } from '@/lib/content/slop/record'
 import { linkGenerationToWorkspace, createStoryboardFeedItem, syncGenerationFeedRow } from '../media-bridge'
 
 /**
@@ -165,6 +166,19 @@ describe('linkGenerationToWorkspace (POST-SPEND: a paid generation is never lost
     // A PINNED run carries no unpinned-reason marker — its presence IS the no-voice signal, so a
     // pinned run must not wear it.
     expect(runMeta(run)).not.toHaveProperty('lens_unpinned_reason')
+
+    // ENG-447 U4 (R18, AE7) — the explicit NO-TEXT record. This payload is a pointer to a
+    // generated media file with no reader-facing prose in it, and it never passes through a filter
+    // seam, so nothing else in the system would ever say so. Five completed video runs in the 30
+    // days to 2026-08-29 were this exact shape and wrote nothing at all; "no record" cannot
+    // distinguish "no text" from "a field reader is missing", and that ambiguity is the defect.
+    expect(hasNoReaderFacingTextRecord(run!.metadata)).toBe(true)
+    expect((run!.metadata as Record<string, unknown>)[SLOP_NO_TEXT_KEY]).toMatchObject({
+      reason: 'no-reader-facing-text',
+      payloadKind: 'agent_media',
+    })
+    // …and the agent_media block it rides beside is untouched.
+    expect(runMeta(run)).toMatchObject({ id: GEN, modality: 'video' })
 
     // The resolution came from the ONE spine, keyed on the workspace's lens…
     expect(resolveApprovedLensVersionMock).toHaveBeenCalledWith(client, 'lens-1')

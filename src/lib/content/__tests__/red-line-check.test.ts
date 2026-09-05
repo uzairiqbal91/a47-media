@@ -593,3 +593,82 @@ describe('the judge prompt', () => {
     expect(result.redLineCount).toBe(2)
   })
 })
+
+/**
+ * The scope check — a first-person rule cannot be broken by a passage with no first person.
+ *
+ * Production shape: Daman Markets, 2026-08-30. Their opinion rule produced 3 flags in 40 and at
+ * least two were plainly wrong. The alternative fix — rewording the client's rule — was measured
+ * across four wordings and abandoned: every one reshuffled which OTHER rules fired (24–40% against
+ * an 8% control), and a meaning-preserving paraphrase moved 28%, so no wording can clear itself.
+ */
+describe('rule scope grounding — a first-person rule needs first-person evidence', () => {
+  const OPINION_RULE = 'Never use personal opinion framing ("we believe", "I think", "in our view").'
+  const HYPE_RULE = 'Never use hype language or sensational framing ("shocking", "devastating", "incredible opportunity").'
+
+  const flagWith = (rule: string, evidence: string, reason = 'The article uses opinion framing.') =>
+    JSON.stringify({ violations: [{ rule, category: 'red_lines', reason, evidence }] })
+
+  it('drops the real production misfire — no first person in the cited passage', async () => {
+    const body = 'The report explains why GCC investors must monitor monthly core PCE data closely.'
+    callOpenRouter.mockResolvedValue(flagWith(OPINION_RULE, 'why GCC investors must monitor monthly core PCE data'))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: OPINION_RULE }), now })
+    expect(result.outcome).toBe('compliant')
+    expect(result.violations).toEqual([])
+    expect(result.ungroundedViolations).toHaveLength(1)
+  })
+
+  it('drops the second production misfire', async () => {
+    const body = 'Understanding this transmission chain does not predict the next peg adjustment.'
+    callOpenRouter.mockResolvedValue(flagWith(OPINION_RULE, 'Understanding this transmission chain does not predict the next peg adjustment.'))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: OPINION_RULE }), now })
+    expect(result.outcome).toBe('compliant')
+  })
+
+  // ── the four ways this check must NOT fire. Dropping a flag is the dangerous direction. ──
+
+  it('KEEPS a genuine first-person violation', async () => {
+    const body = 'We believe the peg holds through the quarter.'
+    callOpenRouter.mockResolvedValue(flagWith(OPINION_RULE, 'We believe the peg holds through the quarter.'))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: OPINION_RULE }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+  })
+
+  it('KEEPS a flag when the passage carries any first-person word, even an innocent one', async () => {
+    // "our region" is not opinion framing, but this check only ever proves ABSENCE. Anything
+    // first-person present means it cannot prove the rule is out of scope, so the flag stands.
+    const body = 'Inflation across our region stayed flat through August.'
+    callOpenRouter.mockResolvedValue(flagWith(OPINION_RULE, 'Inflation across our region stayed flat through August.'))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: OPINION_RULE }), now })
+    expect(result.outcome).toBe('violated')
+  })
+
+  it('does NOT touch a rule whose examples are not first-person', async () => {
+    // Same body shape, a rule about hype. Scope is read from the rule's OWN examples, so this check
+    // must be silent here — otherwise it would quietly disarm every exemplified rule.
+    const body = 'The collapse was shocking to regional desks.'
+    callOpenRouter.mockResolvedValue(flagWith(HYPE_RULE, 'The collapse was shocking to regional desks.', 'The article uses hype language.'))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: HYPE_RULE }), now })
+    expect(result.outcome).toBe('violated')
+  })
+
+  it('does NOT touch an omission — evidence null has no passage to check', async () => {
+    const body = 'Brent settled lower on Tuesday.'
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{ rule: OPINION_RULE, category: 'red_lines', reason: 'Required disclosure absent.', evidence: null }],
+    }))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: OPINION_RULE }), now })
+    expect(result.outcome).toBe('violated')
+  })
+
+  it('does NOT treat a rule with a single stray quotation as an example list', async () => {
+    // One quoted phrase is as likely to be prose punctuation as a scope declaration. Requiring two
+    // stops this check reading scope out of a rule that never declared one.
+    const ONE_QUOTE = 'Never describe a move as "unprecedented" without a decade of comparison.'
+    const body = 'The rally was unprecedented in the region.'
+    callOpenRouter.mockResolvedValue(flagWith(ONE_QUOTE, 'The rally was unprecedented in the region.', 'The article overstates.'))
+    const result = await checkGuidelineCompliance({ body, rules: rules({ redLines: ONE_QUOTE }), now })
+    expect(result.outcome).toBe('violated')
+  })
+})

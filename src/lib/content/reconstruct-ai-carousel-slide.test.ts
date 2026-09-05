@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_CAROUSEL_LOGO_BOX } from '@/lib/content/carousel-safe-areas'
 import type { CarouselRenderInput } from './carousel-render-contract'
 import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 import {
@@ -95,7 +96,8 @@ describe('post-render editable reconstruction', () => {
     expect(progress?.box.width).toBeCloseTo(analysis.components[3].box.width)
     expect(progress?.box.height).toBeCloseTo(analysis.components[3].box.height)
     expect(result.manifest.elements.find((element) => element.id === 'slide-1-logo'))
-      .toMatchObject({ src: 'https://assets.example/logo.png', box: { x: 0.78, y: 0.035, width: 0.16, height: 0.09 } })
+      // The ONE fallback logo box, shared with the layered compositor and the editable document.
+      .toMatchObject({ src: 'https://assets.example/logo.png', box: DEFAULT_CAROUSEL_LOGO_BOX })
   })
 
   it('does not invent a slide counter when the final slide contains none', () => {

@@ -35,6 +35,43 @@ export interface BrandBriefVisualIdentity {
   composition?: unknown
 }
 
+/**
+ * What an EDITORIAL GUIDELINE may spend in a small prompt slot, in characters. DERIVED, never a
+ * bare literal (the same KTD3 rule the lens bounds follow).
+ *
+ * ─── Why this exists, and why it is not the lens-brief budget ───
+ *
+ * ENG-481 round 2 wired the client's rules into the video storyboard and reached for
+ * `LENS_BRIEF_MAX_CHARS`, the nearest bound to hand. That budget is derived from the longest live
+ * lens CARD SUMMARY (632 chars) — an artifact purpose-built to be tiny — and a rulebook is not
+ * that. Measured on prod 2026-09-03, every live editorial guideline is between 3,160 and 4,531
+ * characters:
+ *
+ *     SELECT length(v.rendered_generation_markdown)
+ *       FROM editorial_guideline_versions v
+ *       JOIN editorial_guidelines g ON g.id = v.editorial_guideline_id
+ *       JOIN client_workspaces w ON w.id = g.client_workspace_id
+ *      WHERE w.archived_at IS NULL AND v.rendered_generation_markdown IS NOT NULL;
+ *
+ * So the lens budget delivered roughly the first fifth of every client's rules while the Brand
+ * Setup page told the operator that video scripts read them. A partial read presented as a whole
+ * one is the exact defect ENG-481 exists to remove, so the bound is anchored to the thing being
+ * bounded: the longest live guideline, plus the same growth headroom the lens bounds use. Every
+ * live guideline therefore passes through WHOLE, and the clamp is a defensive ceiling rather than
+ * a routine truncation.
+ *
+ * It CLAMPS rather than throws, unlike the lens document bound: a video must not fail because a
+ * client wrote a long rulebook.
+ */
+export const LONGEST_LIVE_GUIDELINE_CHARS = 4531
+
+/** Same growth headroom convention as the lens bounds. */
+export const GUIDELINE_HEADROOM = 1.5
+
+export const GUIDELINE_SLOT_MAX_CHARS = Math.ceil(
+  LONGEST_LIVE_GUIDELINE_CHARS * GUIDELINE_HEADROOM,
+)
+
 /** Trim to `max` chars at the last line / sentence / word boundary inside the budget. */
 export function clampToBoundary(text: string, max: number): string {
   const s = text.trim()

@@ -53,6 +53,14 @@ export interface VoiceCloneSheetProps {
   /** Current balance when already known. The server-side reservation remains authoritative. */
   availableCredits?: number | null
   onOpenChange(open: boolean): void
+  /**
+   * ENG-481 PR 2 — the CLIENT this voice belongs to, when the sheet is opened from Brand Setup.
+   *
+   * Absent on the consumer AI Voice page, where a clone is personal. Sent with the creation so the
+   * voice is owned by the workspace rather than by whichever staff member happened to record it;
+   * the server authorizes the caller against it before any credit is reserved.
+   */
+  clientWorkspaceId?: string | null
   /** Called once per durable attempt, before its first request, for an optimistic library card. */
   onCreateStarted(attempt: VoiceCloneCreateAttempt): void
   /** Receives only the API's safe StudioClonedVoice response, including retained failed rows. */
@@ -176,6 +184,7 @@ export function VoiceCloneSheet({
   open,
   initialName = '',
   availableCredits = null,
+  clientWorkspaceId = null,
   onOpenChange,
   onCreateStarted,
   onCreated,
@@ -545,6 +554,7 @@ export function VoiceCloneSheet({
     if (attempt.durationSeconds !== null) {
       form.set('sample_duration_seconds', String(attempt.durationSeconds))
     }
+    if (clientWorkspaceId) form.set('client_workspace_id', clientWorkspaceId)
 
     const requestEpoch = ++requestEpochRef.current
     submittingRef.current = true

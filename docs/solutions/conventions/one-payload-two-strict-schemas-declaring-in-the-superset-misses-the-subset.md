@@ -14,10 +14,11 @@ resolution_type: "code_fix"
 severity: "high"
 applies_when:
   - one object is written to two or more stores that validate it independently
-  - two schemas are defined by spreading one's shape into the other
+  - two schemas are defined by spreading one's shape into the other, or by extending one from the other
+  - a derived schema is used as a fallback parse target for its own base
   - a fix addresses the validator named in the error and the same error reappears elsewhere
   - a failure rate tracks a data property rather than timing and is called intermittent
-tags: [chokepoint, strict-object, dual-contract, partial-fix, fail-loud, durable-agent-runtime, workflow-agent]
+tags: [chokepoint, strict-object, zod-strip, dual-contract, partial-fix, fail-loud, durable-agent-runtime, workflow-agent]
 ---
 
 # One payload, two strict schemas — declaring in the superset misses the subset
@@ -42,6 +43,8 @@ The event schema **is** the message schema plus extras, by construction. The two
 
 Every key added during this incident went into the derived schema. That is the single direction that cannot propagate.
 
+The **mode** decides whether that miss is loud. Both schemas here are `z.strictObject`, so an undeclared key throws — which is why this cost an outage rather than a mystery. The same topology built with a default `z.object()` **strips** the undeclared key and returns a truncated object with no error at all, and that is the more common shape in this repo: every `.extend({` site in `src/` extends a plain `z.object()`. The two constructions are not interchangeable — `.extend()` inherits the base's unknown-key mode, while a spread into a fresh `z.strictObject` (what this incident used) lets you choose it. Nobody reads which one they got. See `../ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md` for the silent half; the two together are the whole hazard.
+
 ## Guidance
 
 **Count the consumers before declaring the fix complete.** When an error names a validator, the question is not "what does this validator need" but "how many validators does this value reach". One producer with N consumers is N sites, and the one that happened to surface first has no special status.
@@ -51,22 +54,22 @@ Every key added during this incident went into the derived schema. That is the s
 **Prefer splitting the payload over widening every schema it meets.** The fix here was not to declare the keys in both:
 
 ```ts
-// src/workflows/agent-turn.ts:567 — TWO OBJECTS, TWO SCHEMAS, ON PURPOSE
+// src/workflows/agent-turn.ts:1015 — TWO OBJECTS, TWO SCHEMAS, ON PURPOSE
 const messageMetadata = { taskId, stepNumber, finishReason, modelProvider, modelId, ...usage }
 const metadata = { ...messageMetadata, toolActivityCount, toolSourceCounts }
 ```
 
 A chat message has no use for tool counts. Declaring them in the base would have worked and been wrong twice over: it widens a browser-readable schema for data the chat never reads, and it leaves the two bags coupled for the next person. Splitting dissolves the coupling instead of satisfying it, and the schemas stay strict — which is what keeps the next mistake loud.
 
-**Keep the asymmetry between telemetry and the work, and write it down at the call site.** Step-event appends are best-effort (`src/workflows/agent-turn.ts:600`) — logged, never rethrown. `persistAssistantText` is deliberately not wrapped: it is the operator's reply, not a metric, and it should fail loudly. That refusal to swallow is *how this leg was found*. A future maintainer tidying the loud one for consistency would remove the only signal that surfaced it.
+**Keep the asymmetry between telemetry and the work, and write it down at the call site.** Step-event appends are best-effort (`src/workflows/agent-turn.ts:1050`) — logged, never rethrown. `persistAssistantText` is deliberately not wrapped: it is the operator's reply, not a metric, and it should fail loudly. That refusal to swallow is *how this leg was found*. A future maintainer tidying the loud one for consistency would remove the only signal that surfaced it.
 
-**Test the contract, not the caller.** Six lines send the real object through both real schemas and assert the asymmetry in both directions — the event schema accepts the telemetry keys, the message schema rejects them. Merging the two bags again turns it red at commit time instead of in production.
+**Test the contract, not the caller.** Six lines send the real object through both real schemas and assert the asymmetry in both directions (`src/lib/agent/durable/__tests__/step-metadata-contract.test.ts`) — the event schema accepts the telemetry keys, the message schema rejects them. Merging the two bags again turns it red at commit time instead of in production.
 
 ## Why This Matters
 
 A `strictObject` is not only validation; it is a **coupling point**. Two of them consuming one object means that object has two owners and must satisfy the intersection of their contracts forever, with no type-level link that fails a build when one drifts.
 
-The intermittency is worth its own note, because it is the part that misleads triage. `persistAssistantText` returns early when a step produced no text (`src/workflows/agent-turn.ts:543`), so tool-only steps skipped the failing write entirely. The observed failure rate was the rate at which the model *said something* — a property of the data, not of timing. **Any "sometimes" that partitions cleanly on a data property is deterministic and findable**; reaching for a race is the wrong first move.
+The intermittency is worth its own note, because it is the part that misleads triage. `persistAssistantText` returns early when a step produced no text (`src/workflows/agent-turn.ts:1100`), so tool-only steps skipped the failing write entirely. The observed failure rate was the rate at which the model *said something* — a property of the data, not of timing. **Any "sometimes" that partitions cleanly on a data property is deterministic and findable**; reaching for a race is the wrong first move.
 
 ## When to Apply
 
@@ -96,6 +99,7 @@ expect(() => agentMessageMetadataSchema.parse(withTelemetry)).toThrow()
 
 ## Related
 
+- [`../ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md`](../ui-bugs/a-fallback-parse-into-the-base-schema-strips-what-the-consumer-dereferences.md) — **the silent half.** Same superset/subset topology, opposite mode: a default `z.object()` strips instead of throwing, so a fallback parse into the base returned five fields and crashed the consumer that dereferenced the rest. This doc's remedy — keep them strict — is what keeps that failure loud.
 - [`../integration-issues/workflow-devkit-step-arg-serialization-rejects-function-options.md`](../integration-issues/workflow-devkit-step-arg-serialization-rejects-function-options.md) — the incident record. This convention is its fourth leg, and the one whose mechanism that doc names in a single clause without describing.
 - [`publish-surfaces-must-all-enforce-the-approval-gate.md`](publish-surfaces-must-all-enforce-the-approval-gate.md) and [`new-dashboard-section-must-touch-nav-and-gating-allowlist.md`](new-dashboard-section-must-touch-nav-and-gating-allowlist.md) — the same skeleton at N=6 and N=2. This is the N=2 case where the two sites *share a definition*, which is what makes the miss feel impossible.
 - [`a-never-throwing-catch-turns-a-fail-loud-guard-back-into-a-silent-failure.md`](a-never-throwing-catch-turns-a-fail-loud-guard-back-into-a-silent-failure.md) — the converse. There a swallowing catch was the defect; here the *absence* of one is what exposed the failure. Read together before adding a catch-all to `persistAssistantText`.

@@ -8,6 +8,7 @@ import {
 import { buildCarouselSlideHtml } from '@/lib/content/carousel-html'
 import { resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 
 const input: CarouselRenderInput = {
   runId: 'run-1',
@@ -606,5 +607,32 @@ describe('resolveCarouselTheme', () => {
       bodyFont: 'Arial, Helvetica, sans-serif',
       brandName: 'Example',
     })
+  })
+})
+
+describe('preview safe area (ENG-416)', () => {
+  it('positions the headline and body slots on the resolved geometry, not the raw slot box', () => {
+    const renderInput = input
+    const contract = resolveCarouselSafeAreaContract({
+      profile: renderInput.styleProfile,
+      slide: renderInput.slides[0],
+      canvas: { width: renderInput.width, height: renderInput.height },
+      hasBrandMark: Boolean(renderInput.theme.brandMarkUrl),
+    })
+    const html = buildCarouselSlideHtml(renderInput, renderInput.slides[0])
+
+    const percent = (value: number) => Number((value * 100).toFixed(4)).toString()
+    expect(html).toContain(`.slot-headline{left:${percent(contract.slots.headline.box.x)}%`)
+    expect(html).toContain(`.slot-body{left:${percent(contract.slots.body.box.x)}%`)
+  })
+
+  it('never emits a slot that starts before the safe margin', () => {
+    const renderInput = input
+    const html = buildCarouselSlideHtml(renderInput, renderInput.slides[0])
+
+    for (const match of html.matchAll(/\.slot-(headline|body)\{left:([\d.]+)%;top:([\d.]+)%/g)) {
+      expect(Number(match[2])).toBeGreaterThanOrEqual(2.5)
+      expect(Number(match[3])).toBeGreaterThanOrEqual(2.5)
+    }
   })
 })

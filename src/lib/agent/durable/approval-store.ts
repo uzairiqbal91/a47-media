@@ -1,6 +1,13 @@
 import { createServiceClient } from '@/lib/supabase/service'
 import { z } from 'zod'
 
+import {
+  clarifyingAnswerSetSchema,
+  clarifyingQuestionSetSchema,
+  type ClarifyingAnswer,
+  type ClarifyingQuestion,
+} from '@/lib/agent/clarifying-questions'
+
 export type AgentApprovalStoreClient = Pick<
   Awaited<ReturnType<typeof createServiceClient>>,
   'from' | 'rpc'
@@ -59,6 +66,15 @@ const decideApprovalSchema = z.strictObject({
   comment: z.string().trim().max(1000).optional(),
 })
 
+/**
+ * The answer side of a `user_input` wait.
+ *
+ * `message` is what the pre-ENG-478 bare textarea posts and stays REQUIRED — it is what the model
+ * reads, and every path must produce one. ENG-478 adds `answers`: the structured record of which
+ * option was clicked on each question, carried alongside the prose so D9 can measure whether the
+ * offered options were worth offering. A widened union here would have let a clarifying answer land
+ * with no `message`, and the model would have woken to nothing.
+ */
 const recordTaskInputSchema = z.strictObject({
   workspaceId: z.string().uuid(),
   taskId: z.string().uuid(),
@@ -67,7 +83,19 @@ const recordTaskInputSchema = z.strictObject({
   waitSequence: z.number().int().min(1).max(1000),
   content: z.strictObject({
     message: z.string().trim().min(1).max(10_000),
+    answers: clarifyingAnswerSetSchema.optional(),
   }),
+})
+
+const createQuestionSetSchema = z.strictObject({
+  workspaceId: z.string().uuid(),
+  taskId: z.string().uuid(),
+  waitSequence: z.number().int().min(1).max(1000),
+  toolCallId: z.string().min(1).max(256)
+    .refine((value) => value.trim().length > 0, 'toolCallId must not be blank'),
+  questions: clarifyingQuestionSetSchema,
+  requestedBy: z.string().uuid(),
+  expiresAt: z.string().datetime({ offset: true }),
 })
 
 const resumeAttemptSchema = z.strictObject({
@@ -96,7 +124,17 @@ export type RecordTaskInput = Readonly<{
   actorUserId: string
   clientRequestId: string
   waitSequence: number
-  content: Readonly<{ message: string }>
+  content: Readonly<{ message: string; answers?: readonly ClarifyingAnswer[] }>
+}>
+
+export type CreateQuestionSetInput = Readonly<{
+  workspaceId: string
+  taskId: string
+  waitSequence: number
+  toolCallId: string
+  questions: readonly ClarifyingQuestion[]
+  requestedBy: string
+  expiresAt: string
 }>
 
 export type DecideApprovalInput = Readonly<{
@@ -179,6 +217,78 @@ export function createApprovalStore(client?: AgentApprovalStoreClient) {
         p_content: parsed.content,
       }) as StoreResult<Record<string, unknown>>
       return assertResult(result, 'record task input')
+    },
+
+    /**
+     * Write the question set for one `user_input` wait.
+     *
+     * Idempotent on `(task_id, tool_call_id)` the same way `createApproval` is, because the durable
+     * runtime replays steps: a retried step must find its own committed row, not collide with it.
+     * The identity re-check is what stops a replay silently adopting a DIFFERENT set of questions
+     * than the one the operator is already looking at.
+     */
+    async createQuestionSet(input: CreateQuestionSetInput): Promise<Record<string, unknown>> {
+      const parsed = createQuestionSetSchema.parse(input)
+      const db = await service()
+      const row = await db.from('agent_task_questions').insert({
+        workspace_id: parsed.workspaceId,
+        task_id: parsed.taskId,
+        wait_sequence: parsed.waitSequence,
+        tool_call_id: parsed.toolCallId,
+        questions: parsed.questions,
+        requested_by: parsed.requestedBy,
+        expires_at: parsed.expiresAt,
+      }).select().single()
+      if (!row.error) return assertResult(row, 'create question set') as Record<string, unknown>
+      if (row.error.code !== '23505') throw new Error(`create question set: ${row.error.message}`)
+
+      // TWO unique keys here, unlike `agent_approval_requests`: `(task_id, tool_call_id)` AND
+      // `(task_id, wait_sequence)`. A replay where `beginWait` returns the same sequence but the
+      // model re-emits the call under a fresh `tool_call_id` collides on the SECOND key, so a
+      // lookup by tool_call_id alone finds nothing and throws PGRST116 dressed up as a replay
+      // failure. Look up by wait_sequence, which is the key the durable wait is actually keyed on.
+      const existingResult = await db.from('agent_task_questions').select('*')
+        .eq('task_id', parsed.taskId).eq('wait_sequence', parsed.waitSequence).maybeSingle()
+      if (existingResult.error) {
+        throw new Error(`replay question set: ${existingResult.error.message}`)
+      }
+      const existing = existingResult.data as Record<string, unknown> | null
+      if (!existing) throw new Error('replay question set: conflicting row not found')
+      if (existing.workspace_id !== parsed.workspaceId
+        || existing.requested_by !== parsed.requestedBy
+        || JSON.stringify(existing.questions) !== JSON.stringify(parsed.questions)) {
+        throw new Error('replay question set: identity does not match committed questions')
+      }
+      return existing
+    },
+
+    async loadQuestionSet(
+      taskId: string,
+      waitSequence: number,
+    ): Promise<Record<string, unknown> | null> {
+      const id = z.string().uuid().parse(taskId)
+      const sequence = z.number().int().min(1).max(1000).parse(waitSequence)
+      const result = await (await service()).from('agent_task_questions').select('*')
+        .eq('task_id', id).eq('wait_sequence', sequence).maybeSingle()
+      if (result.error) throw new Error(`load question set: ${result.error.message}`)
+      return (result.data ?? null) as Record<string, unknown> | null
+    },
+
+    /** Returns null when the wait had no question set — the bare-textarea path is not an error. */
+    async closeQuestionSet(
+      taskId: string,
+      waitSequence: number,
+      status: 'answered' | 'expired',
+    ): Promise<Record<string, unknown> | null> {
+      const id = z.string().uuid().parse(taskId)
+      const sequence = z.number().int().min(1).max(1000).parse(waitSequence)
+      const result = await (await service()).rpc('close_agent_task_question_set', {
+        p_task_id: id,
+        p_wait_sequence: sequence,
+        p_status: status,
+      }) as StoreResult<Record<string, unknown>>
+      if (result.error) throw new Error(`close question set: ${result.error.message}`)
+      return result.data
     },
 
     async recordApprovalResumeAttempt(

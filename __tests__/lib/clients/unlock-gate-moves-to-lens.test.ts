@@ -16,7 +16,7 @@ import {
 
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn().mockResolvedValue(undefined) }))
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
+import { markMasterDefinitive, promoteMasterLens } from '@/lib/clients/master-lens-definitive'
 
 const WS = '11111111-1111-1111-1111-111111111111'
 const OTHER_WS = '22222222-2222-2222-2222-222222222222'
@@ -105,6 +105,77 @@ function makeClient(opts: {
 const params = { workspaceId: WS, lensId: LENS, targetVersionId: VERSION, changedByUserId: 'staff' }
 
 beforeEach(() => vi.clearAllMocks())
+
+/**
+ * ENG-477 — settling a voice guide and taking a client live are two acts.
+ *
+ * Onboarding promotes the guide on screen 4 and goes live on screen 7, three screens later. The
+ * assertion that matters is NEGATIVE: `promoteMasterLens` must not touch `client_workspaces` at
+ * all. A boolean flag on the old function would have made "forgot to pass it" and "decided not to"
+ * indistinguishable, and the direction it failed in would be taking a client live by accident — so
+ * the split is two functions, and this is the test that keeps them split.
+ */
+describe('ENG-477 — promoteMasterLens promotes and nothing else', () => {
+  it('never reads or writes client_workspaces', async () => {
+    // A client whose `from` throws on EVERY table. If promotion ever grows a workspace read or
+    // write, this fails loudly rather than quietly opening the O6 gate three screens early.
+    const rpc = vi.fn().mockResolvedValue({
+      data: [
+        {
+          status: 'ok',
+          definitive_version_id: VERSION,
+          definitive_at: '2026-09-01T00:00:00Z',
+          am_name: 'Andre',
+          previous_definitive_version_id: null,
+        },
+      ],
+      error: null,
+    })
+    const client = {
+      rpc,
+      from: vi.fn().mockImplementation((table: string) => {
+        throw new Error(`promoteMasterLens touched ${table}`)
+      }),
+    } as never
+
+    const result = await promoteMasterLens(client, params)
+
+    expect(result.status).toBe('ok')
+    expect(rpc).toHaveBeenCalledWith('promote_master_to_definitive', {
+      p_lens_id: LENS,
+      p_version_id: VERSION,
+      p_user_id: 'staff',
+    })
+    // And it makes no claim about liveness. A promote-only result carrying `unlock` would invite a
+    // caller to read it as "the workspace is live", which is the one thing this call did not do.
+    expect('unlock' in result).toBe(false)
+  })
+
+  it('markMasterDefinitive still promotes AND unlocks — the composition is unchanged', async () => {
+    const capture: { update?: Record<string, unknown> } = {}
+    const result = await markMasterDefinitive(makeClient({ capture }), params)
+
+    expect(result.status).toBe('ok')
+    expect(result.unlock).toBe('unlocked')
+    expect(capture.update).toMatchObject({ onboarding_status: 'onboarded' })
+  })
+
+  it('reports not_applicable rather than attempting an unlock on a refused promotion', async () => {
+    // `no_am` / `stale` / `not_found` never reached a promoted state, so there is nothing to unlock
+    // and no alert to raise. The composition must not call the flip for them.
+    for (const status of ['no_am', 'stale', 'not_found'] as const) {
+      const capture: { update?: Record<string, unknown> } = {}
+      const result = await markMasterDefinitive(
+        makeClient({ rpcStatus: status, capture }),
+        params,
+      )
+
+      expect(result.status, status).toBe(status)
+      expect(result.unlock, status).toBe('not_applicable')
+      expect(capture.update, status).toBeUndefined()
+    }
+  })
+})
 
 describe('R15 — promotion is what unlocks', () => {
   it('flips the workspace on a successful promotion, CAS-gated to still-onboarding', async () => {

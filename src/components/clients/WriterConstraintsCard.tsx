@@ -134,6 +134,23 @@ export interface WriterConstraintsCardProps {
    * `null` means the page could not resolve it; the card then makes no claim in either direction.
    */
   applied?: AppliedWriterConstraints | null
+  /**
+   * Render with the form already open, pre-filled, waiting for one click.
+   *
+   * ENG-477. Andre, fourth run-through: *"Didn't we agree that the writing constraints section here
+   * should already be open and ready, have stuff filled in, ready for confirmation, for the user to
+   * click on that? In this case over here, it still shows 'Review and confirm constraints'."*
+   *
+   * Everywhere else this card is a standing tool an operator opens when they want it, and the
+   * closed state is right: it keeps a long form out of the way of someone who came to read
+   * something else. During onboarding it is the opposite — confirming these limits IS the step,
+   * and making the operator find a link before they can do the thing the screen exists for put an
+   * extra click in front of the one act that matters.
+   *
+   * Initial state only, deliberately. Cancel closes the form, and a later render must not shove it
+   * back open under an operator who just closed it.
+   */
+  startOpen?: boolean
 }
 
 /**
@@ -399,10 +416,11 @@ export function WriterConstraintsCard({
   currentVersionNumber,
   state,
   applied = null,
+  startOpen = false,
 }: WriterConstraintsCardProps) {
   const router = useRouter()
   const [draft, setDraft] = useState<Draft>(() => draftFrom(state))
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(startOpen)
   const [isSubmitting, setIsSubmitting] = useState(false)
   /**
    * ENG-326 R11 — consent to ARMING the structure checker, separate from consent to the numbers.

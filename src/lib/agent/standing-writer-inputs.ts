@@ -47,6 +47,13 @@ import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 export type StandingInputState =
   | 'live'
   | 'not_live'
+  /**
+   * ENG-481 round 2 — a newer voice draft is saved above the promoted version BY DESIGN: on a
+   * live workspace an edit waits for the lens review. Nothing is wrong and nothing is stuck, so
+   * this is its own state rather than `not_live`'s red — which is reserved for the case where
+   * the writer has no voice at all.
+   */
+  | 'held_for_review'
   | 'awaiting_first_use'
   | 'rebuilding'
   | 'absent'
@@ -133,7 +140,7 @@ async function loadLastGeneration(
 async function resolveLensLiveness(
   client: SupabaseClient,
   workspaceId: string,
-): Promise<{ notLive: boolean; reason?: string }> {
+): Promise<{ notLive: boolean; held?: boolean; reason?: string }> {
   const lens = await findWorkspaceMasterLensId(client, workspaceId)
   if (!lens.ok || !lens.lensId) return { notLive: false }
 
@@ -166,9 +173,10 @@ async function resolveLensLiveness(
 
   return {
     notLive: true,
+    held: true,
     reason:
-      `A newer Master Lens draft (v${newerDraft.version_number}) is saved, but the writer still `
-      + `reads the promoted version (v${promoted}). Promote the draft to make it live.`,
+      `Version ${newerDraft.version_number} is saved as a draft, held for the lens review. The `
+      + `writer reads version ${promoted} until the review is applied, or a staffer applies without one.`,
   }
 }
 
@@ -234,7 +242,11 @@ export async function resolveStandingWriterInputs(
       return { ...entry, state: 'absent' as const }
     }
     if (entry.section === 'house_lens' && lensLiveness.notLive) {
-      return { ...entry, state: 'not_live' as const, stateReason: lensLiveness.reason }
+      return {
+        ...entry,
+        state: lensLiveness.held ? ('held_for_review' as const) : ('not_live' as const),
+        stateReason: lensLiveness.reason,
+      }
     }
     // KTD10. Checked BEFORE `awaiting_first_use`: a rulebook that is mid-rebuild is not merely
     // unexercised, and "the writer will read it on the next piece" would be a claim about a
@@ -263,7 +275,7 @@ export async function resolveStandingWriterInputs(
   if (lensLiveness.notLive) {
     const lensEntry = inputs.find((i) => i.section === 'house_lens')
     if (lensEntry && lensEntry.state === 'absent') {
-      lensEntry.state = 'not_live'
+      lensEntry.state = lensLiveness.held ? 'held_for_review' : 'not_live'
       lensEntry.stateReason = lensLiveness.reason
     }
   }

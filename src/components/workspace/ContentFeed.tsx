@@ -7,7 +7,11 @@ import { useWorkspace } from './WorkspaceProvider'
 import { OPEN_PIECE_PARAM } from './open-piece-param'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
-import { IMAGE_STATUS_MAX_IDS, type FeedImageStatus } from '@/lib/content/feed-image-status'
+import {
+  IMAGE_STATUS_MAX_IDS,
+  type FeedImageStatus,
+  type FeedRenderStatus,
+} from '@/lib/content/feed-image-status'
 import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
 import { PublishDialog } from './PublishDialog'
@@ -45,25 +49,34 @@ interface ContentFeedProps {
 // ~2 minutes, so this is a couple of dozen polls and not a busy loop.
 const ACTIVE_RUN_POLL_MS = 5000
 /**
- * How long a carousel card is watched for its pictures, and how many polls that is (ENG-429).
+ * The budget for a carousel whose render state we do not KNOW — ENG-475.
  *
- * ONE bound, expressed twice, because two independent numbers advertised different promises:
- * a 90-poll budget stops at 7m30s while a 20-minute age window claimed to watch nearly three
- * times longer, so a render slower than 7.5 minutes put the operator back on the hard reload with
- * no signal that the watcher had given up (review round 6, finding 3). Deriving the count from the
- * window makes the two agree by construction.
+ * ENG-429 bounded this with a ten-minute age window that also gated admission, so a row older than
+ * ten minutes was never watched at all, even on a fresh mount. The window existed because
+ * `hasCarousel && !hasImages` cannot tell a slow render from a dead one, and something had to stop
+ * a dead card polling forever.
  *
- * 10 minutes is roughly 2.5x the one gap actually measured (3m49s, prod 2026-08-28) — margin a
- * number drawn from a single sample deserves, without watching a dead carousel all session.
+ * The route now answers that question directly from `content_render_variants.status`, so the clock
+ * is no longer load-bearing and is gone entirely — including from admission, which is what put an
+ * operator arriving late back on the hard reload. Measured on prod 2026-09-01: p90 render is 7.8
+ * minutes and the slowest was 71.6, so a ten-minute rule was silencing real, healthy work.
  *
- * The window also gates ADMISSION: a row older than this is never watched, even on a fresh mount.
- * That is deliberate — `hasCarousel && !hasImages` is terminal for every carousel the ENG-427
- * outage produced, and for any variant the QA gate refused, so without it each would restart the
- * budget on every feed visit forever. The cost is that an operator arriving late, or a render
- * that was retried, still needs a reload.
+ * What each state costs now:
+ *   - `rendering` — polled with NO budget. The server says work is happening; a clock must not
+ *     overrule it. This is the whole point of the change.
+ *   - `failed` / `ready` — retired immediately. Terminal answers need no further asking.
+ *   - `unknown` — bounded by this budget, because no record means we are back to guessing. It is
+ *     the only state where a bound is honest, and one poll normally resolves it.
+ *
+ * THE SAME NUMBER OF POLLS ENG-429 ALLOWED, deliberately. `unknown` is where this change knows no
+ * more than the old code did, so it must not bound it more tightly — and a shorter budget here
+ * would be a REGRESSION dressed as a cleanup: a stale tab polling a pre-ENG-475 route, or one whose
+ * variant query is failing, sees `unknown` forever, and prod p90 render is 7.8 minutes. Cutting
+ * this to two minutes would blank those cards sooner than today's code does.
+ *
+ * The improvement is not a tighter bound. It is that `rendering` no longer has one at all.
  */
-const AWAITING_IMAGE_MAX_AGE_MS = 10 * 60 * 1000
-const AWAITING_IMAGE_MAX_POLLS = AWAITING_IMAGE_MAX_AGE_MS / ACTIVE_RUN_POLL_MS
+const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
 /**
  * How many pending carousels the feed watches at once — THE SAME CONSTANT the route caps on.
  *
@@ -712,39 +725,34 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    *    safely is real work, and swapping the mechanism at round seven would discard the hardening
    *    these rounds bought and start a fresh one.
    *
-   * 4. "Still rendering?" is INFERRED from `hasCarousel && !hasImages` plus a wall clock, while
-   *    `content_render_variants.status` already records `queued|rendering|pass|needs_review|failed`
-   *    for this exact row, keyed by the `content_output_id` and `client_workspace_id` the route
-   *    already filters on. So a FAILED render is indistinguishable from a slow one: it is polled
-   *    for ten minutes and then left as an unexplained grey card — which is the ENG-427 experience
-   *    this whole PR exists to end, and which `graphicStatus` already avoids for infographics.
-   *    Reading that status would retire the age window, the attempt budget and the clock
-   *    correction together. It is the right next piece of work and it is a feature, not a fix:
-   *    it needs a card state, a failure copy and a retry affordance, none of which belong in a
-   *    hotfix. Filed rather than smuggled in.
-   *
-   * 5. THE DETAIL PANEL still has this bug. It reads `/detail` once when you open a piece and
-   *    never again, so opening a pending carousel shows it empty until you close and re-open —
-   *    the same symptom, on the surface you go to precisely BECAUSE the card looks blank. The fix
-   *    is built and reviewed (rounds 8-9) and ships separately: it broke twice inside this PR's
-   *    review loop, and both times it broke the feed alongside it. Branch
-   *    `eng-429-detail-panel-reload`.
-   *
-   * 6. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
+   * 4. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
    *    exhausted after switching filters and back, and both Maps grow for the life of the mount.
    *    Left ALONE deliberately: pruning on absence from `items` is precisely how a permanently
    *    stuck row buys itself fresh bursts — scroll it out, scroll it back, full budget again —
    *    which is the unbounded behaviour the per-item counter replaced. A few hundred
    *    UUID→number entries is not a leak worth trading that bound for.
+   *
+   * ENG-475 retired the old items 4 and 5 from this list: the feed now reads
+   * `content_render_variants.status` (so a failed render is no longer indistinguishable from a
+   * slow one), and the detail panel polls while `rendering`.
    */
   const awaitingImageIds = useMemo(
     () =>
       items
         .filter((item) => item.hasCarousel && !item.hasImages)
+        // A FAILED render is a terminal answer, so stop asking (ENG-475). Previously nothing here
+        // was terminal except the clock, which is why a dead carousel and a slow one were polled
+        // identically and then both abandoned in silence. The card keeps its failure state and its
+        // retry; it just stops consuming a watch slot that a live render could use.
+        .filter((item) => item.renderState?.state !== 'failed')
         // `createdAt` parsed ONCE per item, not four times — twice in the comparator alone, on
         // every render, over the whole paginated list (review round 8, finding 10).
         .map((item) => ({ id: item.id, createdAtMs: new Date(item.createdAt).getTime() }))
-        .filter((item) => serverNow() - item.createdAtMs < AWAITING_IMAGE_MAX_AGE_MS)
+        // NO AGE GATE (ENG-475). The clock used to decide admission here, so a card older than ten
+        // minutes was never watched even on a fresh mount — the single line that put an operator
+        // arriving late, or looking at a slow render, back on the hard reload. Retirement is now
+        // decided by what the route SAYS about the row, below, and `createdAtMs` survives only to
+        // order the batch.
         // NEWEST FIRST, then capped — review round 2, finding 2. The route answers about at most
         // `AWAITING_IMAGE_MAX_WATCHED` ids, and the client used to sort lexicographically by UUID
         // and send them all: ids past the cap were never in the answer, so they were never marked
@@ -771,7 +779,25 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    */
   const awaitingAttemptsRef = useRef<Map<string, number>>(new Map())
   /**
-   * A WORKSPACE SWITCH clears the budgets. Not a contradiction of KNOWN LIMIT 5, which refuses to
+   * The last render state the route reported per id (ENG-475).
+   *
+   * A ref, not state, for the same reason `awaitingAttemptsRef` is one: it is read and written
+   * inside the poll, and re-rendering on every answer would restart the timer chain. The copy that
+   * DRAWS lives on the item itself — this one only decides whether to keep asking.
+   */
+  const renderStatesRef = useRef<Map<string, FeedRenderStatus>>(new Map())
+  /** One warning per mount: a refused poll repeats every 5s and must not become its own firehose. */
+  const loggedImageStatusFailureRef = useRef(false)
+  /**
+   * One toast per mount when the UNKNOWN budget is spent (ENG-475 review).
+   *
+   * A `rendering` row is never retired by this budget. An `unknown` one still is — and before this
+   * latch the card simply went quiet, which is Cause 5 of the ticket: giving up watching also erased
+   * the explanation. Same shape as `useInFlightRunWatcher`'s fifteen-minute toast.
+   */
+  const warnedUnknownBudgetRef = useRef(false)
+  /**
+   * A WORKSPACE SWITCH clears the budgets. Not a contradiction of KNOWN LIMIT 4, which refuses to
    * prune on absence from `items`: that is how a permanently stuck row buys itself fresh bursts by
    * scrolling out and back. This is a different boundary — different rows entirely.
    *
@@ -784,9 +810,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   useEffect(() => {
     awaitingAttemptsRef.current.clear()
     reviewEpochRef.current.clear()
+    renderStatesRef.current.clear()
+    warnedUnknownBudgetRef.current = false
+    loggedImageStatusFailureRef.current = false
   }, [workspace.id])
-  /** One warning per mount: a refused poll repeats every 5s and must not become its own firehose. */
-  const loggedImageStatusFailureRef = useRef(false)
   useEffect(() => {
     if (!awaitingImageIds) return
     const watched = awaitingImageIds.split(',').map((entry) => {
@@ -799,11 +826,20 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     const tick = async () => {
       const attempts = awaitingAttemptsRef.current
       const charged = watched
-        .filter((entry) => (attempts.get(entry.id) ?? 0) < AWAITING_IMAGE_MAX_POLLS)
-        // Age re-checked HERE, not only at render — review round 2, finding 3. Nothing re-renders
-        // a card whose images never land, so a row admitted at 19m59s would otherwise keep its full
-        // budget and poll to ~27 minutes of age, past the bound its own constant advertises.
-        .filter((entry) => serverNow() - entry.createdAtMs < AWAITING_IMAGE_MAX_AGE_MS)
+        /**
+         * THE BUDGET APPLIES ONLY WHILE THE STATE IS UNKNOWN (ENG-475).
+         *
+         * A row the route has told us is `rendering` is never charged and never retired: the server
+         * is reporting live work, and a client-side counter that overrules it recreates the exact
+         * bug this change removes — a healthy 20-minute render going quiet at ten.
+         *
+         * A row we know nothing about keeps a bound, because there we are still guessing. Terminal
+         * states (`failed`, `ready`) leave the pending set below and never reach here.
+         */
+        .filter((entry) => {
+          if (renderStatesRef.current.get(entry.id)?.state === 'rendering') return true
+          return (attempts.get(entry.id) ?? 0) < UNKNOWN_RENDER_MAX_POLLS
+        })
         .map((entry) => entry.id)
       // Already distinct: `awaitingImageIds` de-duplicates ABOVE its cap, which is what stops a
       // duplicate both consuming a watch slot and being charged twice. Round 7 collapsed them here
@@ -813,6 +849,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       const live = charged
       if (cancelled || live.length === 0) return
       for (const id of live) attempts.set(id, (attempts.get(id) ?? 0) + 1)
+      // Tell the operator when we stop guessing — not when a live `rendering` answer keeps us going.
+      for (const id of live) {
+        if (renderStatesRef.current.get(id)?.state === 'rendering') continue
+        if ((attempts.get(id) ?? 0) < UNKNOWN_RENDER_MAX_POLLS) continue
+        if (warnedUnknownBudgetRef.current) break
+        warnedUnknownBudgetRef.current = true
+        toast.error('Still waiting on images after 10 minutes — reload to check on it.')
+        break
+      }
 
       // Captured BEFORE the request, per id: a review decision on THIS card while the request is
       // in flight makes its review fields stale, whichever way the row happened to move. A decision
@@ -847,8 +892,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
         if (!res.ok) reportFailure(`HTTP ${res.status}`, res.status < 500)
         if (res.ok) {
-          const { ready } = (await res.json()) as {
+          const { ready, render } = (await res.json()) as {
             ready?: Record<string, FeedImageStatus | null>
+            render?: Record<string, FeedRenderStatus>
           }
           /**
            * A 200 WITHOUT `ready` IS A FAILURE, not an empty answer (review round 8, finding 1).
@@ -884,7 +930,52 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // attempts on a question that can never be answered (round 7, finding 6).
           const answered = new Set(Object.keys(ready))
           for (const id of live) {
-            if (!answered.has(id)) attempts.set(id, AWAITING_IMAGE_MAX_POLLS)
+            if (!answered.has(id)) {
+              attempts.set(id, UNKNOWN_RENDER_MAX_POLLS)
+              // Retired by STATE as well as by budget (ENG-475): the budget alone no longer stops a
+              // row the ref still calls `rendering`, and a row with no server record must not keep
+              // its old live state forever on the strength of one earlier answer.
+              renderStatesRef.current.delete(id)
+            }
+          }
+
+          /**
+           * The recorded render state, learned before anything is drawn or retired (ENG-475).
+           *
+           * Stored for EVERY answered id, including the ones whose pictures just landed: the ref is
+           * what the charge filter reads, so a stale `rendering` left behind would keep polling a
+           * finished row for the life of the mount.
+           *
+           * An absent `render` map is not an error the way an absent `ready` is. It is what a
+           * pre-ENG-475 route, or one whose auxiliary variant query failed, legitimately answers —
+           * and the fallback is the old bounded-guess behaviour, which is exactly right for a state
+           * we could not learn.
+           */
+          if (render) {
+            for (const [id, state] of Object.entries(render)) renderStatesRef.current.set(id, state)
+            // Patched onto the ITEM as well, because the ref cannot draw. This is what turns a grey
+            // card into "rendering 3 of 5" or "render failed" — and a `failed` state is also what
+            // takes the row out of `awaitingImageIds`, so retirement and the visible explanation
+            // arrive together rather than the card going quiet with nothing said.
+            setItems((prev) =>
+              prev.map((item) => {
+                const state = render[item.id]
+                if (!state) return item
+                // Compare the WHOLE answer, not just `.state`. Progress (`renderedSlides`) advances
+                // while status stays `rendering` — skipping on state alone froze the chip at
+                // "Drawing 0/5" for the life of the render (ENG-475 review F1).
+                const prev = item.renderState
+                if (
+                  prev &&
+                  prev.state === state.state &&
+                  prev.renderedSlides === state.renderedSlides &&
+                  prev.expectedSlides === state.expectedSlides
+                ) {
+                  return item
+                }
+                return { ...item, renderState: state }
+              }),
+            )
           }
           // Applied even if the effect was torn down mid-flight (review round 5, finding 3). The
           // set key changes for reasons unrelated to this request — another carousel appearing, a
@@ -996,7 +1087,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         onOpenChange={(open) => !open && setPublishingId(null)}
         contentOutputId={publishingId}
         workspaceId={workspace.id}
-        onPublished={() => {
+        onPublished={(nextStatus = 'published') => {
           // Through `applyReviewResult`, so this bumps the review epoch like every other local
           // decision. It was the ONE call site that wrote `reviewStatus` directly, which left an
           // in-flight image-status snapshot able to revert a just-published card to `approved`
@@ -1005,7 +1096,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // Reachable: `carouselRequiresQaEvidence` is false while `render_metadata.renderer` is
           // unset, which is exactly an imageless carousel, so one CAN be approved and published
           // before its pictures land.
-          if (publishingId) applyReviewResult(publishingId, 'published', undefined, { stampsReviewedAt: false })
+          if (publishingId) applyReviewResult(publishingId, nextStatus, undefined, { stampsReviewedAt: false })
           setPublishingId(null)
         }}
       />

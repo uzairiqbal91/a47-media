@@ -177,7 +177,15 @@ describe('GET brand-kit assets', () => {
 
     const res = await GET(req(), { params })
     const body = await res.json()
-    expect(body).toEqual({ assets: [], carousels: [], runs: [], visualIdentity: null })
+    // ENG-481 round 2 added the server-side source groups and the uploads bucket; both empty here.
+    expect(body).toEqual({
+      assets: [],
+      carousels: [],
+      runs: [],
+      visualIdentity: null,
+      sources: [],
+      uploads: { assetIds: [] },
+    })
     expect(createSignedUrls).not.toHaveBeenCalled() // no assets -> no signing round-trip
   })
 })

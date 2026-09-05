@@ -292,6 +292,12 @@ const KIND_PHRASE: Record<ExceptionKind, { one: string; many: string }> = {
   content_review: { one: 'awaiting review', many: 'awaiting review' },
   failed_run: { one: 'failed run', many: 'failed runs' },
   failed_task: { one: 'failed automation', many: 'failed automations' },
+  // Reads next to a number in a client row: "1 automation producing nothing". Always 1 in practice
+  // — the lane emits one row per client — but the plural is kept so the phrase never depends on it.
+  automation_barren: {
+    one: 'automation producing nothing',
+    many: 'automations producing nothing',
+  },
   agent_dispatch_stuck: { one: 'stuck dispatch', many: 'stuck dispatches' },
   agent_wait_stuck: { one: 'agent waiting', many: 'agents waiting' },
   agent_effect_indeterminate: { one: 'indeterminate effect', many: 'indeterminate effects' },

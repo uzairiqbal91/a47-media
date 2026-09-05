@@ -11,6 +11,8 @@ import userEvent from '@testing-library/user-event'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+
 const toastError = vi.fn()
 vi.mock('sonner', () => ({
   toast: { error: (...a: unknown[]) => toastError(...a), success: vi.fn() },

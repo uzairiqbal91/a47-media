@@ -8,8 +8,12 @@
  * reference images; every word is typeset sharp-side by `overlayInfographicText`. Arm A
  * (model-drawn text) failed the pre-registered legibility bar on 2 of 3 densities —
  * misspelled headlines ("Capulal") and stat body text degrading into pseudo-text with a
- * wrong digit ("2.1%" → "21%"). Same philosophy as `render-native-graphic.ts`: "the words
- * are drawn by the overlay, never by the model."
+ * wrong digit ("2.1%" → "21%").
+ *
+ * NOTE: this Arm-B description is HISTORY, not current behaviour. On 2026-07-26 the decision was
+ * reversed operator-side — the model now draws the whole graphic, lettering included, and the
+ * overlay runs `creditOnly` (see the comment above `INFOGRAPHIC_COMPLETE_PROMPT` below). The
+ * legibility bar recorded here is therefore a bar the current code does NOT satisfy.
  *
  * Probe-settled Seedream 5.0 contract (supersedes the 2026-03 solution doc for this model):
  *   - exact pixel `size` strings ("2160x3840") are accepted and honored EXACTLY, for all
@@ -397,9 +401,22 @@ export async function generateInfographicImage(
     const result = await withDeadline(
       generateGraphicImage({
         prompt,
-        aspectRatio: dims.width === dims.height ? '1:1' : dims.width > dims.height ? '16:9' : '9:16',
+        // Pass the EXACT ratio, not a coarsened one. This used to collapse every ratio to
+        // 1:1/16:9/9:16, which only the Seedream rung (it gets exact pixels below) escaped. So a
+        // 3:4 request answered by GPT Image 2 — the PRIMARY rung — came back 9:16 and was then
+        // cover-resized to 2160x2880, cropping vertically. Since 2026-07-26 the model draws the
+        // lettering, so that crop cuts the headline out of the artwork. GPT Image 2 supports
+        // 3:4/4:3/2:3/3:2 natively (`GPT_IMAGE_SUPPORTED_ASPECT_RATIOS`) and normalises anything it
+        // does not to 'auto', so there is nothing for this ternary to protect against.
+        aspectRatio: ratio,
         seedreamSize: `${dims.width}x${dims.height}`,
         referenceImageUrls: brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
+        // These are the workspace's brand look, nothing more — the SAME assets the carousel routes
+        // as `style`. Labelling them says so, and face masking keys on it (ENG-422). Unlabelled,
+        // a brand graphic carrying a real person reached the model untouched.
+        referenceLabels: brand.referenceImageUrls.length
+          ? brand.referenceImageUrls.map(() => 'style')
+          : undefined,
         // The ladder's budget IS this deadline. Two independent numbers is how the 2026-07-26 hang
         // happened: `withDeadline` said 210s while GPT Image 2 quietly allowed itself 270s twice
         // over, so the race was lost before it started and the function died holding the image.
