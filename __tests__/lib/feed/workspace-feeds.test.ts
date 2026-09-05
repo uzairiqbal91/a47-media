@@ -22,6 +22,7 @@ import {
   feedFetchStamp,
   feedTierForSlug,
   listFeedArticlesForWorkspace,
+  listWorkspaceFeeds,
   removeWorkspaceFeed,
   setWorkspaceFeedEnabled,
   stampWorkspaceFeedFetch,
@@ -262,6 +263,39 @@ describe('addWorkspaceFeed — what it stores', () => {
     })
   })
 
+  it('stores GLOBAL for a wire, keeping it out of every UAE workspace\'s idea-card pool', async () => {
+    // feed-build selects candidates with a bare `.eq('jurisdiction', 'UAE')` for every UAE
+    // workspace, regulated ones included. 'GLOBAL' matches no workspace tag; the routine reaches
+    // the feed by source_slug instead, so nothing it needs is lost.
+    vi.mocked(safeFetch).mockResolvedValue(response(rss(2)))
+    const client = fakeClient({ workspace_feed_sources: { data: [feed({})], error: null } })
+
+    await addWorkspaceFeed(client, {
+      ...base,
+      tier: 'global',
+      jurisdiction: 'GLOBAL',
+      feedUrl: 'https://wire.test/feed',
+    })
+
+    expect(client.inserted[0]).toMatchObject({ jurisdiction: 'GLOBAL', tier: 'global' })
+  })
+
+  it('defaults the jurisdiction to UAE and normalises what an operator types', async () => {
+    vi.mocked(safeFetch).mockResolvedValue(response(rss(2)))
+
+    const noneGiven = fakeClient({ workspace_feed_sources: { data: [feed({})], error: null } })
+    await addWorkspaceFeed(noneGiven, { ...base, feedUrl: 'https://paper.test/feed' })
+    expect(noneGiven.inserted[0]).toMatchObject({ jurisdiction: 'UAE' })
+
+    const lowercase = fakeClient({ workspace_feed_sources: { data: [feed({})], error: null } })
+    await addWorkspaceFeed(lowercase, {
+      ...base,
+      jurisdiction: '  global ',
+      feedUrl: 'https://paper.test/feed',
+    })
+    expect(lowercase.inserted[0]).toMatchObject({ jurisdiction: 'GLOBAL' })
+  })
+
   it('adopts the BASELINE id when the client adds a feed the platform already ingests', async () => {
     // Otherwise the row is stored under `thenationalnews-com-…` while the articles are stored under
     // `the-national-business`, and the workspace reads an empty list forever.
@@ -273,6 +307,62 @@ describe('addWorkspaceFeed — what it stores', () => {
     await addWorkspaceFeed(client, { ...base, feedUrl: baselineFeed.url })
 
     expect((client.inserted[0] as { source_slug: string }).source_slug).toBe(baselineFeed.id)
+  })
+})
+
+// ── listWorkspaceFeeds ─────────────────────────────────────────────────────
+
+describe('listWorkspaceFeeds', () => {
+  it('orders papers of record first — NOT alphabetically, which puts global on top', () => {
+    // `.order('tier')` sorts the tier STRING, and 'global' < 'tier1' < 'tier2'. A client's feed
+    // list would open with the international wires and bury the UAE dailies underneath them.
+    const client = fakeClient({
+      workspace_feed_sources: {
+        data: [
+          feed({ id: 'wire', tier: 'global', created_at: '2026-09-04T00:00:00Z' }),
+          feed({ id: 'listings', tier: 'tier2', created_at: '2026-09-03T00:00:00Z' }),
+          feed({ id: 'daily', tier: 'tier1', created_at: '2026-09-02T00:00:00Z' }),
+        ],
+        error: null,
+      },
+    })
+
+    return listWorkspaceFeeds(client, WS).then((feeds) => {
+      expect(feeds.map((f) => f.id)).toEqual(['daily', 'listings', 'wire'])
+    })
+  })
+
+  it('asks the database for newest-first and keeps that order within a tier', async () => {
+    const client = fakeClient({
+      workspace_feed_sources: {
+        data: [
+          feed({ id: 'newer', tier: 'tier1', created_at: '2026-09-04T00:00:00Z' }),
+          feed({ id: 'older', tier: 'tier1', created_at: '2026-09-01T00:00:00Z' }),
+        ],
+        error: null,
+      },
+    })
+
+    const feeds = await listWorkspaceFeeds(client, WS)
+
+    const order = client.calls.find((c) => c.method === 'order')
+    expect(order!.args).toEqual(['created_at', { ascending: false }])
+    // The tier sort must be STABLE, or equal tiers lose the newest-first order the DB just applied.
+    expect(feeds.map((f) => f.id)).toEqual(['newer', 'older'])
+  })
+
+  it('sorts an unrecognised tier last rather than letting it lead the list', async () => {
+    const client = fakeClient({
+      workspace_feed_sources: {
+        data: [
+          feed({ id: 'weird', tier: 'archive' as never }),
+          feed({ id: 'daily', tier: 'tier1' }),
+        ],
+        error: null,
+      },
+    })
+
+    expect((await listWorkspaceFeeds(client, WS)).map((f) => f.id)).toEqual(['daily', 'weird'])
   })
 })
 

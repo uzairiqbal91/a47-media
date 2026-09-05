@@ -4,8 +4,14 @@
  * Per-route auth assertions are not ceremony: a per-route auth rule is how one of six publish
  * surfaces once shipped ungated. Every route here authorises through the same
  * `resolveWorkspaceActor` predicate, and the SIDE-EFFECTING ones additionally require the workspace
- * to be live — while the GET deliberately does not, because the setup interview that configures
- * these feeds has to render the current list before a workspace goes live.
+ * to be live.
+ *
+ * The GET does not, because READS are never gated — the O6 gate's own contract is that a workspace
+ * which has not gone live must not be DRIVEN (no agent turn, no generation, no publish, no
+ * automation), and listing what a workspace subscribes to drives nothing. That is the reason, and
+ * it is not a claim about sequencing: the routine's setup interview runs AFTER go-live like every
+ * other automation surface, so gating this read would break nothing today. It stays ungated because
+ * of the invariant, not because anything depends on it.
  *
  * The other property under test is the 422 body. The person adding a feed is the client, and the
  * difference between "that link is a web page" and "we could not reach it" decides whether they go
@@ -136,10 +142,31 @@ describe('GET /api/w/[workspaceId]/feeds', () => {
     expect(body.suggestions).toEqual(ROUTINE_FEED_SUGGESTIONS)
   })
 
-  it('does NOT gate the read on go-live — the setup surface runs before it', async () => {
+  it('does NOT gate the read on go-live, because reads are never gated', async () => {
+    // The O6 gate stops a not-yet-live workspace being DRIVEN — an agent turn, a generation, a
+    // publish, an automation. Listing what a workspace subscribes to drives nothing. (The routine's
+    // setup interview does run after go-live, so this is the invariant talking, not a dependency.)
     await GET(listReq(), LIST_PARAMS)
     const options = vi.mocked(resolveWorkspaceActor).mock.calls[0][3]
     expect(options?.requireOnboarded).toBeFalsy()
+  })
+
+  it('reads through the SERVICE client the actor resolver hands back', async () => {
+    // `workspace_feed_sources` is REVOKEd from `authenticated`, so a browser session client raises
+    // Postgres 42501 rather than returning an empty list.
+    const serviceClient = { marker: 'service' }
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      workspace: { id: WS } as never,
+      client: serviceClient as never,
+      workspaceId: WS,
+      actorUserId: USER,
+      via: 'owner',
+    })
+
+    await GET(listReq(), LIST_PARAMS)
+
+    expect(listWorkspaceFeeds).toHaveBeenCalledWith(serviceClient, WS)
   })
 
   it('500s a store failure rather than reporting an empty feed list', async () => {
@@ -235,8 +262,20 @@ describe('POST /api/w/[workspaceId]/feeds', () => {
       feedUrl: VALID_BODY.feedUrl,
       homepageUrl: null,
       tier: 'tier2',
+      jurisdiction: undefined,
       createdBy: USER,
     })
+  })
+
+  it('passes an explicit jurisdiction through, so a wire can be tagged GLOBAL', async () => {
+    // Left off it defaults to 'UAE' in the store, which is right for a UAE outlet and wrong for a
+    // wire: feed-build pools every 'UAE' article into every UAE workspace, regulated ones included.
+    await POST(postReq({ ...VALID_BODY, tier: 'global', jurisdiction: 'GLOBAL' }), LIST_PARAMS)
+
+    expect(addWorkspaceFeed).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tier: 'global', jurisdiction: 'GLOBAL' }),
+    )
   })
 })
 

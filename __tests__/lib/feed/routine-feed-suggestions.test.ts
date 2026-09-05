@@ -13,7 +13,7 @@ import {
   ROUTINE_FEED_SUGGESTIONS,
   ROUTINE_FEEDS_NOT_AVAILABLE,
 } from '@/lib/feed/routine-feed-suggestions'
-import { FEED_TIERS } from '@/lib/feed/sources'
+import { FEED_TIERS, normalizeFeedJurisdiction } from '@/lib/feed/sources'
 import { normalizeFeedUrl, sourceSlugForFeedUrl } from '@/lib/feed/source-slug'
 
 describe('ROUTINE_FEED_SUGGESTIONS', () => {
@@ -57,6 +57,31 @@ describe('ROUTINE_FEED_SUGGESTIONS', () => {
     // feed_articles is unique on source_url and the second insert is swallowed.
     const slugs = ROUTINE_FEED_SUGGESTIONS.map((s) => sourceSlugForFeedUrl(s.feedUrl))
     expect(new Set(slugs).size).toBe(slugs.length)
+  })
+
+  it('tags the GLOBAL wires GLOBAL, so they never enter a UAE workspace\'s idea-card pool', () => {
+    // feed-build selects candidates with a bare `.eq('jurisdiction', 'UAE')` for every UAE
+    // workspace, REGULATED ONES INCLUDED. A wire tagged 'UAE' would put BBC World and Al Jazeera
+    // stories into every workspace's pool, where a story with no UAE nexus and no relationship to
+    // the client's regulator becomes a candidate the compliance pre-screen never expected.
+    const globals = ROUTINE_FEED_SUGGESTIONS.filter((s) => s.tier === 'global')
+    expect(globals.length).toBeGreaterThan(0)
+    for (const s of globals) {
+      expect(s.jurisdiction, s.name).toBe('GLOBAL')
+      expect(s.jurisdiction, s.name).not.toBe('UAE')
+    }
+  })
+
+  it('tags the UAE outlets UAE, so they still reach the existing feed-build pool', () => {
+    for (const s of ROUTINE_FEED_SUGGESTIONS.filter((s) => s.tier !== 'global')) {
+      expect(s.jurisdiction, s.name).toBe('UAE')
+    }
+  })
+
+  it('gives every suggestion a jurisdiction that survives normalisation unchanged', () => {
+    for (const s of ROUTINE_FEED_SUGGESTIONS) {
+      expect(normalizeFeedJurisdiction(s.jurisdiction), s.name).toBe(s.jurisdiction)
+    }
   })
 
   it('names each feed and explains it in plain English', () => {

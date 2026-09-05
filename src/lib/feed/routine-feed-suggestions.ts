@@ -32,7 +32,11 @@
  * at that moment rather than trusting this file.
  */
 
-import type { FeedTier } from './sources'
+import {
+  FEED_JURISDICTION_GLOBAL,
+  FEED_JURISDICTION_UAE,
+  type FeedTier,
+} from './sources'
 
 export interface RoutineFeedSuggestion {
   /** The publication as the client would name it. */
@@ -42,6 +46,16 @@ export interface RoutineFeedSuggestion {
   /** Where a human reads the publication. Never fetched. */
   homepageUrl: string
   tier: FeedTier
+  /**
+   * The tag every article from this feed is stored with — a POOL BOUNDARY, not a label.
+   *
+   * `buildFeedCardsForWorkspace` picks candidates with a bare `.eq('jurisdiction', 'UAE')` for every
+   * UAE workspace, regulated ones included. A global wire tagged `'UAE'` would therefore land BBC
+   * World and Al Jazeera stories in the idea-card pool of every workspace on the platform. Global
+   * feeds carry `'GLOBAL'`, which matches no workspace tag; the routine reaches them by `source_slug`
+   * instead, so nothing the routine needs is lost.
+   */
+  jurisdiction: string
   /** Plain English, for the setup interview: why this feed and what it brings. */
   note: string
 }
@@ -59,6 +73,7 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
     feedUrl: 'https://www.khaleejtimes.com/api/v1/collections/uae.rss',
     homepageUrl: 'https://www.khaleejtimes.com',
     tier: 'tier1',
+    jurisdiction: FEED_JURISDICTION_UAE,
     note: 'The UAE daily most of the team already reads. General UAE news — the widest single feed for local stories.',
   },
   {
@@ -69,6 +84,7 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
     feedUrl: 'https://gulfnews.com/stories.rss',
     homepageUrl: 'https://gulfnews.com',
     tier: 'tier1',
+    jurisdiction: FEED_JURISDICTION_UAE,
     note: 'The other UAE daily of record. Site-wide feed: UAE news, business and life in one stream.',
   },
   {
@@ -80,6 +96,7 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
     feedUrl: 'https://www.thenationalnews.com/arc/outboundfeeds/rss/category/news/uae/?outputType=xml',
     homepageUrl: 'https://www.thenationalnews.com/uae/',
     tier: 'tier1',
+    jurisdiction: FEED_JURISDICTION_UAE,
     note: 'Abu Dhabi-based English daily. UAE news section — complements its business feed, which the platform already ingests.',
   },
   {
@@ -88,6 +105,7 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
     feedUrl: 'https://whatson.ae/feed/',
     homepageUrl: 'https://whatson.ae',
     tier: 'tier2',
+    jurisdiction: FEED_JURISDICTION_UAE,
     note: 'Dubai listings and lifestyle — openings, events and what people are doing this weekend. Colour, not the lead story.',
   },
   {
@@ -96,6 +114,7 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
     feedUrl: 'https://feeds.bbci.co.uk/news/world/rss.xml',
     homepageUrl: 'https://www.bbc.com/news/world',
     tier: 'global',
+    jurisdiction: FEED_JURISDICTION_GLOBAL,
     note: 'International wire for the global slot. Broad, fast and free to read, so a claim can be checked against the source.',
   },
   {
@@ -104,6 +123,7 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
     feedUrl: 'https://www.aljazeera.com/xml/rss/all.xml',
     homepageUrl: 'https://www.aljazeera.com',
     tier: 'global',
+    jurisdiction: FEED_JURISDICTION_GLOBAL,
     note: 'Second international wire, with more Middle East weight than the BBC feed. Useful when a global story has a regional angle.',
   },
 ]

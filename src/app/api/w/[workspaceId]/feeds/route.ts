@@ -5,12 +5,17 @@
  *
  * ── Authorization ──
  *
- * `resolveWorkspaceActor` — creator OR staff, the single workspace predicate. The GET is a READ
- * surface and is deliberately NOT gated on onboarding: the setup interview that configures these
- * feeds has to be able to show the current list, and folding the go-live gate into a read would make
- * the list unreachable at exactly the moment it is being built. The POST is side-effecting — it
- * makes an outbound fetch and writes a row — so it carries `requireOnboarded`, per the standing rule
- * that a workspace which has not gone live must not be DRIVEN.
+ * `resolveWorkspaceActor` — creator OR staff, the single workspace predicate.
+ *
+ * The GET is a READ and is therefore not gated on go-live, because reads never are: the O6 gate's
+ * own contract (`resolve-workspace-actor.ts`) is "a workspace that has not gone live must not be
+ * DRIVEN — no agent turn, no generation, no publish, no automation … Read surfaces are NOT gated."
+ * Listing what a workspace subscribes to drives nothing. This is NOT a claim that the routine's
+ * setup interview runs before go-live — it does not; like every automation surface it runs after,
+ * so gating the read would break nothing. The reason is the invariant, not the sequencing.
+ *
+ * The POST is side-effecting — it makes an outbound fetch and writes a row — so it carries
+ * `requireOnboarded`, as do PATCH and DELETE on the sibling route.
  *
  * ── Why POST is rate limited ──
  *
@@ -57,6 +62,15 @@ const addFeedSchema = z.object({
   feedUrl: z.string().trim().min(1).max(2000),
   homepageUrl: z.string().trim().max(2000).nullish(),
   tier: z.enum(FEED_TIERS).default('tier1'),
+  /**
+   * The tag this feed's articles are stored with — a POOL BOUNDARY, not a label. Left off, it is
+   * `'UAE'`, which is right for a UAE outlet and wrong for a wire: feed-build selects candidates
+   * with a bare `.eq('jurisdiction', 'UAE')` for every UAE workspace, regulated ones included. Send
+   * `'GLOBAL'` for BBC/Al Jazeera-style feeds. Not a closed enum, because `feedJurisdictionTag`
+   * already passes unknown regulator codes through and a stricter vocabulary here would reject a
+   * tag the rest of the pipeline accepts.
+   */
+  jurisdiction: z.string().trim().min(1).max(32).optional(),
 })
 
 export async function GET(_req: NextRequest, { params }: Params) {
@@ -72,6 +86,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   try {
+    // `actor.client` is the service client — `workspace_feed_sources` is REVOKEd from
+    // `authenticated`, so the browser session client would raise 42501 rather than return [].
     const feeds = await listWorkspaceFeeds(actor.client, workspaceId)
     // The suggestion list ships with the page so the setup interview does not need a second call to
     // render "here is what we recommend for a UAE client".
@@ -122,6 +138,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     feedUrl: parsed.data.feedUrl,
     homepageUrl: parsed.data.homepageUrl ?? null,
     tier: parsed.data.tier,
+    jurisdiction: parsed.data.jurisdiction,
     createdBy: actor.actorUserId,
   })
 

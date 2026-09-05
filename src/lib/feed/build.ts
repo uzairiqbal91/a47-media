@@ -228,19 +228,37 @@ export async function buildFeedCardsForWorkspace(
     // when we ingested the row, which under a daily ingest is an honest recency
     // proxy and, unlike published_at, cannot be null.
     .gte('created_at', windowStartIso)
-    // Freshest first for the MAX_BUILD_ARTICLES cap; undated rows sort last rather
-    // than being excluded.
-    .order('published_at', { ascending: false, nullsFirst: false })
+    // Order by INGESTION time, for exactly the reason the window above uses it.
+    //
+    // This used to be `published_at DESC NULLS LAST`, which sorted every undated row to the very
+    // back of the result. That was harmless only while the whole window fitted inside the cap —
+    // "sorts last" and "is excluded" are the same thing once the LIMIT bites, and the undated rows
+    // are the FIRST casualties. ENG-551 removed the slack that made it safe: ingest moved from
+    // daily to every 30 minutes and now unions in each client's own feeds, so a 7-day window can
+    // exceed MAX_BUILD_ARTICLES. MEED publishes no <pubDate> at all, so the old ordering would have
+    // quietly turned "one source has no dates" into "one source is never built from" — the very
+    // failure the created_at window three lines up was written to prevent.
+    //
+    // `created_at` is NOT NULL and records when we ingested the row, so it ranks dated and undated
+    // articles on the same scale instead of exiling one group to the tail.
+    .order('created_at', { ascending: false })
     .limit(MAX_BUILD_ARTICLES)
 
   if (fetchErr) throw new Error(`feed-build fetch articles failed: ${fetchErr.message}`)
 
   const articles = (rows ?? []) as FeedArticleRow[]
   if (articles.length >= MAX_BUILD_ARTICLES) {
-    // Loud, not silent: a hit means older clustered stories in the window were dropped this run.
+    // Loud, not silent, and specific about WHO was dropped. "Oldest stories" was the old wording
+    // and it named the wrong victim: under the previous `published_at` ordering the rows cut first
+    // were the UNDATED ones, whatever their age. The read now orders by ingestion time, so the
+    // sentence below is true — but only while that stays true, which is why it says which clock it
+    // means.
     console.warn(
       `[feed-build] ${workspaceId}/${jurisdiction} hit the ${MAX_BUILD_ARTICLES}-article cap for ` +
-        `${forDate} (window ≥ ${windowStartIso}); oldest stories in-window were not considered.`,
+        `${forDate} (window ≥ ${windowStartIso}); the LEAST RECENTLY INGESTED stories in-window ` +
+        `were dropped this run — by created_at, not by publication date, so undated sources are ` +
+        `cut on the same terms as dated ones. Raise the cap or shorten BUILD_LOOKBACK_DAYS if this ` +
+        `recurs.`,
     )
   }
   const candidates = buildClusterCandidates(articles)

@@ -26,6 +26,8 @@ const upsertMock = vi.fn()
 let WORKSPACE_ROWS: Array<Record<string, unknown>> = []
 let workspaceReadError: { message: string } | null = null
 const stampWrites: Array<{ ids: unknown; patch: Record<string, unknown> }> = []
+/** Every feed_articles row the run tried to store, so the tags written can be asserted. */
+const upsertedRows: Array<Record<string, unknown>> = []
 
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: async () => ({
@@ -51,7 +53,12 @@ vi.mock('@/lib/supabase/server', () => ({
           resolve({ data: workspaceReadError ? null : WORKSPACE_ROWS, error: workspaceReadError })
         return builder
       }
-      return { upsert: () => ({ select: () => upsertMock() }) }
+      return {
+        upsert: (rows: Array<Record<string, unknown>>) => {
+          upsertedRows.push(...rows)
+          return { select: () => upsertMock() }
+        },
+      }
     },
   }),
 }))
@@ -126,6 +133,7 @@ beforeEach(() => {
   WORKSPACE_ROWS = []
   workspaceReadError = null
   stampWrites.length = 0
+  upsertedRows.length = 0
 })
 afterEach(() => {
   delete process.env.CRON_SECRET
@@ -257,7 +265,7 @@ describe('GET /api/cron/feed-ingest — ENG-551 union with client feeds', () => 
     expect(body.parsed).toBe(6)
   })
 
-  it('stores a client feed\'s articles under the ROW\'s source_slug', async () => {
+  it('stores a client feed\'s articles under the ROW\'s source_slug, jurisdiction and credibility', async () => {
     SOURCES = []
     WORKSPACE_ROWS = [
       wsRow({ id: 'r1', feed_url: 'https://client.test/one', source_slug: 'client-one', credibility: 0.55 }),
@@ -269,6 +277,30 @@ describe('GET /api/cron/feed-ingest — ENG-551 union with client feeds', () => 
     // The upsert is what carries the slug onto feed_articles.source — the only thing that later
     // makes those rows this workspace's candidates.
     expect(upsertMock).toHaveBeenCalledTimes(1)
+    expect(upsertedRows).toHaveLength(2)
+    for (const row of upsertedRows) {
+      expect(row).toMatchObject({ source: 'client-one', jurisdiction: 'UAE', credibility: 0.55 })
+    }
+  })
+
+  it('tags a GLOBAL feed\'s articles GLOBAL, keeping them out of the UAE idea-card pool', async () => {
+    // feed-build selects candidates with a bare `.eq('jurisdiction', 'UAE')` for every UAE
+    // workspace, REGULATED ONES INCLUDED. If ingest flattened the row's tag to 'UAE', BBC World and
+    // Al Jazeera stories would become idea-card candidates in every workspace on the platform.
+    SOURCES = []
+    WORKSPACE_ROWS = [
+      wsRow({ id: 'uae', feed_url: 'https://paper.test/rss', source_slug: 'paper', jurisdiction: 'UAE' }),
+      wsRow({ id: 'wire', feed_url: 'https://wire.test/rss', source_slug: 'wire', jurisdiction: 'GLOBAL' }),
+    ]
+    mockFetch({
+      'https://paper.test/rss': { status: 200, body: rss(1, 'p') },
+      'https://wire.test/rss': { status: 200, body: rss(1, 'w') },
+    })
+
+    await GET(req())
+
+    const bySource = Object.fromEntries(upsertedRows.map((r) => [r.source, r.jurisdiction]))
+    expect(bySource).toEqual({ paper: 'UAE', wire: 'GLOBAL' })
   })
 
   it('fetches a feed shared by several workspaces ONCE and stamps every row', async () => {

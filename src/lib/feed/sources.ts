@@ -150,6 +150,49 @@ export function isFeedTier(value: unknown): value is FeedTier {
 }
 
 /**
+ * Sort weight of a tier: papers of record, then lifestyle, then the wires.
+ *
+ * `FEED_TIERS` is already declared in that order, so the index IS the rank and the two can never
+ * drift apart. An unrecognised tier sorts last rather than first — a value we do not understand
+ * must not be able to lead a list.
+ *
+ * Ordering feeds by the tier STRING instead would put `global` before `tier1` alphabetically, which
+ * is precisely backwards: the wires would head a client's feed list and the UAE papers of record
+ * would sit under them.
+ */
+export function feedTierRank(tier: string): number {
+  const index = (FEED_TIERS as readonly string[]).indexOf(tier)
+  return index === -1 ? FEED_TIERS.length : index
+}
+
+/**
+ * The jurisdiction TAG written onto every article a feed produces (`feed_articles.jurisdiction`).
+ *
+ * ⚠ THIS IS A POOL BOUNDARY, NOT A LABEL. `buildFeedCardsForWorkspace` selects candidates with a
+ * bare `.eq('jurisdiction', feedJurisdictionTag(workspaceJurisdiction))`, and every UAE workspace —
+ * including the regulated ones — resolves to `'UAE'`. So tagging a global wire `'UAE'` does not
+ * merely mis-describe it: it drops BBC World and Al Jazeera into the UAE idea-card pool of every
+ * workspace on the platform, where a story with no UAE nexus and no relationship to the client's
+ * regulator becomes a candidate that the compliance pre-screen was never designed to catch.
+ *
+ * `'GLOBAL'` matches no workspace's tag, which is the point: a global feed's articles are reachable
+ * only through the routine's own reader, which selects by `source_slug` and never by jurisdiction.
+ */
+export const FEED_JURISDICTION_UAE = 'UAE'
+export const FEED_JURISDICTION_GLOBAL = 'GLOBAL'
+
+/**
+ * Canonicalise an operator-supplied jurisdiction tag: trimmed, uppercased, or the UAE default when
+ * absent. Deliberately NOT restricted to a closed set — `feedJurisdictionTag` already passes
+ * unknown regulator codes through, and a second, stricter vocabulary here would reject a tag the
+ * rest of the pipeline accepts.
+ */
+export function normalizeFeedJurisdiction(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim().toUpperCase() : ''
+  return raw || FEED_JURISDICTION_UAE
+}
+
+/**
  * Does this body actually parse as a feed?
  *
  * THE LOAD-BEARING CHECK. `res.ok` is not evidence of a feed: three of the eight original sources

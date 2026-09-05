@@ -47,13 +47,21 @@ CREATE TABLE IF NOT EXISTS public.workspace_feed_sources (
   -- Editorial weight, not credibility: tier1 = the papers of record the routine may lead with,
   -- tier2 = lifestyle/listings that colour a day, global = wires for the international slot.
   tier text NOT NULL DEFAULT 'tier1' CHECK (tier IN ('tier1', 'tier2', 'global')),
+  -- The tag every article from this feed is stored with (feed_articles.jurisdiction). A POOL
+  -- BOUNDARY, not a label: feed-build selects idea-card candidates with a bare
+  -- `.eq('jurisdiction', 'UAE')` for every UAE workspace, regulated ones included, so a global wire
+  -- tagged 'UAE' would drop BBC World and Al Jazeera stories into every workspace's pool. Global
+  -- feeds carry 'GLOBAL', which matches no workspace tag; the routine reads them by source_slug.
   jurisdiction text NOT NULL DEFAULT 'UAE',
   credibility numeric NOT NULL DEFAULT 0.8,
   enabled boolean NOT NULL DEFAULT true,
   last_fetched_at timestamptz,
   last_fetch_status text,
   last_fetch_error text,
-  created_by uuid REFERENCES auth.users(id),
+  -- SET NULL, matching every other nullable audit `created_by` in this schema: deleting the staff
+  -- member who added a feed must not cascade away the workspace's subscription, and must not fail
+  -- the delete either. The feed outlives the person who typed it in.
+  created_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   -- One subscription per feed per workspace. The API turns a duplicate into "that feed is already

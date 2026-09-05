@@ -27,7 +27,9 @@ import { safeFetch } from '@/lib/net/safe-fetch'
 import { normalizeFeedUrl, sourceSlugForFeedUrl } from './source-slug'
 import {
   baselineSourceForFeedUrl,
+  feedTierRank,
   looksLikeFeed,
+  normalizeFeedJurisdiction,
   parseFeed,
   readFeedBody,
   type FeedTier,
@@ -71,7 +73,18 @@ export interface WorkspaceFeedSource {
   updated_at: string
 }
 
-/** Every feed a workspace has ever added, enabled or not, newest first. */
+/**
+ * Every feed a workspace has ever added, enabled or not, ordered papers-of-record first and then
+ * newest first within a tier.
+ *
+ * The tier ordering is applied HERE, in code, over `feedTierRank` — not as `.order('tier')`. Sorting
+ * on the tier string is alphabetical, which puts `global` ahead of `tier1`: a client's feed list
+ * would open with the international wires and bury the UAE dailies underneath them. `FEED_TIERS`
+ * declares the real precedence and `feedTierRank` reads it, so the two cannot drift.
+ *
+ * ⚠ Pass a SERVICE client. `workspace_feed_sources` is `REVOKE ALL … FROM anon, authenticated`, so a
+ * browser/SSR client raises Postgres 42501 (permission denied) rather than returning an empty list.
+ */
 export async function listWorkspaceFeeds(
   client: SupabaseClient,
   workspaceId: string,
@@ -80,11 +93,13 @@ export async function listWorkspaceFeeds(
     .from('workspace_feed_sources')
     .select(FEED_COLUMNS)
     .eq('client_workspace_id', workspaceId)
-    .order('tier', { ascending: true })
-    .order('created_at', { ascending: true })
+    .order('created_at', { ascending: false })
 
   if (error) throw new Error(`listWorkspaceFeeds failed: ${error.message}`)
-  return (data ?? []) as unknown as WorkspaceFeedSource[]
+
+  const feeds = (data ?? []) as unknown as WorkspaceFeedSource[]
+  // Stable: the DB already returned newest-first, so equal tiers keep that order.
+  return feeds.sort((a, b) => feedTierRank(a.tier) - feedTierRank(b.tier))
 }
 
 // ── Adding a feed ──────────────────────────────────────────────────────────
@@ -112,6 +127,15 @@ export interface AddWorkspaceFeedInput {
   feedUrl: string
   homepageUrl?: string | null
   tier: FeedTier
+  /**
+   * The tag this feed's articles are stored with. Defaults to `'UAE'`.
+   *
+   * A POOL BOUNDARY, not a label — `buildFeedCardsForWorkspace` selects idea-card candidates with a
+   * bare `.eq('jurisdiction', 'UAE')` for every UAE workspace, regulated ones included. Pass
+   * `'GLOBAL'` for a wire so its stories stay out of that pool; the routine reads by `source_slug`
+   * and is unaffected.
+   */
+  jurisdiction?: string
   createdBy: string
 }
 
@@ -167,6 +191,7 @@ export async function addWorkspaceFeed(
       homepage_url: homepageUrl,
       source_slug: probe.sourceSlug,
       tier: input.tier,
+      jurisdiction: normalizeFeedJurisdiction(input.jurisdiction),
       created_by: input.createdBy,
     })
     .select(FEED_COLUMNS)
@@ -356,6 +381,11 @@ export function feedTierForSlug(
 
 /**
  * The workspace's candidate stories: recent `feed_articles` from its ENABLED feeds, newest first.
+ *
+ * ⚠ SERVICE CLIENT ONLY. This reads `workspace_feed_sources`, which is `REVOKE ALL … FROM anon,
+ * authenticated`, so a browser/SSR client raises Postgres 42501 (permission denied) — it does not
+ * quietly return an empty candidate list. Authorize the human first (`resolveWorkspaceActor`), then
+ * pass the service client it hands back.
  *
  * ── The `published_at` trap ──
  *
