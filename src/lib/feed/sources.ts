@@ -9,7 +9,14 @@
  * `credibility` is a per-source prior (0..1) used as one factor of the U8
  * composite rank; established regulators/exchanges/wires score higher than
  * general business press.
+ *
+ * ENG-551 — the baseline is no longer the WHOLE source list. A run now fetches
+ * the baseline UNION every enabled `workspace_feed_sources` row, planned by
+ * {@link planFeedFetches}. The baseline is the shared spine every workspace gets
+ * for free; the DB rows are what a client actually reads in the morning.
  */
+
+import { normalizeFeedUrl } from './source-slug'
 
 export interface FeedSource {
   /** Stable identifier stored on feed_articles.source. */
@@ -122,6 +129,262 @@ export function getSourcesForWorkspace(_jurisdiction: string): FeedSource[] {
   // degrades to it — ingest never errors on an unconfigured workspace (R13). Reintroduce
   // per-jurisdiction branching here when a second baseline exists.
   return UAE_BASELINE_SOURCES
+}
+
+// ── ENG-551: the baseline ∪ the clients' own feeds ─────────────────────────
+
+/**
+ * Editorial weight of a feed, NOT a credibility score.
+ *
+ * `tier1` are the papers of record a morning pick may lead with; `tier2` is lifestyle and listings
+ * that colour a day but rarely carry it; `global` is the wire for the international slot. The
+ * routine reads this when it balances a day's picks — it is the reason a What's On listing does not
+ * become the 08:30 lead just because it happened to be the newest item.
+ */
+export const FEED_TIERS = ['tier1', 'tier2', 'global'] as const
+export type FeedTier = (typeof FEED_TIERS)[number]
+
+/** Type guard for an operator-supplied tier value. */
+export function isFeedTier(value: unknown): value is FeedTier {
+  return typeof value === 'string' && (FEED_TIERS as readonly string[]).includes(value)
+}
+
+/**
+ * Sort weight of a tier: papers of record, then lifestyle, then the wires.
+ *
+ * `FEED_TIERS` is already declared in that order, so the index IS the rank and the two can never
+ * drift apart. An unrecognised tier sorts last rather than first — a value we do not understand
+ * must not be able to lead a list.
+ *
+ * Ordering feeds by the tier STRING instead would put `global` before `tier1` alphabetically, which
+ * is precisely backwards: the wires would head a client's feed list and the UAE papers of record
+ * would sit under them.
+ */
+export function feedTierRank(tier: string): number {
+  const index = (FEED_TIERS as readonly string[]).indexOf(tier)
+  return index === -1 ? FEED_TIERS.length : index
+}
+
+/**
+ * The jurisdiction TAG written onto every article a feed produces (`feed_articles.jurisdiction`).
+ *
+ * ⚠ THIS IS A POOL BOUNDARY, NOT A LABEL. `buildFeedCardsForWorkspace` selects candidates with a
+ * bare `.eq('jurisdiction', feedJurisdictionTag(workspaceJurisdiction))`, and every UAE workspace —
+ * including the regulated ones — resolves to `'UAE'`. So tagging a global wire `'UAE'` does not
+ * merely mis-describe it: it drops BBC World and Al Jazeera into the UAE idea-card pool of every
+ * workspace on the platform, where a story with no UAE nexus and no relationship to the client's
+ * regulator becomes a candidate that the compliance pre-screen was never designed to catch.
+ *
+ * `'GLOBAL'` matches no workspace's tag, which is the point: a global feed's articles are reachable
+ * only through the routine's own reader, which selects by `source_slug` and never by jurisdiction.
+ */
+export const FEED_JURISDICTION_UAE = 'UAE'
+export const FEED_JURISDICTION_GLOBAL = 'GLOBAL'
+
+/**
+ * Canonicalise an operator-supplied jurisdiction tag: trimmed, uppercased, or the UAE default when
+ * absent. Deliberately NOT restricted to a closed set — `feedJurisdictionTag` already passes
+ * unknown regulator codes through, and a second, stricter vocabulary here would reject a tag the
+ * rest of the pipeline accepts.
+ */
+export function normalizeFeedJurisdiction(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim().toUpperCase() : ''
+  return raw || FEED_JURISDICTION_UAE
+}
+
+/**
+ * Does this body actually parse as a feed?
+ *
+ * THE LOAD-BEARING CHECK. `res.ok` is not evidence of a feed: three of the eight original sources
+ * answered HTTP 200 with a full HTML page for two months, and because the ingest route only checked
+ * `res.ok` it counted them as `fetched`, found zero items, and `continue`d WITHOUT recording an
+ * error — so a total ingest failure logged as `fetched=3 parsed=0 inserted=0 errors=5`, which reads
+ * as a partial success. Nobody noticed until `feed_articles` was found empty after two months
+ * (ENG-305).
+ *
+ * Keyed on the BODY, not the content-type header: a handful of real feeds are served as text/html,
+ * and a mislabelled-but-valid feed should still ingest. We look for a feed root element, which an
+ * article page will never contain.
+ *
+ * Lifted out of the cron route by ENG-551 so the "add a feed" probe applies the SAME gate the cron
+ * does. Two copies of this predicate would let a client save a URL that ingest silently refuses
+ * every night — which is ENG-305 again, one layer up.
+ */
+export function looksLikeFeed(body: string): boolean {
+  // <rss …>, <feed …> (Atom), or <rdf:RDF …> (RSS 1.0) — anywhere in the prolog.
+  return /<(rss|feed|rdf:RDF)[\s>]/i.test(body)
+}
+
+/** Ceiling on a feed body read into memory, shared by the ingest cron and the add-a-feed probe. */
+export const MAX_FEED_BODY_BYTES = 2 * 1024 * 1024
+
+/**
+ * Read at most `maxBytes` of a response body as text.
+ *
+ * A feed URL can be client-typed, so an unbounded `res.text()` lets a pasted link to a multi-gigabyte
+ * file exhaust the function's memory. A prefix is enough for both questions we ask of the body —
+ * `looksLikeFeed` reads the prolog, and one parsed item proves the feed is alive.
+ *
+ * Uses only web globals (no `Buffer`) so this module stays free of Node imports.
+ */
+export async function readFeedBody(
+  res: Response,
+  maxBytes: number = MAX_FEED_BODY_BYTES,
+): Promise<string> {
+  const reader = res.body?.getReader?.()
+  if (!reader) {
+    // No streaming body — a stubbed Response in a test, or a runtime without one.
+    const text = await res.text().catch(() => '')
+    return text.slice(0, maxBytes)
+  }
+
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      chunks.push(value)
+      total += value.length
+      if (total >= maxBytes) {
+        await reader.cancel().catch(() => {})
+        break
+      }
+    }
+  } catch {
+    // A body that dies mid-stream still tells us what it looked like up to that point.
+  }
+
+  const merged = new Uint8Array(Math.min(total, maxBytes))
+  let offset = 0
+  for (const chunk of chunks) {
+    if (offset >= merged.length) break
+    const slice = chunk.subarray(0, merged.length - offset)
+    merged.set(slice, offset)
+    offset += slice.length
+  }
+  return new TextDecoder().decode(merged)
+}
+
+/**
+ * The columns of a `workspace_feed_sources` row that the ingest planner needs. Deliberately a
+ * narrow structural type rather than the generated Row: the planner is pure and testable with a
+ * literal, and it must not acquire a dependency on the whole database type surface.
+ */
+export interface WorkspaceFeedSourceForIngest {
+  id: string
+  feed_url: string
+  source_slug: string
+  jurisdiction: string | null
+  credibility: number | null
+  last_fetched_at: string | null
+}
+
+/** One distinct feed to fetch this tick, and every DB row that must be stamped with the outcome. */
+export interface PlannedFeedFetch {
+  /** What to fetch, and the `source` / `jurisdiction` / `credibility` its articles are stored with. */
+  source: FeedSource
+  /** `workspace_feed_sources.id`s sharing this normalised URL — empty for a baseline-only feed. */
+  workspaceFeedIds: string[]
+  /** True when this feed came from the static baseline list. */
+  fromBaseline: boolean
+}
+
+/**
+ * Turn the static baseline plus every enabled client feed into the bounded list of DISTINCT feeds to
+ * fetch this tick.
+ *
+ * ── Dedupe by normalised URL, and why the baseline wins the identity ──
+ *
+ * Ten clients adding Khaleej Times must cost ONE fetch, not ten, and must produce ONE
+ * `feed_articles.source` value — `feed_articles` is unique on `source_url`, so a second slug for the
+ * same feed would insert nothing and leave that workspace reading an empty list forever. When a
+ * client's URL collides with a baseline URL the baseline's `id` governs, because articles from that
+ * URL are already stored under it; `addWorkspaceFeed` computes the row's `source_slug` through
+ * {@link baselineSourceForFeedUrl} for exactly this reason, so the two agree rather than race.
+ *
+ * Among colliding client rows the FIRST in tick order governs `jurisdiction`/`credibility`. Those
+ * are properties of the feed, not of the workspace, so any disagreement between two clients about
+ * the same URL is a difference we cannot honour anyway — one row per `source_url` exists.
+ *
+ * ── The per-tick bound ──
+ *
+ * `maxFeeds` caps DISTINCT feeds, not rows: the cron runs every 30 minutes with a 300 s ceiling and
+ * a 10 s per-fetch timeout, so an unbounded list would be cut off mid-run by the platform — which
+ * looks exactly like the feeds at the end of the list being dead. Ordering is oldest
+ * `last_fetched_at` first with `NULL` first, so a newly added feed is fetched on the very next tick
+ * and the rest rotate fairly. Baseline sources carry no `last_fetched_at` at all (they are static,
+ * with no row to stamp), so they sort into the NULL group and are effectively always fetched — with
+ * four of them against a cap of twenty that is the intent, not an accident.
+ */
+export function planFeedFetches(
+  baseline: FeedSource[],
+  workspaceRows: WorkspaceFeedSourceForIngest[],
+  maxFeeds: number,
+): PlannedFeedFetch[] {
+  const planned = new Map<string, PlannedFeedFetch>()
+
+  // Baseline first so it owns the identity on a collision, and so it lands in the NULL-first group.
+  for (const source of baseline) {
+    const key = normalizeFeedUrl(source.url)
+    if (!key) continue
+    if (!planned.has(key)) {
+      planned.set(key, { source, workspaceFeedIds: [], fromBaseline: true })
+    }
+  }
+
+  // NULL (never fetched) first, then oldest first, then `id` so the order is total and a test can
+  // state it. `localeCompare` is avoided — ids are ASCII uuids and byte order is enough.
+  const ordered = [...workspaceRows].sort((a, b) => {
+    const at = a.last_fetched_at
+    const bt = b.last_fetched_at
+    if (at === null && bt !== null) return -1
+    if (at !== null && bt === null) return 1
+    if (at !== null && bt !== null && at !== bt) return at < bt ? -1 : 1
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+
+  for (const row of ordered) {
+    const key = normalizeFeedUrl(row.feed_url)
+    // A row whose URL no longer parses cannot be fetched. It is skipped rather than guessed at; the
+    // row is still visible in the workspace's feed list with whatever status it last carried.
+    if (!key) continue
+
+    const existing = planned.get(key)
+    if (existing) {
+      existing.workspaceFeedIds.push(row.id)
+      continue
+    }
+    planned.set(key, {
+      source: {
+        id: row.source_slug,
+        name: row.source_slug,
+        url: row.feed_url,
+        jurisdiction: row.jurisdiction ?? 'UAE',
+        credibility: typeof row.credibility === 'number' ? row.credibility : 0.8,
+      },
+      workspaceFeedIds: [row.id],
+      fromBaseline: false,
+    })
+  }
+
+  // Insertion order already is the tick order (baseline, then rows oldest-first), so the cap simply
+  // takes the head. A feed dropped by the cap keeps its old `last_fetched_at` and therefore sorts
+  // earlier next tick — the bound delays a feed, it never starves one.
+  return [...planned.values()].slice(0, Math.max(0, maxFeeds))
+}
+
+/**
+ * The baseline source whose URL is the same feed as `feedUrl`, or `null`.
+ *
+ * Used when a client adds a feed we already ingest under a hand-written id: the row must store THAT
+ * id as its `source_slug`, or the workspace would filter `feed_articles` by a slug no row carries.
+ */
+export function baselineSourceForFeedUrl(feedUrl: string): FeedSource | null {
+  const key = normalizeFeedUrl(feedUrl)
+  if (!key) return null
+  return UAE_BASELINE_SOURCES.find((source) => normalizeFeedUrl(source.url) === key) ?? null
 }
 
 // ── Dependency-free feed parser ────────────────────────────────────────────
