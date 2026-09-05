@@ -28,6 +28,15 @@ interface ContentFeedProps {
    * an empty feed (no conversation yet). Omit the prop to show all workspace content.
    */
   conversationId?: string | null
+  /**
+   * ENG-497 — the chat open beside this feed. Its pieces sort to the top and carry a "From this
+   * chat" badge; everything else in the workspace still shows, in order, below them.
+   *
+   * Deliberately NOT `conversationId`. That prop FILTERS, and filtering is the bug this ticket is
+   * about: the panel promised workspace scope and showed one session, so switching chats read as
+   * content disappearing. This prop only reorders and labels — nothing is hidden by it.
+   */
+  pinConversationId?: string | null
   /** 'list' = vertical rows (default); 'grid' = a multi-column card grid (Content Library toggle). */
   viewMode?: 'list' | 'grid'
 }
@@ -87,7 +96,7 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
 
-export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
+export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
     useWorkspace()
   const scoped = conversationId !== undefined
@@ -337,6 +346,26 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       setLoadingMore(false)
     }
   }, [nextCursor, fetchFeed])
+
+  /**
+   * ENG-497 — this chat's pieces first, then the rest of the workspace in the order the server sent.
+   *
+   * Reorder, never filter. A stable sort over the loaded list is enough because the feed is
+   * newest-first and refetches page 1 whenever a turn ends, so a piece the open chat just produced
+   * is at the top of page 1 already. The one case this does not reach is an OLD chat in a busy
+   * workspace, whose pieces sit on a later page: they get the badge and the pin when that page
+   * loads, not before. Fixing that properly needs a server-side pin, which is a bigger change than
+   * the ordering it would buy.
+   */
+  const orderedItems = useMemo(() => {
+    if (!pinConversationId) return items
+    const mine: FeedItem[] = []
+    const rest: FeedItem[] = []
+    for (const item of items) {
+      (item.conversationId === pinConversationId ? mine : rest).push(item)
+    }
+    return mine.length ? [...mine, ...rest] : items
+  }, [items, pinConversationId])
 
   // Infinite scroll via IntersectionObserver (replaces scroll event listener)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -1225,11 +1254,12 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
               : 'space-y-3'
           }
         >
-          {items.map((item) => (
+          {orderedItems.map((item) => (
             <ContentFeedItem
               key={item.id}
               item={item}
               workspaceId={workspace.id}
+              fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
               regulated={regulated}
               onApprove={handleApprove}
               onReject={handleReject}

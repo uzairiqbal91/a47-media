@@ -1,0 +1,152 @@
+/**
+ * ENG-497 — the workspace feed shows every chat's output, which is the fix. This is the other half
+ * of it: with five sessions' pieces in one list, the operator has to be able to see which ones the
+ * chat in front of them just made.
+ *
+ * The rule under test is REORDER AND LABEL, NEVER FILTER. Filtering is the original bug — the panel
+ * promised workspace scope, showed one session, and switching chats read as content disappearing.
+ * So every test here asserts the other chats' pieces are still on screen.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import { WorkspaceProvider } from '../WorkspaceProvider'
+import { ContentFeed } from '../ContentFeed'
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/w/ws-1',
+  useSearchParams: () => new URLSearchParams(),
+}))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+const fakeChannel = {
+  on: vi.fn(function (this: unknown) { return fakeChannel }),
+  subscribe: vi.fn(function (this: unknown) { return fakeChannel }),
+}
+vi.mock('@/lib/supabase/client', () => ({
+  createClient: () => ({
+    channel: vi.fn(() => fakeChannel),
+    removeChannel: vi.fn(),
+    realtime: { setAuth: vi.fn() },
+    auth: { onAuthStateChange: vi.fn(() => ({ data: { subscription: { unsubscribe: vi.fn() } } })) },
+  }),
+}))
+
+const WS = 'ws-1'
+const OPEN_CHAT = 'conv-open'
+
+function feedItem(over: Record<string, unknown>) {
+  return {
+    id: 'co-x',
+    runId: 'run-x',
+    title: 'Untitled',
+    summary: '',
+    imageUrl: null,
+    thumbnailUrl: null,
+    format: 'Social Post',
+    formatName: 'Social Post',
+    reviewStatus: 'pending_review',
+    reviewedBy: null,
+    reviewedAt: null,
+    rejectionReason: null,
+    createdAt: '2026-07-22T00:00:00Z',
+    hasCarousel: false,
+    hasAudio: false,
+    hasVideo: false,
+    hasImages: false,
+    heroImage: null,
+    versionNumber: 1,
+    creator: null,
+    ...over,
+  }
+}
+
+/**
+ * Newest first, exactly as the server sends it — and the piece from the open chat is the OLDEST,
+ * so ordinary date ordering would bury it. That is the whole point: reopening a chat must not mean
+ * hunting for what it made.
+ */
+const PAGE = [
+  feedItem({ id: 'co-newest', title: 'Made by another chat', conversationId: 'conv-other', createdAt: '2026-07-24T00:00:00Z' }),
+  feedItem({ id: 'co-middle', title: 'Made by an automation', conversationId: null, createdAt: '2026-07-23T00:00:00Z' }),
+  feedItem({ id: 'co-mine', title: 'Made by the open chat', conversationId: OPEN_CHAT, createdAt: '2026-07-22T00:00:00Z' }),
+]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/content-feed')) {
+      return new Response(
+        JSON.stringify({ items: PAGE, nextCursor: null, hasMore: false, regulated: false }),
+        { status: 200 },
+      )
+    }
+    if (url.includes('/active-runs')) return new Response(JSON.stringify({ runs: [] }), { status: 200 })
+    throw new Error(`unexpected fetch: ${url}`)
+  }))
+})
+afterEach(() => vi.unstubAllGlobals())
+
+function renderFeed(pinConversationId?: string, viewMode: 'list' | 'grid' = 'list') {
+  return render(
+    <WorkspaceProvider workspace={{ id: WS } as never} stats={null} isStaffViewer={false}>
+      <ContentFeed
+        statusFilter="all"
+        formatFilter="all"
+        pinConversationId={pinConversationId}
+        viewMode={viewMode}
+      />
+    </WorkspaceProvider>,
+  )
+}
+
+/** Card titles in the order they appear in the DOM. */
+const renderedOrder = () =>
+  screen.getAllByText(/^Made by /).map((node) => node.textContent)
+
+describe('ENG-497 — marking the open chat’s pieces in a workspace-wide feed', () => {
+  it('lifts the open chat’s piece to the top even though it is the oldest', async () => {
+    renderFeed(OPEN_CHAT)
+    await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
+
+    expect(renderedOrder()).toEqual([
+      'Made by the open chat',
+      'Made by another chat',
+      'Made by an automation',
+    ])
+  })
+
+  it('badges only the open chat’s piece, and leaves every other chat’s piece on screen', async () => {
+    renderFeed(OPEN_CHAT)
+    await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
+
+    // One badge, not three — an item with no conversation at all must not match a null pin.
+    expect(screen.getAllByText('From this chat')).toHaveLength(1)
+    // The guarantee this ticket exists for: nothing was hidden.
+    expect(screen.getByText('Made by another chat')).toBeInTheDocument()
+    expect(screen.getByText('Made by an automation')).toBeInTheDocument()
+  })
+
+  it('carries the badge in the grid card too, which is a second piece of markup', async () => {
+    // The card renders twice in this file — a row and a grid tile — and the two have drifted before.
+    renderFeed(OPEN_CHAT, 'grid')
+    await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
+
+    expect(screen.getAllByText('From this chat')).toHaveLength(1)
+    expect(renderedOrder()[0]).toBe('Made by the open chat')
+  })
+
+  it('says nothing about chats on the Content Library, which has no chat to compare against', async () => {
+    renderFeed(undefined)
+    await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
+
+    expect(screen.queryByText('From this chat')).not.toBeInTheDocument()
+    // Untouched server order — the library sorts by date, and nothing here should change that.
+    expect(renderedOrder()).toEqual([
+      'Made by another chat',
+      'Made by an automation',
+      'Made by the open chat',
+    ])
+  })
+})

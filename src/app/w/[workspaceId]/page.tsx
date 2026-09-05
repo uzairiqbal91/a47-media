@@ -5,8 +5,10 @@ import { useViewport } from '@/hooks/useIsPhoneViewport'
 import { ContentFeed } from '@/components/workspace/ContentFeed'
 import { ContentFeedFilters } from '@/components/workspace/ContentFeedFilters'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from '@/components/workspace/panel-chrome'
+import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 
 export default function WorkspaceChatFeedPage() {
+  const { activeConversationId } = useWorkspace()
   const { isPhone, isResolved } = useViewport()
   const [statusFilter, setStatusFilter] = useState('all')
   const [formatFilter, setFormatFilter] = useState('all')
@@ -42,6 +44,9 @@ export default function WorkspaceChatFeedPage() {
       <ContentFeed
         statusFilter={statusFilter}
         formatFilter={formatFilter}
+        // ENG-497 — the feed stays workspace-wide (that is the fix); the open chat's pieces are
+        // marked and sorted to the top so switching chats no longer reads as content vanishing.
+        pinConversationId={activeConversationId}
       />
     </div>
   )
