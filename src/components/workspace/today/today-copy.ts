@@ -225,9 +225,10 @@ export function statusLine(input: StatusLineInput): string {
     case 'planning':
       return 'Working on today’s card now.'
     case 'empty':
-      return plan.thin_day_reason?.trim()
-        ? `Nothing worth posting today — ${plan.thin_day_reason.trim()}`
-        : 'Nothing worth posting today.'
+      // The REASON is deliberately not here. A thin day gets its own screen, and that screen
+      // carries `thin_day_reason` — printing it twice, once in the header and once in the card
+      // below it, reads as two different statements a client then has to compare.
+      return 'Nothing worth posting today.'
     case 'failed':
       return plan.failure_reason?.trim()
         ? `Today’s card could not be made: ${plan.failure_reason.trim()}`
