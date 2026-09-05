@@ -1,0 +1,308 @@
+/**
+ * ENG-538 — the review page's sentences.
+ *
+ * This is the last screen before a client hands an unattended process their Instagram account, so
+ * the assertions here are about what it SAYS, not about how it renders. Each branch of
+ * `buildRoutineReview` has a case, because each of them describes a routine that behaves differently
+ * and the client's only warning is the sentence.
+ */
+import { describe, it, expect } from 'vitest'
+
+import {
+  buildRoutineReview,
+  displayTime,
+  displayTimezone,
+  joinPlainList,
+  ROUTINE_SETUP_STEP_TITLES,
+  type RoutineReviewInput,
+  type RoutineReviewSentenceId,
+} from '../routine-review'
+import { OFF_LIMITS_KEYS, offLimitsSchema, ROUTINE_DEFAULTS } from '../types'
+
+/** The default routine, fully connected and fully set up. Every case below is a delta on this. */
+const HAPPY: RoutineReviewInput = {
+  status: 'active',
+  timezone: ROUTINE_DEFAULTS.timezone,
+  morningTime: '08:30:00',
+  deadlineTime: '11:00:00',
+  slotTimes: ['13:00:00', '17:00:00', '21:00:00'],
+  maxPieces: 3,
+  weekendMaxPieces: 2,
+  silenceCap: 3,
+  preferClipReel: true,
+  offLimits: offLimitsSchema.parse({}),
+  offLimitsExtra: null,
+  clearedFootageHandles: ['@dubaifoodie'],
+  feedNames: ['Khaleej Times — UAE', 'Gulf News', 'The National — UAE'],
+  scanPlatforms: ['x', 'reddit'],
+  primaryBeats: ['UAE business', 'fintech'],
+  instagramConnected: true,
+  publishEnabled: true,
+  hasGuideline: true,
+}
+
+function sentence(input: RoutineReviewInput, id: RoutineReviewSentenceId): string | undefined {
+  return buildRoutineReview(input).find((line) => line.id === id)?.text
+}
+
+function tone(input: RoutineReviewInput, id: RoutineReviewSentenceId): string | undefined {
+  return buildRoutineReview(input).find((line) => line.id === id)?.tone
+}
+
+describe('the formatters', () => {
+  it('drops the seconds Postgres reads a `time` back with', () => {
+    expect(displayTime('08:30:00')).toBe('08:30')
+    expect(displayTime('8:30')).toBe('08:30')
+    expect(displayTime('21:00:00.000000')).toBe('21:00')
+  })
+
+  it('leaves a value it cannot parse alone rather than inventing midnight', () => {
+    expect(displayTime('not a time')).toBe('not a time')
+  })
+
+  it('names the city, because the continent is filing', () => {
+    expect(displayTimezone('Asia/Dubai')).toBe('Dubai')
+    expect(displayTimezone('America/New_York')).toBe('New York')
+    expect(displayTimezone('UTC')).toBe('UTC')
+  })
+
+  it('joins a list the way a person says it', () => {
+    expect(joinPlainList([])).toBe('')
+    expect(joinPlainList(['a'])).toBe('a')
+    expect(joinPlainList(['a', 'b'])).toBe('a and b')
+    expect(joinPlainList(['a', 'b', 'c'])).toBe('a, b and c')
+  })
+})
+
+describe('every sentence names a step that exists', () => {
+  it('so "Change" is always a jump into the flow rather than a dead end', () => {
+    for (const line of buildRoutineReview(HAPPY)) {
+      expect(ROUTINE_SETUP_STEP_TITLES[line.step]).toBeTruthy()
+    }
+  })
+})
+
+describe('the default, fully connected routine', () => {
+  const review = buildRoutineReview(HAPPY)
+
+  it('says nothing is stopped', () => {
+    expect(review.find((line) => line.id === 'paused')).toBeUndefined()
+  })
+
+  it('names the beats, the publications and the scan', () => {
+    expect(sentence(HAPPY, 'beat')).toBe('You cover UAE business and fintech.')
+    expect(sentence(HAPPY, 'reading')).toBe(
+      'Each morning I will read Khaleej Times — UAE, Gulf News and The National — UAE, and scan X and Reddit for what your readers are talking about.',
+    )
+  })
+
+  it('names the clock in the client’s own city', () => {
+    expect(sentence(HAPPY, 'clock')).toBe(
+      'The card lands at 08:30 Dubai time and you have until 11:00 to change anything.',
+    )
+  })
+
+  it('spells out what silence does, with the risky-pick narrowing', () => {
+    const text = sentence(HAPPY, 'silence') ?? ''
+    expect(text).toMatch(/If nobody answers by 11:00/)
+    expect(text).toMatch(/goes out as it stands/)
+    expect(text).toMatch(/flagged as risky, which waits for you/)
+  })
+
+  it('names the posting slots', () => {
+    expect(sentence(HAPPY, 'posting')).toBe('Posting to Instagram at 13:00, 17:00 and 21:00.')
+  })
+
+  it('names every topic class that is off limits', () => {
+    const text = sentence(HAPPY, 'off_limits') ?? ''
+    expect(text).toMatch(/^I will not touch /)
+    expect(text).toMatch(/war and active conflict/)
+    expect(text).toMatch(/politics and elections/)
+    expect(text).toMatch(/religion beyond the practical/)
+    expect(text).toMatch(/naming private people in crime or court stories/)
+  })
+
+  it('has no warnings at all', () => {
+    expect(review.filter((line) => line.tone === 'warn')).toEqual([])
+  })
+})
+
+describe('the routine is stopped', () => {
+  it('says so FIRST, because a paused routine that reads like a running one is the whole problem', () => {
+    const review = buildRoutineReview({ ...HAPPY, status: 'paused' })
+    expect(review[0].id).toBe('paused')
+    expect(review[0].tone).toBe('warn')
+    expect(review[0].text).toMatch(/paused/)
+  })
+
+  it('says an archived routine cannot be restarted rather than inviting a retry', () => {
+    const review = buildRoutineReview({ ...HAPPY, status: 'archived' })
+    expect(review[0].text).toMatch(/archived and cannot be restarted/)
+    expect(review[0].text).toMatch(/will not bring it back/)
+  })
+})
+
+describe('the beat', () => {
+  it('does not claim the client has no beat when they simply typed no chips', () => {
+    // A workspace with a Master Lens has a beat whether or not anybody filled in this column.
+    const text = sentence({ ...HAPPY, primaryBeats: [] }, 'beat') ?? ''
+    expect(text).toMatch(/work from your brand voice/)
+    expect(tone({ ...HAPPY, primaryBeats: [] }, 'beat')).toBe('note')
+  })
+})
+
+describe('what it reads', () => {
+  it('warns when there are no publications, and names what is left', () => {
+    const input = { ...HAPPY, feedNames: [] }
+    expect(sentence(input, 'reading')).toBe(
+      'You have not picked any publications, so I will have only X and Reddit to go on.',
+    )
+    expect(tone(input, 'reading')).toBe('warn')
+  })
+
+  it('warns harder when there is nothing to read at all', () => {
+    const input = { ...HAPPY, feedNames: [], scanPlatforms: [] }
+    expect(sentence(input, 'reading')).toMatch(/nothing to read/)
+    expect(tone(input, 'reading')).toBe('warn')
+  })
+
+  it('drops the scan clause when no platform is switched on', () => {
+    const text = sentence({ ...HAPPY, scanPlatforms: [] }, 'reading') ?? ''
+    expect(text).not.toMatch(/scan/)
+    expect(text).toMatch(/Each morning I will read Khaleej Times/)
+  })
+})
+
+describe('how much', () => {
+  it('names the weekend cap only when it differs from the weekday one', () => {
+    expect(sentence({ ...HAPPY, weekendMaxPieces: 2 }, 'volume')).toMatch(/up to 2 at weekends/)
+    expect(sentence({ ...HAPPY, maxPieces: 2, weekendMaxPieces: 2 }, 'volume')).not.toMatch(
+      /weekend/,
+    )
+  })
+
+  it('says "nothing at weekends" rather than "up to 0"', () => {
+    expect(sentence({ ...HAPPY, weekendMaxPieces: 0 }, 'volume')).toMatch(/nothing at weekends/)
+  })
+
+  it('says "piece" for one and "pieces" for more', () => {
+    expect(sentence({ ...HAPPY, maxPieces: 1, weekendMaxPieces: 1 }, 'volume')).toMatch(
+      /up to 1 piece a day/,
+    )
+    expect(sentence(HAPPY, 'volume')).toMatch(/up to 3 pieces a day/)
+  })
+
+  it('says what happens when the clip-reel preference is off', () => {
+    expect(sentence(HAPPY, 'volume')).toMatch(/prefer a short clip reel/)
+    expect(sentence({ ...HAPPY, preferClipReel: false }, 'volume')).toMatch(
+      /make everything as a carousel/,
+    )
+  })
+})
+
+describe('what silence does', () => {
+  it('names the cap when fewer pieces go out unanswered than are proposed', () => {
+    expect(sentence({ ...HAPPY, maxPieces: 4, silenceCap: 3 }, 'silence')).toMatch(
+      /At most 3 pieces go out that way/,
+    )
+  })
+
+  it('says nothing goes out unanswered when the cap is zero', () => {
+    expect(sentence({ ...HAPPY, silenceCap: 0 }, 'silence')).toMatch(/Nothing goes out unanswered/)
+  })
+
+  it('adds no cap clause when the cap cannot bite', () => {
+    expect(sentence({ ...HAPPY, maxPieces: 3, silenceCap: 3 }, 'silence')).not.toMatch(/At most/)
+  })
+})
+
+describe('where it goes', () => {
+  it('warns that nothing will post when Instagram is not connected', () => {
+    const input = { ...HAPPY, instagramConnected: false }
+    expect(sentence(input, 'posting')).toMatch(/Nothing will post until Instagram is connected/)
+    // And says what DOES still happen, so the client does not read it as "the routine is broken".
+    expect(sentence(input, 'posting')).toMatch(/the plan still runs/)
+    expect(tone(input, 'posting')).toBe('warn')
+  })
+
+  it('says publishing is off without warning, because that is a decision, not a gap', () => {
+    const input = { ...HAPPY, publishEnabled: false }
+    expect(sentence(input, 'posting')).toMatch(/I will not post anything myself/)
+    expect(tone(input, 'posting')).toBe('note')
+  })
+
+  it('prefers the publishing-off sentence over the no-Instagram one', () => {
+    // Both are true; only one is the reason. "You turned posting off" is what the client did.
+    const input = { ...HAPPY, publishEnabled: false, instagramConnected: false }
+    expect(sentence(input, 'posting')).toMatch(/I will not post anything myself/)
+  })
+})
+
+describe('off limits', () => {
+  const allOff = offLimitsSchema.parse(
+    Object.fromEntries(OFF_LIMITS_KEYS.map((key) => [key, false])),
+  )
+
+  it('warns when the client has switched off all four', () => {
+    const input = { ...HAPPY, offLimits: allOff }
+    expect(sentence(input, 'off_limits')).toMatch(/switched off all four topic limits/)
+    expect(tone(input, 'off_limits')).toBe('warn')
+  })
+
+  it('names only the classes that are on', () => {
+    const input = {
+      ...HAPPY,
+      offLimits: offLimitsSchema.parse({ war_conflict: true, politics_elections: false, religion_beyond_practical: false, private_individuals_crime: false }),
+    }
+    const text = sentence(input, 'off_limits') ?? ''
+    expect(text).toBe('I will not touch war and active conflict.')
+  })
+
+  it('quotes the free line back', () => {
+    const input = { ...HAPPY, offLimitsExtra: 'our own funding rounds' }
+    expect(sentence(input, 'off_limits_extra')).toBe(
+      'You have also asked me never to cover: our own funding rounds',
+    )
+  })
+
+  it('says nothing about a free line that is only whitespace', () => {
+    expect(sentence({ ...HAPPY, offLimitsExtra: '   ' }, 'off_limits_extra')).toBeUndefined()
+  })
+
+  it('says the rules also reach the writer when there is a brand book', () => {
+    expect(sentence(HAPPY, 'guideline_mirror')).toMatch(/also go into your brand book/)
+    expect(tone(HAPPY, 'guideline_mirror')).toBe('note')
+  })
+
+  it('WARNS that the writer will not see them when there is no brand book', () => {
+    const input = { ...HAPPY, hasGuideline: false }
+    expect(sentence(input, 'guideline_mirror')).toMatch(/no brand book yet/)
+    expect(sentence(input, 'guideline_mirror')).toMatch(/planner will apply them; the writer will not/)
+    expect(tone(input, 'guideline_mirror')).toBe('warn')
+  })
+
+  it('says nothing about the brand book when there is nothing to mirror into it', () => {
+    // "Your brand book has no extra rules" is not news. "The rules you just wrote reach nobody" is.
+    const input = { ...HAPPY, offLimits: allOff, offLimitsExtra: null, hasGuideline: false }
+    expect(sentence(input, 'guideline_mirror')).toBeUndefined()
+  })
+
+  it('still mentions the brand book when only the free line is set', () => {
+    const input = { ...HAPPY, offLimits: allOff, offLimitsExtra: 'our funding rounds' }
+    expect(sentence(input, 'guideline_mirror')).toBeDefined()
+  })
+})
+
+describe('footage', () => {
+  it('names the cleared accounts and what happens to everything else', () => {
+    const text = sentence(HAPPY, 'footage') ?? ''
+    expect(text).toMatch(/@dubaifoodie/)
+    expect(text).toMatch(/Clips from anywhere else wait for a human/)
+  })
+
+  it('says what happens when no account is cleared', () => {
+    const text = sentence({ ...HAPPY, clearedFootageHandles: [] }, 'footage') ?? ''
+    expect(text).toMatch(/not cleared any accounts/)
+    expect(text).toMatch(/made as carousels instead/)
+  })
+})
