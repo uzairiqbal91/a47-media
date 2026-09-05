@@ -67,6 +67,47 @@ export function todaySetupHref(workspaceId: string): string {
 }
 
 /**
+ * ENG-539 (ENG-529 U8) — `?review=YYYY-MM-DD`, the MONDAY a weekly review starts on.
+ *
+ * Lives beside `?date=` rather than in a module of its own because it is the same page, the same
+ * fail-closed rule and the same date shape — `editorial_weekly_reviews.week_start` is a calendar
+ * date, so {@link isPlanDate} is exactly the right validator and a second copy of it would be one
+ * more thing to keep in step.
+ *
+ * The EMITTER is the weekly notification (`weekly_review_ready` links here) and the review card's
+ * own week list. The READERS are the Today page and `GET /api/w/[ws]/today/review`.
+ * `today-review-param-has-a-reader.test.ts` asserts that pairing, for the reason
+ * `?prompt=first-piece` exists as a warning: a link whose destination never reads it is a button
+ * that has never done anything.
+ *
+ * Fail closed the same way: a repeated param, or anything that is not a real calendar date, means
+ * NO week, which the route resolves to the LATEST review. That is the safe direction — the newest
+ * report is the one worth reading, and a mistyped URL should not produce an empty screen.
+ */
+export const TODAY_REVIEW_PARAM = 'review'
+
+/**
+ * The Today page with its weekly review open at one week.
+ *
+ * A missing or unreadable week produces the bare route, exactly as {@link todayHref} does — except
+ * that the review section resolves "no week" to the latest report rather than to today.
+ */
+export function todayReviewHref(workspaceId: string, weekStart?: string | null): string {
+  const base = `/w/${encodeURIComponent(workspaceId)}/today`
+  const trimmed = (weekStart ?? '').trim()
+  if (!trimmed || !isPlanDate(trimmed)) return base
+  return `${base}?${TODAY_REVIEW_PARAM}=${trimmed}`
+}
+
+/** The week a resolved search param asks for, or `null` for "the latest review". */
+export function readReviewWeek(value: string | string[] | undefined | null): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || !isPlanDate(trimmed)) return null
+  return trimmed
+}
+
+/**
  * The date a resolved search param asks for, or `null` for "the live card".
  *
  * Fails closed on an array exactly as `readFirstPieceTopic` does, and on any string that is not a
