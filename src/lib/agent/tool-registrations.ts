@@ -347,10 +347,21 @@ export function createAgentToolRegistry(
      * unverified social chatter beside a "write this" button had to say what it is on its face.
      *
      * `headless: 'forbidden'` — a scan proposes work to a human. An unattended run has nobody to
-     * pick from the list. ENG-529 (the daily editorial routine, which SUPERSEDED ENG-483's morning
-     * brief) must revisit this deliberately rather than inherit it — and note its architecture does
-     * NOT want a paused agent: the plan row is the contract, so a headless scan there would feed a
-     * row, not park a turn.
+     * pick from the list.
+     *
+     * ⚠ ENG-529 REVISITED THIS AND THE BAN STAYS (ENG-532, 2026-09-05). The daily editorial
+     * routine's morning run DOES scan, twice a morning, unattended — and it does so WITHOUT this
+     * tool and without an agent turn. It calls `scanTrendingForWorkspace` in
+     * `src/lib/agent/scan-trending-service.ts` (the charged sequence this executor was extracted
+     * into) directly from `/api/cron/editorial-morning`, and writes the leads into a `daily_plans`
+     * row that a human then picks from on the Today card.
+     *
+     * That is the whole reason the flag does not have to move. The ban is about a PAUSED AGENT with
+     * nobody to answer it, not about the vendor call: a headless agent holding a list of leads has
+     * only `ask_operator`, which is refused three ways for a non-chat trigger. A pipeline that
+     * writes a row has a reader. So: do NOT flip this to `allowed`, do NOT touch
+     * `HEADLESS_FORBIDDEN_TOOLS`, and do NOT import the service from this file — this module is
+     * bundled for a runtime with no Node, and that service reaches `node:crypto` and `undici`.
      */
     register({
       name: 'scan_trending',

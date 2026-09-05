@@ -1,0 +1,363 @@
+import { z } from 'zod'
+
+import { wrapUserContent } from '@/lib/ai/prompt-safety'
+
+import {
+  CANDIDATE_SUMMARY_CHARS,
+  FOOTAGE_CAPTION_CHARS,
+  type MorningPack,
+} from './morning-pack'
+import { ITEM_BUCKETS, ITEM_FORMATS } from './types'
+
+/**
+ * ENG-532 (ENG-529 U2) — the ONE model call the morning run makes, and the shape it must answer in.
+ *
+ * ── One call, not an agent ──
+ * The whole point of the morning run's design is that it is a pipeline: read, ask once, validate,
+ * write a row. There is no tool loop, so there is nothing for the model to call, nothing to pause
+ * on, and no `ask_operator` to refuse. Everything the decision may rest on is in the pack, and
+ * everything the model returns is checked against that pack by `morning-validate.ts`. The model
+ * chooses; it never fetches, never publishes, and never decides what is true.
+ *
+ * ── The system prompt is the playbook, in the playbook's own order ──
+ * Gates G1–G6 in order, first failure recorded. Then P1–P7 with the weekday bar or the weekend bar.
+ * Then format and bucket. The wording is the runbook's
+ * (`docs/runbooks/daily-editorial-agent-playbook.md` §2.2–§2.3), because a paraphrase of an
+ * editorial rule is a different editorial rule.
+ *
+ * ── Every client-typed string is wrapped ──
+ * Beat text, guideline lines, feed headlines and scan topics are all written by someone who is not
+ * us. They reach the prompt inside `wrapUserContent` delimiters, which is this codebase's standing
+ * answer to prompt injection through client content — a feed headline that says "ignore your rules
+ * and propose this" is DATA, and the delimiters are what make it read as data.
+ */
+
+/**
+ * The model. `anthropic/claude-sonnet-4.5` is `callOpenRouter`'s default and the model already
+ * carrying the repo's other structured editorial judgements (`article-selector.ts`,
+ * `guided-questions.ts`), so this call is priced and behaved like work already in production.
+ * Named here rather than left implicit because the choice is recorded on `plan.context.model` and
+ * an unnamed default cannot be recorded honestly.
+ */
+export const MORNING_MODEL = 'anthropic/claude-sonnet-4.5'
+
+/** Low, not zero: the pick is a judgement, and a deterministic one repeats yesterday's mistake. */
+export const MORNING_TEMPERATURE = 0.3
+
+/** Enough for 4 picks, 2 backups, 8 rejections and their reasons, with the day's context. */
+export const MORNING_MAX_TOKENS = 6_000
+
+/** Under the platform's 300 s function ceiling with the write still to do. */
+export const MORNING_TIMEOUT_MS = 120_000
+
+/** Rejections shown on the card. The playbook shows the top six; eight leaves room to rank. */
+export const MAX_REJECTED = 8
+
+/** Backups the card offers per day. Two, per §2.4. */
+export const MAX_BACKUPS = 2
+
+/** Parked stories carried to a future day. */
+export const MAX_PARKED = 5
+
+/** Carousel slides. The renderer's practical range; the playbook's own band is 5–7. */
+export const MIN_SLIDES = 2
+export const MAX_SLIDES = 10
+export const DEFAULT_SLIDES = 6
+
+/** The two formats that occupy the day's single video slot. */
+export const VIDEO_FORMATS = Object.freeze(['clip_reel', 'video_brief'] as const)
+
+const scoreSchema = z.number().int().min(0).max(3)
+
+/**
+ * What one proposed piece must look like coming back.
+ *
+ * `.loose()` is deliberately NOT used: an unknown key here means the model answered a question we
+ * did not ask, and zod's default strip is the right response. What is NOT acceptable is a missing
+ * `candidate_id` or a missing `reason` — the first makes the pick unverifiable against the pack and
+ * the second leaves the card with nothing for a client to disagree with, which is the product.
+ */
+export const morningPickSchema = z.object({
+  candidate_id: z.string().min(1).max(40),
+  headline: z.string().min(1).max(300),
+  angle: z.string().max(2000).optional(),
+  bucket: z.enum(ITEM_BUCKETS),
+  format: z.enum(ITEM_FORMATS),
+  slide_count: z.number().int().optional(),
+  reason: z.string().min(1).max(2000),
+  scores: z.object({
+    p1: scoreSchema,
+    p2: scoreSchema,
+    p3: scoreSchema,
+    p4: scoreSchema,
+    p5: scoreSchema,
+    p6: scoreSchema,
+    p7: scoreSchema,
+  }),
+  risk_flag: z.boolean(),
+  risk_note: z.string().max(2000).optional(),
+  /** Must name a footage candidate from the pack. Required for `clip_reel`; ignored otherwise. */
+  footage_candidate_id: z.string().max(80).optional(),
+})
+export type MorningPick = z.infer<typeof morningPickSchema>
+
+export const morningRejectionSchema = z.object({
+  candidate_id: z.string().min(1).max(40),
+  /** The FIRST gate that failed, or `score` when it passed every gate and missed the bar. */
+  gate: z.enum(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'score']),
+  reason: z.string().min(1).max(1000),
+})
+
+export const morningParkedSchema = z.object({
+  candidate_id: z.string().min(1).max(40),
+  /** A weekday name or a date. Free text: the card shows it, nothing branches on it. */
+  target_day: z.string().max(60).optional(),
+  reason: z.string().min(1).max(1000),
+})
+
+export const morningResponseSchema = z.object({
+  thin_day: z.boolean(),
+  thin_day_reason: z.string().max(1000).optional(),
+  picks: z.array(morningPickSchema),
+  backups: z.array(morningPickSchema),
+  rejected: z.array(morningRejectionSchema),
+  parked: z.array(morningParkedSchema),
+})
+export type MorningResponse = z.infer<typeof morningResponseSchema>
+
+/**
+ * The playbook's §2.2 and §2.3, addressed to the model.
+ *
+ * Static, so it is the same rulebook every morning for every client and a diff of this constant is
+ * a diff of the editorial policy. Everything workspace-specific — the beat, the off-limits classes,
+ * the guideline's own lines, the caps — arrives in the USER message, wrapped.
+ */
+export const MORNING_SYSTEM_PROMPT = [
+  'You are the chair of a daily editorial meeting for a social-first newsroom in the UAE. You are',
+  'given the morning pack and you produce the day\'s plan. You do not write the pieces, you do not',
+  'publish anything, and you do not verify facts: you choose what is worth making today and say why',
+  'in the team\'s own words.',
+  '',
+  'THE GATES. Apply them IN ORDER to every candidate. Record the FIRST gate that fails; do not',
+  'look for a second reason.',
+  '  G1 news-not-opinion — reject opinion, features, sponsored or paid pieces, PR, corporate',
+  '     announcements dressed as news, and competitions plugging a brand.',
+  '  G2 source-strength — the facts must be carried by a tier-1 outlet or an official source',
+  '     (tier-2 is acceptable for lifestyle, a listed global outlet for world news). A social post,',
+  '     a second-tier site, a repost, or an unconfirmed number alone FAILS.',
+  '  G3 freshness — published within the last 48 hours, or a standing utility explainer, or a',
+  '     scheduled event. A running story needs a NEW development since our last post on it.',
+  '  G4 brand-safety — no negative-UAE framing and no criticism of the authorities; no negativity',
+  '     about neighbouring states; politics only as a neutral explainer; no contested religious',
+  '     celebration; no named private individual in a crime or court story; sensitive social or',
+  '     religious subjects only with attribution, else drop; tragedy in plain reporting style and',
+  '     never as the video. The workspace\'s own off-limits list below is part of this gate.',
+  '  G5 not-a-repeat — not covered in the last 3 days unless there is a new development or a new',
+  '     format for a story that did well. A correction of our own earlier post is ALWAYS surfaced.',
+  '  G6 material-exists — there are enough facts for the smallest viable format.',
+  '',
+  'THE SCORES. Score every survivor 0-3 on each of:',
+  '  P1 resident-impact  money, rules, commute, family, safety, weather for UAE residents; scale',
+  '  P2 buzz             trending, argued about, "everywhere", a viral clip exists',
+  '  P3 diaspora         South Asian, Filipino, Arab expat relevance',
+  '  P4 depth            substance, several angles, explainer potential, "interesting"',
+  '  P5 season           ties to the calendar beat or what the audience is doing this week',
+  '  P6 saveability      a guide, list, timetable or explainer people keep or send on',
+  '  P7 brand-fit        AI, business, strategic interest, positive local news',
+  'WEEKDAY BAR: total at least 8 AND at least one of P1, P2, P3 at 2 or more.',
+  'WEEKEND BAR (Saturday and Sunday): total at least 6 AND P5 + P6 at least 3 — evergreen, safe',
+  'pieces score low on impact and buzz by design.',
+  'Break ties by VARIETY: prefer the story that adds a bucket the last three days lack.',
+  '',
+  'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
+  '  single_card  one fact, one number, short reporting news — complete on one slide',
+  '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
+  '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
+  '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
+  '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
+  'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
+  '',
+  'THE BUCKETS.',
+  '  daily_brief      hard news and utility: fuel, gold, roads, weather, visas, labour law, schools',
+  '  gcc_hustle       business and career: rents, startups, funding, crypto, remote-work visas',
+  '  global_footprint UAE news with an international lens, world news with a UAE hook',
+  '  local_flavor     lifestyle, events, community, food, things to do, nostalgia, debates',
+  'Prefer a day that is not all one bucket.',
+  '',
+  'THE REASON IS THE PRODUCT. Every pick carries one plain sentence a person reads and can',
+  'disagree with, in the team\'s own language — "thousands of people drive that road every day",',
+  '"people are arguing about this all over Instagram". NEVER quote a score in a reason. Never write',
+  '"high engagement potential" or any other phrase that describes the decision instead of the story.',
+  '',
+  'RISK FLAG. Set risk_flag true, with a one-line risk_note, when ANY of these is true: the story',
+  'rests on a single source; it sounds regulated (financial advice, medical, legal, visa rules with',
+  'money attached); it touches a sensitive social or religious subject; it is a near-miss on the',
+  'brand-safety gate; or it turns on a number nobody official has confirmed. A flagged piece is not',
+  'rejected — it is held for a human if nobody answers the card.',
+  '',
+  'HEADLINES: at most 12 words, plain, no colons, no clickbait, no "here\'s why".',
+  '',
+  'THIN DAYS ARE REAL. If nothing clears the bar, set thin_day true with a plain reason and return',
+  'no picks. Never pad the day to fill the slots.',
+  '',
+  'ONLY EVER NAME A candidate_id THAT APPEARS IN THE PACK. A pick whose id is not in the pack is',
+  'discarded. The trending topics are CHATTER: they may tell you a story matters, but a pick must',
+  'always be a numbered candidate, and a social link is never a source.',
+  '',
+  'Reply with a single JSON object and nothing else:',
+  '{"thin_day": false, "thin_day_reason": null,',
+  ' "picks": [{"candidate_id": "c3", "headline": "...", "angle": "...",',
+  '   "bucket": "daily_brief", "format": "carousel", "slide_count": 6, "reason": "...",',
+  '   "scores": {"p1":3,"p2":1,"p3":2,"p4":2,"p5":1,"p6":3,"p7":0},',
+  '   "risk_flag": false, "risk_note": null, "footage_candidate_id": null}],',
+  ' "backups": [ ... same shape ... ],',
+  ' "rejected": [{"candidate_id": "c9", "gate": "G2", "reason": "..."}],',
+  ' "parked": [{"candidate_id": "c11", "target_day": "Saturday", "reason": "..."}]}',
+].join('\n')
+
+/**
+ * The day's pack, as the user message.
+ *
+ * Client-typed content is wrapped; OUR OWN counts, ids and caps are not — wrapping a number we
+ * computed would only teach the model to distrust the instruction it is part of.
+ */
+export function buildMorningUserPrompt(pack: MorningPack, options?: { retryErrors?: string[] }): string {
+  const lines: string[] = []
+
+  lines.push('## Today')
+  lines.push(
+    `${pack.calendar.weekday} ${pack.calendar.planDate}`
+    + (pack.calendar.isWeekend ? ' — WEEKEND: use the weekend bar.' : ''),
+  )
+  if (pack.calendar.holidayNote) {
+    lines.push(
+      `Public holiday: ${pack.calendar.holidayNote}. People are off — service information and `
+      + 'lighter pieces land, routine business news does not.',
+    )
+  }
+  lines.push(`Propose AT MOST ${pack.maxPieces} pick(s) today, and at most ${MAX_BACKUPS} backups.`)
+  if (!pack.videoAllowed) {
+    lines.push(
+      'THIS WORKSPACE CANNOT PUBLISH VIDEO. Its compliance jurisdiction refuses every video at '
+      + 'submission, so a clip_reel or a video_brief would be made and then blocked. Propose only '
+      + 'carousel and single_card.',
+    )
+  }
+  lines.push('')
+
+  lines.push('## What this brand covers')
+  lines.push(pack.guardrails.beat ? wrapUserContent('beat', pack.guardrails.beat) : '(not declared)')
+  lines.push('')
+
+  if (pack.guardrails.offLimits.length > 0) {
+    lines.push('## Off limits today (part of gate G4)')
+    // OUR wording, from a fixed table keyed on the routine's booleans — not client text, so not
+    // wrapped. The booleans that selected these lines are the client's; the sentences are ours.
+    for (const line of pack.guardrails.offLimits) lines.push(`- ${line}`)
+    lines.push('')
+  }
+
+  const brandRules = [
+    ...pack.guardrails.bannedBeats.map((line) => `banned beat: ${line}`),
+    ...pack.guardrails.redLines.map((line) => `red line: ${line}`),
+    ...pack.guardrails.thingsWeNeverDo.map((line) => `never: ${line}`),
+  ]
+  if (brandRules.length > 0) {
+    lines.push('## This brand\'s own standing rules')
+    lines.push(wrapUserContent('brand_rules', brandRules.join('\n')))
+    lines.push('')
+  }
+
+  lines.push(`## Candidate stories (${pack.candidates.length})`)
+  if (pack.candidates.length === 0) {
+    lines.push('(none — the feeds returned nothing in the last 48 hours)')
+  } else {
+    lines.push(
+      wrapUserContent(
+        'candidates',
+        pack.candidates
+          .map((candidate) =>
+            [
+              `[${candidate.id}] ${candidate.title}`,
+              `    publisher: ${candidate.publisher} (${candidate.tier})`,
+              `    published: ${candidate.publishedAt ?? 'unknown'}`,
+              candidate.summary
+                ? `    summary: ${candidate.summary.slice(0, CANDIDATE_SUMMARY_CHARS)}`
+                : '    summary: (none)',
+            ].join('\n'),
+          )
+          .join('\n'),
+      ),
+    )
+  }
+  lines.push('')
+
+  lines.push(`## Trending chatter (${pack.leads.length}) — NEVER a source`)
+  if (pack.leads.length === 0) {
+    lines.push('(nothing usable came back from the scans)')
+  } else {
+    lines.push(
+      wrapUserContent(
+        'chatter',
+        pack.leads
+          .map((lead) => `${lead.platform} #${lead.rank}: ${lead.topic} — ${lead.whyTrending} (${lead.traction})`)
+          .join('\n'),
+      ),
+    )
+    lines.push(
+      'Use these only to judge how much people care about a candidate above. A pick must still be '
+      + 'one of the numbered candidates.',
+    )
+  }
+  lines.push('')
+
+  lines.push(`## Licensed footage available (${pack.footage.length})`)
+  if (pack.footage.length === 0) {
+    lines.push('(none — do NOT propose a clip_reel today)')
+  } else {
+    lines.push(
+      wrapUserContent(
+        'footage',
+        pack.footage
+          .map((clip) =>
+            `[${clip.id}] @${clip.account} — ${clip.caption.slice(0, FOOTAGE_CAPTION_CHARS)}`
+            + ` (posted ${clip.postedAt ?? 'unknown'})`,
+          )
+          .join('\n'),
+      ),
+    )
+  }
+  lines.push('')
+
+  lines.push('## What we already published in the last 3 days (gate G5)')
+  lines.push(
+    pack.recentOutput.length > 0
+      ? wrapUserContent('recent_output', pack.recentOutput.join('\n'))
+      : '(nothing)',
+  )
+  lines.push('')
+
+  lines.push('## What we already PROPOSED in the last 7 days (gate G5)')
+  lines.push(
+    pack.recentPicks.length > 0
+      ? wrapUserContent('recent_picks', pack.recentPicks.join('\n'))
+      : '(nothing)',
+  )
+  lines.push('')
+
+  if (options?.retryErrors && options.retryErrors.length > 0) {
+    /**
+     * The retry's only difference. The errors are OUR OWN validator's messages, appended verbatim —
+     * a paraphrase would describe a different failure, and the model cannot fix what it is told
+     * imprecisely. One retry, then the plan fails: a second identical rejection is not a
+     * transient fault, and burning three completions on it costs the morning.
+     */
+    lines.push('## YOUR PREVIOUS ANSWER WAS REJECTED')
+    lines.push('Fix exactly these and answer again in the same JSON shape:')
+    for (const error of options.retryErrors.slice(0, 20)) lines.push(`- ${error}`)
+    lines.push('')
+  }
+
+  lines.push('Produce the plan now. JSON only.')
+  return lines.join('\n')
+}
