@@ -377,15 +377,17 @@ async function toMonotoneWhite(
     return { buffer: oriented, width: meta.width, height: meta.height, treatment: 'as_supplied' }
   }
 
-  const alphaImage = sharp(oriented).ensureAlpha().extractChannel('alpha').toColourspace('b-w')
-  const stats = await alphaImage.stats()
-  const alphaMin = stats.channels[0]?.min ?? 255
+  // `stats()` reports the INPUT image's channels, not the pipeline's — chaining
+  // `.extractChannel('alpha')` before it returns the original four channels and channel 0's min,
+  // which is the RED minimum. Read the alpha channel from the input's own stats instead.
+  const stats = await sharp(oriented).stats()
+  const alphaMin = stats.channels[3]?.min ?? 255
   // Fully opaque everywhere = no shape to keep. Recolouring would paint a filled rectangle.
   if (alphaMin > 250) {
     return { buffer: oriented, width: meta.width, height: meta.height, treatment: 'as_supplied' }
   }
 
-  const alpha = await alphaImage.raw().toBuffer()
+  const alpha = await sharp(oriented).ensureAlpha().extractChannel('alpha').toColourspace('b-w').raw().toBuffer()
   const white = await sharp({
     create: { width: meta.width, height: meta.height, channels: 3, background: { r: 255, g: 255, b: 255 } },
   })
