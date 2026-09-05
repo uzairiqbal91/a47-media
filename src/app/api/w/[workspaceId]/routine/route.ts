@@ -1,0 +1,260 @@
+/**
+ * GET / PUT /api/w/[workspaceId]/routine — ENG-538 (ENG-529 U7).
+ *
+ * The daily editorial routine's settings: everything the "Set up my newsroom" interview shows, and
+ * the single save it performs.
+ *
+ * ── Authorization ──
+ * `resolveWorkspaceActor` — creator OR staff, the one workspace predicate. NOT
+ * `createStaffWorkspaceSession`: this is a client-facing surface and the staff-only helper on a
+ * client-facing route is how a feature ships that its own users cannot reach.
+ *
+ * The GET is a READ and is therefore not gated on go-live, per the O6 gate's own contract: a
+ * workspace that has not gone live must not be DRIVEN, and reading its settings drives nothing. The
+ * PUT creates a routine that an unattended cron will act on, which is exactly what that gate is
+ * about, so it carries `requireOnboarded` and re-verifies the human actor on the way in.
+ *
+ * ── Why PUT is rate limited ──
+ * A save can add up to six feeds, and adding a feed is a server-side fetch. The addresses are from
+ * a shipped allowlist rather than the request body, so this is not an open amplifier — but a loop of
+ * saves is still six outbound requests each, and the cap costs a legitimate client nothing.
+ *
+ * 200 → the setup context (GET) or the save's per-part result (PUT)
+ * 400 → malformed body
+ * 401 → not authenticated
+ * 403 → not the workspace's creator and not staff, or (PUT) the workspace is not live yet
+ * 409 → the routine is archived, which is terminal
+ * 422 → the answers are not a routine the clock can run
+ * 429 → over the per-user cap
+ * 500 → a read or a write failed
+ */
+
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+
+import { checkRateLimit } from '@/lib/api/rate-limit'
+import { createClient } from '@/lib/supabase/server'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
+import {
+  loadRoutineSetupContext,
+  saveRoutineSetup,
+  PRIMARY_BEATS_MAX,
+} from '@/lib/editorial/routine-setup'
+import {
+  ianaTimezoneSchema,
+  offLimitsSchema,
+  timeOfDaySchema,
+  type RoutinePatch,
+} from '@/lib/editorial/types'
+import { OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
+
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
+/**
+ * Up to six feed probes at a 10 s timeout each, plus the routine write and the guideline save.
+ * The realistic default path is three probes; this is the worst case with every suggestion ticked
+ * and every publisher slow.
+ */
+export const maxDuration = 120
+
+type Params = { params: Promise<{ workspaceId: string }> }
+
+/** Ten saves a minute per person. Far above finishing an interview, far below a loop. */
+const SAVE_MAX_PER_WINDOW = 10
+const SAVE_WINDOW_MS = 60_000
+
+/**
+ * One cleared footage account, as the CLIENT may send it.
+ *
+ * Deliberately narrower than `clearedFootageAccountSchema`: `added_by` and `added_at` are the §8
+ * licence record — who claimed we have permission and when — and are stamped server-side from the
+ * verified actor. A body that could set them is a record that proves nothing. `.strict()`, so an
+ * attempt to send one is a 400 rather than a field that quietly does nothing.
+ *
+ * `permission_note` is REQUIRED. The playbook's hard limit is "never use a clip without a recorded
+ * licence or permission", and an account on this list with no note recorded is precisely the state
+ * that limit exists to prevent.
+ */
+const footageAccountInputSchema = z
+  .object({
+    handle: z.string().trim().min(1).max(200),
+    permission_note: z.string().trim().min(1).max(2000),
+  })
+  .strict()
+
+/**
+ * The interview's answers.
+ *
+ * Every routine field is REQUIRED here even though `routinePatchSchema` is a partial: this body is
+ * a completed interview, not a settings nudge, and the review page the client just read named every
+ * one of these values. A missing field would silently keep whatever was stored while the review
+ * screen said otherwise.
+ */
+const bodySchema = z
+  .object({
+    timezone: ianaTimezoneSchema,
+    morning_time: timeOfDaySchema,
+    deadline_time: timeOfDaySchema,
+    // 1-4 rather than the store's 1-8: the interview offers at most one slot per piece and the
+    // daily cap is 4. A routine with more slots than pieces is not expressible from this screen.
+    slot_times: z.array(timeOfDaySchema).min(1).max(4),
+    max_pieces: z.number().int().min(1).max(4),
+    weekend_max_pieces: z.number().int().min(0).max(4),
+    publish_enabled: z.boolean(),
+    prefer_clip_reel: z.boolean(),
+    // All four classes, always. `offLimitsSchema` defaults a missing one to TRUE (off limits), so a
+    // truncated body fails toward covering less rather than toward covering a war.
+    off_limits: offLimitsSchema,
+    off_limits_extra: z.string().trim().max(OFF_LIMITS_EXTRA_MAX_CHARS).nullish(),
+    cleared_footage_accounts: z.array(footageAccountInputSchema).max(20),
+    primary_beats: z.array(z.string()).max(PRIMARY_BEATS_MAX),
+    /** The suggestions that should be ON. Matched against the shipped allowlist, never fetched raw. */
+    suggestion_feed_urls: z.array(z.string().trim().min(1).max(2000)).max(50),
+    /** Ids of this workspace's own added feeds that should be ON. */
+    custom_feed_ids: z.array(z.string().uuid()).max(100),
+  })
+  .strict()
+
+export async function GET(_req: NextRequest, { params }: Params) {
+  const { workspaceId } = await params
+
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  try {
+    // `actor.client` is the SERVICE client. `editorial_routines` and `workspace_feed_sources` are
+    // both `REVOKE ALL … FROM anon, authenticated`, so a browser session client raises Postgres
+    // 42501 here rather than returning an empty setup.
+    const context = await loadRoutineSetupContext(actor.client, workspaceId)
+    return NextResponse.json(context)
+  } catch (err) {
+    console.error('[routine] load failed', err)
+    // Never an empty context: "we could not read your settings" and "you have no routine" send the
+    // client to two different screens, and the second one offers to create a routine that exists.
+    return NextResponse.json({ error: 'Could not load your newsroom settings.' }, { status: 500 })
+  }
+}
+
+export async function PUT(req: NextRequest, { params }: Params) {
+  const { workspaceId } = await params
+
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, {
+    requireOnboarded: true,
+  })
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  const parsed = bodySchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'Some of those answers are missing or out of range.', issues: parsed.error.issues },
+      { status: 400 },
+    )
+  }
+  const body = parsed.data
+
+  // The clock's one cross-field rule, checked here so it reads as a form error the client can fix
+  // rather than a 23514 from Postgres surfacing as a 500. The store re-checks it and so does the
+  // database; this is the copy that produces a sentence.
+  if (!isLaterInDay(body.morning_time, body.deadline_time)) {
+    return NextResponse.json(
+      { error: 'The answer-by time has to be later in the day than the morning card time.' },
+      { status: 422 },
+    )
+  }
+
+  const limit = checkRateLimit(`workspace-routine-save:${user.id}`, SAVE_MAX_PER_WINDOW, SAVE_WINDOW_MS)
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many saves at once — try again in a moment.' },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec) } },
+    )
+  }
+
+  // The display name labels the guideline's confirmation stamp. Its read is allowed to fail — the
+  // user id is the record, the name is a nicety.
+  const { data: profile } = await actor.client
+    .from('publishers')
+    .select('id, name, display_name')
+    .eq('id', actor.actorUserId)
+    .maybeSingle()
+  const profileRow = profile as { name?: string | null; display_name?: string | null } | null
+
+  const routine: RoutinePatch = {
+    timezone: body.timezone,
+    morning_time: body.morning_time,
+    deadline_time: body.deadline_time,
+    slot_times: body.slot_times,
+    max_pieces: body.max_pieces,
+    weekend_max_pieces: body.weekend_max_pieces,
+    publish_enabled: body.publish_enabled,
+    // A PATCH of the one preference this screen owns. `format_preferences` is shallow-merged by the
+    // store, so a slide-count set elsewhere survives a save from here.
+    format_preferences: { prefer_clip_reel: body.prefer_clip_reel },
+    off_limits: body.off_limits,
+    cleared_footage_accounts: body.cleared_footage_accounts.map((account) => ({
+      platform: 'instagram' as const,
+      handle: account.handle,
+      permission_note: account.permission_note,
+    })),
+  }
+
+  try {
+    const result = await saveRoutineSetup(actor.client, {
+      workspaceId,
+      actorUserId: actor.actorUserId,
+      actorDisplayName: profileRow?.display_name?.trim() || profileRow?.name?.trim() || null,
+      routine,
+      primaryBeats: body.primary_beats,
+      offLimitsExtra: body.off_limits_extra ?? null,
+      suggestionFeedUrls: body.suggestion_feed_urls,
+      customFeedIds: body.custom_feed_ids,
+    })
+
+    if (!result.ok) {
+      // Archived is terminal by design (`setRoutineStatus` CASes on it). Saying "try again" would
+      // be false, so the message says what actually has to happen.
+      return NextResponse.json(
+        {
+          error:
+            'This workspace’s routine was archived and cannot be restarted. Ask us to set up a new one.',
+          code: result.reason,
+        },
+        { status: 409 },
+      )
+    }
+
+    return NextResponse.json({
+      routine: result.routine,
+      feedChanges: result.feedChanges,
+      guideline: result.guideline,
+      primaryBeatsWritten: result.primaryBeatsWritten,
+    })
+  } catch (err) {
+    console.error('[routine] save failed', err)
+    return NextResponse.json({ error: 'Could not save your newsroom settings.' }, { status: 500 })
+  }
+}
+
+/** `HH:MM[:SS]` compared as minutes past midnight. Both strings already passed `timeOfDaySchema`. */
+function isLaterInDay(morning: string, deadline: string): boolean {
+  const toMinutes = (value: string) => {
+    const [h, m] = value.split(':')
+    return Number.parseInt(h, 10) * 60 + Number.parseInt(m, 10)
+  }
+  return toMinutes(deadline) > toMinutes(morning)
+}
