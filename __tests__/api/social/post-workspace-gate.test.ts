@@ -424,7 +424,41 @@ describe('/api/social/post — caption preflight', () => {
   })
 })
 
+/**
+ * ENG-536 — the four source greps below MOVED WITH THE CODE.
+ *
+ * `/api/social/post` no longer owns the gate stack: it authenticates and hands everything below to
+ * `publishContentOutputHeadless` (`src/lib/social/publish-headless.ts`), because the ENG-529 daily
+ * routine has to run the identical stack from a cron with no browser session, and two copies of a
+ * gate stack are two gate stacks.
+ *
+ * A grep left pointing at `route.ts` would not have failed honestly — it would have gone on
+ * matching nothing and reporting green the moment somebody rewrote the module it was written to
+ * guard. So each one now reads the file that CONTAINS the code it pins, and a new grep pins that
+ * the route still delegates rather than growing a second implementation. The fourteen behavioural
+ * tests above are untouched and pass through the delegation unchanged, which is the evidence that
+ * the refactor preserved the HTTP contract.
+ */
+const PUBLISHER = 'src/lib/social/publish-headless.ts'
+
 describe('/api/social/post — the gate is not readable from the request body (structural)', () => {
+  it('delegates the whole gate stack instead of keeping a second copy', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+
+    // The whole call, not the bare identifier: an import that is never called would satisfy a
+    // `toContain('preparePublish')` and publish nothing.
+    expect(src).toMatch(/await preparePublish\(\s*serviceClient\s*,/)
+    expect(src).toMatch(/await submitPublish\(prepared\)/)
+    // …and the route must not re-acquire any of the gates it just handed over. Each of these
+    // living in two places is the drift this unit exists to prevent.
+    expect(src).not.toMatch(/from\('social_connections'\)/)
+    expect(src).not.toMatch(/tryClaimPostUpload\(/)
+    expect(src).not.toMatch(/createPost\(/)
+    expect(src).not.toMatch(/beginPublishing\(/)
+  })
+
   it('never passes a request-derived workspace id into resolveWorkspaceActor', async () => {
     // Behavioural tests prove the gate runs; this one pins WHERE its argument comes from, so a
     // future edit cannot reintroduce `resolveWorkspaceActor(workspaceId, ...)` while the
@@ -432,7 +466,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     const fs = await import('node:fs')
     const path = await import('node:path')
     const src = fs.readFileSync(
-      path.join(process.cwd(), 'src/app/api/social/post/route.ts'),
+      path.join(process.cwd(), PUBLISHER),
       'utf8',
     )
 
@@ -464,7 +498,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // workspace and posts to another.
     const fs = await import('node:fs')
     const path = await import('node:path')
-    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+    const src = fs.readFileSync(path.join(process.cwd(), PUBLISHER), 'utf8')
 
     // No branch on the raw request field may select or mutate a connection row.
     expect(src).not.toMatch(/connectionQuery\s*=\s*workspaceId\b/)
@@ -480,7 +514,9 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // Scoped to the handlePostFailure CALL, not the whole file — `workspaceId:` also appears as a
     // log field and in the 400 body, where it is a label rather than a scope, and a file-wide
     // assertion fired on those.
-    const call = /await handlePostFailure\(serviceClient, \{([\s\S]*?)\n\s*\}\)/.exec(src)
+    // The client BINDING is not the subject — the options are. Matching any identifier keeps this
+    // guard pointed at the opt-out rather than at whatever the enclosing module calls its client.
+    const call = /await handlePostFailure\(\s*\w+,\s*\{([\s\S]*?)\n\s*\}\)/.exec(src)
     expect(call, 'handlePostFailure call not found').not.toBeNull()
     expect(call![1]).toMatch(/skipDisconnect:\s*true/)
     // Assert on the WHOLE block with comments stripped, not on a line-anchored token: the anchored
@@ -501,7 +537,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // healthy forever. This pins the coupling that makes the opt-out sound.
     const fs = require('node:fs') as typeof import('node:fs')
     const path = require('node:path') as typeof import('node:path')
-    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+    const src = fs.readFileSync(path.join(process.cwd(), PUBLISHER), 'utf8')
 
     expect(src).toMatch(/matchesAuthPattern\(platform,/)
     // …and gated on a real provider error, so media-prep noise cannot disconnect anything.
@@ -517,7 +553,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // the new refusal has to obey.
     const fs = require('node:fs') as typeof import('node:fs')
     const path = require('node:path') as typeof import('node:path')
-    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+    const src = fs.readFileSync(path.join(process.cwd(), PUBLISHER), 'utf8')
 
     const sourceGate = src.indexOf("code: 'sources_required'")
     const approvalGate = src.indexOf('blockedByApprovalGate(')
