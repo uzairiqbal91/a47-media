@@ -99,6 +99,17 @@ const DEFAULTS: Record<string, FakeRow> = {
     actor_user_id: null,
     payload: {},
   },
+  // ENG-532. `editorial_routine_runs` has no `updated_at` in the migration, but the insert helper
+  // stamps one for every table; that extra key is harmless (nothing reads it) and modelling it away
+  // would mean special-casing one table in the writer.
+  editorial_routine_runs: {
+    plan_id: null,
+    status: 'running',
+    finished_at: null,
+    summary: {},
+    error: null,
+    cost: null,
+  },
 }
 
 interface Filter {
