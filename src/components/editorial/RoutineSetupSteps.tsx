@@ -475,6 +475,10 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
               </label>
               <Switch
                 id={`off-limits-${key}`}
+                // `<label for>` names form controls; Radix's switch is a `<button>`, which it does
+                // not name. Without this the control is announced as "switch, unchecked" with no
+                // way to tell which of the four it is.
+                aria-label={prompt.title}
                 checked={draft.offLimits[key]}
                 onCheckedChange={(checked) =>
                   patch({ offLimits: { ...draft.offLimits, [key]: checked } })
@@ -534,6 +538,7 @@ export function StepFormats({ draft, patch }: StepProps) {
         </label>
         <Switch
           id="prefer-clip-reel"
+          aria-label="Prefer a short clip reel when we have footage we can use"
           checked={draft.preferClipReel}
           onCheckedChange={(checked) => patch({ preferClipReel: checked })}
         />
