@@ -1,0 +1,357 @@
+'use client'
+
+import { useRef, useState } from 'react'
+import { Loader2 } from 'lucide-react'
+
+import type { DailyPlanItemRow } from '@/types/database'
+import { itemFootageSchema, itemMaterialSchema } from '@/lib/editorial/types'
+
+import {
+  bucketLabel,
+  executionSentence,
+  formatLine,
+  formatMismatchSentence,
+  footageIsAnswerable,
+  footageSentence,
+  shortTime,
+  type FootageView,
+} from './today-copy'
+
+/**
+ * ENG-533 (ENG-529 U3) — one pick on the morning card.
+ *
+ * ─── The grouped-card pattern ───
+ *
+ * Apple Fitness's grouped cards: everything about one thing in one bordered block, with the day's
+ * single primary action pinned elsewhere. So this card has NO primary button. Keep / Swap / Drop is
+ * a segmented control (three states, one of which is always on), and the only filled button on the
+ * whole screen is Confirm, in the sticky bar. Two filled buttons on a phone is how a client taps
+ * the wrong one.
+ *
+ * ─── The risk chip stays visible ALWAYS ───
+ *
+ * Not on hover, not behind a disclosure, not only under silence. `risk_flag` is what makes a piece
+ * HELD when nobody answers, so it is the single most consequential thing on the card — and the
+ * client's own decision to keep it is what overrides the hold. A chip that appears only in some
+ * states would be missing from exactly the state where it decides the outcome.
+ *
+ * ─── Sources are publisher names, linked ───
+ *
+ * Never a bare URL and never a count. `sources` is what the client is being asked to trust, and
+ * "Khaleej Times" is a thing they have an opinion about in a way "3 sources" is not.
+ */
+
+export type PickDecision = 'keep' | 'swap' | 'drop'
+
+interface PlanSourceView {
+  title?: string
+  url?: string
+  publisher?: string | null
+}
+
+/**
+ * `sources` is jsonb, so it arrives as `unknown` and is read defensively.
+ *
+ * A malformed entry is SKIPPED rather than rendered as an empty link: a source row a client cannot
+ * click is worse than one that is not there, because it looks like something they already checked.
+ */
+function readSources(raw: unknown): PlanSourceView[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
+    .map((entry) => ({
+      title: typeof entry.title === 'string' ? entry.title : undefined,
+      url: typeof entry.url === 'string' ? entry.url : undefined,
+      publisher: typeof entry.publisher === 'string' ? entry.publisher : null,
+    }))
+    .filter((source) => Boolean(source.url))
+}
+
+/** The footage half of `material`, parsed through U1's own schema so the statuses cannot drift. */
+export function readFootage(material: unknown): FootageView | null {
+  const parsed = itemMaterialSchema.safeParse(material ?? {})
+  if (!parsed.success || !parsed.data.footage) return null
+  const footage = itemFootageSchema.safeParse(parsed.data.footage)
+  return footage.success ? footage.data : null
+}
+
+/** The host, for a source with no publisher name recorded. Never the whole URL. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}
+
+export function TodayPickCard({
+  item,
+  answerable,
+  deadline,
+  timezone,
+  willBeHeldOnSilence,
+  swappedInHeadline,
+  busy,
+  onDecide,
+  onOpenSwap,
+  onSupplyFootage,
+  onDropAfterConfirm,
+}: {
+  item: DailyPlanItemRow
+  /** True while the plan is `proposed` — the only time Keep / Swap / Drop can be recorded. */
+  answerable: boolean
+  /** `HH:MM` in the routine's zone, for the footage sentence's "before 11:00". */
+  deadline: string | null
+  timezone: string
+  /** From `decideConfirmation`, not from `risk_flag` — the cap holds pieces that carry no flag. */
+  willBeHeldOnSilence: boolean
+  /** Set on a pick whose decision is `swap`: the backup now standing in for it. */
+  swappedInHeadline: string | null
+  busy: boolean
+  onDecide: (decision: PickDecision) => void
+  onOpenSwap: () => void
+  onSupplyFootage: (input: { clipUrl?: string; file?: File }) => Promise<{ ok: boolean; error?: string }>
+  /** Post-confirmation Drop. Absent while the plan is still answerable. */
+  onDropAfterConfirm?: () => void
+}) {
+  const [footageOpen, setFootageOpen] = useState(false)
+  const [clipUrl, setClipUrl] = useState('')
+  const [footageBusy, setFootageBusy] = useState(false)
+  const [footageError, setFootageError] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+
+  const sources = readSources(item.sources)
+  const footage = readFootage(item.material)
+  const bucket = bucketLabel(item.bucket)
+  const slot = shortTime(item.slot_time)
+  const execution = executionSentence(item, timezone)
+  const mismatch = formatMismatchSentence(item)
+  const footageLine =
+    item.format === 'clip_reel' ? footageSentence(footage ?? { status: 'none' }, deadline) : null
+  const decision: PickDecision = (item.decision as PickDecision | null) ?? 'keep'
+
+  // Drop stays available until the piece is PUBLISHED. `published`, `failed` and `cancelled` are
+  // the three states nothing further happens from; the rest are still stoppable, which is exactly
+  // what the drop route's own `from` list says.
+  const stoppable =
+    !answerable &&
+    Boolean(onDropAfterConfirm) &&
+    !['published', 'failed', 'cancelled'].includes(item.execution_status)
+
+  const supply = async (input: { clipUrl?: string; file?: File }) => {
+    setFootageBusy(true)
+    setFootageError(null)
+    const result = await onSupplyFootage(input)
+    setFootageBusy(false)
+    if (!result.ok) {
+      setFootageError(result.error || 'Could not record that clip.')
+      return
+    }
+    setClipUrl('')
+    setFootageOpen(false)
+  }
+
+  return (
+    <article className="rounded-xl border border-black/10 bg-card p-4">
+      <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <h3 className="font-display text-[17px] font-bold leading-snug text-foreground">
+          {item.headline}
+        </h3>
+      </header>
+
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        {bucket && <span className="rounded border border-black/10 px-1.5 py-0.5">{bucket}</span>}
+        <span>{formatLine(item)}</span>
+        {slot && <span>· {slot}</span>}
+      </div>
+
+      {item.angle && (
+        <p className="mt-2 text-[13px] leading-relaxed text-foreground/90">{item.angle}</p>
+      )}
+
+      {/* The run's own sentence, in the team's language. This is the product: it is what a client
+          reads and disagrees with, which is why `reason` is NOT NULL on the row. */}
+      <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
+        <span className="font-semibold text-foreground">Because:</span> {item.reason}
+      </p>
+
+      {sources.length > 0 && (
+        <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
+          <span className="uppercase tracking-wide text-muted-foreground/70">Sources</span>
+          {sources.map((source, index) => (
+            <a
+              key={`${source.url}-${index}`}
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={source.title || source.url}
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              {source.publisher || hostOf(source.url ?? '')}
+            </a>
+          ))}
+        </p>
+      )}
+
+      {/* ALWAYS visible when flagged — see the docblock. The second sentence changes with what the
+          flag will actually do, so a client who has already kept it is not told it will be held. */}
+      {item.risk_flag && (
+        <p className="mt-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] font-medium leading-relaxed text-amber-700">
+          Flagged: {item.risk_note?.trim() || 'this one needs a person to look at it.'}
+          {answerable
+            ? willBeHeldOnSilence
+              ? ' — held unless you keep it.'
+              : ' — you have kept it, so it will go out.'
+            : ''}
+        </p>
+      )}
+
+      {footageLine && (
+        <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2">
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">{footageLine}</p>
+          {answerable && footageIsAnswerable(footage) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setFootageOpen((open) => !open)}
+                aria-expanded={footageOpen}
+                className="mt-1.5 inline-flex min-h-[44px] items-center text-[12px] font-semibold text-foreground underline underline-offset-2"
+              >
+                {footageOpen ? 'Close' : 'Add a clip'}
+              </button>
+
+              {footageOpen && (
+                <div className="mt-1.5 space-y-2">
+                  {footageError && (
+                    <p role="alert" className="text-[11.5px] leading-snug text-destructive">
+                      {footageError}
+                    </p>
+                  )}
+                  <label className="block text-[11.5px] text-muted-foreground" htmlFor={`clip-${item.id}`}>
+                    Paste a link to a clip you have the rights to use
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id={`clip-${item.id}`}
+                      type="url"
+                      inputMode="url"
+                      value={clipUrl}
+                      onChange={(event) => setClipUrl(event.target.value)}
+                      placeholder="https://…"
+                      className="min-h-[44px] flex-1 rounded-lg border border-black/15 bg-card px-3 text-[13px]"
+                    />
+                    <button
+                      type="button"
+                      disabled={footageBusy || !clipUrl.trim()}
+                      onClick={() => supply({ clipUrl: clipUrl.trim() })}
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-black/15 bg-card px-3 text-[13px] font-semibold disabled:opacity-50"
+                    >
+                      {footageBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      Use
+                    </button>
+                  </div>
+
+                  {/* The upload arm's ceiling is the PLATFORM's and it is said before the tap, not
+                      discovered as a 413 afterwards — R2's rule, applied to a size limit. */}
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="video/mp4,video/quicktime,video/webm"
+                    className="sr-only"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+                      if (file) void supply({ file })
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={footageBusy}
+                    onClick={() => fileRef.current?.click()}
+                    className="inline-flex min-h-[44px] items-center text-[12px] font-semibold text-foreground underline underline-offset-2 disabled:opacity-50"
+                  >
+                    …or upload one (under 4 MB)
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {swappedInHeadline && (
+        <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[12px] leading-relaxed">
+          Swapped for: <span className="font-semibold">{swappedInHeadline}</span>{' '}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onDecide('keep')}
+            className="ml-1 inline-flex min-h-[44px] items-center font-semibold underline underline-offset-2 disabled:opacity-50"
+          >
+            Undo
+          </button>
+        </p>
+      )}
+
+      {answerable ? (
+        // Three buttons with `aria-pressed`, not a `tabs` role: these are not tabs, nothing is
+        // revealed by pressing one, and a screen reader announcing "tab 2 of 3" would describe a
+        // navigation that does not exist.
+        <div
+          role="group"
+          aria-label={`What to do with “${item.headline}”`}
+          className="mt-3 flex gap-1 rounded-lg border border-black/10 bg-background p-0.5"
+        >
+          {(['keep', 'swap', 'drop'] as const).map((option) => {
+            const active = decision === option
+            return (
+              <button
+                key={option}
+                type="button"
+                disabled={busy}
+                aria-pressed={active}
+                onClick={() => (option === 'swap' ? onOpenSwap() : onDecide(option))}
+                className={`min-h-[44px] flex-1 rounded-md text-[13px] font-semibold capitalize transition-colors disabled:opacity-50 ${
+                  active
+                    ? 'border border-black/10 bg-card text-foreground'
+                    : 'text-muted-foreground'
+                }`}
+              >
+                {option}
+              </button>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="mt-3 space-y-1.5">
+          {execution && (
+            <p className="text-[12.5px] font-medium leading-relaxed text-foreground">{execution}</p>
+          )}
+          {mismatch && (
+            <p className="text-[11.5px] leading-relaxed text-muted-foreground">{mismatch}</p>
+          )}
+          {item.published_url && (
+            <a
+              href={item.published_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2"
+            >
+              See the post
+            </a>
+          )}
+          {stoppable && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onDropAfterConfirm}
+              className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-black/15 bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+            >
+              Drop this one
+            </button>
+          )}
+        </div>
+      )}
+    </article>
+  )
+}
