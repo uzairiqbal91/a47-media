@@ -141,7 +141,9 @@ export async function loadApprovedCarouselFont(
 export function headingFontRequestForCategory(
   category: 'body_sans' | 'condensed_sans' | 'heavy_sans' | 'serif',
 ): string {
-  if (category === 'serif') return 'Newsreader'
+  // ENG-535: a STATIC serif finally ships, so 'serif' stops meaning "Newsreader, which no
+  // renderer can actually load".
+  if (category === 'serif') return FRAUNCES_SERIF_FACE.displayFamily
   if (category === 'body_sans') return 'Montserrat'
   if (category === 'condensed_sans') return 'Bebas Neue'
   return 'Saira SemiCondensed'

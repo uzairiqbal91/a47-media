@@ -9,76 +9,71 @@
  *
  * ─── Satori landmines this file is built around (see `overlay-text-layer.tsx`) ───
  *
- *  - VARIABLE FONTS CRASH IT. `next/font/google`'s Fraunces (`src/app/fonts.ts`) is variable and
- *    satori's opentype parser throws on the `fvar` table. The face used here is a STATIC instance
- *    built by `scripts/build-fraunces-static.py` and embedded by `scripts/generate-overlay-fonts.ts`.
- *  - IT IS NOT REENTRANT ACROSS DIFFERENT FONT LISTS. Every render in the process must share ONE
- *    cached list, so Fraunces is pushed into the shared cache via `registerOverlayFonts` — there is
- *    no per-render font list here, and there must never be one.
- *  - AN UNREGISTERED GLYPH TRIGGERS A NETWORK FETCH. satori "helpfully" downloads a fallback from
- *    Google Fonts mid-render. Registering Fraunces at BOTH 400 and 700 (one set of bytes) keeps a
- *    bold request local; anything Fraunces cannot draw resolves down `OVERLAY_FONT_STACK` to the
- *    embedded Montserrat/Noto faces, which is why the credit line is sans by design and not by
- *    accident.
+ *  - VARIABLE FONTS CRASH IT. The serif is a STATIC instance, declared once as
+ *    `FRAUNCES_SERIF_FACE` and registered through the shared `ensureCarouselDisplayFonts` — there
+ *    is no reel-private face list, and no second registration path to drift.
+ *  - IT IS NOT REENTRANT ACROSS DIFFERENT FONT LISTS, so every render in the process shares ONE
+ *    cached list. Nothing here builds a per-render list, and nothing may.
+ *  - AN UNREGISTERED GLYPH TRIGGERS A NETWORK FETCH mid-render. Anything Fraunces cannot draw
+ *    resolves down `OVERLAY_FONT_STACK` to the embedded Montserrat/Noto faces.
+ *
+ * ─── sharp does not auto-orient ───
+ *
+ * A press photo straight off a phone carries EXIF orientation 6 and `.resize()` alone lands it
+ * sideways in the band. `.rotate()` with no argument applies the EXIF orientation and is called on
+ * EVERY externally-supplied image here — the still and the brand mark both.
  *
  * ─── Pure with respect to I/O ───
  *
- * Buffers in, buffer out. This module never fetches, uploads, or reads the database; `make-clip-reel.ts`
- * does that. The returned `layout` is the measured geometry, so a test can assert the band height,
- * the logo's clear space and minimum size, and the 8% safe margin against what was actually painted
- * rather than against what the code intended.
+ * Buffers in, buffer out. This module never fetches, uploads, or reads the database. The returned
+ * `layout` is the MEASURED geometry, so a test can assert the band height, the logo's clear space
+ * and minimum size, and the 8% safe margin against what was actually painted.
  */
 import sharp from 'sharp'
-import { gunzipSync } from 'node:zlib'
 import {
   OVERLAY_FONT_FAMILY,
-  hasOverlayFont,
-  registerOverlayFonts,
   renderAbsoluteTextLayer,
   type AbsoluteTextItem,
 } from '@/lib/content/overlay-text-layer'
-import { measureLineWidth, wrapTextToWidth } from '@/lib/content/text-metrics'
-import { FRAUNCES_700_GZIP_B64 } from '@/lib/content/fonts/fraunces-data'
+import { carouselFamilyFor } from '@/lib/content/carousel-satori-fonts'
+import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
+import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
+import { colorContrastRatio, isBrandHex } from '@/lib/brand/brand-color-overrides'
+import {
+  BRAND_CHARCOAL_HEX,
+  DEFAULT_DIM_OPACITY,
+  LOGO_CLEAR_SPACE_RATIO,
+  MAX_HEADLINE_LINES,
+  MAX_HEADLINE_WORDS,
+  MIN_HEADLINE_LINES,
+  REEL_HEIGHT,
+  REEL_WIDTH,
+  layoutLogo,
+  reelBandHeight,
+  reelSafeArea,
+  type LayoutBox,
+} from './reel-geometry'
 
-/** Instagram reel canvas. Fixed — Post for Me and Instagram both want 9:16 at 1080×1920. */
-export const REEL_WIDTH = 1080
-export const REEL_HEIGHT = 1920
-
-/** The band the playbook allows (§9, T8: "top 62 to 70%"). Anything outside is clamped, not refused. */
-export const MIN_TOP_BAND_RATIO = 0.62
-export const MAX_TOP_BAND_RATIO = 0.70
-export const DEFAULT_TOP_BAND_RATIO = 0.65
-
-/** Review checklist item 6: "Nothing important inside the outer 8% of the frame." Applied per axis. */
-export const SAFE_MARGIN_RATIO = 0.08
-
-/** How hard the still is knocked back so white type reads over it. */
-export const DEFAULT_DIM_OPACITY = 0.55
-
-/** Charcoal #242424 — the ground when no still or clip frame was supplied. Never red. */
-const BRAND_CHARCOAL = { r: 0x24, g: 0x24, b: 0x24 }
-
-/** Headline copy limit (playbook §2.6: "at most eight words"). */
-export const MAX_HEADLINE_WORDS = 8
-export const MIN_HEADLINE_LINES = 2
-export const MAX_HEADLINE_LINES = 4
-
-/** Brand Book minimum for the HORIZONTAL lockup: never below 30px on screen. */
-export const MIN_LOGO_HEIGHT_PX = 30
-
-/**
- * Clear space, as a fraction of the lockup's rendered height.
- *
- * The Brand Book states the rule in the mark's own units — "1x on all four sides, where 1x is half
- * the height of the 'M' in 'Media'" — which cannot be measured from a workspace-uploaded PNG here:
- * we have the lockup's bounding box and nothing about its internal geometry. So the rule is carried
- * as a RATIO OF THE LOCKUP HEIGHT, derived by taking the "Media" cap height at half the horizontal
- * lockup's height (the wordmark occupies the lower band of the lockup beside the icon), which makes
- * 1x = 0.5 × 0.5 = 0.25 of the lockup height. It is a stated approximation of the book's rule, not a
- * measurement of the mark — if a future brand-kit asset carries measured cap-height metadata, that
- * measurement should replace this constant rather than sit beside it.
- */
-export const LOGO_CLEAR_SPACE_RATIO = 0.25
+export {
+  BRAND_CHARCOAL_HEX,
+  DEFAULT_DIM_OPACITY,
+  DEFAULT_TOP_BAND_RATIO,
+  LOGO_CLEAR_SPACE_RATIO,
+  MAX_HEADLINE_LINES,
+  MAX_HEADLINE_WORDS,
+  MAX_TOP_BAND_RATIO,
+  MIN_HEADLINE_LINES,
+  MIN_LOGO_HEIGHT_PX,
+  MIN_TOP_BAND_RATIO,
+  REEL_HEIGHT,
+  REEL_WIDTH,
+  SAFE_MARGIN_RATIO,
+  clampTopBandRatio,
+  layoutLogo,
+  reelBandHeight,
+  reelSafeArea,
+  type LayoutBox,
+} from './reel-geometry'
 
 /**
  * Fraunces measured through Montserrat's advance table, with a safety factor.
@@ -87,18 +82,24 @@ export const LOGO_CLEAR_SPACE_RATIO = 0.25
  * embeds. Measured on 2026-09-05 across `[A-Za-z0-9 .,'-:?!]`, Fraunces Bold is on average NARROWER
  * than Montserrat Bold (sum ratio 0.93; 0.88 on a realistic headline), so the default direction is
  * safe over-wrapping. Six glyphs are wider — `I` (1.23×), `1`, `T`, `r`, `!`, `K` — and a
- * pathological all-wide string measured 1.09× Montserrat. 1.12 clears that worst case with margin;
- * the cost is wrapping ~12% earlier than strictly necessary on ordinary copy.
+ * pathological all-wide string measured 1.09× Montserrat. 1.12 clears that worst case with margin.
  */
 export const FRAUNCES_WIDTH_SAFETY = 1.12
 
-export const REEL_HEADLINE_FAMILY = 'Fraunces'
+/** The reel's ground and type, resolved from the workspace's brand kit or the house palette. */
+export interface ReelBrand {
+  /** The band ground and the pillarbox. */
+  groundHex: string
+  /** The headline and credit colour, chosen for contrast against the ground. */
+  inkHex: string
+  /** Where the ground came from — recorded, so a client can be told which palette shipped. */
+  source: 'workspace' | 'house'
+}
 
-export interface LayoutBox {
-  left: number
-  top: number
-  width: number
-  height: number
+export const HOUSE_REEL_BRAND: ReelBrand = {
+  groundHex: BRAND_CHARCOAL_HEX,
+  inkHex: '#FFFFFF',
+  source: 'house',
 }
 
 export interface ReelStillLayout {
@@ -114,18 +115,28 @@ export interface ReelStillLayout {
   /** The 8% safe rectangle every painted element is kept inside. */
   safeArea: LayoutBox
   headlineFontSizePx: number
-  /** True when the headline was cut to {@link MAX_HEADLINE_WORDS}. */
+  /** True when the headline was cut — by word count OR by line clamp. */
   headlineTruncated: boolean
-  /** How the brand mark was treated. `absent` = none supplied; `monotone_white` = recoloured from
-   *  its own alpha (the Brand Book rule on photography); `as_supplied` = the asset carries no alpha
-   *  channel, so recolouring it would paint a solid white block — it is composited unchanged and
-   *  this value is the record that the monotone rule could not be applied. */
+  /**
+   * How the brand mark was treated.
+   *  - `absent`         — none supplied.
+   *  - `monotone_white` — recoloured from its own alpha (the Brand Book rule on photography).
+   *  - `as_supplied`    — the asset's alpha carries no SHAPE (no channel at all, or opaque
+   *    everywhere, which is what a Canva/Figma PNG export on a solid ground looks like). Keeping
+   *    only the alpha would paint a solid white rectangle, so the mark is composited unchanged and
+   *    this value is the record that the monotone rule could not be applied.
+   */
   logoTreatment: 'absent' | 'monotone_white' | 'as_supplied'
+  /** The face that actually typeset the headline. */
+  headlineFamily: string
+  brandSource: ReelBrand['source']
+  groundHex: string
+  inkHex: string
 }
 
 export interface RenderReelStillParams {
   headline: string
-  /** The press still or a frame lifted from the clip. Null → the charcoal ground. */
+  /** The press still or a frame lifted from the clip. Null → the ground colour. */
   backgroundImage: Buffer | null
   /** The workspace brand mark. Null → no lockup is drawn (and `logoBox` is null). */
   brandMark: Buffer | null
@@ -133,6 +144,8 @@ export interface RenderReelStillParams {
   credit: string
   topBandRatio?: number
   dimOpacity?: number
+  /** Resolved brand tokens. Omitted → the house palette. */
+  brand?: ReelBrand
 }
 
 export interface RenderReelStillResult {
@@ -140,36 +153,53 @@ export interface RenderReelStillResult {
   layout: ReelStillLayout
 }
 
-/* ────────────────────────────── fonts ────────────────────────────── */
-
-function toArrayBuffer(b: Buffer): ArrayBuffer {
-  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
-}
-
-let frauncesRegistered = false
+/* ────────────────────────────── brand ────────────────────────────── */
 
 /**
- * Decode + register the static Fraunces face into the ONE shared overlay font cache. Lazy (a ~22KB
- * gunzip on first render, never at import time) and idempotent. Registered at 400 AND 700 from the
- * same bytes so `overlayWeight`'s snap can never miss and send satori to the network.
+ * Choose the ink colour for a ground.
+ *
+ * White on charcoal is the house look and the playbook's T8 spec, but a workspace ground can be
+ * light — a cream or a pale brand colour — and white type on it is the "white logo lost on pale
+ * images" defect the audit found. `colorContrastRatio` returns the WCAG ratio (1–21); below 4.5 the
+ * ink flips to charcoal, which is the only other colour the Brand Book allows monotone.
  */
-export function ensureReelHeadlineFont(): void {
-  if (frauncesRegistered) return
-  const data = toArrayBuffer(gunzipSync(Buffer.from(FRAUNCES_700_GZIP_B64, 'base64')))
-  registerOverlayFonts([
-    { name: REEL_HEADLINE_FAMILY, data, weight: 700 },
-    { name: REEL_HEADLINE_FAMILY, data, weight: 400 },
-  ])
-  frauncesRegistered = true
+export function inkForGround(groundHex: string): string {
+  const white = colorContrastRatio('#FFFFFF', groundHex)
+  if (white == null) return '#FFFFFF'
+  return white >= 4.5 ? '#FFFFFF' : BRAND_CHARCOAL_HEX
 }
 
-/** True once the serif face is in the shared cache — lets a caller report an honest fallback. */
-export function hasReelHeadlineFont(): boolean {
-  ensureReelHeadlineFont()
-  return hasOverlayFont(REEL_HEADLINE_FAMILY)
+/**
+ * Build the reel's palette from a workspace's stored brand colours.
+ *
+ * DELIBERATELY narrow. `brand_kits.visual_identity.palette` is `string[]` and `typography` is one
+ * free-text sentence ("weights, serif/sans, character") — so a ground colour is recoverable and a
+ * font family is NOT. Reading a family out of prose would be a guess dressed as a setting, and the
+ * headline face stays the registered house serif until a workspace carries a real font asset.
+ *
+ * The ground is the DARKEST valid hex in the palette: the band is a dimmed photo behind type, so
+ * the darkest brand colour is the one that behaves like charcoal. No valid hex → the house values.
+ */
+export function resolveReelBrandFromPalette(palette: readonly unknown[] | null | undefined): ReelBrand {
+  const hexes = (palette ?? []).filter(
+    (value): value is string => typeof value === 'string' && isBrandHex(value),
+  )
+  if (!hexes.length) return HOUSE_REEL_BRAND
+  const darkest = hexes.reduce((best, hex) => (luminanceOf(hex) < luminanceOf(best) ? hex : best))
+  return { groundHex: darkest, inkHex: inkForGround(darkest), source: 'workspace' }
 }
 
-/* ────────────────────────────── pure layout ────────────────────────────── */
+/** Rough relative luminance, for "which of these is darkest". Not a contrast calculation. */
+function luminanceOf(hex: string): number {
+  const value = hex.replace('#', '')
+  const full = value.length === 3 ? value.split('').map((c) => c + c).join('') : value
+  const r = parseInt(full.slice(0, 2), 16)
+  const g = parseInt(full.slice(2, 4), 16)
+  const b = parseInt(full.slice(4, 6), 16)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/* ────────────────────────────── copy ────────────────────────────── */
 
 /** Words that stay lowercase inside a title unless they open or close it. */
 const TITLE_CASE_MINOR = new Set([
@@ -178,30 +208,54 @@ const TITLE_CASE_MINOR = new Set([
 ])
 
 /**
- * Acronyms that survive the normalisation of a WHOLLY all-caps headline.
+ * Acronyms restored whenever a word's LETTER STEM matches, whatever case it arrived in.
  *
- * In "GCC banks and the new rule" the capitals carry information — one word is shouting and the
- * rest are not, so the shouting word is an acronym and is kept. In "UAE RAISES THE FUEL CAP" they
- * carry none, and lowercasing everything is the only rule available — which turns UAE into "Uae",
- * exactly the cover defect the review checklist's first item exists to catch. This short list is the
- * escape hatch for the beat this product actually covers. It is not a general solution and does not
- * pretend to be: an acronym that is not here, in a headline that is entirely capitals, will be
- * title-cased.
+ * Two failure modes this closes, both measured:
+ *  - `UAE'S NEW RULE` → the apostrophe-S made the stem `UAES`, which is not on the list, so the
+ *    house acronym became "Uae's". The lookup now strips a possessive/plural tail.
+ *  - `5g rollout in the uae` → lowercase input never reached the restore at all, so a headline
+ *    written in sentence case shipped "the Uae".
+ *
+ * Not a general solution and it does not pretend to be: an acronym outside this list, in a headline
+ * that gives no case signal, is title-cased.
  */
 const HOUSE_ACRONYMS = new Set([
   'uae', 'gcc', 'ksa', 'uk', 'us', 'usa', 'eu', 'un', 'ai', 'vat', 'ceo', 'cfo', 'ipo', 'gdp',
-  'adnoc', 'difc', 'adgm', 'cbuae', 'rak', 'dxb', 'auh', 'atm', 'suv', 'gps', 'faq',
+  'adnoc', 'difc', 'adgm', 'cbuae', 'rak', 'dxb', 'auh', 'atm', 'suv', 'gps', 'faq', 'nasa',
+  '5g', '4g', 'ev', 'hr', 'it', 'pr', 'gdpr', 'esg',
 ])
+
+/** The letters-and-digits stem of a word, minus a possessive/plural tail. */
+function acronymStem(word: string): string {
+  const bare = word.replace(/[^A-Za-z0-9]/g, '').toLowerCase()
+  const withoutPossessive = word.toLowerCase().replace(/[^a-z0-9]*s$/, '').replace(/[^a-z0-9]/g, '')
+  if (HOUSE_ACRONYMS.has(bare)) return bare
+  if (withoutPossessive && HOUSE_ACRONYMS.has(withoutPossessive)) return withoutPossessive
+  return bare
+}
+
+/** Re-case one word to its house acronym, preserving whatever punctuation it carried. */
+function restoreAcronym(word: string, stem: string): string {
+  const upper = stem.toUpperCase()
+  let index = 0
+  return word.replace(/[A-Za-z0-9]/g, (char) => {
+    if (index < upper.length && char.toLowerCase() === upper[index].toLowerCase()) {
+      return upper[index++]
+    }
+    // Past the acronym: a possessive/plural tail stays lowercase ("UAE's", not "UAE'S").
+    return char.toLowerCase()
+  })
+}
 
 /**
  * Title Case, the playbook's T8 requirement.
  *
- * Two inputs, two rules, and the difference is whether the WHOLE headline is capitals:
- *  - mixed input ("GCC banks and the new rule") — an all-caps word is an acronym; leave it alone.
- *    Re-casing it is how a cover acquires a typo.
- *  - all-caps input ("UAE RAISES THE FUEL CAP") — the capitals mean nothing, so everything is
- *    normalised, and only {@link HOUSE_ACRONYMS} are restored.
- * A word that is already genuinely mixed-case ("iPhone") is never touched under either rule.
+ * Three rules, and which applies depends on what the input's capitals mean:
+ *  - a mixed-case headline ("GCC banks and the new rule") — an all-caps word is an acronym, keep it;
+ *  - a wholly SHOUTING headline — the capitals carry no information, so normalise everything;
+ *  - either way, a word whose stem is a HOUSE ACRONYM is restored to its proper casing, which is
+ *    what makes lowercase input ("5g rollout in the uae") come out right too.
+ * A word that is already genuinely mixed-case ("iPhone") is never touched.
  */
 export function toTitleCase(text: string): string {
   const clean = text.trim().replace(/\s+/g, ' ')
@@ -212,16 +266,17 @@ export function toTitleCase(text: string): string {
     .map((word, index) => {
       const bare = word.replace(/[^A-Za-z]/g, '')
       const isAcronym = bare.length > 1 && bare === bare.toUpperCase()
-      // A capital anywhere but the first letter — "iPhone", "eSIM". An ordinary "Dubai" has none,
-      // and neither does a lone "A", which must fall through and become the minor word "a".
+      // A capital anywhere but the first letter — "iPhone", "eSIM". "Dubai" has none, and neither
+      // does a lone "A", which must fall through and become the minor word "a".
       const isIntercapped = /[A-Z]/.test(bare.slice(1))
-      // An acronym inside an otherwise ordinary headline: the capitals are the signal, keep them.
+
+      const stem = acronymStem(word)
+      if (HOUSE_ACRONYMS.has(stem)) return restoreAcronym(word, stem)
+
       if (isAcronym && !shouting) return word
-      // Genuine mixed case: never re-cased.
       if (isIntercapped && !isAcronym) return word
 
       const lower = word.toLowerCase()
-      if (shouting && HOUSE_ACRONYMS.has(lower.replace(/[^a-z]/g, ''))) return word
       const isEdge = index === 0 || index === words.length - 1
       if (!isEdge && TITLE_CASE_MINOR.has(lower.replace(/[^a-z]/g, ''))) return lower
       return lower.replace(/[a-z]/, (c) => c.toUpperCase())
@@ -237,16 +292,10 @@ export function clampHeadlineWords(headline: string): { text: string; truncated:
 }
 
 /**
- * Split a headline that fits on one line into two balanced lines.
- *
- * The spec is 2–4 lines: a single wide line reads as a subtitle, not a T8 headline. Chooses the
- * break that minimises the difference between the two halves' measured widths.
+ * Split a headline that fits on one line into two balanced lines. The spec is 2–4 lines: a single
+ * wide line reads as a subtitle, not a T8 headline.
  */
-export function balanceIntoTwoLines(
-  text: string,
-  fontSize: number,
-  letterSpacing = 0,
-): string[] {
+export function balanceIntoTwoLines(text: string, fontSize: number, letterSpacing = 0): string[] {
   const words = text.split(' ')
   if (words.length < 2) return [text]
   let best: { lines: string[]; delta: number } | null = null
@@ -264,13 +313,17 @@ export function balanceIntoTwoLines(
 export interface HeadlineFit {
   lines: string[]
   fontSizePx: number
+  /** True when the copy did not fit and an ellipsis was painted. */
+  truncated: boolean
 }
 
 /**
  * Fit the headline into 2–4 lines inside `maxWidth`, shrinking from `maxFontSize` in 6% steps.
  *
- * Widths are measured through Montserrat's advances and divided by {@link FRAUNCES_WIDTH_SAFETY};
- * see that constant for the measurement behind the number.
+ * When it still will not fit at the floor, the overflow is ELLIPSIZED by `wrapAndClampLines` and
+ * reported. The earlier version sliced the extra lines off silently and left `headlineTruncated`
+ * false, so a cut headline looked deliberate on the card and in the QA record — a truncation nobody
+ * is told about is the one that ships.
  */
 export function fitHeadline(
   text: string,
@@ -288,47 +341,17 @@ export function fitHeadline(
     fontSize = Math.max(minFontSize, Math.round(fontSize * 0.94))
     lines = wrapTextToWidth(text, budget, fontSize, 700, letterSpacing)
   }
-  // Still over budget at the floor: keep the first MAX lines rather than paint off-frame.
-  if (lines.length > MAX_HEADLINE_LINES) lines = lines.slice(0, MAX_HEADLINE_LINES)
+
+  let truncated = false
+  if (lines.length > MAX_HEADLINE_LINES) {
+    const clamped = wrapAndClampLines(text, budget, fontSize, 700, MAX_HEADLINE_LINES, letterSpacing)
+    truncated = clamped.join(' ') !== lines.join(' ')
+    lines = clamped
+  }
   if (lines.length < MIN_HEADLINE_LINES) {
     lines = balanceIntoTwoLines(lines.join(' '), fontSize, letterSpacing)
   }
-  return { lines, fontSizePx: fontSize }
-}
-
-/** The 8% safe rectangle, per axis. */
-export function reelSafeArea(): LayoutBox {
-  const insetX = Math.round(REEL_WIDTH * SAFE_MARGIN_RATIO)
-  const insetY = Math.round(REEL_HEIGHT * SAFE_MARGIN_RATIO)
-  return { left: insetX, top: insetY, width: REEL_WIDTH - insetX * 2, height: REEL_HEIGHT - insetY * 2 }
-}
-
-export function clampTopBandRatio(ratio: number | undefined): number {
-  const value = Number.isFinite(ratio) ? (ratio as number) : DEFAULT_TOP_BAND_RATIO
-  return Math.min(MAX_TOP_BAND_RATIO, Math.max(MIN_TOP_BAND_RATIO, value))
-}
-
-/**
- * Size and place the horizontal lockup: left-aligned on the safe margin, vertically centred in the
- * top band ("mid-left"), never below the Brand Book's 30px minimum, never taller than a tenth of
- * the frame.
- */
-export function layoutLogo(
-  markWidth: number,
-  markHeight: number,
-  bandHeight: number,
-  safe: LayoutBox,
-): { box: LayoutBox; clearSpace: number } {
-  const targetWidth = Math.min(Math.round(REEL_WIDTH * 0.24), safe.width)
-  const aspect = markWidth / markHeight
-  let height = Math.round(targetWidth / aspect)
-  const maxHeight = Math.round(REEL_HEIGHT * 0.10)
-  if (height > maxHeight) height = maxHeight
-  if (height < MIN_LOGO_HEIGHT_PX) height = MIN_LOGO_HEIGHT_PX
-  const width = Math.min(Math.round(height * aspect), safe.width)
-  const clearSpace = Math.max(Math.round(height * LOGO_CLEAR_SPACE_RATIO), 1)
-  const top = Math.max(safe.top + clearSpace, Math.round(bandHeight * 0.5 - height / 2))
-  return { box: { left: safe.left, top, width, height }, clearSpace }
+  return { lines, fontSizePx: fontSize, truncated }
 }
 
 /* ────────────────────────────── render ────────────────────────────── */
@@ -337,19 +360,32 @@ export function layoutLogo(
  * Recolour the lockup to monotone white by keeping only its alpha channel.
  *
  * The Brand Book forbids the two-tone red/charcoal lockup on photography — over a dimmed press
- * still it must be monotone white. An asset with NO alpha channel (a flat JPEG on white) cannot be
- * recoloured this way: every pixel would become white and the lockup would vanish into a block. In
- * that case the mark is composited unchanged and the caller is told through `logoTreatment`.
+ * still it must be monotone. Two assets cannot be recoloured this way, and BOTH have to be caught:
+ * one with no alpha channel at all, and — the common Canva/Figma export — an RGBA PNG whose alpha
+ * is 255 everywhere. The second is the dangerous one, because `hasAlpha` is true and the result is a
+ * solid white rectangle reported as a correct monotone lockup. So the test is whether the alpha
+ * carries SHAPE, read from the channel's own min value.
  */
 async function toMonotoneWhite(
   mark: Buffer,
 ): Promise<{ buffer: Buffer; width: number; height: number; treatment: 'monotone_white' | 'as_supplied' } | null> {
-  const meta = await sharp(mark).metadata()
+  // `.rotate()` first: EXIF orientation must be applied before anything reads the dimensions.
+  const oriented = await sharp(mark).rotate().png().toBuffer()
+  const meta = await sharp(oriented).metadata()
   if (!meta.width || !meta.height) return null
   if (!meta.hasAlpha) {
-    return { buffer: mark, width: meta.width, height: meta.height, treatment: 'as_supplied' }
+    return { buffer: oriented, width: meta.width, height: meta.height, treatment: 'as_supplied' }
   }
-  const alpha = await sharp(mark).ensureAlpha().extractChannel('alpha').toColourspace('b-w').raw().toBuffer()
+
+  const alphaImage = sharp(oriented).ensureAlpha().extractChannel('alpha').toColourspace('b-w')
+  const stats = await alphaImage.stats()
+  const alphaMin = stats.channels[0]?.min ?? 255
+  // Fully opaque everywhere = no shape to keep. Recolouring would paint a filled rectangle.
+  if (alphaMin > 250) {
+    return { buffer: oriented, width: meta.width, height: meta.height, treatment: 'as_supplied' }
+  }
+
+  const alpha = await alphaImage.raw().toBuffer()
   const white = await sharp({
     create: { width: meta.width, height: meta.height, channels: 3, background: { r: 255, g: 255, b: 255 } },
   })
@@ -359,19 +395,29 @@ async function toMonotoneWhite(
   return { buffer: white, width: meta.width, height: meta.height, treatment: 'monotone_white' }
 }
 
+/** `#RRGGBB` → sharp's channel object. */
+function rgbOf(hex: string): { r: number; g: number; b: number } {
+  const value = hex.replace('#', '')
+  const full = value.length === 3 ? value.split('').map((c) => c + c).join('') : value
+  return {
+    r: parseInt(full.slice(0, 2), 16),
+    g: parseInt(full.slice(2, 4), 16),
+    b: parseInt(full.slice(4, 6), 16),
+  }
+}
+
 /**
  * Render the 1080×1920 top-band still.
  *
- * Paint order: transparent canvas → still (cover-cropped into the band) → dim → white lockup →
- * satori text (headline + credit). The bottom band receives no background and no dim; only the
- * credit line's glyphs are drawn there, so the clip shows through everywhere else — that is the
- * "70/30" split.
+ * Paint order: transparent canvas → still (cover-cropped into the band) → dim → lockup → satori
+ * text (headline + credit). The bottom band receives no background and no dim; only the credit
+ * line's glyphs are drawn there, so the clip shows through everywhere else — that is the split.
  */
 export async function renderReelStill(params: RenderReelStillParams): Promise<RenderReelStillResult> {
-  ensureReelHeadlineFont()
+  const brand = params.brand ?? HOUSE_REEL_BRAND
+  const headlineFamily = carouselFamilyFor('serif')
 
-  const topBandRatio = clampTopBandRatio(params.topBandRatio)
-  const bandHeight = Math.round(REEL_HEIGHT * topBandRatio)
+  const bandHeight = reelBandHeight(params.topBandRatio)
   const dimOpacity = Math.min(0.9, Math.max(0, params.dimOpacity ?? DEFAULT_DIM_OPACITY))
   const safe = reelSafeArea()
 
@@ -380,10 +426,12 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
 
   const layers: sharp.OverlayOptions[] = []
 
-  // 1. The still, cover-cropped to the band. No image → the charcoal ground (never red).
+  // 1. The still, cover-cropped to the band. `.rotate()` applies EXIF orientation — sharp does not
+  //    auto-orient, and a phone photo lands sideways without it.
   if (params.backgroundImage) {
     layers.push({
       input: await sharp(params.backgroundImage)
+        .rotate()
         .resize(REEL_WIDTH, bandHeight, { fit: 'cover', position: 'centre' })
         .png()
         .toBuffer(),
@@ -393,7 +441,7 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
   } else {
     layers.push({
       input: await sharp({
-        create: { width: REEL_WIDTH, height: bandHeight, channels: 4, background: { ...BRAND_CHARCOAL, alpha: 1 } },
+        create: { width: REEL_WIDTH, height: bandHeight, channels: 4, background: { ...rgbOf(brand.groundHex), alpha: 1 } },
       }).png().toBuffer(),
       left: 0,
       top: 0,
@@ -411,7 +459,7 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
     })
   }
 
-  // 3. The lockup, monotone white, mid-left, with its clear space kept empty.
+  // 3. The lockup, monotone where the asset allows it, mid-left, clear space kept empty.
   let logoBox: LayoutBox | null = null
   let logoClearSpace = 0
   let logoTreatment: ReelStillLayout['logoTreatment'] = 'absent'
@@ -434,13 +482,13 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
   }
 
   // 4. Type. The headline is bottom-anchored inside the band, kept clear of the lockup; the credit
-  //    sits in the lower frame, over the clip, where the playbook puts it.
+  //    sits in the lower frame, over the clip, where the playbook puts it — but INSIDE the 8% safe
+  //    margin, because the credit is the licence and Instagram's chrome sits over the frame edge.
   const headlineGapBelow = Math.round(REEL_HEIGHT * 0.055)
   const lineHeightRatio = 1.16
   const headlineFloor = bandHeight - headlineGapBelow
   const headlineCeiling = logoBox ? logoBox.top + logoBox.height + logoClearSpace : safe.top
   let fit = fitHeadline(headlineText, safe.width)
-  // Shrink further if the block cannot clear the lockup's clear space.
   while (
     fit.fontSizePx > 44 &&
     headlineFloor - fit.lines.length * fit.fontSizePx * lineHeightRatio < headlineCeiling
@@ -455,24 +503,18 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
     items.push({
       text: line,
       x: safe.left,
-      // `AbsoluteTextItem.baseline` is an SVG-style baseline; the layer converts it to a box top.
       baseline: Math.round(blockTop + (index + 0.86) * fit.fontSizePx * lineHeightRatio),
       fontSize: fit.fontSizePx,
       fontWeight: 700,
-      color: '#FFFFFF',
-      fontFamily: REEL_HEADLINE_FAMILY,
+      color: brand.inkHex,
+      fontFamily: headlineFamily,
       align: 'left',
     })
   })
 
   const creditFontSize = 30
   const creditBoxHeight = Math.round(creditFontSize * 1.4)
-  // Bottom-anchored INSIDE the safe area, not against the frame edge. The credit is the licence —
-  // checklist item 6's "nothing important inside the outer 8%" is about exactly this kind of
-  // element, and Instagram's own UI chrome sits over the bottom of a reel. The box's BOTTOM edge is
-  // what must clear the margin, so the baseline is derived from it rather than from the frame.
   const creditBoxTop = REEL_HEIGHT - safe.top - creditBoxHeight
-  const creditBaseline = creditBoxTop + creditFontSize
   const creditBox: LayoutBox = {
     left: safe.left,
     top: creditBoxTop,
@@ -484,10 +526,10 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
     items.push({
       text: creditText,
       x: safe.left,
-      baseline: creditBaseline,
+      baseline: creditBoxTop + creditFontSize,
       fontSize: creditFontSize,
       fontWeight: 400,
-      color: '#FFFFFF',
+      color: brand.inkHex,
       // Sans by design: the credit is a label, and Montserrat is the registered sans face.
       fontFamily: OVERLAY_FONT_FAMILY,
       align: 'left',
@@ -514,8 +556,14 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
       creditBox,
       safeArea: safe,
       headlineFontSizePx: fit.fontSizePx,
-      headlineTruncated: clamped.truncated,
+      headlineTruncated: clamped.truncated || fit.truncated,
       logoTreatment,
+      headlineFamily,
+      brandSource: brand.source,
+      groundHex: brand.groundHex,
+      inkHex: brand.inkHex,
     },
   }
 }
+
+export { FRAUNCES_SERIF_FACE }

@@ -18,6 +18,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { join } from 'node:path'
+import { FRAUNCES_SERIF_FACE } from '../src/lib/content/carousel-font-registry'
 
 const SRC = join(process.cwd(), 'public/fonts/carousel')
 const OUT_DIR = join(process.cwd(), 'src/lib/content/fonts')
@@ -52,11 +53,19 @@ const NOTO_FACES: Face[] = [
 ]
 
 // ENG-535 — the house serif, as a STATIC instance. `next/font/google`'s Fraunces is variable and
-// satori's opentype parser throws on an `fvar` table, so the reel still cannot use it; this face is
-// built by `scripts/build-fraunces-static.py` (wght=700, opsz=72, Latin subset). ONE weight on
-// purpose: an embedded face is a permanent cost in every function that imports the overlay module.
+// satori's opentype parser throws on an `fvar` table, so nothing on the satori path can use it;
+// this face is built by `scripts/build-fraunces-static.py` (wght=700, opsz=72, Latin subset).
+//
+// The file name, weight and export symbol come from `FRAUNCES_SERIF_FACE` in
+// `carousel-font-registry.ts` — the ONE declaration the builder, this generator and the satori
+// registrar all read, so a rename cannot leave two of them agreeing and the third silently falling
+// back to Montserrat.
 const FRAUNCES_FACES: Face[] = [
-  { file: 'Fraunces-Bold.ttf', export: 'FRAUNCES_700_GZIP_B64', weight: 700 },
+  {
+    file: FRAUNCES_SERIF_FACE.file,
+    export: FRAUNCES_SERIF_FACE.exportName,
+    weight: FRAUNCES_SERIF_FACE.weight,
+  },
 ]
 
 function chunk(s: string, n = 120): string {
