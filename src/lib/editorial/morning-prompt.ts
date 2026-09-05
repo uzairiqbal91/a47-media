@@ -59,6 +59,21 @@ export const MAX_BACKUPS = 2
 /** Parked stories carried to a future day. */
 export const MAX_PARKED = 5
 
+/**
+ * ⚠ `wrapUserContent` SILENTLY TRUNCATES at 10,000 characters by default.
+ *
+ * Forty candidates render to roughly 20,000 — so the default would have cut the block mid-entry and
+ * dropped half the morning's stories with nothing anywhere saying so. Worse than the loss: a cut
+ * lands in the middle of a candidate, leaving a half-written headline the model can still name.
+ *
+ * So both blocks that can grow are rendered under an EXPLICIT budget, whole entries at a time, and
+ * the prompt says how many were left out. The dropped candidates simply never get picked — the
+ * validator only accepts ids the pack contains, and this makes the pack and the prompt agree about
+ * which ids those are.
+ */
+export const CANDIDATES_BLOCK_MAX_CHARS = 24_000
+export const FOOTAGE_BLOCK_MAX_CHARS = 6_000
+
 /** Carousel slides. The renderer's practical range; the playbook's own band is 5–7. */
 export const MIN_SLIDES = 2
 export const MAX_SLIDES = 10
@@ -272,23 +287,25 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
   if (pack.candidates.length === 0) {
     lines.push('(none — the feeds returned nothing in the last 48 hours)')
   } else {
-    lines.push(
-      wrapUserContent(
-        'candidates',
-        pack.candidates
-          .map((candidate) =>
-            [
-              `[${candidate.id}] ${candidate.title}`,
-              `    publisher: ${candidate.publisher} (${candidate.tier})`,
-              `    published: ${candidate.publishedAt ?? 'unknown'}`,
-              candidate.summary
-                ? `    summary: ${candidate.summary.slice(0, CANDIDATE_SUMMARY_CHARS)}`
-                : '    summary: (none)',
-            ].join('\n'),
-          )
-          .join('\n'),
+    const rendered = renderUnderBudget(
+      pack.candidates.map((candidate) =>
+        [
+          `[${candidate.id}] ${candidate.title}`,
+          `    publisher: ${candidate.publisher} (${candidate.tier})`,
+          `    published: ${candidate.publishedAt ?? 'unknown'}`,
+          candidate.summary
+            ? `    summary: ${candidate.summary.slice(0, CANDIDATE_SUMMARY_CHARS)}`
+            : '    summary: (none)',
+        ].join('\n'),
       ),
+      CANDIDATES_BLOCK_MAX_CHARS,
     )
+    lines.push(wrapUserContent('candidates', rendered.text, CANDIDATES_BLOCK_MAX_CHARS))
+    if (rendered.dropped > 0) {
+      lines.push(
+        `(${rendered.dropped} older candidate(s) are not shown — the newest ${rendered.shown} are above.)`,
+      )
+    }
   }
   lines.push('')
 
@@ -315,17 +332,15 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
   if (pack.footage.length === 0) {
     lines.push('(none — do NOT propose a clip_reel today)')
   } else {
-    lines.push(
-      wrapUserContent(
-        'footage',
-        pack.footage
-          .map((clip) =>
-            `[${clip.id}] @${clip.account} — ${clip.caption.slice(0, FOOTAGE_CAPTION_CHARS)}`
-            + ` (posted ${clip.postedAt ?? 'unknown'})`,
-          )
-          .join('\n'),
+    const rendered = renderUnderBudget(
+      pack.footage.map(
+        (clip) =>
+          `[${clip.id}] @${clip.account} — ${clip.caption.slice(0, FOOTAGE_CAPTION_CHARS)}`
+          + ` (posted ${clip.postedAt ?? 'unknown'})`,
       ),
+      FOOTAGE_BLOCK_MAX_CHARS,
     )
+    lines.push(wrapUserContent('footage', rendered.text, FOOTAGE_BLOCK_MAX_CHARS))
   }
   lines.push('')
 
@@ -360,4 +375,26 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
 
   lines.push('Produce the plan now. JSON only.')
   return lines.join('\n')
+}
+
+/**
+ * Join entries newline-separated, dropping WHOLE trailing entries once the budget is reached.
+ *
+ * The alternative — letting `sanitizeForPrompt` cut the joined string — truncates mid-entry, and a
+ * half-written candidate still carries a readable `[c37]` id the model can name. This drops from the
+ * end, so the newest stories (which the pack orders first) are the ones that survive.
+ */
+export function renderUnderBudget(
+  entries: readonly string[],
+  maxChars: number,
+): { text: string; shown: number; dropped: number } {
+  const kept: string[] = []
+  let used = 0
+  for (const entry of entries) {
+    const cost = entry.length + 1
+    if (used + cost > maxChars) break
+    kept.push(entry)
+    used += cost
+  }
+  return { text: kept.join('\n'), shown: kept.length, dropped: entries.length - kept.length }
 }
