@@ -406,10 +406,21 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
       return { ok: false, reason: `the model call failed: ${message}`, attempts: attempt }
     }
 
+    /**
+     * ⚠ `parseAIResponse` does NOT return null for prose. Its third layer runs `jsonrepair`, which
+     * turns `I am afraid I cannot do that.` into the JSON STRING `"I am afraid I cannot do that."` —
+     * a successful parse of a value that is not an object. Testing only for null therefore made
+     * this branch unreachable and reported a refusal as a schema mismatch, which is a less useful
+     * sentence in the run row and a less useful instruction in the retry. So the check is "did we
+     * get a JSON OBJECT", not "did we get anything".
+     */
     const parsed = parseAIResponse<unknown>(raw)
-    if (!parsed) {
-      lastReason = 'the model did not return JSON'
-      retryErrors = ['Your last answer was not valid JSON. Return one JSON object and nothing else.']
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      lastReason = 'the model did not return a JSON object'
+      retryErrors = [
+        'Your last answer was not a JSON object. Return one JSON object and nothing else — no '
+        + 'prose, no apology, no array.',
+      ]
       continue
     }
 
