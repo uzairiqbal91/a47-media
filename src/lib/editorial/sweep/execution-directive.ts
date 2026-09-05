@@ -114,10 +114,15 @@ export function agentFormatFor(format: DailyPlanItemRow['format']): ExecutableFo
     // The fallback. `format` stays `clip_reel` on the row; `format_delivered` records the carousel.
     case 'clip_reel':
       return 'carousel'
-    default:
-      // `video_brief` and a NULL format both land here. A null format is a plan row the morning run
-      // never finished, and guessing a format for it would make a piece nobody chose.
+    case 'video_brief':
+      // A produced video is a person's job. Nothing here makes one, and nothing here pretends to.
       return null
+    default:
+      // A NULL format is a plan row the morning run never finished. The client confirmed a STORY,
+      // not a shape — dropping their pick over a missing enum would be the worse answer — so it is
+      // made as the routine's baseline format and the substitution is RECORDED as a
+      // `format_fallback` event, exactly like the clip-reel one. Never silent.
+      return 'carousel'
   }
 }
 

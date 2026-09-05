@@ -291,6 +291,14 @@ export const FAILURE_REASONS = {
   outputMissing: 'output_missing',
   /** The piece sat in `making` with no live agent turn behind it. The reaper closed it. */
   staleMaking: 'stale_making',
+  /**
+   * The pick carried no usable source URL, so there is nothing to research.
+   *
+   * A hard stop, never a search: "the writer, stored sources and claim gate must share one
+   * source-selection result", and an execution run that went looking for its own sources would be
+   * writing a piece from material the client's card never showed them.
+   */
+  noSources: 'no_sources',
   /** A publish gate refused the piece. The gate's own sentence follows the prefix. */
   publishRefused: 'publish_refused',
   /** Post for Me settled the submission as failed. The provider's message follows the prefix. */
