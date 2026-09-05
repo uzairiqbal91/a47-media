@@ -104,6 +104,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
   const voicePickerDialogRef = useRef<HTMLDivElement>(null)
   const [creationOpen, setCreationOpen] = useState(false)
+  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
+  const prefillAutoOpenedRef = useRef(false)
 
   useEffect(() => {
     if (!isPhone && voicePickerOpen) voicePickerDialogRef.current?.focus()
@@ -155,8 +157,16 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
 
   useEffect(() => {
     const draft = initialDraft ?? consumeCreationPrefill('voice')
-    if (draft) setText(draft.script)
+    if (!draft) return
+    setText(draft.script)
+    setHasInitialCreationPrefill(true)
   }, [initialDraft])
+
+  useEffect(() => {
+    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
+    prefillAutoOpenedRef.current = true
+    setCreationOpen(true)
+  }, [hasInitialCreationPrefill, isPhone])
 
   const selectedModel = getVoiceModel(selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model)
   const maxChars = selection.type === 'clone'

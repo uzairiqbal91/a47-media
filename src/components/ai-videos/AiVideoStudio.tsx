@@ -66,6 +66,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const [isImportingReference, setIsImportingReference] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
+  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   // Derive available slots from local video state — always in sync
   const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
   const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
@@ -75,6 +76,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   // Ref to form handle for focusing prompt textarea on retry
   const formRef = useRef<VideoGeneratorFormHandle>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
+  const prefillAutoOpenedRef = useRef(false)
 
   useEffect(() => {
     const draft = sanitizeVideoCreationPrefill(initialDraft ?? consumeCreationPrefill('video'))
@@ -86,6 +88,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       options: draft.options ?? {},
     }
     setCreationPrefill(prefill)
+    setHasInitialCreationPrefill(true)
     if (!draft.referenceUrl && !draft.sourceImageId) return
 
     let cancelled = false
@@ -122,6 +125,12 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
     return () => { cancelled = true }
   }, [initialDraft])
+
+  useEffect(() => {
+    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
+    prefillAutoOpenedRef.current = true
+    setIsCreateOpen(true)
+  }, [hasInitialCreationPrefill, isPhone])
 
   async function pollJob(id: string) {
     const controller = new AbortController()

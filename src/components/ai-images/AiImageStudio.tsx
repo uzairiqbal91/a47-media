@@ -64,6 +64,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
+  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
@@ -71,11 +72,13 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const [resultView, setResultView] = useState<ImageResultView>('grid')
   const promptBarRef = useRef<ImagePromptBarHandle | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
+  const prefillAutoOpenedRef = useRef(false)
 
   useEffect(() => {
     const draft = initialDraft ?? consumeCreationPrefill('image')
     if (!draft) return
     setCreationPrompt(draft.prompt)
+    setHasInitialCreationPrefill(true)
     if (!draft.referenceUrl && !draft.sourceImageId) return
 
     let cancelled = false
@@ -98,6 +101,12 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
     return () => { cancelled = true }
   }, [initialDraft])
+
+  useEffect(() => {
+    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
+    prefillAutoOpenedRef.current = true
+    setIsCreateOpen(true)
+  }, [hasInitialCreationPrefill, isPhone])
 
   const processingCount = useMemo(
     () => images.filter(img => img.status === 'processing').length,
