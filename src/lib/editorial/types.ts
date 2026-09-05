@@ -640,15 +640,226 @@ export const routineRunCostSchema = z
 export type RoutineRunCost = z.infer<typeof routineRunCostSchema>
 
 /**
+ * ENG-539 (ENG-529 U8) — one counted window of a routine's work.
+ *
+ * The same shape is used twice in every report: once for the week being reported and once for
+ * EVERYTHING since the routine started. That is not tidiness — it is the playbook's rule made
+ * structural. "Never change strategy on one week of data, three weeks minimum" cannot be followed
+ * by a reader who is only ever shown one week, so the cumulative window is not an optional extra
+ * field the renderer may skip: it is the same type, filled by the same code, and the card prints
+ * both or neither.
+ *
+ * Every field has a default so a report written by an older version of the builder still parses
+ * into a TOTAL object. A renderer that has to null-check twenty counters ends up printing "—" for a
+ * number that is really zero, and zero and unknown are different facts about a client's week.
+ */
+export const weeklyReviewWindowSchema = z
+  .object({
+    /** `2026-08-31` — the first LOCAL date counted, inclusive. */
+    from: z.string().default(''),
+    /** The last local date counted, inclusive. */
+    to: z.string().default(''),
+
+    // ── Days ──
+    /** Plans that exist for a date in this window, whatever became of them. */
+    days_planned: z.number().int().min(0).default(0),
+    /** Plans that reached the client as a card (`proposed_at` is stamped). */
+    days_proposed: z.number().int().min(0).default(0),
+    /** Thin days: the run worked and found nothing worth proposing. NOT a failure. */
+    days_empty: z.number().int().min(0).default(0),
+    /** The morning run itself broke, or the reaper gave the day up. */
+    days_failed: z.number().int().min(0).default(0),
+    days_confirmed_by_human: z.number().int().min(0).default(0),
+    /** §7's measurement — "went out without anyone looking". If this is high, D5 was wrong. */
+    days_confirmed_by_silence: z.number().int().min(0).default(0),
+    /** Proposed and never locked in at all — a card the sweep has not reached yet, or a pause. */
+    days_unconfirmed: z.number().int().min(0).default(0),
+    /**
+     * Median minutes from the card appearing to a HUMAN confirming it. Null when nobody ever did,
+     * which is a different fact from zero minutes.
+     */
+    median_minutes_to_confirm: z.number().min(0).nullable().default(null),
+
+    // ── Pieces ──
+    /** Picks and swapped-in backups — what the routine set out to make. */
+    pieces_planned: z.number().int().min(0).default(0),
+    pieces_published: z.number().int().min(0).default(0),
+    pieces_held: z.number().int().min(0).default(0),
+    pieces_failed: z.number().int().min(0).default(0),
+    pieces_dropped: z.number().int().min(0).default(0),
+    pieces_swapped_in: z.number().int().min(0).default(0),
+    pieces_cancelled: z.number().int().min(0).default(0),
+    /** Still being made or waiting for a slot when the report was written. */
+    pieces_in_flight: z.number().int().min(0).default(0),
+
+    // ── Breakdowns. Arrays of {key, …} rather than records: an order is part of the answer. ──
+    by_bucket: z
+      .array(
+        z
+          .object({
+            key: z.string(),
+            planned: z.number().int().min(0).default(0),
+            published: z.number().int().min(0).default(0),
+          })
+          .loose(),
+      )
+      .default([]),
+    /**
+     * Planned format against what was actually delivered. The two differ whenever the clip reel
+     * fell back to a carousel, which is a real editorial outcome and not a bug to hide.
+     */
+    by_format: z
+      .array(
+        z
+          .object({
+            key: z.string(),
+            planned: z.number().int().min(0).default(0),
+            delivered: z.number().int().min(0).default(0),
+          })
+          .loose(),
+      )
+      .default([]),
+    /** The pieces whose `format_delivered` is not the `format` that was approved. */
+    made_as_something_else: z
+      .array(
+        z
+          .object({
+            plan_date: z.string(),
+            headline: z.string(),
+            planned: z.string().nullable().default(null),
+            delivered: z.string().nullable().default(null),
+          })
+          .loose(),
+      )
+      .default([]),
+    held_reasons: z
+      .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
+      .default([]),
+    failure_reasons: z
+      .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
+      .default([]),
+    /** Which gate turned the most stories away — G1..G6 or `score`. */
+    rejection_gates: z
+      .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
+      .default([]),
+    /** What became of the picks the run flagged as risky. */
+    risk_flagged: z
+      .object({
+        total: z.number().int().min(0).default(0),
+        published: z.number().int().min(0).default(0),
+        held: z.number().int().min(0).default(0),
+        dropped: z.number().int().min(0).default(0),
+        other: z.number().int().min(0).default(0),
+      })
+      .loose()
+      .default(() => ({ total: 0, published: 0, held: 0, dropped: 0, other: 0 })),
+    /** One line per `editorial_routine_runs.kind`. */
+    runs: z
+      .array(
+        z
+          .object({
+            kind: z.string(),
+            succeeded: z.number().int().min(0).default(0),
+            failed: z.number().int().min(0).default(0),
+            skipped: z.number().int().min(0).default(0),
+            running: z.number().int().min(0).default(0),
+          })
+          .loose(),
+      )
+      .default([]),
+    cost: z
+      .object({
+        credits: z.number().min(0).default(0),
+        vendor_usd: z.number().min(0).default(0),
+        vendor_calls: z.number().int().min(0).default(0),
+        /** `workspace_cost_ledger` rows attributable to this window's pieces, in USD. */
+        ledger_usd: z.number().min(0).default(0),
+        ledger_rows: z.number().int().min(0).default(0),
+        runs_counted: z.number().int().min(0).default(0),
+        /**
+         * True when the run ledger was read up to its cap, so the cost is a FLOOR and not a total.
+         * Reported rather than hidden: a cumulative cost quietly missing its oldest months is worse
+         * than one that says how far back it can see.
+         */
+        partial: z.boolean().default(false),
+      })
+      .loose()
+      .default(() => ({
+        credits: 0,
+        vendor_usd: 0,
+        vendor_calls: 0,
+        ledger_usd: 0,
+        ledger_rows: 0,
+        runs_counted: 0,
+        partial: false,
+      })),
+    /** True when the plan read hit its cap — the counts below it are a floor, not a total. */
+    truncated: z.boolean().default(false),
+  })
+  .loose()
+export type WeeklyReviewWindow = z.infer<typeof weeklyReviewWindowSchema>
+
+/** One published piece, as the report lists it. */
+export const weeklyReviewPieceSchema = z
+  .object({
+    plan_date: z.string(),
+    headline: z.string(),
+    format: z.string().nullable().default(null),
+    published_url: z.string().nullable().default(null),
+    published_at: z.string().nullable().default(null),
+  })
+  .loose()
+export type WeeklyReviewPiece = z.infer<typeof weeklyReviewPieceSchema>
+
+/**
+ * Why a number that a reader expects is not in this report.
+ *
+ * A stated absence, never an omission. `reach` reads `{ available: false }` for a reason that names
+ * the vendor, because a report that simply leaves reach out reads as reach of zero — and the team
+ * would then "learn" that the account is dead.
+ */
+export const weeklyReviewAbsenceSchema = z
+  .object({
+    available: z.literal(false).default(false),
+    reason: z.string().max(500).default(''),
+  })
+  .loose()
+export type WeeklyReviewAbsence = z.infer<typeof weeklyReviewAbsenceSchema>
+
+/** Post for Me exposes no analytics endpoint at all. Written down once, read by the card. */
+export const REACH_UNAVAILABLE_REASON =
+  'Post for Me exposes no analytics, so reach, plays and impressions cannot be read.'
+
+/** Without reach there is no measure that could rank one piece above another. */
+export const BEST_AND_WORST_UNAVAILABLE_REASON =
+  'Best and worst are left out until reach exists — with no numbers, ranking them would be a guess.'
+
+/**
  * `editorial_weekly_reviews.report`.
  *
  * CUMULATIVE, never a week in isolation (U8's trap: reporting a week alone is how the team already
  * misleads itself). `reach_available` is false and stays false until someone builds analytics —
  * Post for Me exposes none, and a report that simply omits reach reads as zero reach.
+ *
+ * The seven scalars at the top are the WEEK's headline numbers, kept because U1 declared them and
+ * a later reader may only want those. {@link weeklyReviewReportSchema.week} carries the same week in
+ * full, and `cumulative` carries everything since the routine started. The mirrors are written from
+ * the same window object in `buildWeeklyReview`, never counted a second way — two counts of one
+ * thing is how a header ends up disagreeing with the paragraph under it.
  */
 export const weeklyReviewReportSchema = z
   .object({
+    /** Bumped when the shape changes in a way a renderer must branch on. */
+    version: z.number().int().min(1).default(1),
     week_start: z.string().optional(),
+    /** The Sunday that closes `week_start`'s week. */
+    week_end: z.string().optional(),
+    generated_at: z.string().optional(),
+    /** The routine's own first day — the cumulative window's `from`, and "since" in the copy. */
+    routine_started_on: z.string().optional(),
+    /** True when the routine did not exist for the whole week (created mid-week). */
+    partial_week: z.boolean().default(false),
+
     days_planned: z.number().int().min(0).optional(),
     days_confirmed_by_human: z.number().int().min(0).optional(),
     /** §7's measurement: if this is high, D5 is wrong and we can see it. */
@@ -656,7 +867,22 @@ export const weeklyReviewReportSchema = z
     pieces_published: z.number().int().min(0).optional(),
     pieces_held: z.number().int().min(0).optional(),
     pieces_failed: z.number().int().min(0).optional(),
-    cumulative: z.record(z.string(), z.unknown()).optional(),
+
+    week: weeklyReviewWindowSchema.default(() => weeklyReviewWindowSchema.parse({})),
+    cumulative: weeklyReviewWindowSchema.default(() => weeklyReviewWindowSchema.parse({})),
+
+    /** The week's published pieces, in the order they went out. */
+    published_pieces: z.array(weeklyReviewPieceSchema).default([]),
+
+    reach: weeklyReviewAbsenceSchema.default(() => ({
+      available: false as const,
+      reason: REACH_UNAVAILABLE_REASON,
+    })),
+    best_and_worst: weeklyReviewAbsenceSchema.default(() => ({
+      available: false as const,
+      reason: BEST_AND_WORST_UNAVAILABLE_REASON,
+    })),
+
     reach_available: z.boolean().default(false),
     reach_note: z.string().max(500).optional(),
   })

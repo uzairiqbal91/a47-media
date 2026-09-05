@@ -238,3 +238,30 @@ export function workspaceActorErrorResponse(
     { status: 403 },
   )
 }
+
+/**
+ * Is this user staff, INDEPENDENTLY of any workspace?
+ *
+ * ENG-539 (ENG-529 U8). {@link resolveWorkspaceActor}'s `via` cannot answer this: it short-circuits
+ * on the owner path, so a staff member who happens to have CREATED the workspace resolves as
+ * `'owner'` and never reaches the RPC. Reading `via === 'staff'` as "this person is staff" therefore
+ * hides the staff-only control from exactly the people who built the account — which is how a
+ * staff-only button ends up invisible to staff.
+ *
+ * The RPC is the one predicate; a `publishers.is_staff` column read is a second copy of it. Errors
+ * resolve to FALSE: a staff check that could not run is not a staff check that passed.
+ *
+ * ⚠ Not authorization on its own. Every caller pairs this with {@link resolveWorkspaceActor}, which
+ * is what establishes that the actor may touch THIS workspace at all.
+ */
+export async function isStaffActor(
+  client: SupabaseClient,
+  actorUserId: string,
+): Promise<boolean> {
+  const { data, error } = await client.rpc('is_staff', { uid: actorUserId })
+  if (error) {
+    console.error('[resolve-workspace-actor] is_staff RPC failed', { error: error.message })
+    return false
+  }
+  return data === true
+}
