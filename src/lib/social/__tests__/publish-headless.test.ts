@@ -413,6 +413,27 @@ describe('every gate refuses with its own code', () => {
     expect(createPost).not.toHaveBeenCalled()
   })
 
+  it('caption_too_long — a refusal an agent with no operator to trim can act on', async () => {
+    // The agent path has no compose box: whatever comes back IS what the operator reads. So the
+    // sentence has to say by how much and what to do, not just "too long". A 2,201-character
+    // caption is one over Instagram's limit.
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content: { text: 'x'.repeat(2201) },
+    } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('caption_too_long')
+    expect(result.refusal.reason).toMatch(/1 characters over Instagram's 2200-character limit/)
+    expect(result.refusal.reason).toMatch(/Shorten it before posting/)
+    expect(result.http).toMatchObject({ status: 422, body: { code: 'caption_too_long', limit: 2200 } })
+    expect(rpcCalls).toHaveLength(0)
+  })
+
   it('not_onboarded — a client that has not gone live, forwarded for the route to render', async () => {
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({
       ok: false,
@@ -485,6 +506,34 @@ describe('the submission', () => {
     expect(vi.mocked(createPost).mock.calls[0][0].platform_configurations).toMatchObject({
       instagram: { placement: 'timeline' },
     })
+  })
+
+  it('publishes the caption the clip-reel unit writes, at content.text', async () => {
+    // U4v (ENG-535) stores a clip reel's authored caption on `content.text`. `extractCaption`
+    // checks that key FIRST among the content branches, so a video row with no operator payload
+    // ships the caption its maker wrote — not an empty string, and not the stored carousel copy.
+    // Pinned here because the two units are built separately and nothing else connects them.
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content: { text: 'Dubai port fees, in 30 seconds.' },
+      generated_image_urls: [],
+      video_url: 'https://cdn.example/reel.mp4',
+      video_status: 'completed',
+    } as never)
+    const { client } = makeClient({
+      format: 'video',
+      specName: 'Reel',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(true)
+    const params = vi.mocked(createPost).mock.calls[0][0]
+    expect(params.caption).toBe('Dubai port fees, in 30 seconds.')
+    expect(params.platform_configurations).toMatchObject({ instagram: { placement: 'reels' } })
+    // The signed video URL, not the raw storage one.
+    expect(params.media).toEqual([{ url: 'https://cdn.example/reel.mp4?signed=1' }])
   })
 
   it('a provider AUTH failure disconnects the workspace row and only the workspace row', async () => {

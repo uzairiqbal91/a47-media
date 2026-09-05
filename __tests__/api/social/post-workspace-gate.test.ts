@@ -545,7 +545,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     expect(src).toMatch(/pfmError !== null && matchesAuthPattern/)
   })
 
-  it('refuses BEFORE the compliance chokepoint, so a refusal cannot strand a regulated piece', () => {
+  it('runs the free gates before the paid judge, and refuses before the compliance chokepoint', () => {
     // Keying the lookup on the server workspace made the "not connected" 400 reachable for a whole
     // new population. `beginPublishing` moves a regulated piece to `publishing`, and nothing
     // settles it from there without a claimed content_output_posts row — which is created below
@@ -555,23 +555,41 @@ describe('/api/social/post — the gate is not readable from the request body (s
     const path = require('node:path') as typeof import('node:path')
     const src = fs.readFileSync(path.join(process.cwd(), PUBLISHER), 'utf8')
 
-    const sourceGate = src.indexOf("code: 'sources_required'")
     const approvalGate = src.indexOf('blockedByApprovalGate(')
+    const carouselQa = src.indexOf('carouselRequiresQaEvidence(')
+    const sourceGate = src.indexOf("code: 'sources_required'")
+    const claimCheck = src.indexOf('await checkClaims(')
     const lookup = src.indexOf("from('social_connections')")
     const chokepoint = src.indexOf('await beginPublishing(')
-    const claim = src.indexOf('tryClaimPostUpload(')
-    for (const [name, idx] of Object.entries({ sourceGate, approvalGate, lookup, chokepoint, claim })) {
+    const rowClaim = src.indexOf('tryClaimPostUpload(')
+    for (const [name, idx] of Object.entries({
+      approvalGate, carouselQa, sourceGate, claimCheck, lookup, chokepoint, rowClaim,
+    })) {
       expect(idx, `${name} not found — this ordering guard would pass vacuously`).toBeGreaterThan(-1)
     }
 
     // The WHOLE documented chain, not just its tail. Pinning only `lookup < chokepoint` left the
     // lookup's UPPER bound free: hoisting it above the approval gate would keep every test green
-    // while making connection state observable for a DRAFT or explicitly REJECTED piece, and would
-    // break the order CLAUDE.md states for this surface.
-    expect(sourceGate, 'source 422 must precede the approval gate').toBeLessThan(approvalGate)
-    expect(approvalGate, 'the approval gate must precede the connection lookup').toBeLessThan(lookup)
+    // while making connection state observable for a DRAFT or explicitly REJECTED piece.
+    //
+    // ENG-536 INVERTED the first pair, deliberately. This used to assert `sourceGate <
+    // approvalGate`, which was about which refusal an operator SEES when a piece fails both — not a
+    // safety property. Once the ENG-171 claim check joined this stack that ordering had a price: a
+    // draft or an explicitly REJECTED piece bought a PAID, uncached, fail-closed LLM judge call and
+    // wrote a `publish_refusals` row before the free, purely server-state gate that was always
+    // going to refuse it. The order below is the one `/api/content-feed/[id]/publish` runs, so the
+    // two publish surfaces no longer disagree.
+    //
+    // `claimCheck` is anchored on `await checkClaims(` — the JUDGE. The last line anchors on
+    // `tryClaimPostUpload(`, which is the ROW CLAIM and a different thing entirely; conflating the
+    // two names would leave the judge's position unpinned.
+    expect(approvalGate, 'the free approval gate must precede the paid judge').toBeLessThan(claimCheck)
+    expect(approvalGate, 'the approval gate must precede the carousel QA gate').toBeLessThan(carouselQa)
+    expect(carouselQa, 'carousel QA must precede the source 422').toBeLessThan(sourceGate)
+    expect(sourceGate, 'the source 422 must precede the claim check').toBeLessThan(claimCheck)
+    expect(claimCheck, 'the claim check must precede the connection lookup').toBeLessThan(lookup)
     expect(lookup, 'the lookup must refuse before the compliance chokepoint').toBeLessThan(chokepoint)
-    expect(chokepoint, 'the chokepoint must precede the claim').toBeLessThan(claim)
+    expect(chokepoint, 'the chokepoint must precede the row claim').toBeLessThan(rowClaim)
   })
 })
 

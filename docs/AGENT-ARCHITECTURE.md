@@ -51,7 +51,7 @@ Avatar tools remain registered (`catalogStatus: 'hidden'`) pending safe removal.
 | `get_workspace_status` | active | |
 | `review_content` | active | |
 | `list_content_feed` | active | |
-| `publish_content` | active | `gated` + headless-forbidden; publishes through `publishContentOutputHeadless` (ENG-536), the one server-side publisher shared with `/api/social/post` and the daily routine. It never writes `content_output_posts` itself and never sets `review_status = 'published'` — settlement does that. |
+| `publish_content` | active | `gated` + headless-forbidden; publishes through `publishContentOutputHeadless` (ENG-536), the one server-side publisher shared with `/api/social/post` and the daily routine. It never writes `content_output_posts` itself and never sets `review_status = 'published'` — no social publish surface does; `content_output_posts.status` is the social truth and settlement (webhook / poll cron) moves it. |
 | `get_video_assembly` | active | |
 | `reorder_video_scenes` | active | |
 | `render_video` | active | |

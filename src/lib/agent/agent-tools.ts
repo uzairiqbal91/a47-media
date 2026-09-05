@@ -2344,8 +2344,14 @@ async function executePublishContent(
   //
   // `publishContentOutputHeadless` performs the correct write (`try_claim_post_upload`, which is
   // atomic and sets `status='uploading'` with the publisher) and the real submission, behind the
-  // full gate stack. `review_status` is NOT touched here: it flips at SETTLEMENT, from the Post for
-  // Me webhook or `/api/cron/poll-postforme-posts`, exactly as it does for a human publish.
+  // full gate stack.
+  //
+  // `review_status` is NOT touched here, and nothing downstream sets it either — the ENG-536 review
+  // checked. `content_output_posts.status` is the social truth; settlement (webhook / poll cron)
+  // moves it and drives the regulated rollup. Removing the flip is therefore a no-op in production
+  // as well as in principle: the upsert above it violated the status CHECK and returned early, so
+  // the line never ran. A published piece stays `approved`, which `blockedByApprovalGate` admits,
+  // so publishing a further channel keeps working.
   //
   // THE ACTOR. `publish_exact_action` requires `decidedBy !== task.actorUserId`, so the human who
   // authorized this specific publish is the approval's decider, not the person who started the
@@ -2379,6 +2385,15 @@ async function executePublishContent(
     }
     if (outcome.ok) {
       submitted.push(platform)
+    } else if (outcome.refusal.code === 'already_in_flight') {
+      // NOT a new failure. A row already `uploading` or `completed` for this (output, platform) is
+      // what a retry of a PARTIAL publish looks like: platform 1 went out, platform 2 failed, and
+      // the operator asked again. `try_claim_post_upload` refuses the re-claim, which is exactly
+      // what stops platform 1 being posted twice — so say that, rather than reporting it as a
+      // refusal the operator should act on.
+      refusals.push(
+        `${platform}: already submitted — not re-posted. Check its status rather than publishing again.`,
+      )
     } else if (outcome.submitted === 'unknown') {
       // INDETERMINATE, never "failed" (see `docs/engineering/critical-invariants.md`). The post may
       // well be live. Report it as its own thing so the agent neither claims success nor invites a

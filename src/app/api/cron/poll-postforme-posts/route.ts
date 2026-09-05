@@ -8,6 +8,14 @@
  * with a Post for Me post id and asks Post for Me directly whether a result
  * has landed yet. It runs every minute.
  *
+ * ENG-536 adds the other half: an `uploading` row with NO post id, which is what
+ * a lost `createPost` response leaves behind. `reconcileLostSubmissions` asks
+ * Post for Me by OUR `external_id` and either adopts the post id it finds or —
+ * only once the provider has denied the post for 30 minutes — marks the row
+ * failed. Nothing marks such a row failed on a timer any more; the browser-side
+ * `cleanupStalePosts` that used to do exactly that is deleted, because a blind
+ * flip to `failed` re-arms `try_claim_post_upload` for a SECOND live post.
+ *
  * Idempotent: if the webhook beat us to it, the row is already `completed`
  * and we skip. If we beat the webhook, the webhook's own idempotency guard
  * (src/app/api/social/webhook/route.ts handlePostUpdate) handles the replay.
@@ -24,6 +32,7 @@ import {
   notifyPublisher,
   type SocialPlatform,
 } from '@/lib/social/post-helpers'
+import { reconcileLostSubmissions } from '@/lib/social/reconcile-lost-submissions'
 
 export const maxDuration = 60
 
@@ -90,9 +99,21 @@ export async function GET(request: NextRequest) {
   const serviceClient = await createServiceClient()
   const startedAt = Date.now()
 
+  // ENG-536 — resolve submissions whose provider response was LOST before scanning the rows that
+  // have a post id, for two reasons. Any row this pass adopts becomes eligible for the ordinary
+  // poll below on the NEXT tick (never in the same pass — the query is already fixed), and any row
+  // it fails is settled before the compliance rollup sweep at the end of this run.
+  //
+  // These rows are invisible to the scan below by construction: it filters
+  // `.not('external_id','is',null)`, and a lost response is precisely the case where no provider id
+  // was ever written. Nothing else on the server looks at them.
+  const lostSubmissions = await reconcileLostSubmissions(serviceClient, PFM_PLATFORMS)
+
   // Find rows stuck at `uploading` with a Post for Me post id to query.
-  // Skip rows not touched in 24h — Post for Me's retention may not cover those,
-  // and the 30-min staleness cleanup will mark them failed anyway.
+  // Skip rows not touched in 24h — Post for Me's retention may not cover those, so a verdict past
+  // that point would not be the provider's. (This used to say the 30-minute staleness cleanup would
+  // fail them anyway; that cleanup is deleted — ENG-536 — because it flipped rows to `failed`
+  // without asking the provider. A row past 24h is now left for a human rather than guessed at.)
   //
   // Freshness is measured on `updated_at`, NOT `created_at`: `try_claim_post_upload`
   // re-claims an existing (content_output_id, platform) row on retry rather than
@@ -116,7 +137,7 @@ export async function GET(request: NextRequest) {
   }
 
   if (!rows || rows.length === 0) {
-    return NextResponse.json({ success: true, polled: 0 })
+    return NextResponse.json({ success: true, polled: 0, lostSubmissions })
   }
 
   let completed = 0
@@ -230,6 +251,7 @@ export async function GET(request: NextRequest) {
     failed,
     stillWaiting,
     errors,
+    lostSubmissions,
     elapsedMs,
   })
 
@@ -240,6 +262,7 @@ export async function GET(request: NextRequest) {
     failed,
     stillWaiting,
     errors,
+    lostSubmissions,
     elapsedMs,
   })
 }

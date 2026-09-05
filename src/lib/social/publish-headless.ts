@@ -43,13 +43,31 @@
  * aborted socket — anything that never produced an HTTP status) is INDETERMINATE, not failed:
  * `docs/engineering/critical-invariants.md` — "`indeterminate` is not `failed`". So the row is left
  * at `uploading` with no `external_id`, the caller is told `submitted: 'unknown'`, and nothing here
- * retries. `cleanupStalePosts` observes the row 30 minutes later; a webhook that does arrive settles
- * it by `postforme_post_id`. A DEFINITE provider rejection (a `pfmError`, i.e. we saw a status) is a
- * real failure and takes the historical path: auto-disconnect on an auth signature, then
- * `handlePostFailure`.
+ * retries.
  *
- * `review_status` is never flipped to `published` here. Settlement does that — the Post for Me
- * webhook, or `/api/cron/poll-postforme-posts`. That is unchanged from the HTTP route.
+ * That is only half a design without an observer, so ENG-536 built one:
+ * `reconcileLostSubmissions` (`src/lib/social/reconcile-lost-submissions.ts`), run every minute
+ * from `/api/cron/poll-postforme-posts`, asks Post for Me for a post carrying OUR `external_id`
+ * (the `content_outputs.id`) and either adopts the provider id it finds — after which ordinary
+ * settlement runs — or, ONLY once the provider has denied the post for 30 minutes, marks the row
+ * failed. Nothing flips such a row on a timer any more.
+ *
+ * A DEFINITE provider rejection (a `pfmError`, i.e. we saw a status) is a real failure and takes
+ * the historical path: auto-disconnect on an auth signature, then `handlePostFailure`.
+ *
+ * ─── What settlement does and does NOT change ───
+ *
+ * `content_output_posts.status` is the social truth (see `critical-invariants.md`), and the webhook
+ * and the poll cron move it `uploading → completed | failed`. For a REGULATED piece they also drive
+ * the compliance rollup (`rollupFromPosts`).
+ *
+ * `content_outputs.review_status` is NOT touched — not here, and not at settlement. No social
+ * publish surface has ever written `review_status = 'published'`: the agent executor appeared to,
+ * but its `content_output_posts` upsert violated the status CHECK and returned before reaching that
+ * line, so the flip never ran in production either. The only writer is the internal content-feed
+ * publish (a deliberate Workbench-status dry run). A published piece therefore stays `approved`,
+ * which is what `blockedByApprovalGate` already admits, so re-publishing another channel keeps
+ * working.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -397,6 +415,28 @@ export async function preparePublish(
     )
   }
 
+  // ─── The editorial approval gate ───
+  // Client-workspace content only, keyed on server state.
+  //
+  // ORDER CHANGED, deliberately (ENG-536). `/api/social/post` used to run the source 422 FIRST, so
+  // that a piece failing both told the operator the more actionable thing. That ordering became
+  // untenable the moment the claim check joined this stack: `checkClaims` is a PAID, uncached,
+  // fail-closed LLM judge, so a draft or an explicitly REJECTED piece was buying a judge call and
+  // writing a `publish_refusals` row before the free, purely server-state gate that was always
+  // going to refuse it. This is now the order `/api/content-feed/[id]/publish` runs — approval →
+  // carousel QA → sources → claim check — which is also the answer to "why do the two publish
+  // surfaces disagree", i.e. they no longer do.
+  //
+  // Still BEFORE the compliance chokepoint, whose `beginPublishing` would otherwise strand a
+  // refused regulated piece in the `publishing` state.
+  const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
+  if (approval.blocked) {
+    return refuse('approval_gate', 'approval', approval.blocked, {
+      status: 400,
+      body: { error: approval.blocked },
+    })
+  }
+
   // ─── The ENG-197 carousel QA gate ───
   // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The content-feed
   // publish and review routes have always enforced this; `/api/social/post` never did, so a
@@ -495,11 +535,29 @@ export async function preparePublish(
   }
 
   // ─── The publish-time claim check (ENG-171 / U8) ───
-  // Runs once the piece is known to CARRY its sources, so a factual body that over-claims or
-  // misattributes is refused before it ships. `checkClaims` no-ops for every non-`factual` class,
-  // for the kill switch, and for pre-fix excerpts; `resolveArticleBody` returns null for every
-  // carousel, reel and graphic, so the Instagram path never reaches the judge. Uses ONLY persisted
-  // excerpts — no re-fetch. Fails CLOSED.
+  //
+  // WHAT IT JUDGES, precisely, because it is not the same string as what ships: the piece's STORED
+  // ARTICLE BODY (`resolveArticleBody(content)`) against its persisted verified excerpts. It is a
+  // gate on the PIECE, not on the caption.
+  //
+  //   - A carousel, reel, graphic or audio output has no article body at all — `resolveArticleBody`
+  //     returns null for the format sentinels and for a storyboard object — so the judge never
+  //     runs, and the Instagram path this unit exists for never pays for it.
+  //   - A text output published with no operator edit ships the body itself, via `extractCaption`'s
+  //     `content.body`/`content.text` fallbacks: judged text and shipped text are the same string.
+  //   - A text output whose operator TYPED a caption ships that caption, which is not judged here
+  //     and never has been on any social surface. What still screens the exact shipping caption is
+  //     `assertPublishAllowed(captionToPublish)` — the prohibited-phrase and disclaimer pre-screen —
+  //     for every regulated client.
+  //
+  // So this catches a piece whose WRITER over-claimed or misattributed (AE7), which is a property
+  // of the piece and survives any caption written from it. It is not, and is not sold as, a check
+  // on operator-authored caption text.
+  //
+  // `checkClaims` no-ops for every non-`factual` class, for the `CLAIM_CHECK_ENABLED` kill switch,
+  // and for pre-fix excerpts. Uses ONLY persisted excerpts — no re-fetch. Fails CLOSED, which means
+  // a judge OUTAGE blocks a `factual` text publish on this surface; that is the house rule, and the
+  // kill switch is the documented lever for an outage.
   const resolvedBody = resolveArticleBody((output as { content?: unknown }).content)
   if (resolvedBody) {
     const claim = await checkClaims({
@@ -526,18 +584,6 @@ export async function preparePublish(
         body: { error: base, code: 'claim_check_failed', overridable: claim.overridable === true },
       })
     }
-  }
-
-  // ─── The editorial approval gate ───
-  // Client-workspace content only, keyed on server state. Placed AFTER the source 422 (never
-  // shadows it) and BEFORE the compliance chokepoint, whose `beginPublishing` would otherwise
-  // strand a refused regulated piece in the `publishing` state.
-  const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
-  if (approval.blocked) {
-    return refuse('approval_gate', 'approval', approval.blocked, {
-      status: 400,
-      body: { error: approval.blocked },
-    })
   }
 
   // ─── The Post for Me account ───
@@ -730,8 +776,9 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
       // INDETERMINATE. The request went out and no HTTP status came back, so Post for Me may well
       // have accepted it. Marking this failed would invite a second `createPost` for a post that
       // exists; refunding or retrying here is the double-publish. Leave the row `uploading` with no
-      // `external_id` — `cleanupStalePosts` observes it after 30 minutes, and a late webhook still
-      // settles it by `postforme_post_id`.
+      // `external_id`, and let `reconcileLostSubmissions` — which runs every minute from
+      // `/api/cron/poll-postforme-posts` — ASK the provider by `external_id` and decide. A late
+      // webhook still settles it by `postforme_post_id` in the meantime.
       console.error('[publish-headless] createPost response lost — leaving the row uploading', {
         contentOutputId,
         platform,
