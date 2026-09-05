@@ -9,6 +9,7 @@ import {
   resolveArchetypeRenderTheme,
 } from './carousel-satori-compositor'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
+import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
 import { hasOverlayFont } from './overlay-text-layer'
 import type { CarouselRenderTheme } from './carousel-render-contract'
 import type { CarouselReferenceLayout, CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
@@ -236,7 +237,12 @@ describe('U2 — brand fonts', () => {
       width: W, height: H,
     })
     expect(laidOut.metrics.uploadedFont).toBe('absent')
-    expect(laidOut.metrics.fontsUsed.headline).toBe('Montserrat')
+    // ENG-535: the serif slot used to land on Montserrat — a SANS — purely because no static serif
+    // existed to register. One ships now, so serif resolves to the bundled Fraunces instance. What
+    // this test actually guards is unchanged and asserted above: Newsreader-Variable stays out of
+    // the shared cache, because satori's parser throws on its `fvar` table.
+    expect(laidOut.metrics.fontsUsed.headline).toBe(FRAUNCES_SERIF_FACE.family)
+    expect(laidOut.metrics.fontsUsed.headline).not.toBe('Newsreader')
   })
 
   it('a variable workspace upload is unusable and does not join the cache', () => {

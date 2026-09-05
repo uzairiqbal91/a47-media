@@ -62,6 +62,16 @@ const APPROVED_CAROUSEL_FONTS: Record<CarouselFontRole, ApprovedCarouselFont[]> 
       weight: 700,
       aliases: ['Montserrat', 'Montserrat-Bold'],
     },
+    {
+      // ENG-535: the static Fraunces, so a workspace that names it resolves a real face here too.
+      // APPENDED, never inserted — `DEFAULT_INDEX.heading` is a POSITION (2 = Saira SemiCondensed),
+      // so adding a face above it would silently change the default heading of every carousel that
+      // does not name one.
+      family: FRAUNCES_SERIF_FACE.displayFamily,
+      file: FRAUNCES_SERIF_FACE.file,
+      weight: FRAUNCES_SERIF_FACE.weight,
+      aliases: ['fraunces', 'Fraunces-Bold'],
+    },
   ],
   body: [
     {
@@ -141,9 +151,10 @@ export async function loadApprovedCarouselFont(
 export function headingFontRequestForCategory(
   category: 'body_sans' | 'condensed_sans' | 'heavy_sans' | 'serif',
 ): string {
-  // ENG-535: a STATIC serif finally ships, so 'serif' stops meaning "Newsreader, which no
-  // renderer can actually load".
-  if (category === 'serif') return FRAUNCES_SERIF_FACE.displayFamily
+  // Newsreader, still: this is the HTML/@font-face path, and a browser loads a variable font
+  // perfectly well. Only satori cannot (`fvar` throws), which is why `carouselFamilyFor('serif')`
+  // — the SATORI resolver — is the one ENG-535 pointed at the static Fraunces instead.
+  if (category === 'serif') return 'Newsreader'
   if (category === 'body_sans') return 'Montserrat'
   if (category === 'condensed_sans') return 'Bebas Neue'
   return 'Saira SemiCondensed'
