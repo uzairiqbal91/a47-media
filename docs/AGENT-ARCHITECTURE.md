@@ -108,6 +108,12 @@ The daily editorial routine's morning run is a deterministic pipeline, not an ag
 
 It calls the same charged trend scan the agent tool does, through `scanTrendingForWorkspace` in `src/lib/agent/scan-trending-service.ts`. The `scan_trending` agent tool stays `headless: 'forbidden'`: that ban is about a paused agent holding a list of leads with nobody to pick from it, and a pipeline that writes a row has a reader. See `src/lib/editorial/morning-run.ts`.
 
+## The Execution Run And The Sweep (ENG-534 + ENG-537)
+
+The routine's EXECUTION run is the opposite arrangement: it IS an agent turn, dispatched by `/api/cron/editorial-sweep` through `runWorkspaceAgentTurn` with `triggerType: 'automation'` and `HEADLESS_FORBIDDEN_TOOLS`, one piece at a time per workspace. It carries a second standing order beside `HEADLESS_DIRECTIVE` — `EXECUTION_DIRECTIVE` in `src/lib/editorial/sweep/execution-directive.ts`, which names the exact format, headline, angle and source URLs and forbids substituting any of them — and its `clientRequestId` is `uuidv5(item.id)`, so a re-dispatch after a crash is handed the task that already exists rather than generating (and charging for) the piece twice. `HEADLESS_DIRECTIVE` itself is untouched: the two arrive together and do not conflict. A `clip_reel` pick skips the agent entirely and is composited inline; when the clip cannot be used the piece falls back to a carousel, and the swap is recorded as a `format_fallback` event and shown on the card rather than substituted silently.
+
+The turn's authority is a decision already RECORDED on the plan row. `daily_plans.confirmation_kind` is `human` or `silence`, and at 11:00 client-local the deadline sweep confirms an unanswered card with the two narrowings that make that safe — an untouched risk-flagged pick is held, and silence may queue no more than `silence_cap`. When the turn finishes, the sweep locates the piece it made through `runs.metadata->>agent_task_id` (stamped at the one `runs` insert; `runs.conversation_id` cannot do this job because it is conversation-grained and client-updatable), ENFORCES the planned format against the row, and only then stamps `content_outputs.review_status = 'approved'` with `reviewed_by` set to the person who actually decided. Nothing the model produced is an input to that approval, which is what keeps `auto-approve-removed.test.ts` (ENG-267) true: what that test forbids is the agent clearing its own gate. A REGULATED workspace is never stamped — its approval belongs to an independent human approver through the compliance gate — so its pieces are held at their slot and the client is told. The agent's own `publish_content` tool stays `gated` + `headless: 'forbidden'` throughout; publishing happens from the sweep, at the slot time, through `publishContentOutputHeadless`. See `src/lib/editorial/sweep/`.
+
 ## Effect Executor
 
 The effect executor is an execution layer, not necessarily a second deployment. By default, the control plane calls `executeDefaultAgentEffectCommand()` in-process. When `AGENT_EFFECT_EXECUTOR_URL` is configured, the control plane instead sends the same typed command to `/api/internal/agent-effects` on an isolated deployment, where the route verifies Vercel OIDC before calling the shared default executor.
@@ -211,6 +217,8 @@ Important invariants:
 | Task store | `src/lib/agent/durable/task-store.ts` |
 | Wait resume helpers | `src/lib/agent/durable/waits.ts` |
 | Reconciler | `src/lib/agent/durable/reconciler.ts` |
+| Editorial execution directive | `src/lib/editorial/sweep/execution-directive.ts` |
+| Editorial sweep (execution, publish, settlement) | `src/lib/editorial/sweep/` |
 | Chat UI | `src/components/workspace/ChatPanel.tsx` |
 | A47 chat transport | `src/lib/agent/client/a47-workflow-chat-transport.ts` |
 | Chat route | `src/app/api/agent/[workspaceId]/chat/route.ts` |

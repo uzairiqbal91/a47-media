@@ -622,6 +622,21 @@ Its statuses distinguish outcomes that look alike from outside: **empty** is a t
 ### Effective pick
 The pieces a daily plan will actually make: picks the client kept or left unanswered, plus any backup swapped in for a pick, at the position it inherited. An unanswered pick counts as kept because the routine's default is action — if nobody opens the card, the day still happens. Dropped picks, the picks a swap replaced, un-swapped backups, and the passed-over stories are all excluded. It answers what was *decided*, never what happened afterwards, so it reads no execution state; a decided piece can still be **held** rather than queued when the cap on what silence may publish is spent, or when it was risk-flagged and *nobody looked at it* — a pick the client explicitly kept, or a backup they swapped in, has been considered by a person and goes out even under a silent confirmation.
 
+### Execution run
+The unattended agent turn that makes ONE piece a daily plan already decided on. It is dispatched by the editorial sweep at most one at a time per workspace — the three durable compute slots are shared with live chat — and it carries a standing order naming the exact format, headline, angle and source URLs, with an instruction to stop and say why rather than substitute any of them. Its idempotency key is derived from the plan item, so a re-dispatch after a crash is handed the turn that already exists rather than generating the piece a second time.
+
+What makes it different from the morning run is where the human sits. The morning run asks nothing because it writes a row for a person to answer; the execution run asks nothing because that answer has already been given, hours earlier, on the card. It never publishes: a piece is made, format-checked, approved from the recorded decision, and only then handed to the publisher at its slot time.
+
+### Silence confirm
+A day's picks locked in by the deadline passing rather than by anyone answering. It is recorded as its own kind of confirmation — never folded into a human one, and never attributed to a person — because the whole point of separating them is being able to count later how often nobody looked.
+
+It reverses a product rule ("a human always approves") and is only defensible with the narrowings it was bought with: a risk-flagged pick nobody touched is **held** rather than published, silence may publish no more than a stated daily cap, and a **paused** routine confirms nothing at all — which is what makes "I am away this week" a different state from "I did not open the card". The approval it produces is stamped from the decision recorded on the plan row, never by the agent judging its own output, and it locks *which stories run* rather than declaring any piece good: every gate that judges the piece itself runs afterwards, unchanged.
+
+### Format fallback
+A piece made in a different format from the one its plan named, with the swap recorded and shown to the client. Today it happens when a short clip cannot be licensed, fetched or assembled: the pick is not dropped and the client is not left with a gap, so the piece is made as a carousel instead.
+
+The plan keeps saying what was PLANNED and a separate field records what was DELIVERED, because the two disagreeing is the fact worth having. That is the difference between a fallback and the silent substitution it exists to prevent — a piece delivered in a format nobody chose, with nothing anywhere saying so, is indistinguishable from the plan having asked for it.
+
 ### Content output
 The produced piece a Run yields — its copy, caption, and the metadata describing any media attached to it. It is what the feed displays and what every publishing surface reads, and for non-regulated content it also carries the approval state the publish gate checks.
 
