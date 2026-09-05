@@ -308,6 +308,46 @@ export function weekStartFor(planDate: string): string | null {
 }
 
 /**
+ * `planDate` shifted by `days` — `YYYY-MM-DD`, and `null` for a date that is not real.
+ *
+ * ENG-539 (U8). The weekly review needs the six days after a Monday and the day after a Sunday, and
+ * both are calendar arithmetic on a zone-free date. Done in UTC through the same
+ * `parsePlanDateUtc` every other function here uses, because the obvious shortcut — building a
+ * `Date` from the string and calling `setDate` — runs in the SERVER's zone and moves the day for
+ * anyone west of Greenwich.
+ */
+export function addDaysToPlanDate(planDate: string, days: number): string | null {
+  const utc = parsePlanDateUtc(planDate)
+  if (utc === null || !Number.isFinite(days)) return null
+  return new Date(utc + Math.trunc(days) * MS_PER_DAY).toISOString().slice(0, 10)
+}
+
+/**
+ * The SUNDAY that closes the Monday-starting week beginning at `weekStart`.
+ *
+ * The pair to {@link weekStartFor}, and the reason it exists separately is that the week the review
+ * reports is `[week_start, week_end]` INCLUSIVE — six days on, not seven. An exclusive end computed
+ * at each call site is how one report counts Sunday twice and the next counts it never.
+ */
+export function weekEndFor(weekStart: string): string | null {
+  return addDaysToPlanDate(weekStart, 6)
+}
+
+/**
+ * `0` = Sunday … `6` = Saturday for a calendar date, or `null` when the date is not real.
+ *
+ * A calendar date has no zone, so this is deliberately NOT the same question as
+ * "what weekday is it where this routine lives" — that one is `isWeekendInTz`, which takes an
+ * instant. This one answers "is the local date the routine is standing in a Sunday", which is what
+ * the weekly review's due check asks after {@link localDateFor} has already applied the zone.
+ */
+export function planDateWeekday(planDate: string): number | null {
+  const utc = parsePlanDateUtc(planDate)
+  if (utc === null) return null
+  return new Date(utc).getUTCDay()
+}
+
+/**
  * Is it the weekend where this routine lives?
  *
  * SATURDAY AND SUNDAY. The UAE moved to a Saturday-Sunday weekend on 1 January 2022 — Friday is a

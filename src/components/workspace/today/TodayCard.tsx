@@ -10,6 +10,7 @@ import type { DailyPlanItemRow } from '@/types/database'
 
 import { TodayPickCard, type PickDecision } from './TodayPickCard'
 import { TodaySwapSheet } from './TodaySwapSheet'
+import { TodayWeeklyReview } from './TodayWeeklyReview'
 import { todayHref, todaySetupHref } from './today-date-param'
 import {
   PASSED_OVER_CAVEAT,
@@ -67,10 +68,20 @@ export const FALLBACK_CLEARANCE_PX = 160
 export function TodayCard({
   workspaceId,
   date,
+  reviewWeek = null,
 }: {
   workspaceId: string
   /** `null` is the live card; a `YYYY-MM-DD` is a past one, which is read-only. */
   date: string | null
+  /**
+   * ENG-539 — the `?review=` week the weekly-review section opens at, or `null` for the latest.
+   *
+   * It reaches the section unchanged. The `weekly_review_ready` notification links here with a
+   * week, and a link whose destination never reads it is a button that has never done anything —
+   * `?prompt=first-piece`'s lesson, which is why `today-review-param-has-a-reader.test.ts` asserts
+   * this exact hand-off.
+   */
+  reviewWeek?: string | null
 }) {
   const { isPhone, isResolved } = useViewport()
   const { view, loading, error, refresh } = useTodayPlan(workspaceId, date)
@@ -547,6 +558,12 @@ export function TodayCard({
           </ul>
         </section>
       )}
+
+      {/* ENG-539 (U8). Under the history, because last week is context for the days above it and a
+          client who has just answered today's card is the person who should see how the last one
+          went. It fetches its own report: the weekly review is written once a week by a cron and
+          would be a dead weight on every fifteen-second poll of the card. */}
+      <TodayWeeklyReview workspaceId={workspaceId} week={reviewWeek} />
 
       {routine.status === 'active' && !view.historical && (
         <div className="mt-6">

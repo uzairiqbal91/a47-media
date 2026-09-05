@@ -2,7 +2,12 @@ import { notFound, redirect } from 'next/navigation'
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { TodayCard } from '@/components/workspace/today/TodayCard'
-import { readTodayDate, TODAY_DATE_PARAM } from '@/components/workspace/today/today-date-param'
+import {
+  readReviewWeek,
+  readTodayDate,
+  TODAY_DATE_PARAM,
+  TODAY_REVIEW_PARAM,
+} from '@/components/workspace/today/today-date-param'
 
 /**
  * ENG-533 (ENG-529 U3) — the morning card. `/w/[workspaceId]/today`, and `?date=YYYY-MM-DD`.
@@ -38,6 +43,9 @@ type Props = {
 export default async function WorkspaceTodayPage({ params, searchParams }: Props) {
   const [{ workspaceId }, query] = await Promise.all([params, searchParams])
   const date = readTodayDate(query[TODAY_DATE_PARAM])
+  // ENG-539 — `?review=` is the OTHER reader this page owns. The `weekly_review_ready` notification
+  // links here with a week on it, and a param nothing reads is a link that has never worked.
+  const reviewWeek = readReviewWeek(query[TODAY_REVIEW_PARAM])
 
   const supabase = await createClient()
   const {
@@ -66,5 +74,5 @@ export default async function WorkspaceTodayPage({ params, searchParams }: Props
   // ONE predicate, the one this codebase uses everywhere: the creator, or staff.
   if (!isStaff && workspace.created_by !== user.id) notFound()
 
-  return <TodayCard workspaceId={workspaceId} date={date} />
+  return <TodayCard workspaceId={workspaceId} date={date} reviewWeek={reviewWeek} />
 }
