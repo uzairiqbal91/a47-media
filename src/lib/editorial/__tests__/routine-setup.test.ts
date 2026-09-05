@@ -393,10 +393,32 @@ describe('saveRoutineSetup — primary_beats', () => {
   it('writes the normalised list and stamps who wrote it', async () => {
     const { client, updates } = fakeClient({ primaryBeats: ['old beat'] })
     const result = await saveRoutineSetup(client, { ...base, primaryBeats: ['UAE business', ' fintech '] })
-    expect(result.ok && result.primaryBeatsWritten).toBe(true)
+    expect(result.ok && result.primaryBeats).toBe('written')
     expect(updates).toEqual([
       { table: 'client_workspaces', payload: { primary_beats: ['UAE business', 'fintech'], updated_by: ACTOR } },
     ])
+  })
+
+  it('reports a FAILED beats write instead of failing a routine that is already saved', async () => {
+    // `unchanged` and `failed` are different answers, and a boolean would collapse them into the
+    // same `false` — a settings screen reporting "nothing to do" for a write that was refused.
+    const { client } = fakeClient({ primaryBeats: 'not a list' })
+    // Make the UPDATE the thing that fails, after the routine has already been written.
+    const broken = {
+      from: (table: string) => {
+        const chain = (client as unknown as { from: (t: string) => Record<string, unknown> }).from(
+          table,
+        )
+        if (table !== 'client_workspaces') return chain
+        return {
+          ...chain,
+          update: () => ({ eq: async () => ({ data: null, error: { message: 'permission denied' } }) }),
+        }
+      },
+    } as never
+    const result = await saveRoutineSetup(broken, { ...base, primaryBeats: ['new beat'] })
+    expect(result.ok).toBe(true)
+    expect(result.ok && result.primaryBeats).toBe('failed')
   })
 
   it('does NOT write an unchanged list', async () => {
@@ -404,7 +426,7 @@ describe('saveRoutineSetup — primary_beats', () => {
     // starts looking like one that was changed.
     const { client, updates } = fakeClient({ primaryBeats: ['UAE business'] })
     const result = await saveRoutineSetup(client, { ...base, primaryBeats: ['UAE business'] })
-    expect(result.ok && result.primaryBeatsWritten).toBe(false)
+    expect(result.ok && result.primaryBeats).toBe('unchanged')
     expect(updates).toEqual([])
   })
 })

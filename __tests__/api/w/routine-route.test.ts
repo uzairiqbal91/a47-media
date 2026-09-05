@@ -118,7 +118,7 @@ beforeEach(() => {
     routine: { id: 'routine-1' } as never,
     feedChanges: [],
     guideline: { status: 'mirrored', lines: 4 },
-    primaryBeatsWritten: true,
+    primaryBeats: 'written',
   })
 })
 
@@ -183,7 +183,7 @@ describe('PUT /api/w/[workspaceId]/routine', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.guideline).toEqual({ status: 'mirrored', lines: 4 })
-    expect(body.primaryBeatsWritten).toBe(true)
+    expect(body.primaryBeats).toBe('written')
   })
 
   it('passes the verified actor and their display name, never anything from the body', async () => {

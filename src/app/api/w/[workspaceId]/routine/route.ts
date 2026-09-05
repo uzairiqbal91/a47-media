@@ -239,7 +239,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       routine: result.routine,
       feedChanges: result.feedChanges,
       guideline: result.guideline,
-      primaryBeatsWritten: result.primaryBeatsWritten,
+      primaryBeats: result.primaryBeats,
     })
   } catch (err) {
     console.error('[routine] save failed', err)

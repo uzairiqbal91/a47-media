@@ -322,6 +322,14 @@ export type FeedChange =
   | { name: string; action: 'added' | 'enabled' | 'disabled' }
   | { name: string; action: 'failed'; reason: string }
 
+/**
+ * Three states, not a boolean.
+ *
+ * `unchanged` and `failed` are different answers and a boolean collapses them into the same `false`
+ * — the shape where a settings screen reports "nothing to do" for a write that was refused.
+ */
+export type PrimaryBeatsOutcome = 'written' | 'unchanged' | 'failed'
+
 export type GuidelineMirrorOutcome =
   | { status: 'mirrored'; lines: number }
   | { status: 'unchanged' }
@@ -334,7 +342,7 @@ export type SaveRoutineSetupResult =
       routine: EditorialRoutineRow
       feedChanges: FeedChange[]
       guideline: GuidelineMirrorOutcome
-      primaryBeatsWritten: boolean
+      primaryBeats: PrimaryBeatsOutcome
     }
   | { ok: false; reason: 'routine_archived' }
 
@@ -381,12 +389,22 @@ export async function saveRoutineSetup(
   // to "what is off limits now". Mirroring the patch would drop any class the client did not touch.
   const offLimits: OffLimits = offLimitsSchema.parse(upserted.routine.off_limits ?? {})
 
-  const primaryBeatsWritten = await writePrimaryBeats(
-    client,
-    params.workspaceId,
-    params.primaryBeats,
-    params.actorUserId,
-  )
+  // Reported, never thrown. The routine is already written by this point, so a failure here is a
+  // PARTIAL success, and a 500 would tell the client their newsroom was not set up when it was.
+  let primaryBeats: PrimaryBeatsOutcome
+  try {
+    primaryBeats = (await writePrimaryBeats(
+      client,
+      params.workspaceId,
+      params.primaryBeats,
+      params.actorUserId,
+    ))
+      ? 'written'
+      : 'unchanged'
+  } catch (err) {
+    console.error('[routine-setup] primary_beats write failed', err)
+    primaryBeats = 'failed'
+  }
 
   const feedChanges = await applyFeedDelta(client, {
     workspaceId: params.workspaceId,
@@ -403,7 +421,7 @@ export async function saveRoutineSetup(
     actorDisplayName: params.actorDisplayName ?? null,
   })
 
-  return { ok: true, routine: upserted.routine, feedChanges, guideline, primaryBeatsWritten }
+  return { ok: true, routine: upserted.routine, feedChanges, guideline, primaryBeats }
 }
 
 /**
@@ -511,27 +529,46 @@ async function applyFeedDelta(
 
     if (!existing) continue
     if (existing.enabled === desired) continue
-    await setWorkspaceFeedEnabled(client, {
-      workspaceId: args.workspaceId,
-      feedId: existing.id,
-      enabled: desired,
-    })
-    changes.push({ name: suggestion.name, action: desired ? 'enabled' : 'disabled' })
+    changes.push(await flipFeed(client, args.workspaceId, existing.id, suggestion.name, desired))
   }
 
   for (const feed of feeds) {
     if (suggestionSlugs.has(feed.source_slug)) continue
     const desired = wantedCustom.has(feed.id)
     if (feed.enabled === desired) continue
-    await setWorkspaceFeedEnabled(client, {
-      workspaceId: args.workspaceId,
-      feedId: feed.id,
-      enabled: desired,
-    })
-    changes.push({ name: feed.name, action: desired ? 'enabled' : 'disabled' })
+    changes.push(await flipFeed(client, args.workspaceId, feed.id, feed.name, desired))
   }
 
   return changes
+}
+
+/**
+ * Switch one feed on or off, reporting a store failure rather than throwing it.
+ *
+ * The routine is already saved by the time this runs, so a thrown error here would report a failed
+ * interview for a routine that exists — and the client would run it again to fix something that was
+ * never broken.
+ */
+async function flipFeed(
+  client: SupabaseClient,
+  workspaceId: string,
+  feedId: string,
+  name: string,
+  enabled: boolean,
+): Promise<FeedChange> {
+  try {
+    await setWorkspaceFeedEnabled(client, { workspaceId, feedId, enabled })
+    return { name, action: enabled ? 'enabled' : 'disabled' }
+  } catch (err) {
+    console.error('[routine-setup] feed enable/disable failed', err)
+    return {
+      name,
+      action: 'failed',
+      reason: enabled
+        ? 'We could not switch it back on. Try saving again in a moment.'
+        : 'We could not switch it off. Try saving again in a moment.',
+    }
+  }
 }
 
 /**

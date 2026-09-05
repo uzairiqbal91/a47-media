@@ -42,7 +42,11 @@ import {
   type RoutineDraft,
 } from '@/lib/editorial/routine-draft'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
-import type { FeedChange, GuidelineMirrorOutcome } from '@/lib/editorial/routine-setup'
+import type {
+  FeedChange,
+  GuidelineMirrorOutcome,
+  PrimaryBeatsOutcome,
+} from '@/lib/editorial/routine-setup'
 
 import { StepBeat, StepFormats, StepOffLimits, StepReading, StepWhen } from './RoutineSetupSteps'
 
@@ -51,6 +55,7 @@ const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5]
 interface SaveOutcome {
   feedChanges: FeedChange[]
   guideline: GuidelineMirrorOutcome
+  primaryBeats: PrimaryBeatsOutcome
   isEdit: boolean
 }
 
@@ -171,7 +176,12 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         body: JSON.stringify(draftToRequestBody(draft)),
       })
       const body = (await res.json().catch(() => null)) as
-        | { error?: string; feedChanges?: FeedChange[]; guideline?: GuidelineMirrorOutcome }
+        | {
+            error?: string
+            feedChanges?: FeedChange[]
+            guideline?: GuidelineMirrorOutcome
+            primaryBeats?: PrimaryBeatsOutcome
+          }
         | null
       if (!res.ok) {
         setSaveError(body?.error ?? 'Could not save your newsroom settings.')
@@ -180,6 +190,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
       setSaved({
         feedChanges: body?.feedChanges ?? [],
         guideline: body?.guideline ?? { status: 'no_guideline' },
+        primaryBeats: body?.primaryBeats ?? 'unchanged',
         isEdit: context?.routine !== null && context?.routine !== undefined,
       })
     } catch {
@@ -425,6 +436,12 @@ function SavedScreen({ outcome, onGoToToday }: { outcome: SaveOutcome; onGoToTod
           <li className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-destructive">
             Your off-limits rules are saved on the routine, but the brand book was busy and did not
             take them. Save again in a moment and they will go in.
+          </li>
+        )}
+        {outcome.primaryBeats === 'failed' && (
+          <li className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-destructive">
+            Your routine is saved, but the topics you added to your beat were not. Open the routine
+            settings and save again to add them.
           </li>
         )}
         {outcome.guideline.status === 'mirrored' && (
