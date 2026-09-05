@@ -244,8 +244,27 @@ export class FakeSupabase {
   }
 }
 
-/** `a.b` reads through an embedded join object; a bare name reads the column. */
+/**
+ * `a.b` reads through an embedded join object; `a->>b` reads a jsonb key AS TEXT; a bare name reads
+ * the column.
+ *
+ * The `->>` form is PostgREST's own jsonb accessor and the settlement watch writes it literally
+ * (`.eq('metadata->>agent_task_id', taskId)`), so it is parsed here rather than special-cased: a
+ * fake that treated the whole string as a column name would read `undefined` for every row and the
+ * filter would match nothing — a test that could never fail for the right reason.
+ *
+ * `->>` casts to text in Postgres, so the comparison is stringified to match. `->` (which keeps the
+ * jsonb type) is deliberately NOT supported: nothing in this repo writes it, and guessing at its
+ * comparison semantics would be a fake that agrees with code Postgres would refuse.
+ */
 function readPath(row: FakeRow, column: string): unknown {
+  if (column.includes('->>')) {
+    const [head, key] = column.split('->>')
+    const container = readPath(row, head)
+    if (container === null || typeof container !== 'object') return undefined
+    const value = (container as FakeRow)[key]
+    return value === null || value === undefined ? undefined : String(value)
+  }
   if (!column.includes('.')) return row[column]
   const [head, ...rest] = column.split('.')
   let current: unknown = row[head]

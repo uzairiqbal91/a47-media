@@ -299,6 +299,14 @@ export const FAILURE_REASONS = {
    * writing a piece from material the client's card never showed them.
    */
   noSources: 'no_sources',
+  /**
+   * The ENG-197 carousel QA gate refused: a slide did not render, or the render was never verified.
+   *
+   * SEPARATE from `format_mismatch` on purpose. "You made the wrong shape" and "the slides did not
+   * render" have different remedies, and one code for both would tell a client their carousel was
+   * the wrong format when what actually happened is that a render failed.
+   */
+  carouselQa: 'carousel_qa',
   /** A publish gate refused the piece. The gate's own sentence follows the prefix. */
   publishRefused: 'publish_refused',
   /** Post for Me settled the submission as failed. The provider's message follows the prefix. */
