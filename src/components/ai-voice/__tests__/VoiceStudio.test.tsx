@@ -135,10 +135,17 @@ describe('VoiceStudio', () => {
     expect(screen.queryByRole('dialog', { name: 'Choose a voice' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /choose voice.*female 1 selected/i }))
 
-    expect(screen.getByRole('dialog', { name: 'Choose a voice' })).toBeVisible()
+    const pickerDialog = screen.getByRole('dialog', { name: 'Choose a voice' })
+    expect(pickerDialog).toBeVisible()
     expect(screen.getByRole('tab', { name: 'My voices' })).toBeVisible()
     expect(screen.getByRole('tab', { name: 'Stock voices' })).toBeVisible()
     expect(screen.getByRole('button', { name: /new voice clone/i })).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
+
+    expect(screen.getByRole('dialog', { name: 'Clone your voice' })).toBe(pickerDialog)
+    expect(screen.getByRole('button', { name: /back to choose a voice/i })).toBeVisible()
+    expect(screen.queryByRole('dialog', { name: 'Choose a voice' })).not.toBeInTheDocument()
   })
 
   it('groups metadata-rich stock voices and submits the selected provider model', async () => {

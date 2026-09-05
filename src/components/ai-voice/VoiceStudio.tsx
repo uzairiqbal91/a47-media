@@ -483,6 +483,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   const openCreate = (name = '') => {
     setSheetInitialName(name)
     setSheetOpen(true)
+    setVoicePickerOpen(true)
   }
 
   const handleCreateStarted = (attempt: VoiceCloneCreateAttempt) => {
@@ -494,6 +495,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     autoSelectRef.current = { cloneId: attempt.cloneId, revision: selectionRevisionRef.current }
     setAutoSelectCloneId(attempt.cloneId)
     setVoicePickerTab('mine')
+    setSheetOpen(false)
     setVoicePickerOpen(true)
     if (isPhone) setCreationOpen(true)
   }
@@ -583,9 +585,13 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
       : selectedModel?.name ?? 'Stock voice'
 
   const openCloneFromPicker = (name = '') => {
-    setVoicePickerOpen(false)
-    if (isPhone) setCreationOpen(false)
     openCreate(name)
+  }
+
+  const closeVoicePicker = () => {
+    if (sheetOpen) void refreshVoices()
+    setSheetOpen(false)
+    setVoicePickerOpen(false)
   }
 
   const voiceLibrary = (
@@ -673,6 +679,18 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     </div>
   )
 
+  const cloneSheet = (
+    <VoiceCloneSheet
+      open={sheetOpen}
+      initialName={sheetInitialName}
+      availableCredits={availableCredits}
+      onOpenChange={handleSheetOpenChange}
+      onCreateStarted={handleCreateStarted}
+      onCreated={handleCreated}
+      onCreateFinished={handleCreateFinished}
+    />
+  )
+
   const voicePickerContent = (
     <div className="space-y-4">
       <Button
@@ -700,33 +718,55 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     </div>
   )
 
+  const voicePickerBody = (
+    <>
+      <div hidden={sheetOpen}>{voicePickerContent}</div>
+      {cloneSheet}
+    </>
+  )
+
+  const voicePickerTitle = sheetOpen ? 'Clone your voice' : 'Choose a voice'
+  const voicePickerDescription = sheetOpen
+    ? 'Name it, add a clear sample, then review the credit reservation.'
+    : 'Preview a stock voice or use one cloned from your own sample.'
+
   const voicePicker = isPhone ? (
     <section
       id="voice-picker"
-      aria-label="Choose a voice"
+      aria-label={voicePickerTitle}
       hidden={!voicePickerOpen}
       className="space-y-4 rounded-lg border border-border bg-background p-3"
     >
       <div>
-        <h3 className="text-base font-semibold text-foreground">Choose a voice</h3>
+        {sheetOpen && (
+          <button
+            type="button"
+            onClick={() => setSheetOpen(false)}
+            aria-label="Back to choose a voice"
+            className="mb-3 text-sm font-medium text-primary hover:underline"
+          >
+            ← Choose a voice
+          </button>
+        )}
+        <h3 className="text-base font-semibold text-foreground">{voicePickerTitle}</h3>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Preview a stock voice or use one cloned from your own sample.
+          {voicePickerDescription}
         </p>
       </div>
-      {voicePickerContent}
+      {voicePickerBody}
     </section>
   ) : (
     <div
       hidden={!voicePickerOpen}
       className="fixed inset-0 z-50"
       onKeyDown={(event) => {
-        if (event.key === 'Escape') setVoicePickerOpen(false)
+        if (event.key === 'Escape') closeVoicePicker()
       }}
     >
       <div
         aria-hidden="true"
         className="absolute inset-0 bg-black/80"
-        onClick={() => setVoicePickerOpen(false)}
+        onClick={closeVoicePicker}
       />
       <div
         ref={voicePickerDialogRef}
@@ -739,34 +779,32 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
         className="fixed left-1/2 top-1/2 flex max-h-[min(82vh,52rem)] w-[calc(100%-2rem)] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg"
       >
         <div className="border-b border-border px-6 pb-4 pt-6">
-          <h2 id="voice-picker-title" className="text-lg font-semibold leading-none tracking-tight">Choose a voice</h2>
+          {sheetOpen && (
+            <button
+              type="button"
+              onClick={() => setSheetOpen(false)}
+              aria-label="Back to choose a voice"
+              className="mb-3 text-sm font-medium text-primary hover:underline"
+            >
+              ← Choose a voice
+            </button>
+          )}
+          <h2 id="voice-picker-title" className="text-lg font-semibold leading-none tracking-tight">{voicePickerTitle}</h2>
           <p id="voice-picker-description" className="mt-2 text-sm text-muted-foreground">
-            Preview a stock voice or use one cloned from your own sample.
+            {voicePickerDescription}
           </p>
         </div>
         <button
           type="button"
           aria-label="Close"
-          onClick={() => setVoicePickerOpen(false)}
+          onClick={closeVoicePicker}
           className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
-        <div className="min-h-0 overflow-y-auto px-6 py-5">{voicePickerContent}</div>
+        <div className="min-h-0 overflow-y-auto px-6 py-5">{voicePickerBody}</div>
       </div>
     </div>
-  )
-
-  const cloneSheet = (
-    <VoiceCloneSheet
-      open={sheetOpen}
-      initialName={sheetInitialName}
-      availableCredits={availableCredits}
-      onOpenChange={handleSheetOpenChange}
-      onCreateStarted={handleCreateStarted}
-      onCreated={handleCreated}
-      onCreateFinished={handleCreateFinished}
-    />
   )
 
   const composerFields = (
@@ -869,7 +907,6 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
           </CreationSheet>
         </div>
         {backgroundVoiceLibrary}
-        {cloneSheet}
       </>
     )
   }
@@ -901,7 +938,6 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
         </div>
       </div>
       {backgroundVoiceLibrary}
-      {cloneSheet}
     </>
   )
 }

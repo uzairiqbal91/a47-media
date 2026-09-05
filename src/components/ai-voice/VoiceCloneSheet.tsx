@@ -6,14 +6,6 @@ import { AlertCircle, Mic, Pause, Play, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import {
   VOICE_CLONE_COST,
@@ -214,7 +206,6 @@ export function VoiceCloneSheet({
   const submittingRef = useRef(false)
   const requestEpochRef = useRef(0)
   const mountedRef = useRef(true)
-  const returnFocusRef = useRef<HTMLElement | null>(null)
   const openRef = useRef(open)
   const wasOpenRef = useRef(open)
   /** Set when `submit()` reopens the sheet on a failure, so the reopen is not treated as a fresh open. */
@@ -305,26 +296,12 @@ export function VoiceCloneSheet({
   }, [initialName, open])
 
   useEffect(() => {
-    if (open) return
-    const rememberFocus = (event: FocusEvent) => {
-      if (event.target instanceof HTMLElement) returnFocusRef.current = event.target
-    }
-    document.addEventListener('focusin', rememberFocus)
-    return () => document.removeEventListener('focusin', rememberFocus)
-  }, [open])
-
-  useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
       resetCapture(false)
     }
   }, [resetCapture])
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) resetSheet()
-    onOpenChange(nextOpen)
-  }
 
   const continueFromName = () => {
     const trimmed = name.trim()
@@ -648,30 +625,8 @@ export function VoiceCloneSheet({
   const choiceClass = 'min-h-[88px] min-w-[44px] flex-1 flex-col gap-2 rounded-sm border-border bg-card text-foreground hover:border-primary hover:bg-accent sm:min-h-[112px]'
 
   return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent
-        side="right"
-        className="theme-creator inset-0 flex h-full w-full max-w-none flex-col overflow-y-auto border-l-0 bg-background p-5 lg:inset-y-0 lg:left-auto lg:right-0 lg:w-full lg:max-w-lg lg:border-l lg:p-8"
-        onOpenAutoFocus={() => {
-          if (!returnFocusRef.current && document.activeElement instanceof HTMLElement) {
-            returnFocusRef.current = document.activeElement
-          }
-        }}
-        onCloseAutoFocus={(event) => {
-          if (!returnFocusRef.current) return
-          event.preventDefault()
-          returnFocusRef.current.focus()
-          returnFocusRef.current = null
-        }}
-      >
-        <SheetHeader className="pr-12 text-left">
-          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Step {stepNumber} of 3</p>
-          <SheetTitle className="font-display text-2xl font-medium">Clone your voice</SheetTitle>
-          <SheetDescription>
-            Name it, add a clear sample, then review the credit reservation.
-          </SheetDescription>
-        </SheetHeader>
-
+    <div className={open ? 'flex min-h-0 flex-1 flex-col gap-5' : 'hidden'}>
+      <p className="text-xs font-semibold uppercase tracking-wide text-primary">Step {stepNumber} of 3</p>
         <div className="grid grid-cols-3 gap-2" aria-hidden="true">
           {[1, 2, 3].map((part) => (
             <div key={part} className={`h-1 rounded-sm ${part <= stepNumber ? 'bg-primary' : 'bg-border'}`} />
@@ -756,7 +711,7 @@ export function VoiceCloneSheet({
             <div className="space-y-6">
               <div className="border-y border-border py-4">
                 <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Voice name</p>
-                <p className="mt-1 font-display text-xl font-medium text-foreground">{name}</p>
+                <p className="mt-1 text-xl font-medium text-foreground">{name}</p>
               </div>
 
               <SampleReview sample={sample} isPlaying={isPlaying} locked={retainedAttempt !== null} onPlay={playOrPause} onRemove={removeSample} />
@@ -821,7 +776,7 @@ export function VoiceCloneSheet({
           )}
         </div>
 
-        <SheetFooter className="gap-3 border-t border-border pt-5 sm:space-x-0">
+        <div className="flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:justify-end">
           {step !== 'name' && (
             <Button
               type="button"
@@ -854,9 +809,8 @@ export function VoiceCloneSheet({
                 : `${retainedAttempt ? 'Retry' : 'Create'} “${retainedAttempt?.name ?? name}” — ${VOICE_CLONE_COST} credits`}
             </Button>
           )}
-        </SheetFooter>
-      </SheetContent>
-    </Sheet>
+        </div>
+    </div>
   )
 }
 
