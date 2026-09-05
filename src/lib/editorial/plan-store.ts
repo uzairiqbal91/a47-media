@@ -1,23 +1,24 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import type {
-  DailyPlanItemRow,
-  DailyPlanRow,
-  EditorialRoutineRow,
-} from '@/types/database'
+import { isUniqueViolation } from '@/lib/supabase/pg-errors'
+import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
 import { getRoutineForWorkspace } from './routine-store'
-import { localDateFor, slotAtFor } from './time'
+import { localDateFor, resolveRoutineTimezone, slotAtFor } from './time'
 import {
   HELD_REASONS,
+  TERMINAL_EXECUTION_STATUSES,
+  TERMINAL_PLAN_STATUSES,
   type ConfirmationKind,
   type EventActorKind,
+  type HeldReason,
   type ItemDecision,
   type ItemExecutionStatus,
   type PlanContext,
   type PlanEventPayload,
   type PlanEventType,
   type PlanItemDraft,
+  type PlanStatus,
 } from './types'
 
 /**
@@ -38,14 +39,15 @@ import {
  * §6a collision 1: "A HUMAN ALWAYS APPROVES" was a product decision and its implementation was
  * deleted with a test pinning the absence. D5 reverses it on a 2.5-hour clock. {@link confirmPlan}
  * is where that reversal lives, and it carries the two narrowings §7 bought it with: a risk-flagged
- * piece is HELD rather than published when nobody answered, and silence may publish no more than
+ * piece NOBODY LOOKED AT is HELD rather than published, and silence may publish no more than
  * `silence_cap` pieces. Both are visible afterwards, because `auto_approved` is written on the row.
+ *
+ * The rules themselves are {@link decideConfirmation}, a pure function, so the card can show
+ * "if you do nothing by 11:00, N go out and M are held" from the same code that will later do it.
  */
 
-const UNIQUE_VIOLATION = '23505'
-
 const PLAN_COLUMNS = `
-  id, routine_id, client_workspace_id, plan_date, timezone, status,
+  id, routine_id, client_workspace_id, plan_date, timezone, status, attempt,
   thin_day, thin_day_reason, confirmation_kind, confirmed_by, confirmed_at,
   deadline_at, proposed_at, completed_at, context, failure_reason,
   created_at, updated_at
@@ -60,6 +62,17 @@ const ITEM_COLUMNS = `
   published_at, post_id, published_url, failure_reason, created_at, updated_at
 `
 
+/** A morning run may claim the same day at most three times before the day is given up on. */
+export const MAX_PLAN_ATTEMPTS = 3
+
+/** The kinds that can ever be executed. Rejections and parked stories never enter the pipeline. */
+const EXECUTABLE_KINDS: readonly DailyPlanItemRow['kind'][] = Object.freeze(['pick', 'backup'])
+
+/** PostgREST's `not.in` wire form, built from a constant so a list cannot drift out of a predicate. */
+function notInList(values: readonly string[]): string {
+  return `(${values.map((value) => `"${value}"`).join(',')})`
+}
+
 export interface PlanWithItems {
   plan: DailyPlanRow
   items: DailyPlanItemRow[]
@@ -68,8 +81,8 @@ export interface PlanWithItems {
 // ─── The claim ───────────────────────────────────────────────────────────────────────────────────
 
 export type ClaimPlanResult =
-  | { claimed: true; plan: DailyPlanRow }
-  /** Someone already claimed this routine-day. `existing` is theirs; do not touch it. */
+  | { claimed: true; plan: DailyPlanRow; reclaimed: boolean }
+  /** Someone already claimed this routine-day, or it is out of attempts. Do not touch it. */
   | { claimed: false; existing: DailyPlanRow }
 
 /**
@@ -81,15 +94,30 @@ export type ClaimPlanResult =
  * not serialised, so two sweeps inside one minute is a normal event and both would read "no" and
  * both would write.
  *
- * The plan lands as `planning`, which renders no card. It becomes visible only when
- * {@link writeProposedPlan} flips it, so a morning run that dies halfway leaves a plan the reaper
- * can fail rather than an empty card a client is asked to approve.
+ * ── The reclaim ──
+ * That UNIQUE has a second consequence nobody wants: a morning run that CRASHED leaves a `failed`
+ * plan, and the day can then never be attempted again — the failure is permanent because the claim
+ * is permanent. So a `failed` plan that never got as far as proposing (`proposed_at IS NULL`, i.e.
+ * no card was ever shown and no decision was ever recorded against it) is RECLAIMED: CAS back to
+ * `planning` with `attempt + 1`, up to {@link MAX_PLAN_ATTEMPTS}. A plan that did propose is never
+ * reclaimed, because its items carry decisions and re-running the morning would overwrite them.
+ *
+ * ── The timezone written on the row ──
+ * The RESOLVED zone, never the raw column. A routine carrying a typo would otherwise stamp that
+ * typo onto the plan, and every later reader would fall back to UTC independently. When the
+ * fallback fires, `context.timezone_requested` records what was asked for, so the day boundary the
+ * run actually used is explainable afterwards rather than merely wrong.
  */
 export async function claimPlanForDate(
   client: SupabaseClient,
-  params: { routine: Pick<EditorialRoutineRow, 'id' | 'client_workspace_id' | 'timezone'>; planDate: string; deadlineAt: Date },
+  params: {
+    routine: Pick<EditorialRoutineRow, 'id' | 'client_workspace_id' | 'timezone'>
+    planDate: string
+    deadlineAt: Date
+  },
 ): Promise<ClaimPlanResult> {
   const { routine, planDate, deadlineAt } = params
+  const zone = resolveRoutineTimezone(routine)
 
   const inserted = await client
     .from('daily_plans')
@@ -99,25 +127,61 @@ export async function claimPlanForDate(
       plan_date: planDate,
       // Copied onto the row, not read back through the routine: a client who changes timezone in
       // October must not retroactively move every past plan's day boundary.
-      timezone: routine.timezone,
+      timezone: zone.timezone,
       deadline_at: deadlineAt.toISOString(),
       status: 'planning',
+      attempt: 1,
+      context: zone.fellBack ? { timezone_requested: zone.requested } : {},
     })
     .select(PLAN_COLUMNS)
     .single()
 
-  if (!inserted.error) return { claimed: true, plan: inserted.data as unknown as DailyPlanRow }
+  if (!inserted.error) {
+    return { claimed: true, plan: inserted.data as unknown as DailyPlanRow, reclaimed: false }
+  }
 
-  if (inserted.error.code === UNIQUE_VIOLATION) {
+  if (isUniqueViolation(inserted.error)) {
     const existing = await readPlanBy(client, { routineId: routine.id, planDate })
     // The row must exist — the 23505 is proof of it — but a delete in the same millisecond is not
     // impossible, and reporting "claimed by someone else" with no row to point at would strand the
     // caller. Retrying the insert is wrong here (it would race again); reporting the truth is not.
-    if (!existing) throw new Error(`daily_plans claim conflicted but no row found for ${routine.id}/${planDate}`)
+    if (!existing) {
+      throw new Error(`daily_plans claim conflicted but no row found for ${routine.id}/${planDate}`)
+    }
+
+    const reclaimed = await reclaimFailedPlan(client, existing)
+    if (reclaimed) return { claimed: true, plan: reclaimed, reclaimed: true }
     return { claimed: false, existing }
   }
 
   throw new Error(`daily_plans claim failed: ${inserted.error.message}`)
+}
+
+/** CAS a crashed morning run's plan back to `planning`. Returns null when it is not reclaimable. */
+async function reclaimFailedPlan(
+  client: SupabaseClient,
+  existing: DailyPlanRow,
+): Promise<DailyPlanRow | null> {
+  if (existing.status !== 'failed') return null
+  if (existing.proposed_at !== null) return null
+  if (existing.attempt >= MAX_PLAN_ATTEMPTS) return null
+
+  const { data, error } = await client
+    .from('daily_plans')
+    .update({
+      status: 'planning',
+      attempt: existing.attempt + 1,
+      failure_reason: null,
+      completed_at: null,
+    })
+    .eq('id', existing.id)
+    .eq('status', 'failed')
+    .is('proposed_at', null)
+    .select(PLAN_COLUMNS)
+    .maybeSingle()
+
+  if (error) throw new Error(`daily_plans reclaim failed: ${error.message}`)
+  return (data as DailyPlanRow | null) ?? null
 }
 
 // ─── Writing the proposal ────────────────────────────────────────────────────────────────────────
@@ -184,7 +248,9 @@ export async function writeProposedPlan(
       proposed_at: new Date().toISOString(),
       thin_day: input.thinDay ?? false,
       thin_day_reason: input.thinDayReason ?? null,
-      context: (input.context ?? {}) as unknown as Record<string, unknown>,
+      // The claim may have written `timezone_requested` here; a run that carries its own context
+      // merges onto whatever is stored rather than erasing that record.
+      context: { ...((plan.context ?? {}) as Record<string, unknown>), ...(input.context ?? {}) },
     })
     .eq('id', planId)
     .eq('status', 'planning')
@@ -218,6 +284,7 @@ export async function writeProposedPlan(
       rejected: input.rejected.length,
       parked: input.parked.length,
       thin_day: input.thinDay ?? false,
+      attempt: proposed.attempt,
     },
   })
 
@@ -227,10 +294,10 @@ export async function writeProposedPlan(
 function buildItemRow(
   plan: DailyPlanRow,
   draft: PlanItemDraft,
-  kind: 'pick' | 'backup' | 'rejected' | 'parked',
+  kind: DailyPlanItemRow['kind'],
   position: number,
 ): Record<string, unknown> {
-  const slotAt = kind === 'pick' || kind === 'backup'
+  const slotAt = EXECUTABLE_KINDS.includes(kind)
     ? slotAtFor({ timezone: plan.timezone }, plan.plan_date, draft.slot_time)
     : null
 
@@ -258,77 +325,78 @@ function buildItemRow(
 }
 
 /**
- * The morning run broke. CAS from `planning` only — a plan that already showed a card must not be
- * retro-actively called a failure, and the reaper (`STALE_PLANNING_MS`) is the only other caller.
+ * Close a `planning` plan that will never propose.
+ *
+ * ONE helper for both endings because they differ in exactly two values and nothing else, and the
+ * two are easy to get backwards: `empty` is a thin day — a REAL editorial outcome that the playbook
+ * says must be possible, or the routine pads to fill three slots — while `failed` means the morning
+ * run broke and nobody was told what today's plan was. The card says something different for each.
+ *
+ * CAS from `planning` only: a plan that already showed a card must not be retroactively called
+ * either of these.
+ */
+async function finishPlanning(
+  client: SupabaseClient,
+  planId: string,
+  outcome: 'empty' | 'failed',
+  reason: string,
+): Promise<DailyPlanRow | null> {
+  const trimmed = reason.trim().slice(0, 1000)
+  const patch: Record<string, unknown> =
+    outcome === 'empty'
+      ? {
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: trimmed || 'Nothing met the bar today.',
+          completed_at: new Date().toISOString(),
+        }
+      : {
+          status: 'failed',
+          failure_reason: trimmed || 'No detail recorded.',
+          completed_at: new Date().toISOString(),
+        }
+
+  const { data, error } = await client
+    .from('daily_plans')
+    .update(patch)
+    .eq('id', planId)
+    .eq('status', 'planning')
+    .select(PLAN_COLUMNS)
+    .maybeSingle()
+
+  if (error) throw new Error(`daily_plans ${outcome} write failed: ${error.message}`)
+  if (!data) return null
+
+  const plan = data as unknown as DailyPlanRow
+  await recordEvent(client, {
+    planId,
+    workspaceId: plan.client_workspace_id,
+    eventType: outcome,
+    actorKind: 'system',
+    payload: { reason: trimmed },
+  })
+  return plan
+}
+
+/**
+ * The morning run broke. A plan left this way is reclaimable by the next run
+ * ({@link claimPlanForDate}) as long as it never proposed, so a crash costs an attempt, not the day.
  */
 export async function markPlanFailed(
   client: SupabaseClient,
   planId: string,
   reason: string,
 ): Promise<DailyPlanRow | null> {
-  const { data, error } = await client
-    .from('daily_plans')
-    .update({
-      status: 'failed',
-      failure_reason: reason.trim().slice(0, 1000) || 'No detail recorded.',
-      completed_at: new Date().toISOString(),
-    })
-    .eq('id', planId)
-    .eq('status', 'planning')
-    .select(PLAN_COLUMNS)
-    .maybeSingle()
-
-  if (error) throw new Error(`daily_plans fail write failed: ${error.message}`)
-  if (!data) return null
-
-  const plan = data as unknown as DailyPlanRow
-  await recordEvent(client, {
-    planId,
-    workspaceId: plan.client_workspace_id,
-    eventType: 'failed',
-    actorKind: 'system',
-    payload: { reason },
-  })
-  return plan
+  return finishPlanning(client, planId, 'failed', reason)
 }
 
-/**
- * A thin day: nothing was worth proposing.
- *
- * NOT a failure, and the distinction is load-bearing. The playbook's own rule is that a thin day is
- * a real outcome, and §11 Q4 names padding as the failure this prevents. The card says "nothing
- * today, and here is why" rather than showing an error.
- */
+/** A thin day: nothing was worth proposing. NOT a failure, and never reclaimed. */
 export async function markPlanEmpty(
   client: SupabaseClient,
   planId: string,
   reason: string,
 ): Promise<DailyPlanRow | null> {
-  const { data, error } = await client
-    .from('daily_plans')
-    .update({
-      status: 'empty',
-      thin_day: true,
-      thin_day_reason: reason.trim().slice(0, 1000) || 'Nothing met the bar today.',
-      completed_at: new Date().toISOString(),
-    })
-    .eq('id', planId)
-    .eq('status', 'planning')
-    .select(PLAN_COLUMNS)
-    .maybeSingle()
-
-  if (error) throw new Error(`daily_plans empty write failed: ${error.message}`)
-  if (!data) return null
-
-  const plan = data as unknown as DailyPlanRow
-  await recordEvent(client, {
-    planId,
-    workspaceId: plan.client_workspace_id,
-    eventType: 'empty',
-    actorKind: 'system',
-    payload: { reason },
-  })
-  return plan
+  return finishPlanning(client, planId, 'empty', reason)
 }
 
 // ─── Reads ───────────────────────────────────────────────────────────────────────────────────────
@@ -346,21 +414,11 @@ async function readPlanBy(client: SupabaseClient, selector: PlanSelector): Promi
   return (data as DailyPlanRow | null) ?? null
 }
 
-/**
- * A plan and every line on it, ordered the way the card reads: picks, backups, rejections, parked,
- * each by position.
- */
-export async function getPlanWithItems(
-  client: SupabaseClient,
-  selector: PlanSelector,
-): Promise<PlanWithItems | null> {
-  const plan = await readPlanBy(client, selector)
-  if (!plan) return null
-
+async function readItemsForPlan(client: SupabaseClient, planId: string): Promise<DailyPlanItemRow[]> {
   const { data, error } = await client
     .from('daily_plan_items')
     .select(ITEM_COLUMNS)
-    .eq('plan_id', plan.id)
+    .eq('plan_id', planId)
     .order('position', { ascending: true })
 
   if (error) throw new Error(`daily_plan_items read failed: ${error.message}`)
@@ -368,11 +426,9 @@ export async function getPlanWithItems(
   // Sorted here rather than in the query: `order('kind')` would sort ALPHABETICALLY, which puts
   // backups above picks and rejections above the parked list — the card's order is a product
   // decision, not the enum's spelling.
-  const items = ((data ?? []) as unknown as DailyPlanItemRow[])
+  return ((data ?? []) as unknown as DailyPlanItemRow[])
     .slice()
     .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.position - b.position)
-
-  return { plan, items }
 }
 
 /** The order the card reads in: what we are doing, what we could swap in, what we passed over. */
@@ -383,20 +439,42 @@ const KIND_ORDER: Record<DailyPlanItemRow['kind'], number> = {
   parked: 3,
 }
 
+/**
+ * A plan and every line on it, ordered the way the card reads: picks, backups, rejections, parked,
+ * each by position.
+ */
+export async function getPlanWithItems(
+  client: SupabaseClient,
+  selector: PlanSelector,
+): Promise<PlanWithItems | null> {
+  const plan = await readPlanBy(client, selector)
+  if (!plan) return null
+  return { plan, items: await readItemsForPlan(client, plan.id) }
+}
+
 export interface TodayForWorkspace {
   routine: EditorialRoutineRow
-  /** The routine's local date for `instant`. The card's heading, and the claim key. */
+  /** The date of the plan being shown — the routine's local date, or the live plan's own. */
   planDate: string
   /** `null` when the morning run has not claimed today yet — which is a state the card renders. */
   today: PlanWithItems | null
+  /** True when the plan shown is not the one the routine's current timezone points at. */
+  fromFallback: boolean
 }
 
 /**
  * What the Today page shows for a workspace right now.
  *
- * Returns `null` only when the workspace has NO routine — that is the "set up my newsroom" state and
- * it is different from "the routine exists and has not run yet", which returns a routine and a null
- * plan. Collapsing the two would offer the setup interview to a client who already completed it.
+ * ── Why there is a fallback ──
+ * The date is computed from the routine's CURRENT timezone, but the plan was claimed under whatever
+ * zone was stored that morning. Change the zone across a date boundary at 10:00 and the lookup asks
+ * for a date no plan has — so the live card, with a deadline an hour away, simply disappears and
+ * the day auto-confirms unseen. So a miss falls back to the newest NON-TERMINAL plan for the
+ * routine, and `planDate` then reports that plan's own date so the heading matches what is shown.
+ *
+ * Returns `null` only when the workspace has NO routine — the "set up my newsroom" state, which is
+ * different from "the routine exists and has not run yet" (a routine and a null plan). Collapsing
+ * the two would offer the setup interview to a client who already completed it.
  */
 export async function getTodayPlanForWorkspace(
   client: SupabaseClient,
@@ -408,7 +486,31 @@ export async function getTodayPlanForWorkspace(
 
   const planDate = localDateFor(routine, instant)
   const today = await getPlanWithItems(client, { routineId: routine.id, planDate })
-  return { routine, planDate, today }
+  if (today) return { routine, planDate, today, fromFallback: false }
+
+  const live = await findLivePlan(client, routine.id)
+  if (!live) return { routine, planDate, today: null, fromFallback: false }
+
+  return {
+    routine,
+    planDate: live.plan_date,
+    today: { plan: live, items: await readItemsForPlan(client, live.id) },
+    fromFallback: true,
+  }
+}
+
+/** The newest plan for a routine that has not reached a terminal status. */
+async function findLivePlan(client: SupabaseClient, routineId: string): Promise<DailyPlanRow | null> {
+  const { data, error } = await client
+    .from('daily_plans')
+    .select(PLAN_COLUMNS)
+    .eq('routine_id', routineId)
+    .not('status', 'in', notInList(TERMINAL_PLAN_STATUSES))
+    .order('plan_date', { ascending: false })
+    .limit(1)
+
+  if (error) throw new Error(`daily_plans live read failed: ${error.message}`)
+  return ((data ?? []) as unknown as DailyPlanRow[])[0] ?? null
 }
 
 /**
@@ -453,20 +555,22 @@ export type SetItemDecisionResult =
 /**
  * Record the client's answer to one pick: keep, swap, or drop.
  *
- * ── The CAS, and the race it cannot close ──
- * The plan must be `proposed`; decisions on a confirmed plan are not decisions, they are edits to a
- * record of what was decided. PostgREST cannot express "update this item if its PLAN is proposed" in
- * one statement, so the plan status is checked before the write and RE-CHECKED after it. If it moved
- * in between, {@link confirmPlan} won: its own item write is authoritative and this returns
- * `plan_not_proposed` rather than claiming a success the row does not reflect. The window is the
- * width of one UPDATE and the losing direction is "your last tap did not land", which the refreshed
- * card shows.
+ * ── The CAS is on the ITEM, not only on the plan ──
+ * PostgREST cannot express "update this item if its PLAN is proposed" in one statement, so the plan
+ * status is read first — but that read is not what protects the row. `execution_status = 'pending'`
+ * is. Once {@link confirmPlan} has run, every pick and backup has moved off `pending`, so a tap that
+ * lands a millisecond late matches nothing and this returns `plan_not_proposed`. WITHOUT that
+ * predicate the late tap wrote `decision: 'drop'` onto a row already carrying
+ * `execution_status: 'queued'` and `auto_approved: true` — a piece the client had just dropped, on
+ * its way to their Instagram account, with the record saying they dropped it.
  *
  * ── Swap ──
- * The backup is claimed ATOMICALLY (`swapped_from_item_id IS NULL` in the predicate), so two taps on
- * the same backup for two different picks cannot both win. It inherits the replaced pick's position
- * and its slot: the slot belongs to the day's schedule, not to the story that was going to fill it.
- * A pick whose decision moves away from `swap` releases whichever backup it held.
+ * The backup is claimed ATOMICALLY (`swapped_from_item_id IS NULL`, plus the same pending
+ * predicate), so two taps on the same backup for two different picks cannot both win. It inherits
+ * the replaced pick's position and its slot: the slot belongs to the day's schedule, not to the
+ * story that was going to fill it. Re-submitting the SAME swap short-circuits to the backup already
+ * held, so a double-tap or a retried request is idempotent rather than `backup_unavailable`. A pick
+ * whose decision moves away from `swap` releases whichever backup it held.
  */
 export async function setItemDecision(
   client: SupabaseClient,
@@ -492,24 +596,32 @@ export async function setItemDecision(
     const backupId = params.swappedWithItemId
     if (!backupId) return { ok: false, reason: 'backup_required' }
 
-    const claimed = await client
-      .from('daily_plan_items')
-      .update({
-        swapped_from_item_id: item.id,
-        position: item.position,
-        slot_time: item.slot_time,
-        slot_at: item.slot_at,
-      })
-      .eq('id', backupId)
-      .eq('plan_id', item.plan_id)
-      .eq('kind', 'backup')
-      .is('swapped_from_item_id', null)
-      .select(ITEM_COLUMNS)
-      .maybeSingle()
+    if (item.swapped_with_item_id === backupId) {
+      // The same swap again — a double tap, or a retried request. Idempotent: the backup is already
+      // ours, so re-claiming it would fail its own `swapped_from_item_id IS NULL` predicate and the
+      // client would be told the backup was unavailable when it is the one they already chose.
+      swappedIn = (await readItem(client, backupId)) ?? undefined
+    } else {
+      const claimed = await client
+        .from('daily_plan_items')
+        .update({
+          swapped_from_item_id: item.id,
+          position: item.position,
+          slot_time: item.slot_time,
+          slot_at: item.slot_at,
+        })
+        .eq('id', backupId)
+        .eq('plan_id', item.plan_id)
+        .eq('kind', 'backup')
+        .eq('execution_status', 'pending')
+        .is('swapped_from_item_id', null)
+        .select(ITEM_COLUMNS)
+        .maybeSingle()
 
-    if (claimed.error) throw new Error(`daily_plan_items swap claim failed: ${claimed.error.message}`)
-    if (!claimed.data) return { ok: false, reason: 'backup_unavailable' }
-    swappedIn = claimed.data as unknown as DailyPlanItemRow
+      if (claimed.error) throw new Error(`daily_plan_items swap claim failed: ${claimed.error.message}`)
+      if (!claimed.data) return { ok: false, reason: 'backup_unavailable' }
+      swappedIn = claimed.data as unknown as DailyPlanItemRow
+    }
   }
 
   const updated = await client
@@ -521,6 +633,7 @@ export async function setItemDecision(
       decided_at: new Date().toISOString(),
     })
     .eq('id', itemId)
+    .eq('execution_status', 'pending')
     .select(ITEM_COLUMNS)
     .maybeSingle()
 
@@ -529,19 +642,16 @@ export async function setItemDecision(
     throw new Error(`daily_plan_items decision write failed: ${updated.error.message}`)
   }
   if (!updated.data) {
+    // The pick left `pending` between the plan read and this write: a confirm won the race. Release
+    // the backup we just claimed, or it stays swapped in for a decision that never landed.
     if (swappedIn) await releaseBackup(client, swappedIn.id)
-    return { ok: false, reason: 'item_not_found' }
+    return { ok: false, reason: 'plan_not_proposed' }
   }
 
   // The pick previously held a different backup: release it, or it stays effective alongside the
   // new one and the day quietly gains a piece.
   if (item.swapped_with_item_id && item.swapped_with_item_id !== swappedIn?.id) {
     await releaseBackup(client, item.swapped_with_item_id)
-  }
-
-  const stillProposed = await readPlanBy(client, { planId: item.plan_id })
-  if (!stillProposed || stillProposed.status !== 'proposed') {
-    return { ok: false, reason: 'plan_not_proposed' }
   }
 
   const result = updated.data as unknown as DailyPlanItemRow
@@ -596,10 +706,6 @@ async function readItem(client: SupabaseClient, itemId: string): Promise<DailyPl
 /**
  * The pieces a plan is actually going to make, in the order they run.
  *
- * PURE, and shared: the card renders from this, the confirmation queues from it, and the execution
- * sweep works from it. Three implementations of "which of these are we doing" is how a client's card
- * and their Instagram account start disagreeing.
- *
  *   * a `pick` whose decision is `keep` OR NOT YET SET — the default is action (§8a), and an
  *     unanswered pick at confirmation time is a kept one
  *   * a `backup` that was swapped in (`swapped_from_item_id` set), at the position it inherited
@@ -608,21 +714,164 @@ async function readItem(client: SupabaseClient, itemId: string): Promise<DailyPl
  * excluded. Nothing here reads `execution_status`: this answers "what was decided", and the
  * execution state is what happened to that decision afterwards.
  */
-export function effectivePicks(planWithItems: PlanWithItems): DailyPlanItemRow[] {
-  return planWithItems.items
+export function effectivePicksFromItems(items: readonly DailyPlanItemRow[]): DailyPlanItemRow[] {
+  return items
     .filter((item) => {
       if (item.kind === 'pick') return item.decision === 'keep' || item.decision === null
       if (item.kind === 'backup') return item.swapped_from_item_id !== null
       return false
     })
+    .slice()
     .sort((a, b) => a.position - b.position)
+}
+
+/**
+ * PURE, and shared: the card renders from this, the confirmation queues from it, and the execution
+ * sweep works from it. Three implementations of "which of these are we doing" is how a client's
+ * card and their Instagram account start disagreeing.
+ */
+export function effectivePicks(planWithItems: PlanWithItems): DailyPlanItemRow[] {
+  return effectivePicksFromItems(planWithItems.items)
+}
+
+// ─── The confirmation rules, as a pure function ──────────────────────────────────────────────────
+
+export interface ConfirmationDecision {
+  itemId: string
+  /** The column values to write. Deterministic — `decided_by`/`decided_at` are added by the caller. */
+  patch: {
+    decision?: ItemDecision
+    auto_approved?: boolean
+    execution_status: ItemExecutionStatus
+    held_reason: HeldReason | null
+  }
+  target: 'queued' | 'held' | 'cancelled'
+  heldReason: HeldReason | null
+}
+
+/**
+ * What confirming this plan would do to each item. PURE — no clock, no client, no actor.
+ *
+ * ── Why it is extracted ──
+ * The card has to be able to say "if you do nothing by 11:00, 3 go out and 1 is held" BEFORE the
+ * deadline, and a preview computed by different code from the one that acts is a promise nothing
+ * keeps. D5 is only defensible if the client can see what silence will do.
+ *
+ * ── The rules ──
+ *  1. A `pick` with NO decision becomes `keep`. `auto_approved` is set only under `silence`; a human
+ *     who taps Confirm has approved, and marking their picks auto-approved would corrupt the one
+ *     number §7 says will tell us whether D5 was wrong. This applies to PICKS ONLY: a swapped-in
+ *     backup has a null `decision` because it is not the thing that was decided — the pick it
+ *     replaced is — and stamping `keep`/`auto_approved` on it would record a human's swap as an
+ *     unattended approval.
+ *  2. Under `silence`, a `risk_flag` item is HELD — UNLESS a human touched it. Andre's rule: the
+ *     narrowing exists because nobody looked at the card, so a pick the client explicitly kept, or a
+ *     backup the client swapped in, has been looked at and goes out. "Touched" means a recorded
+ *     human decision: `decided_by` on the pick, or on the pick a swapped-in backup replaced.
+ *  3. The remaining effective pieces are QUEUED in position order until `silenceCap` is reached
+ *     under silence; the rest are held with `silence_cap`. Held-for-risk pieces do not consume the
+ *     cap, because the cap counts what silence PUBLISHES.
+ *  4. Dropped picks, swapped-OUT picks and un-swapped backups are `cancelled` — the decision is
+ *     locked, none can be executed, and leaving them `pending` would mean the plan never completes.
+ *
+ * Only items still `pending` get a decision. An item already settled is skipped, but if it is on its
+ * way out it still CONSUMES a cap slot — without that, a repair run on a half-confirmed plan would
+ * queue three more pieces on top of the two the crashed run already queued.
+ */
+export function decideConfirmation(
+  items: readonly DailyPlanItemRow[],
+  kind: ConfirmationKind,
+  silenceCap: number,
+): ConfirmationDecision[] {
+  const bySilence = kind === 'silence'
+  const byId = new Map(items.map((item) => [item.id, item]))
+  const effective = effectivePicksFromItems(items)
+  const effectiveIds = new Set(effective.map((item) => item.id))
+
+  const decisions: ConfirmationDecision[] = []
+  let queuedUnderSilence = 0
+
+  for (const item of effective) {
+    if (item.execution_status !== 'pending') {
+      // Already settled by an earlier (possibly crashed) run. Nothing to write — but anything not
+      // held or cancelled is on its way out, so it has spent a slot.
+      if (item.execution_status !== 'held' && item.execution_status !== 'cancelled') {
+        queuedUnderSilence += 1
+      }
+      continue
+    }
+
+    const patch: ConfirmationDecision['patch'] = {
+      execution_status: 'queued',
+      held_reason: null,
+    }
+
+    if (item.kind === 'pick' && item.decision === null) {
+      patch.decision = 'keep'
+      patch.auto_approved = bySilence
+    }
+
+    let target: ConfirmationDecision['target'] = 'queued'
+    let heldReason: HeldReason | null = null
+
+    if (bySilence && item.risk_flag && !humanTouched(item, byId)) {
+      target = 'held'
+      heldReason = HELD_REASONS.riskFlaggedOnSilence
+    } else if (bySilence && queuedUnderSilence >= silenceCap) {
+      target = 'held'
+      heldReason = HELD_REASONS.silenceCap
+    } else if (bySilence) {
+      queuedUnderSilence += 1
+    }
+
+    patch.execution_status = target === 'held' ? 'held' : 'queued'
+    patch.held_reason = heldReason
+    decisions.push({ itemId: item.id, patch, target, heldReason })
+  }
+
+  for (const item of items) {
+    if (effectiveIds.has(item.id)) continue
+    if (item.execution_status !== 'pending') continue
+    const decidedAgainst =
+      (item.kind === 'pick' && (item.decision === 'drop' || item.decision === 'swap')) ||
+      (item.kind === 'backup' && item.swapped_from_item_id === null)
+    if (!decidedAgainst) continue
+
+    decisions.push({
+      itemId: item.id,
+      patch: { execution_status: 'cancelled', held_reason: null },
+      target: 'cancelled',
+      heldReason: null,
+    })
+  }
+
+  return decisions
+}
+
+/**
+ * Did a person look at this item?
+ *
+ * A pick carries its own `decided_by`. A swapped-in backup does not — `setItemDecision` records the
+ * actor on the PICK it replaced — so the answer for a backup is that pick's `decided_by`.
+ */
+function humanTouched(item: DailyPlanItemRow, byId: Map<string, DailyPlanItemRow>): boolean {
+  if (item.kind === 'pick') return item.decided_by !== null
+  const replaced = item.swapped_from_item_id ? byId.get(item.swapped_from_item_id) : undefined
+  return replaced?.decided_by != null
 }
 
 // ─── Confirmation ────────────────────────────────────────────────────────────────────────────────
 
 export type ConfirmPlanResult =
-  | { confirmed: true; plan: DailyPlanRow; queued: DailyPlanItemRow[]; held: DailyPlanItemRow[] }
-  /** The plan was not `proposed`. A second confirm loses here — this is the CAS, not a check. */
+  | {
+      confirmed: true
+      plan: DailyPlanRow
+      queued: DailyPlanItemRow[]
+      held: DailyPlanItemRow[]
+      /** True when this call finished an EARLIER confirmation that died mid-way. */
+      repaired: boolean
+    }
+  /** The plan was not `proposed` and had nothing to repair. A second confirm loses here. */
   | { confirmed: false; reason: 'not_proposed' }
 
 /**
@@ -633,25 +882,18 @@ export type ConfirmPlanResult =
  * the sweep runs — loses here and writes nothing, so a day cannot be confirmed twice with two
  * different actors on the record.
  *
- * ── The rules, exactly ──
- *  1. Every pick with NO decision becomes `keep`. `auto_approved` is set only under `silence`; a
- *     human who taps Confirm has approved, and marking their picks auto-approved would corrupt the
- *     one number §7 says will tell us whether D5 was wrong.
- *  2. An effective piece carrying `risk_flag`, under `silence`, is HELD (`risk_flagged_on_silence`)
- *     — §7's narrowing, and the reason D5 was accepted at all. This applies to a swapped-in backup
- *     as much as to a pick: the flag is about the story, not about which list it came from.
- *  3. The remaining effective pieces are QUEUED in position order until `silenceCap` is reached
- *     under silence; the rest are held (`silence_cap`). Held-for-risk pieces do not consume the cap,
- *     because the cap counts what silence PUBLISHES.
- *  4. Dropped picks, swapped-OUT picks and un-swapped backups are `cancelled` — the decision is
- *     locked, none of them can be executed, and leaving them `pending` would mean the plan never
- *     reaches `completed`.
+ * ── The repair ──
+ * The plan flips before the item writes, so a crash between the two leaves a CONFIRMED plan whose
+ * items are still `pending` — decided, and going nowhere. The CAS above refuses that plan, so
+ * without this branch nothing would ever finish it. When the plan is already `confirmed` and an
+ * executable item is still pending, the item phase runs again using the plan's OWN stored
+ * `confirmation_kind` and `confirmed_by` — never the caller's, which may be the deadline sweep
+ * arriving after a human confirmed — and the confirmation columns are not touched. It returns
+ * `repaired: true` so the caller can log a repair rather than a fresh confirmation.
  *
  * ── Why the item writes CAS on `pending` ──
- * The plan flips first, so a crash between the two leaves a confirmed plan with pending items. Every
- * item write is conditional on `execution_status = 'pending'`, which makes re-running this function
- * on an already-confirmed plan a safe repair rather than a second round of state changes. That is
- * also why the CAS refusal above returns before touching any item.
+ * That is what makes the repair safe: a write only lands on an item the earlier run never reached.
+ * {@link decideConfirmation} still sees every item, so already-queued pieces count against the cap.
  */
 export async function confirmPlan(
   client: SupabaseClient,
@@ -663,17 +905,16 @@ export async function confirmPlan(
     silenceCap: number
   },
 ): Promise<ConfirmPlanResult> {
-  const { planId, kind, silenceCap } = params
-  const actorUserId = params.actorUserId ?? null
-  const bySilence = kind === 'silence'
+  const { planId, silenceCap } = params
   const now = new Date().toISOString()
+  const bySilence = params.kind === 'silence'
 
   const claimed = await client
     .from('daily_plans')
     .update({
       status: 'confirmed',
-      confirmation_kind: kind,
-      confirmed_by: bySilence ? null : actorUserId,
+      confirmation_kind: params.kind,
+      confirmed_by: bySilence ? null : (params.actorUserId ?? null),
       confirmed_at: now,
     })
     .eq('id', planId)
@@ -682,124 +923,138 @@ export async function confirmPlan(
     .maybeSingle()
 
   if (claimed.error) throw new Error(`daily_plans confirm failed: ${claimed.error.message}`)
-  if (!claimed.data) return { confirmed: false, reason: 'not_proposed' }
 
-  const plan = claimed.data as unknown as DailyPlanRow
+  if (claimed.data) {
+    const plan = claimed.data as unknown as DailyPlanRow
+    const settled = await settleItems(client, plan, params.kind, params.actorUserId ?? null, silenceCap, now)
+    return { confirmed: true, plan, ...settled, repaired: false }
+  }
 
-  const loaded = await getPlanWithItems(client, { planId })
-  const items = loaded?.items ?? []
+  return repairConfirmedPlan(client, planId, silenceCap, now)
+}
 
-  const effective = effectivePicks({ plan, items })
-  const effectiveIds = new Set(effective.map((item) => item.id))
+/**
+ * Finish a confirmation that died between the plan flip and its item writes.
+ *
+ * The plan's OWN `confirmation_kind` governs, not the caller's: a deadline sweep arriving after a
+ * human confirmed must complete THAT confirmation, and applying silence's rules to it would hold
+ * pieces the client had approved.
+ */
+async function repairConfirmedPlan(
+  client: SupabaseClient,
+  planId: string,
+  silenceCap: number,
+  now: string,
+): Promise<ConfirmPlanResult> {
+  const plan = await readPlanBy(client, { planId })
+  if (!plan || plan.status !== 'confirmed' || !plan.confirmation_kind) {
+    return { confirmed: false, reason: 'not_proposed' }
+  }
+
+  const items = await readItemsForPlan(client, planId)
+  const stranded = items.some(
+    (item) => EXECUTABLE_KINDS.includes(item.kind) && item.execution_status === 'pending',
+  )
+  if (!stranded) return { confirmed: false, reason: 'not_proposed' }
+
+  const settled = await settleItems(
+    client,
+    plan,
+    plan.confirmation_kind,
+    plan.confirmed_by,
+    silenceCap,
+    now,
+    items,
+  )
+  return { confirmed: true, plan, ...settled, repaired: true }
+}
+
+/** Apply {@link decideConfirmation} to a plan's items and write the audit trail. */
+async function settleItems(
+  client: SupabaseClient,
+  plan: DailyPlanRow,
+  kind: ConfirmationKind,
+  actorUserId: string | null,
+  silenceCap: number,
+  now: string,
+  preloaded?: DailyPlanItemRow[],
+): Promise<{ queued: DailyPlanItemRow[]; held: DailyPlanItemRow[] }> {
+  const bySilence = kind === 'silence'
+  const items = preloaded ?? (await readItemsForPlan(client, plan.id))
+  const decisions = decideConfirmation(items, kind, silenceCap)
+  const byId = new Map(items.map((item) => [item.id, item]))
 
   const queued: DailyPlanItemRow[] = []
   const held: DailyPlanItemRow[] = []
   const events: PlanEventInput[] = []
-  let queuedUnderSilence = 0
 
-  for (const item of effective) {
-    const patch: Record<string, unknown> = {}
-
-    // Rule 1 — the unanswered default.
-    if (item.decision === null) {
-      patch.decision = 'keep'
-      patch.auto_approved = bySilence
+  for (const decision of decisions) {
+    const patch: Record<string, unknown> = { ...decision.patch }
+    // The impure half of the patch, added here so `decideConfirmation` stays testable at fixed
+    // inputs: a default `keep` is attributed to the human confirming, or to nobody under silence.
+    if (patch.decision !== undefined) {
       patch.decided_by = bySilence ? null : actorUserId
       patch.decided_at = now
     }
 
-    let target: ItemExecutionStatus = 'queued'
-    let heldReason: string | null = null
-
-    if (bySilence && item.risk_flag) {
-      // Rule 2 — §7's narrowing.
-      target = 'held'
-      heldReason = HELD_REASONS.riskFlaggedOnSilence
-    } else if (bySilence && queuedUnderSilence >= silenceCap) {
-      // Rule 3 — the hard daily cap on what silence may publish.
-      target = 'held'
-      heldReason = HELD_REASONS.silenceCap
-    } else if (bySilence) {
-      queuedUnderSilence += 1
-    }
-
-    patch.execution_status = target
-    patch.held_reason = heldReason
-
-    const written = await patchPendingItem(client, item.id, patch)
+    const written = await patchPendingItem(client, decision.itemId, patch)
     if (!written) continue
+    const source = byId.get(decision.itemId)
 
-    if (target === 'held') {
+    if (decision.target === 'held') {
       held.push(written)
       events.push({
-        planId,
-        itemId: item.id,
-        workspaceId: item.client_workspace_id,
+        planId: plan.id,
+        itemId: decision.itemId,
+        workspaceId: plan.client_workspace_id,
         eventType: 'held',
         actorKind: 'silence',
-        payload: { held_reason: heldReason, headline: item.headline },
+        payload: { held_reason: decision.heldReason, headline: source?.headline ?? null },
       })
-    } else {
+    } else if (decision.target === 'queued') {
       queued.push(written)
       events.push({
-        planId,
-        itemId: item.id,
-        workspaceId: item.client_workspace_id,
+        planId: plan.id,
+        itemId: decision.itemId,
+        workspaceId: plan.client_workspace_id,
         eventType: 'execution_queued',
         actorKind: bySilence ? 'silence' : 'human',
         actorUserId: bySilence ? null : actorUserId,
-        payload: { slot_at: written.slot_at, format: written.format, headline: item.headline },
+        payload: { slot_at: written.slot_at, format: written.format, headline: source?.headline ?? null },
+      })
+    } else {
+      events.push({
+        planId: plan.id,
+        itemId: decision.itemId,
+        workspaceId: plan.client_workspace_id,
+        eventType: 'cancelled',
+        actorKind: bySilence ? 'silence' : 'human',
+        actorUserId: bySilence ? null : actorUserId,
+        payload: { kind: source?.kind ?? null, decision: source?.decision ?? null, headline: source?.headline ?? null },
       })
     }
   }
 
-  // Rule 4 — everything that was decided against.
-  for (const item of items) {
-    if (effectiveIds.has(item.id)) continue
-    const isDecidedAgainst =
-      (item.kind === 'pick' && (item.decision === 'drop' || item.decision === 'swap')) ||
-      (item.kind === 'backup' && item.swapped_from_item_id === null)
-    if (!isDecidedAgainst) continue
-
-    const written = await patchPendingItem(client, item.id, {
-      execution_status: 'cancelled',
-    })
-    if (!written) continue
-
-    events.push({
-      planId,
-      itemId: item.id,
-      workspaceId: item.client_workspace_id,
-      eventType: 'cancelled',
+  await recordEvents(client, [
+    {
+      planId: plan.id,
+      workspaceId: plan.client_workspace_id,
+      eventType: bySilence ? 'confirmed_silence' : 'confirmed_human',
       actorKind: bySilence ? 'silence' : 'human',
       actorUserId: bySilence ? null : actorUserId,
-      payload: { kind: item.kind, decision: item.decision, headline: item.headline },
-    })
-  }
-
-  await recordEvent(client, {
-    planId,
-    workspaceId: plan.client_workspace_id,
-    eventType: bySilence ? 'confirmed_silence' : 'confirmed_human',
-    actorKind: bySilence ? 'silence' : 'human',
-    actorUserId: bySilence ? null : actorUserId,
-    payload: {
-      queued: queued.length,
-      held: held.length,
-      silence_cap: bySilence ? silenceCap : null,
+      payload: { queued: queued.length, held: held.length, silence_cap: bySilence ? silenceCap : null },
     },
-  })
+    ...events,
+  ])
 
-  for (const event of events) await recordEvent(client, event)
-
-  return { confirmed: true, plan, queued, held }
+  return { queued, held }
 }
 
 /**
  * Apply a patch to an item ONLY while it is still `pending`.
  *
- * Returns `null` when it was not — which is how re-running {@link confirmPlan} after a crash repairs
- * the items it never reached without re-deciding the ones it did.
+ * Returns `null` when it was not — which is how a repair run finishes the items an earlier
+ * confirmation never reached without re-deciding the ones it did.
  */
 async function patchPendingItem(
   client: SupabaseClient,
@@ -867,34 +1122,43 @@ export interface PlanEventInput {
 }
 
 /**
- * Append one row to a plan's audit trail.
+ * Append rows to a plan's audit trail, in ONE insert.
  *
- * Logs rather than throws. That is a real trade and it is made deliberately: every caller writes an
- * event AFTER the state change it describes, so throwing here would turn a lost audit row into a
- * failed confirmation — the piece would still be queued, the plan still confirmed, and the caller
+ * Logs rather than throws. That is a real trade and it is made deliberately: every caller writes
+ * events AFTER the state change they describe, so throwing here would turn a lost audit row into a
+ * failed confirmation — the pieces would still be queued, the plan still confirmed, and the caller
  * would report an error for work that succeeded. A missing event is recoverable from the rows it
  * describes; an aborted confirmation halfway through its item writes is not.
  */
-export async function recordEvent(client: SupabaseClient, event: PlanEventInput): Promise<boolean> {
-  const { error } = await client.from('daily_plan_events').insert({
-    plan_id: event.planId,
-    item_id: event.itemId ?? null,
-    client_workspace_id: event.workspaceId,
-    event_type: event.eventType,
-    actor_kind: event.actorKind,
-    actor_user_id: event.actorUserId ?? null,
-    payload: (event.payload ?? {}) as unknown as Record<string, unknown>,
-  })
+export async function recordEvents(client: SupabaseClient, events: PlanEventInput[]): Promise<boolean> {
+  if (events.length === 0) return true
+
+  const { error } = await client.from('daily_plan_events').insert(
+    events.map((event) => ({
+      plan_id: event.planId,
+      item_id: event.itemId ?? null,
+      client_workspace_id: event.workspaceId,
+      event_type: event.eventType,
+      actor_kind: event.actorKind,
+      actor_user_id: event.actorUserId ?? null,
+      payload: (event.payload ?? {}) as unknown as Record<string, unknown>,
+    })),
+  )
 
   if (error) {
-    console.error('[plan-store] failed to record a plan event', {
-      planId: event.planId,
-      eventType: event.eventType,
+    console.error('[plan-store] failed to record plan events', {
+      planId: events[0].planId,
+      eventTypes: events.map((event) => event.eventType),
       error: error.message,
     })
     return false
   }
   return true
+}
+
+/** One event. {@link recordEvents} with a single row — same posture, same guarantees. */
+export async function recordEvent(client: SupabaseClient, event: PlanEventInput): Promise<boolean> {
+  return recordEvents(client, [event])
 }
 
 // ─── Cancellation ────────────────────────────────────────────────────────────────────────────────
@@ -907,10 +1171,20 @@ export interface CancelPlanResult {
 /**
  * Stop a day: everything not already finished becomes `cancelled`, and so does the plan.
  *
- * Called when a routine is paused or archived mid-day, and when a workspace is archived. `published`,
- * `failed` and `cancelled` items are left exactly as they are — a piece that already went out cannot
- * be un-published by a status column, and recording it as cancelled would make the weekly review
- * under-count what the client's account actually posted.
+ * Called when a routine is paused or archived mid-day, and when a workspace is archived. Three
+ * things it deliberately does NOT do:
+ *
+ *   * It leaves `published`, `failed` and `cancelled` items alone. A piece that already went out
+ *     cannot be un-published by a status column, and recording it as cancelled would make the
+ *     weekly review under-count what the client's account actually posted.
+ *   * It touches only `pick` and `backup` rows. A rejection is a record of a story we passed over;
+ *     "cancelled" says nothing true about it, and the card would start showing the audit list in a
+ *     state that implies it was once going to run.
+ *   * It never overwrites a plan's existing `failure_reason`. A plan that failed for its own reason
+ *     and is then swept up by a pause must keep the reason that explains what happened to it.
+ *
+ * The terminal sets come from `TERMINAL_EXECUTION_STATUSES` / `TERMINAL_PLAN_STATUSES`, so a status
+ * added to either enum cannot be silently omitted from these predicates.
  */
 export async function cancelUnexecutedItems(
   client: SupabaseClient,
@@ -921,24 +1195,30 @@ export async function cancelUnexecutedItems(
   const plan = await readPlanBy(client, { planId })
   if (!plan) return { plan: null, cancelledItems: [] }
 
+  const trimmed = reason.trim().slice(0, 1000)
+
   const cancelled = await client
     .from('daily_plan_items')
-    .update({
-      execution_status: 'cancelled',
-      failure_reason: reason.trim().slice(0, 1000) || null,
-    })
+    .update({ execution_status: 'cancelled', failure_reason: trimmed || null })
     .eq('plan_id', planId)
-    .not('execution_status', 'in', '("published","failed","cancelled")')
+    .in('kind', [...EXECUTABLE_KINDS])
+    .not('execution_status', 'in', notInList(TERMINAL_EXECUTION_STATUSES))
     .select(ITEM_COLUMNS)
 
   if (cancelled.error) throw new Error(`daily_plan_items cancel failed: ${cancelled.error.message}`)
   const cancelledItems = (cancelled.data ?? []) as unknown as DailyPlanItemRow[]
 
+  const planPatch: Record<string, unknown> = {
+    status: 'cancelled',
+    completed_at: new Date().toISOString(),
+  }
+  if (!plan.failure_reason) planPatch.failure_reason = trimmed || null
+
   const updatedPlan = await client
     .from('daily_plans')
-    .update({ status: 'cancelled', completed_at: new Date().toISOString(), failure_reason: reason })
+    .update(planPatch)
     .eq('id', planId)
-    .not('status', 'in', '("cancelled","completed")')
+    .not('status', 'in', notInList(TERMINAL_PLAN_STATUSES))
     .select(PLAN_COLUMNS)
     .maybeSingle()
 
@@ -950,11 +1230,11 @@ export async function cancelUnexecutedItems(
     eventType: 'cancelled',
     actorKind: actor.kind,
     actorUserId: actor.userId ?? null,
-    payload: { reason, items_cancelled: cancelledItems.length },
+    payload: { reason: trimmed, items_cancelled: cancelledItems.length },
   })
 
-  return {
-    plan: ((updatedPlan.data as DailyPlanRow | null) ?? plan),
-    cancelledItems,
-  }
+  return { plan: ((updatedPlan.data as DailyPlanRow | null) ?? plan), cancelledItems }
 }
+
+/** Re-exported so callers importing the lifecycle also get the statuses it turns on. */
+export type { PlanStatus }

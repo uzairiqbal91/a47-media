@@ -1,8 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { isUniqueViolation } from '@/lib/supabase/pg-errors'
 import type { EditorialRoutineRow } from '@/types/database'
 
-import { ROUTINE_DEFAULTS, routinePatchSchema, type RoutinePatch, type RoutineStatus } from './types'
+import {
+  ROUTINE_DEFAULTS,
+  routinePatchSchema,
+  type FormatPreferencesPatch,
+  type OffLimitsPatch,
+  type RoutinePatch,
+  type RoutineStatus,
+} from './types'
 
 /**
  * ENG-531 (ENG-529 U1) — reads and writes for `editorial_routines`.
@@ -18,9 +26,16 @@ import { ROUTINE_DEFAULTS, routinePatchSchema, type RoutinePatch, type RoutineSt
  * "We could not check" is not "there is no routine" (the ENG-421 R8/AE8 rule). A read that swallowed
  * its error would make a broken database look exactly like a workspace that has not set up a
  * newsroom, and the Today page would offer the setup interview to a client who already has one.
+ *
+ * ── Archived is TERMINAL ──
+ * A routine is never brought back; a new one is made. Both write paths enforce it — `upsertRoutine`
+ * refuses an archived routine outright and `setRoutineStatus` CASes on `status <> 'archived'` — for
+ * the reason `20260830_01` gives about unarchiving a workspace: resuming is a SPENDING decision, and
+ * nothing here can know whether the settings on an archived routine are the ones anyone still wants.
  */
 
-const UNIQUE_VIOLATION = '23505'
+/** The two jsonb columns that are MERGED rather than replaced when a patch touches them. */
+const MERGED_JSONB_COLUMNS = ['format_preferences', 'off_limits'] as const
 
 /**
  * Every column, spelled out.
@@ -75,8 +90,12 @@ export async function getRoutineById(
  * An ARCHIVED WORKSPACE never runs, whatever the routine's own status says. `client_workspaces!inner`
  * makes the join a FILTER (the `scheduler.ts:86-90` shape) rather than a decoration: a routine whose
  * workspace was archived drops out of the result instead of being returned with an archived flag
- * that some caller forgets to read. The DB has no trigger pausing routines on archive, so this join
- * is the whole of that guarantee, not a backstop to one.
+ * that some caller forgets to read.
+ *
+ * The archive TRIGGER (extended in `20260905_01`) archives these routines at the moment a workspace
+ * is archived, so in practice both guards agree. This join is still the one that has to hold: the
+ * trigger fires only on the transition, so a routine created against an already-archived workspace
+ * would otherwise be due.
  *
  * The embedded `client_workspaces` object is stripped before returning, so callers get plain routine
  * rows and cannot accidentally depend on a join shape that a later query does not produce.
@@ -96,6 +115,11 @@ export async function listActiveRoutines(client: SupabaseClient): Promise<Editor
   })
 }
 
+export type UpsertRoutineResult =
+  | { ok: true; routine: EditorialRoutineRow }
+  /** Archived is terminal. Make a new routine; do not resurrect this one. */
+  | { ok: false; reason: 'routine_archived'; routine: EditorialRoutineRow }
+
 /**
  * Create or update the workspace's one routine.
  *
@@ -104,13 +128,14 @@ export async function listActiveRoutines(client: SupabaseClient): Promise<Editor
  * different subsets of the same row. A wholesale write from any of them would drop whatever the
  * others had set — the jsonb-column data-loss shape, applied to a whole table. So `patch` is
  * validated `.strict()` (a typo'd key is an error, not a field that quietly does nothing) and only
- * the keys actually present are sent.
+ * the keys actually present are sent. `format_preferences` and `off_limits` are merged onto the
+ * stored object rather than replacing it, so toggling one topic class cannot re-assert the rest.
  *
  * ── owner_user_id ──
- * Set ONCE, at creation, from the workspace's `created_by`. It is the publisher/credit account the
- * routine acts as and the user its notifications are addressed to. A workspace with no `created_by`
- * falls back to the actor performing the setup, because `owner_user_id` is NOT NULL and a routine
- * with no owner would notify nobody.
+ * Set ONCE, at creation, from the workspace's `created_by` — which is `NOT NULL`, so there is no
+ * fallback to write. It is the publisher/credit account the routine acts as and the user its
+ * notifications are addressed to, and `routinePatchSchema` does not accept it: a settings PATCH
+ * that could move it would let a staff member point a client's routine at a different publisher.
  *
  * A concurrent create loses to `client_workspace_id` UNIQUE (23505) and is retried as an update, so
  * two setup submissions in the same second produce one routine rather than an error page.
@@ -120,13 +145,18 @@ export async function upsertRoutine(
   workspaceId: string,
   patch: RoutinePatch,
   actorUserId: string,
-): Promise<EditorialRoutineRow> {
+): Promise<UpsertRoutineResult> {
   const parsed = routinePatchSchema.parse(patch)
 
   const existing = await getRoutineForWorkspace(client, workspaceId)
-  if (existing) return applyPatch(client, existing.id, parsed, actorUserId)
+  if (existing) {
+    if (existing.status === 'archived') {
+      return { ok: false, reason: 'routine_archived', routine: existing }
+    }
+    return { ok: true, routine: await applyPatch(client, existing, parsed, actorUserId) }
+  }
 
-  const ownerUserId = parsed.owner_user_id ?? (await resolveOwnerUserId(client, workspaceId, actorUserId))
+  const ownerUserId = await resolveOwnerUserId(client, workspaceId)
 
   const insert = await client
     .from('editorial_routines')
@@ -146,32 +176,36 @@ export async function upsertRoutine(
       publish_enabled: parsed.publish_enabled ?? ROUTINE_DEFAULTS.publish_enabled,
       platforms: parsed.platforms ?? [...ROUTINE_DEFAULTS.platforms],
       scan_platforms: parsed.scan_platforms ?? [...ROUTINE_DEFAULTS.scan_platforms],
-      format_preferences: parsed.format_preferences ?? { ...ROUTINE_DEFAULTS.format_preferences },
-      off_limits: parsed.off_limits ?? { ...ROUTINE_DEFAULTS.off_limits },
+      // On CREATE the patch forms carry no defaults, so they are merged onto the full defaults here
+      // — the same merge `applyPatch` does, so a first write and a second write agree.
+      format_preferences: { ...ROUTINE_DEFAULTS.format_preferences, ...(parsed.format_preferences ?? {}) },
+      off_limits: { ...ROUTINE_DEFAULTS.off_limits, ...(parsed.off_limits ?? {}) },
       cleared_footage_accounts: parsed.cleared_footage_accounts ?? [],
-      status: parsed.status ?? 'active',
+      status: 'active',
       created_by: actorUserId,
       updated_by: actorUserId,
     })
     .select(ROUTINE_COLUMNS)
     .single()
 
-  if (!insert.error) return insert.data as unknown as EditorialRoutineRow
+  if (!insert.error) return { ok: true, routine: insert.data as unknown as EditorialRoutineRow }
 
   // Lost the race on `client_workspace_id` UNIQUE. The other writer created it; apply our patch to
   // theirs rather than reporting a conflict the client can do nothing about.
-  if (insert.error.code === UNIQUE_VIOLATION) {
+  if (isUniqueViolation(insert.error)) {
     const winner = await getRoutineForWorkspace(client, workspaceId)
-    if (winner) return applyPatch(client, winner.id, parsed, actorUserId)
+    if (winner) {
+      if (winner.status === 'archived') {
+        return { ok: false, reason: 'routine_archived', routine: winner }
+      }
+      return { ok: true, routine: await applyPatch(client, winner, parsed, actorUserId) }
+    }
   }
   throw new Error(`editorial_routines insert failed: ${insert.error.message}`)
 }
 
-async function resolveOwnerUserId(
-  client: SupabaseClient,
-  workspaceId: string,
-  actorUserId: string,
-): Promise<string> {
+/** `client_workspaces.created_by` is `NOT NULL` in the baseline, so this has no fallback branch. */
+async function resolveOwnerUserId(client: SupabaseClient, workspaceId: string): Promise<string> {
   const { data, error } = await client
     .from('client_workspaces')
     .select('id, created_by')
@@ -180,26 +214,43 @@ async function resolveOwnerUserId(
 
   if (error) throw new Error(`client_workspaces read failed: ${error.message}`)
   if (!data) throw new Error(`workspace ${workspaceId} not found`)
-  return ((data as { created_by: string | null }).created_by) ?? actorUserId
+  return (data as { created_by: string }).created_by
 }
 
 async function applyPatch(
   client: SupabaseClient,
-  routineId: string,
+  existing: EditorialRoutineRow,
   parsed: RoutinePatch,
   actorUserId: string,
 ): Promise<EditorialRoutineRow> {
   const update: Record<string, unknown> = { updated_by: actorUserId }
+
   for (const [key, value] of Object.entries(parsed)) {
-    if (value !== undefined) update[key] = value
+    if (value === undefined) continue
+    // Belt and braces: `routinePatchSchema` is `.strict()` and declares neither of these, so this
+    // can only fire if someone widens the schema without reading why they are absent. `status`
+    // belongs to `setRoutineStatus` (which records who and why); `owner_user_id` is set once.
+    if (key === 'status' || key === 'owner_user_id') continue
+    update[key] = value
   }
 
-  // A patch that carried only keys we drop would be a bare `updated_by` write. That is still
-  // correct — it records who looked at the settings — and it keeps the return value a real row.
+  // The MERGE. `off_limits: { war_conflict: false }` must switch off one class, not switch on the
+  // other three by omission — and `format_preferences: { max_carousel_slides: 5 }` must not drop a
+  // `prefer_clip_reel: false` the client set last week. A wholesale jsonb write is silent data loss
+  // that looks like a successful save.
+  for (const column of MERGED_JSONB_COLUMNS) {
+    const incoming = parsed[column] as FormatPreferencesPatch | OffLimitsPatch | undefined
+    if (incoming === undefined) continue
+    const stored = (existing[column] ?? {}) as Record<string, unknown>
+    update[column] = { ...stored, ...incoming }
+  }
+
+  // A patch that carried only dropped keys is still a bare `updated_by` write. That is correct — it
+  // records who looked at the settings — and it keeps the return value a real row.
   const { data, error } = await client
     .from('editorial_routines')
     .update(update)
-    .eq('id', routineId)
+    .eq('id', existing.id)
     .select(ROUTINE_COLUMNS)
     .single()
 
@@ -226,8 +277,12 @@ export interface SetRoutineStatusOptions {
  * `daily_plan_events` (`paused` / `resumed`), which the caller writes against the day's plan — this
  * function does not, because a routine can be paused on a day that has no plan row at all.
  *
- * Returns `null` when no row matched, so a caller cannot report success for a routine that was
- * deleted between its read and this write.
+ * ARCHIVED IS TERMINAL, and the refusal is a CAS (`status <> 'archived'`) rather than a read: the
+ * archive trigger writes this column too, so a check-then-write could resurrect a routine the
+ * database archived a millisecond earlier.
+ *
+ * Returns `null` when no row matched — which means EITHER no such routine OR it is archived. Both
+ * are "this write did not happen", and a caller must not report success for either.
  */
 export async function setRoutineStatus(
   client: SupabaseClient,
@@ -250,6 +305,7 @@ export async function setRoutineStatus(
     .from('editorial_routines')
     .update(update)
     .eq('id', routineId)
+    .neq('status', 'archived')
     .select(ROUTINE_COLUMNS)
     .maybeSingle()
 

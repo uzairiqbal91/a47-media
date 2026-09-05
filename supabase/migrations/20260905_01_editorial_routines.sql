@@ -146,6 +146,13 @@ CREATE TABLE IF NOT EXISTS public.daily_plans (
   status text NOT NULL DEFAULT 'planning'
     CHECK (status IN ('planning', 'proposed', 'confirmed', 'executing', 'completed', 'cancelled', 'empty', 'failed')),
 
+  -- `(routine_id, plan_date)` UNIQUE is permanent, which means a morning run that CRASHED would
+  -- otherwise lose the day for good: the failed row holds the claim and no retry can take it. A
+  -- `failed` plan that never proposed is reclaimed instead — CAS back to `planning` with this
+  -- counter incremented, capped at 3 so a run that fails deterministically stops rather than
+  -- burning a scan's vendor cost every minute until midnight.
+  attempt int NOT NULL DEFAULT 1 CHECK (attempt BETWEEN 1 AND 3),
+
   thin_day boolean NOT NULL DEFAULT false,
   thin_day_reason text,
 
@@ -179,15 +186,21 @@ COMMENT ON TABLE public.daily_plans IS
 CREATE INDEX IF NOT EXISTS daily_plans_workspace_date_idx
   ON public.daily_plans (client_workspace_id, plan_date DESC);
 
--- The 11:00 sweep's index: every card still unanswered whose deadline has passed.
+-- The 11:00 sweep's index: every card still unanswered whose deadline has passed. `status` is the
+-- partial predicate, NOT a leading key column — every row in this index already has that value, so
+-- including it would only widen the tuple and stop `deadline_at` ordering the scan.
 CREATE INDEX IF NOT EXISTS daily_plans_deadline_sweep_idx
-  ON public.daily_plans (status, deadline_at)
+  ON public.daily_plans (deadline_at)
   WHERE status = 'proposed';
 
 -- The reaper's index: a plan left `planning` by a morning run that died is a card that never
 -- appears, with nothing on screen saying so.
+--
+-- Keyed on `updated_at`, not `created_at`, because a plan can ENTER `planning` more than once — a
+-- reclaimed attempt (see `attempt`) is a fresh run and deserves its own 20 minutes. On `created_at`
+-- the second attempt would inherit the first one's age and be reaped the moment it started.
 CREATE INDEX IF NOT EXISTS daily_plans_stale_planning_idx
-  ON public.daily_plans (created_at)
+  ON public.daily_plans (updated_at)
   WHERE status = 'planning';
 
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -272,7 +285,12 @@ CREATE TABLE IF NOT EXISTS public.daily_plan_items (
   made_at timestamptz,
   publish_scheduled_at timestamptz,
   published_at timestamptz,
-  post_id uuid,
+
+  -- TEXT, not uuid. `content_output_posts.id` is a uuid today, but the identifier that actually
+  -- has to survive here is Post for Me's — `sp_...`, a prefixed string — and settlement records
+  -- whichever one it got. A uuid column rejects the vendor id outright, at the end of a publish
+  -- that already happened, which is the worst possible moment to lose the pointer to it.
+  post_id text,
   published_url text,
   failure_reason text,
 
@@ -301,7 +319,11 @@ CREATE INDEX IF NOT EXISTS daily_plan_items_workspace_idx
 CREATE TABLE IF NOT EXISTS public.daily_plan_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   plan_id uuid NOT NULL REFERENCES public.daily_plans(id) ON DELETE CASCADE,
-  item_id uuid REFERENCES public.daily_plan_items(id) ON DELETE CASCADE,
+
+  -- SET NULL, not CASCADE. This is an AUDIT TRAIL: "the client dropped this pick" and "this piece
+  -- was held on silence" are facts about a day, and deleting the item they name must not delete the
+  -- record that it happened. The `payload` carries the headline, so a null `item_id` still reads.
+  item_id uuid REFERENCES public.daily_plan_items(id) ON DELETE SET NULL,
   client_workspace_id uuid NOT NULL REFERENCES public.client_workspaces(id) ON DELETE CASCADE,
 
   -- proposed, decision_set, confirmed_human, confirmed_silence, held, execution_queued, made,
@@ -544,6 +566,91 @@ ALTER TABLE public.notifications ADD CONSTRAINT notifications_type_check
     'weekly_review_ready'::text
   ]));
 
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────
+-- Archiving a workspace STOPS its routine, in the database.
+--
+-- `20260830_01` put this rule in a trigger rather than in the archive route, and gave the reason:
+-- `archived_at` has MORE THAN ONE WRITER — `archiveWorkspace()`, hand-run SQL, and any future admin
+-- tool. A line in the route holds for the route; a trigger holds for all of them. The routine needs
+-- the same protection and more urgently, because a routine that keeps running does not merely spend
+-- credits — it PUBLISHES to a client's live Instagram account, unattended, after the client
+-- relationship has been ended.
+--
+-- Extended by CREATE OR REPLACE, keeping the automation body verbatim, so archiving remains ONE
+-- trigger on one transition. A second trigger on the same event would be a second thing to remember
+-- and a second thing to forget.
+--
+-- One-way, exactly as before: UNARCHIVING DOES NOT RESUME. Resuming a routine is a decision to
+-- start publishing again, and nothing here can know whether the settings on an archived routine are
+-- the ones anyone still wants. `setRoutineStatus` refuses to move a routine out of `archived` for
+-- the same reason.
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+CREATE OR REPLACE FUNCTION public.client_workspaces_pause_automations_on_archive()
+RETURNS trigger AS $$
+BEGIN
+  -- ── Unchanged from 20260830_01 ──
+  -- `status <> 'paused'` keeps the write to the rows that actually change, so an already-paused
+  -- automation's `updated_at` is not disturbed (it would otherwise read as "edited when archived").
+  UPDATE public.automations
+     SET status = 'paused',
+         updated_at = now()
+   WHERE client_workspace_id = NEW.id
+     AND status <> 'paused';
+
+  -- ── ENG-531: the daily editorial routine ──
+  -- ARCHIVED, not paused. A paused routine is one a client means to resume; an archived workspace
+  -- has no client to resume it.
+  UPDATE public.editorial_routines
+     SET status = 'archived',
+         paused_at = now(),
+         pause_reason = 'workspace archived',
+         updated_at = now()
+   WHERE client_workspace_id = NEW.id
+     AND status <> 'archived';
+
+  -- The SQL twin of `cancelUnexecutedItems`. Items first: the plan's own status is what the item
+  -- predicate does NOT depend on, so cancelling plans first would leave the items unreachable
+  -- through this join.
+  --
+  -- `pick` and `backup` only — a rejection is a record of a story we passed over, and "cancelled"
+  -- says nothing true about it. Terminal execution states are left alone: a piece that already went
+  -- out cannot be un-published by a status column.
+  UPDATE public.daily_plan_items i
+     SET execution_status = 'cancelled',
+         failure_reason = 'workspace archived',
+         updated_at = now()
+    FROM public.daily_plans p
+   WHERE p.id = i.plan_id
+     AND p.client_workspace_id = NEW.id
+     AND i.kind IN ('pick', 'backup')
+     AND i.execution_status NOT IN ('published', 'failed', 'cancelled');
+
+  -- `failure_reason` is only written where there is none: a plan that failed for its own reason and
+  -- is then swept up by an archive must keep the reason that explains what happened to it.
+  UPDATE public.daily_plans
+     SET status = 'cancelled',
+         completed_at = now(),
+         failure_reason = COALESCE(failure_reason, 'workspace archived'),
+         updated_at = now()
+   WHERE client_workspace_id = NEW.id
+     AND status NOT IN ('completed', 'cancelled', 'empty', 'failed');
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+COMMENT ON FUNCTION public.client_workspaces_pause_automations_on_archive() IS
+  'Stops everything a client workspace runs at the moment it is archived: pauses its automations (20260830_01) and archives its editorial routine, cancelling that routine''s unexecuted plans and pieces (ENG-531). One-way by design: unarchiving does not resume. SECURITY DEFINER so the stop lands regardless of which identity performed the archive.';
+
+-- CREATE OR REPLACE re-triggers ALTER DEFAULT PRIVILEGES on this project; keep the function out of
+-- the Data API (CLAUDE.md / supabase-secdef-default-privileges). Re-asserted here because the
+-- REPLACE above re-grants them.
+REVOKE ALL ON FUNCTION public.client_workspaces_pause_automations_on_archive() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.client_workspaces_pause_automations_on_archive() FROM anon;
+REVOKE ALL ON FUNCTION public.client_workspaces_pause_automations_on_archive() FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.client_workspaces_pause_automations_on_archive() TO service_role;
+
 COMMIT;
 
 -- ─── Verify (prod, after hand-apply) ───
@@ -553,7 +660,13 @@ COMMIT;
 --         AND table_name IN ('editorial_routines','daily_plans','daily_plan_items',
 --                            'daily_plan_events','editorial_routine_runs','editorial_weekly_reviews')
 --       ORDER BY 1;                                                            -> 6 rows
--- 2. RLS is on and each has exactly one SELECT policy:
+-- 2. RLS is on and each has exactly one SELECT policy.
+--    ⚠ Those six policies are INTENTIONALLY INERT while `REVOKE ALL` stands: with no table grant,
+--    `authenticated` cannot reach the table at all and the policy is never consulted. That is the
+--    house pattern (20260901_01 `agent_task_questions` is identical) — reads reach the browser
+--    through service-role routes that reauthorise the actor, never through PostgREST. The policy is
+--    kept so that the day a grant is added deliberately, the correct predicate is already in place
+--    rather than being written under time pressure.
 --      SELECT c.relname, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 --       WHERE n.nspname='public' AND c.relname IN ('editorial_routines','daily_plans',
 --         'daily_plan_items','daily_plan_events','editorial_routine_runs','editorial_weekly_reviews');
@@ -605,3 +718,35 @@ COMMIT;
 --      SET LOCAL ROLE authenticated;
 --      SELECT count(*) FROM public.daily_plans;                                 -> ERROR 42501
 --      ROLLBACK;
+-- 10. `post_id` is TEXT and `attempt` exists with its cap:
+--      SELECT column_name, data_type FROM information_schema.columns
+--       WHERE table_name='daily_plan_items' AND column_name='post_id';          -> text
+--      SELECT column_name, column_default FROM information_schema.columns
+--       WHERE table_name='daily_plans' AND column_name='attempt';               -> 1
+--      BEGIN;
+--      UPDATE public.daily_plans SET attempt = 4 WHERE id = '<plan>';           -> ERROR 23514
+--      ROLLBACK;
+-- 11. The audit trail SURVIVES its item (ON DELETE SET NULL, not CASCADE):
+--      BEGIN;
+--      DELETE FROM public.daily_plan_items WHERE id = '<item with events>';
+--      SELECT count(*) FROM public.daily_plan_events WHERE plan_id = '<its plan>';  -> unchanged
+--      SELECT item_id FROM public.daily_plan_events WHERE plan_id = '<its plan>';   -> NULL for it
+--      ROLLBACK;
+-- 12. Archiving a workspace stops its routine as well as its automations (ALWAYS-ROLLED-BACK):
+--      BEGIN;
+--      UPDATE public.client_workspaces SET archived_at = now() WHERE id = '<a live ws with a routine>';
+--      SELECT status, pause_reason FROM public.editorial_routines
+--       WHERE client_workspace_id = '<ws>';                       -> archived / 'workspace archived'
+--      SELECT status FROM public.automations WHERE client_workspace_id = '<ws>';    -> all paused
+--      SELECT status FROM public.daily_plans WHERE client_workspace_id = '<ws>'
+--        AND status NOT IN ('completed','empty','failed');                          -> all cancelled
+--      SELECT execution_status FROM public.daily_plan_items
+--       WHERE client_workspace_id = '<ws>' AND kind IN ('pick','backup');
+--        -> none left pending/queued/making/made/scheduled/publishing
+--      SELECT execution_status FROM public.daily_plan_items
+--       WHERE client_workspace_id = '<ws>' AND kind = 'rejected';   -> untouched (still 'pending')
+--      ROLLBACK;
+-- 13. The archive function is still out of the Data API after the CREATE OR REPLACE:
+--      SELECT grantee, privilege_type FROM information_schema.routine_privileges
+--       WHERE routine_name = 'client_workspaces_pause_automations_on_archive'
+--         AND grantee IN ('anon','authenticated','PUBLIC');                      -> 0 rows

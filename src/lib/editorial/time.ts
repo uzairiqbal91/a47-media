@@ -20,12 +20,32 @@
  * value-returning helpers cannot carry that flag, which is precisely why the reporting one is
  * exported alongside them.
  *
- * Pure: no Node imports, no Supabase, no date library. `date-fns` and `luxon` are not dependencies
- * of this repo and this file must not make them one.
+ * ── Two things this file deliberately does not own ──
+ * Zone validation and `YYYY-MM-DD` formatting are `recency-window.ts`'s `resolveTimezone` and
+ * `formatDateInTimezone`, imported below rather than re-implemented: a third copy of "is this zone
+ * usable" is how the research window and the editorial day start disagreeing about what "today"
+ * means for the same workspace. And `parseTimeOfDay` lives in `types.ts`, because the zod schema at
+ * the API boundary is built from it — a boundary regex and a runtime parser that disagree let a
+ * value pass validation and then resolve to nothing.
+ *
+ * No Node imports, no Supabase, no date library. `date-fns` and `luxon` are not dependencies of
+ * this repo and this file must not make them one.
  */
 
+import { DEFAULT_TIMEZONE, formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
+
+import {
+  ROUTINE_DEFAULTS,
+  parseTimeOfDay,
+  timeOfDayToMs,
+  type TimeOfDay,
+} from './types'
+
+export { parseTimeOfDay }
+export type { TimeOfDay }
+
 /** The fallback when a routine has no timezone or an unusable one. */
-export const DEFAULT_ROUTINE_TIMEZONE = 'UTC'
+export const DEFAULT_ROUTINE_TIMEZONE = DEFAULT_TIMEZONE
 
 /** How long after `morning_time` the morning window stays open. */
 export const MORNING_WINDOW_MS = 30 * 60 * 1000
@@ -59,21 +79,19 @@ export interface ResolvedRoutineTimezone {
 /**
  * Resolve a routine's IANA zone, falling back to UTC and SAYING SO.
  *
- * The `scheduler.ts:11-27` shape, with the fallback made visible. A UTC day boundary is four hours
- * early in the Gulf, so a silent fallback would move a client's whole editorial day without
- * anything on any screen changing.
+ * A THIN wrapper over `recency-window.ts`'s `resolveTimezone` — that function is the repo's one
+ * answer to "is this zone usable", and this adds only the `fellBack` flag it has no use for. A UTC
+ * day boundary is four hours early in the Gulf, so a silent fallback would move a client's whole
+ * editorial day without anything on any screen changing; `claimPlanForDate` records the flag on the
+ * plan's `context` when it fires.
+ *
+ * A routine whose zone genuinely IS `UTC` did not fall back: the flag compares the resolved zone to
+ * what was asked for, not to the default.
  */
 export function resolveRoutineTimezone(routine: RoutineTimeSettings): ResolvedRoutineTimezone {
   const requested = (routine?.timezone ?? '').trim() || null
-  if (!requested) {
-    return { timezone: DEFAULT_ROUTINE_TIMEZONE, fellBack: true, requested: null }
-  }
-  try {
-    new Intl.DateTimeFormat('en-CA', { timeZone: requested })
-    return { timezone: requested, fellBack: false, requested }
-  } catch {
-    return { timezone: DEFAULT_ROUTINE_TIMEZONE, fellBack: true, requested }
-  }
+  const timezone = resolveTimezone(requested)
+  return { timezone, fellBack: requested === null || timezone !== requested, requested }
 }
 
 /** The wall-clock parts an instant shows in a zone. */
@@ -135,35 +153,35 @@ function zoneOffsetMs(instant: Date, timeZone: string): number {
 }
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
-/** Postgres `time` arrives as `HH:MM:SS`; a form or a default may send `HH:MM`. Accept both. */
-const TIME_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/
-
-interface TimeOfDay {
-  hour: number
-  minute: number
-  second: number
-}
 
 /**
- * Parse `HH:MM`, `HH:MM:SS` or `HH:MM:SS.ffffff` into whole units.
+ * A `YYYY-MM-DD` that is a REAL calendar date, as its UTC midnight.
  *
- * Returns `null` rather than a zeroed default on garbage: a slot time that silently became midnight
- * would publish a client's piece at 00:00 with nothing anywhere saying why. Callers decide what an
- * unreadable time means.
+ * The round-trip is what makes it real: `Date.UTC(2026, 1, 30)` happily returns 2 March, so a
+ * range check on the fields alone accepts `2026-02-30` and every derived deadline then lands two
+ * days late with nothing failing. Comparing the constructed date's own UTC fields back against the
+ * ones asked for is the only cheap way to reject it.
  */
-export function parseTimeOfDay(value: string | null | undefined): TimeOfDay | null {
-  const match = TIME_RE.exec((value ?? '').trim())
+function parsePlanDateUtc(planDate: string | null | undefined): number | null {
+  const match = DATE_RE.exec((planDate ?? '').trim())
   if (!match) return null
-  const hour = Number.parseInt(match[1], 10)
-  const minute = Number.parseInt(match[2], 10)
-  const second = match[3] ? Number.parseInt(match[3], 10) : 0
-  if (hour > 23 || minute > 59 || second > 59) return null
-  return { hour, minute, second }
-}
+  const year = Number.parseInt(match[1], 10)
+  const month = Number.parseInt(match[2], 10)
+  const day = Number.parseInt(match[3], 10)
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
 
-/** Milliseconds since local midnight. The comparison unit for every window test in this file. */
-function msSinceMidnight(t: TimeOfDay): number {
-  return ((t.hour * 60 + t.minute) * 60 + t.second) * 1000
+  const utc = Date.UTC(year, month - 1, day)
+  if (!Number.isFinite(utc)) return null
+
+  const roundTrip = new Date(utc)
+  if (
+    roundTrip.getUTCFullYear() !== year ||
+    roundTrip.getUTCMonth() !== month - 1 ||
+    roundTrip.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return utc
 }
 
 /**
@@ -184,16 +202,10 @@ function zonedWallTimeToInstant(
   time: TimeOfDay,
   timeZone: string,
 ): Date | null {
-  const dateMatch = DATE_RE.exec((planDate ?? '').trim())
-  if (!dateMatch) return null
-  const [, y, m, d] = dateMatch
-  const year = Number.parseInt(y, 10)
-  const month = Number.parseInt(m, 10)
-  const day = Number.parseInt(d, 10)
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  const midnightUtc = parsePlanDateUtc(planDate)
+  if (midnightUtc === null) return null
 
-  const asIfUtc = Date.UTC(year, month - 1, day, time.hour, time.minute, time.second)
-  if (!Number.isFinite(asIfUtc)) return null
+  const asIfUtc = midnightUtc + timeOfDayToMs(time)
 
   const firstOffset = zoneOffsetMs(new Date(asIfUtc), timeZone)
   const firstGuess = asIfUtc - firstOffset
@@ -208,9 +220,9 @@ function zonedWallTimeToInstant(
  * Gulf is four hours ahead, so a UTC "today" computed at 02:00 Dubai names yesterday.
  */
 export function localDateFor(routine: RoutineTimeSettings, instant: Date): string {
-  const { timezone } = resolveRoutineTimezone(routine)
-  const p = zonedParts(instant, timezone)
-  return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`
+  // `formatDateInTimezone` is `recency-window.ts`'s, not a second implementation: the research
+  // window and the editorial day must agree about which calendar day a workspace is standing in.
+  return formatDateInTimezone(instant, resolveRoutineTimezone(routine).timezone)
 }
 
 /**
@@ -268,8 +280,8 @@ export function isMorningWindow(routine: RoutineTimeSettings, instant: Date): bo
   if (!time) return false
 
   const p = zonedParts(instant, timezone)
-  const nowMs = msSinceMidnight({ hour: p.hour, minute: p.minute, second: p.second })
-  const startMs = msSinceMidnight(time)
+  const nowMs = timeOfDayToMs({ hour: p.hour, minute: p.minute, second: p.second })
+  const startMs = timeOfDayToMs(time)
   const endMs = Math.min(startMs + MORNING_WINDOW_MS, MS_PER_DAY)
   return nowMs >= startMs && nowMs < endMs
 }
@@ -286,11 +298,8 @@ export function isMorningWindow(routine: RoutineTimeSettings, instant: Date): bo
  * here would let two routines in different zones disagree about which Monday a date belongs to.
  */
 export function weekStartFor(planDate: string): string | null {
-  const match = DATE_RE.exec((planDate ?? '').trim())
-  if (!match) return null
-  const [, y, m, d] = match
-  const utc = Date.UTC(Number.parseInt(y, 10), Number.parseInt(m, 10) - 1, Number.parseInt(d, 10))
-  if (!Number.isFinite(utc)) return null
+  const utc = parsePlanDateUtc(planDate)
+  if (utc === null) return null
   const asDate = new Date(utc)
   // getUTCDay: 0 = Sunday. Monday is 0 days back, Sunday is 6.
   const daysSinceMonday = (asDate.getUTCDay() + 6) % 7
@@ -336,7 +345,7 @@ export function maxPiecesForDay(
   routine: RoutineTimeSettings & { max_pieces?: number | null; weekend_max_pieces?: number | null },
   instant: Date,
 ): number {
-  const weekday = routine.max_pieces ?? 3
+  const weekday = routine.max_pieces ?? ROUTINE_DEFAULTS.max_pieces
   if (!isWeekendInTz(routine, instant)) return weekday
   const weekend = routine.weekend_max_pieces
   return typeof weekend === 'number' ? weekend : weekday

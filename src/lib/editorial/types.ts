@@ -80,6 +80,20 @@ export const PLAN_STATUSES = [
 export type PlanStatus = (typeof PLAN_STATUSES)[number]
 export const planStatusSchema = z.enum(PLAN_STATUSES)
 
+/**
+ * Plan statuses from which nothing further happens. Cancellation and the sweeps skip these.
+ *
+ * Derived here rather than retyped at each call site: `cancelUnexecutedItems` builds its PostgREST
+ * `not.in` list from this array, so a ninth status added above cannot be silently omitted from the
+ * predicate that decides whether a day can still be stopped.
+ */
+export const TERMINAL_PLAN_STATUSES: readonly PlanStatus[] = Object.freeze([
+  'completed',
+  'cancelled',
+  'empty',
+  'failed',
+])
+
 /** Which list on the card an item sits in. */
 export const ITEM_KINDS = ['pick', 'backup', 'rejected', 'parked'] as const
 export type ItemKind = (typeof ITEM_KINDS)[number]
@@ -228,32 +242,43 @@ export const editorialNotificationTypeSchema = z.enum(EDITORIAL_NOTIFICATION_TYP
  * carousel's reach on this account. Everything else is a cap or a floor the morning run applies
  * when it chooses a format.
  */
-export const formatPreferencesSchema = z.object({
-  prefer_clip_reel: z.boolean().default(true),
+const FORMAT_PREFERENCE_FIELDS = {
+  prefer_clip_reel: z.boolean(),
   /** Slides a carousel may run to. The renderer's practical range is 1-10, default 7. */
-  max_carousel_slides: z.number().int().min(1).max(10).optional(),
-  min_carousel_slides: z.number().int().min(1).max(10).optional(),
+  max_carousel_slides: z.number().int().min(1).max(10),
+  min_carousel_slides: z.number().int().min(1).max(10),
   /** Off until U4v's compositor ships; a plan may still PROPOSE `video_brief` as a human hand-off. */
-  allow_video_brief: z.boolean().optional(),
+  allow_video_brief: z.boolean(),
+} as const
+
+export const formatPreferencesSchema = z.object({
+  prefer_clip_reel: FORMAT_PREFERENCE_FIELDS.prefer_clip_reel.default(true),
+  max_carousel_slides: FORMAT_PREFERENCE_FIELDS.max_carousel_slides.optional(),
+  min_carousel_slides: FORMAT_PREFERENCE_FIELDS.min_carousel_slides.optional(),
+  allow_video_brief: FORMAT_PREFERENCE_FIELDS.allow_video_brief.optional(),
 })
 export type FormatPreferences = z.infer<typeof formatPreferencesSchema>
 
 /**
- * `editorial_routines.off_limits` — D9's four topic classes, all TRUE (i.e. off limits) by default.
+ * The PATCH form, built from the same field list with every default stripped.
  *
- * True means "do not cover this". The keys are fixed: U7 mirrors them into the editorial
- * guideline's `banned_beats` as lines prefixed `Routine off-limits:` so the writer sees them, but
- * this object is what the morning run's gates read.
+ * ⚠ Why this exists: `formatPreferencesSchema.parse({ max_carousel_slides: 5 })` returns
+ * `{ prefer_clip_reel: true, max_carousel_slides: 5 }` — the default is INJECTED. Sending that as a
+ * patch would silently re-enable the clip-reel preference for a client who had turned it off, and
+ * the request would look like it only touched the slide count.
  */
-export const offLimitsSchema = z.object({
-  war_conflict: z.boolean().default(true),
-  politics_elections: z.boolean().default(true),
-  religion_beyond_practical: z.boolean().default(true),
-  private_individuals_crime: z.boolean().default(true),
-})
-export type OffLimits = z.infer<typeof offLimitsSchema>
+export const formatPreferencesPatchSchema = z.object(
+  Object.fromEntries(
+    Object.entries(FORMAT_PREFERENCE_FIELDS).map(([key, field]) => [key, field.optional()]),
+  ) as { [K in keyof typeof FORMAT_PREFERENCE_FIELDS]: z.ZodOptional<(typeof FORMAT_PREFERENCE_FIELDS)[K]> },
+)
+export type FormatPreferencesPatch = z.infer<typeof formatPreferencesPatchSchema>
 
-/** The four keys, for a UI that renders one toggle each without retyping them. */
+/**
+ * D9's four topic classes. ONE list: the schema below, the patch schema, `ROUTINE_DEFAULTS` and any
+ * UI that renders one toggle each are all built from this array, so a fifth class cannot arrive in
+ * the schema and be missing from the defaults.
+ */
 export const OFF_LIMITS_KEYS = [
   'war_conflict',
   'politics_elections',
@@ -261,6 +286,28 @@ export const OFF_LIMITS_KEYS = [
   'private_individuals_crime',
 ] as const
 export type OffLimitsKey = (typeof OFF_LIMITS_KEYS)[number]
+
+function offLimitsShape<T extends z.ZodTypeAny>(field: () => T): Record<OffLimitsKey, T> {
+  return Object.fromEntries(OFF_LIMITS_KEYS.map((key) => [key, field()])) as Record<OffLimitsKey, T>
+}
+
+/**
+ * `editorial_routines.off_limits` — all four classes TRUE (i.e. off limits) by default.
+ *
+ * True means "do not cover this", and the default matters: an empty object arriving from an older
+ * row must mean "all four on", never "nothing is off limits". U7 mirrors these into the editorial
+ * guideline's `banned_beats` as lines prefixed `Routine off-limits:` so the writer sees them, but
+ * this object is what the morning run's gates read.
+ */
+export const offLimitsSchema = z.object(offLimitsShape(() => z.boolean().default(true)))
+export type OffLimits = z.infer<typeof offLimitsSchema>
+
+/**
+ * The PATCH form: no defaults, so toggling one class cannot re-assert the other three.
+ * `applyPatch` shallow-merges the result onto the stored object.
+ */
+export const offLimitsPatchSchema = z.object(offLimitsShape(() => z.boolean().optional()))
+export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
 
 /**
  * One entry in `editorial_routines.cleared_footage_accounts`.
@@ -279,6 +326,17 @@ export const clearedFootageAccountSchema = z.object({
 export type ClearedFootageAccount = z.infer<typeof clearedFootageAccountSchema>
 
 export const clearedFootageAccountsSchema = z.array(clearedFootageAccountSchema)
+
+/**
+ * The PATCH form. Identical to the schema above — the element carries no `.default()`, so there is
+ * nothing for a partial write to inject — and named separately so the patch schema reads the same
+ * way for all three jsonb columns.
+ *
+ * Unlike `format_preferences` and `off_limits` this list is REPLACED wholesale rather than merged.
+ * A merge has no correct meaning here: removing an account whose permission lapsed has to be
+ * expressible, and a merge can only ever add.
+ */
+export const clearedFootageAccountsPatchSchema = clearedFootageAccountsSchema
 
 /**
  * `daily_plans.context` — what the morning run saw, so a card's picks can be argued with afterwards.
@@ -453,12 +511,9 @@ export const ROUTINE_DEFAULTS = Object.freeze({
   platforms: Object.freeze(['instagram']) as readonly string[],
   scan_platforms: Object.freeze(['x', 'reddit']) as readonly string[],
   format_preferences: Object.freeze({ prefer_clip_reel: true }) as FormatPreferences,
-  off_limits: Object.freeze({
-    war_conflict: true,
-    politics_elections: true,
-    religion_beyond_practical: true,
-    private_individuals_crime: true,
-  }) as OffLimits,
+  // Built from OFF_LIMITS_KEYS, not retyped: a fifth topic class added to that list is off by
+  // default here too, rather than silently arriving switched on.
+  off_limits: Object.freeze(offLimitsSchema.parse({})) as OffLimits,
   cleared_footage_accounts: Object.freeze([]) as readonly ClearedFootageAccount[],
 })
 
@@ -471,33 +526,129 @@ export const ROUTINE_DEFAULTS = Object.freeze({
  */
 export const STALE_PLANNING_MS = 20 * 60 * 1000
 
+// ─── Time-of-day and zone validation ─────────────────────────────────────────────────────────────
+
+/** Postgres `time` arrives as `HH:MM:SS`; a form or a default may send `HH:MM`. Accept both. */
+const TIME_OF_DAY_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/
+
+export interface TimeOfDay {
+  hour: number
+  minute: number
+  second: number
+}
+
+/**
+ * Parse `HH:MM`, `HH:MM:SS` or `HH:MM:SS.ffffff` into whole units. THE one time validator.
+ *
+ * It lives in this zod-only module rather than in `time.ts` because {@link timeOfDaySchema} is
+ * built from it, and the API boundary must reject exactly what the clock cannot read. Two
+ * validators — a regex at the boundary and a parser in the runtime — is how a value passes
+ * validation and then resolves to nothing. `time.ts` re-exports this.
+ *
+ * Returns `null` rather than a zeroed default on garbage: a slot time that silently became
+ * midnight would publish a client's piece at 00:00 with nothing anywhere saying why.
+ */
+export function parseTimeOfDay(value: string | null | undefined): TimeOfDay | null {
+  const match = TIME_OF_DAY_RE.exec((value ?? '').trim())
+  if (!match) return null
+  const hour = Number.parseInt(match[1], 10)
+  const minute = Number.parseInt(match[2], 10)
+  const second = match[3] ? Number.parseInt(match[3], 10) : 0
+  if (hour > 23 || minute > 59 || second > 59) return null
+  return { hour, minute, second }
+}
+
+/** Milliseconds since local midnight. The comparison unit for every window test. */
+export function timeOfDayToMs(time: TimeOfDay): number {
+  return ((time.hour * 60 + time.minute) * 60 + time.second) * 1000
+}
+
+/** A wall-clock time the routine's clock can actually resolve. Rejects `24:00`, `8:30am`, `''`. */
+export const timeOfDaySchema = z.string().refine((value) => parseTimeOfDay(value) !== null, {
+  message: 'expected a time of day as HH:MM or HH:MM:SS, hours 00-23',
+})
+
+/**
+ * An IANA zone this runtime can actually format in.
+ *
+ * Validated at the WRITE boundary, not only when the clock is read. `Intl.DateTimeFormat` throws on
+ * an unknown zone and `resolveRoutineTimezone` answers UTC for one — which silently moves a Gulf
+ * client's whole editorial day by four hours. Storing the typo is what makes that permanent, so it
+ * is refused here instead.
+ *
+ * `Intl` is a language global, not an import, so this keeps the module's zod-only import rule.
+ */
+export const ianaTimezoneSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine(
+    (value) => {
+      try {
+        new Intl.DateTimeFormat('en-CA', { timeZone: value })
+        return true
+      } catch {
+        return false
+      }
+    },
+    { message: 'expected a valid IANA timezone, e.g. Asia/Dubai' },
+  )
+
 // ─── Row-shaped validation helpers ───────────────────────────────────────────────────────────────
 
 /**
- * The routine fields a caller may set. Every one is optional: `upsertRoutine` takes a PATCH, and a
- * partial write must never silently reset a column the caller did not mention (the wholesale-jsonb
- * data-loss shape). `.strict()` so a typo'd key is a validation error rather than a field that
- * quietly does nothing.
+ * The routine fields a caller may set.
+ *
+ * ── What is deliberately NOT here ──
+ * `status` — a routine's lifecycle moves only through `setRoutineStatus`, which stamps who stopped
+ * it and why and refuses to bring an archived routine back. A patchable `status` would let the
+ * settings form archive a routine with none of that recorded.
+ * `owner_user_id` — set ONCE at creation from the workspace's `created_by`. It is the account the
+ * routine publishes and spends as; letting a settings PATCH move it would let a staff member point
+ * a client's routine at a different publisher.
+ *
+ * Every remaining field is optional because this is a PATCH: the setup interview, the pause switch
+ * and the footage editor all write different subsets of one row, and a partial write must never
+ * reset a column the caller did not mention. `.strict()` so a typo'd key is a validation error
+ * rather than a field that quietly does nothing.
+ *
+ * The jsonb fields use their PATCH schemas, which carry no defaults — see
+ * {@link formatPreferencesPatchSchema} for what injecting one would cost.
  */
 export const routinePatchSchema = z
   .object({
-    status: routineStatusSchema.optional(),
-    timezone: z.string().min(1).max(64).optional(),
-    morning_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/).optional(),
-    deadline_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/).optional(),
-    slot_times: z.array(z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/)).min(1).max(8).optional(),
+    timezone: ianaTimezoneSchema.optional(),
+    morning_time: timeOfDaySchema.optional(),
+    deadline_time: timeOfDaySchema.optional(),
+    slot_times: z.array(timeOfDaySchema).min(1).max(8).optional(),
     max_pieces: z.number().int().min(1).max(4).optional(),
     silence_cap: z.number().int().min(0).max(4).optional(),
     weekend_max_pieces: z.number().int().min(0).max(4).optional(),
     publish_enabled: z.boolean().optional(),
     platforms: z.array(z.string().min(1).max(40)).min(1).optional(),
     scan_platforms: z.array(z.string().min(1).max(40)).optional(),
-    format_preferences: formatPreferencesSchema.optional(),
-    off_limits: offLimitsSchema.optional(),
-    cleared_footage_accounts: clearedFootageAccountsSchema.optional(),
-    owner_user_id: z.string().uuid().optional(),
+    format_preferences: formatPreferencesPatchSchema.optional(),
+    off_limits: offLimitsPatchSchema.optional(),
+    cleared_footage_accounts: clearedFootageAccountsPatchSchema.optional(),
   })
   .strict()
+  .superRefine((patch, ctx) => {
+    // Mirrors the DB's `editorial_routines_deadline_after_morning`. Without it a bad pair reaches
+    // Postgres, comes back as a 23514, and the API answers 500 for what is a form error the client
+    // can fix. Only checked when BOTH are present: a patch that moves one of them alone is checked
+    // against the stored value by the database, which is the only place that knows it.
+    if (patch.morning_time === undefined || patch.deadline_time === undefined) return
+    const morning = parseTimeOfDay(patch.morning_time)
+    const deadline = parseTimeOfDay(patch.deadline_time)
+    if (!morning || !deadline) return
+    if (timeOfDayToMs(deadline) <= timeOfDayToMs(morning)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['deadline_time'],
+        message: 'deadline_time must be later in the day than morning_time',
+      })
+    }
+  })
 export type RoutinePatch = z.infer<typeof routinePatchSchema>
 
 /**
@@ -510,7 +661,7 @@ export const planItemDraftSchema = z.object({
   bucket: itemBucketSchema.nullish(),
   format: itemFormatSchema.nullish(),
   slide_count: z.number().int().min(1).max(10).nullish(),
-  slot_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/).nullish(),
+  slot_time: timeOfDaySchema.nullish(),
   sources: planSourcesSchema.default([]),
   reason: z.string().min(1).max(4000),
   scores: planScoresSchema.nullish(),

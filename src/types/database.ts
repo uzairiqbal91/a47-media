@@ -829,6 +829,15 @@ export interface NotificationPreview {
   article_title?: string
   format?: string
   content_preview?: string
+  /**
+   * ENG-529 U1: the in-product deep link the notification bell renders — e.g. `/w/<ws>/today`.
+   * Declared here rather than cast at the render site, because the bell is the ONLY delivery
+   * channel the morning card has (D7: no WhatsApp, no email) and a link nothing can read is a card
+   * nobody opens.
+   */
+  href?: string
+  /** The `daily_plans` row this notification is about, so a surface need not parse `href`. */
+  plan_id?: string | null
 }
 
 export interface Notification {
@@ -1143,6 +1152,8 @@ export interface DailyPlanRow {
   plan_date: string
   timezone: string
   status: DailyPlanStatusValue
+  /** How many times a morning run has claimed this day. A crashed run is reclaimable up to 3. */
+  attempt: number
   thin_day: boolean
   thin_day_reason: string | null
   confirmation_kind: DailyPlanConfirmationKindValue | null
@@ -1164,6 +1175,7 @@ export interface DailyPlanInsert {
   plan_date: string
   timezone: string
   status?: DailyPlanStatusValue
+  attempt?: number
   thin_day?: boolean
   thin_day_reason?: string | null
   confirmation_kind?: DailyPlanConfirmationKindValue | null
@@ -1219,6 +1231,10 @@ export interface DailyPlanItemRow {
   made_at: string | null
   publish_scheduled_at: string | null
   published_at: string | null
+  /**
+   * `content_output_posts.id`. TEXT, not uuid: Post for Me's own identifiers are prefixed strings
+   * (`sp_...`), and a uuid column would reject the settlement write outright.
+   */
   post_id: string | null
   published_url: string | null
   failure_reason: string | null

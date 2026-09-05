@@ -109,6 +109,20 @@ describe('deadlineAtFor', () => {
     expect(deadlineAtFor(DUBAI, 'today')).toBeNull()
     expect(deadlineAtFor(DUBAI, '2026-13-01')).toBeNull()
   })
+
+  it('REJECTS a date that passes a range check but is not a real day', () => {
+    // `Date.UTC(2026, 1, 30)` returns 2 March quite happily, so field-range validation alone accepts
+    // 30 February and every derived deadline then lands two days late with nothing failing. The
+    // round-trip is the only thing that catches it.
+    expect(deadlineAtFor(DUBAI, '2026-02-30')).toBeNull()
+    expect(deadlineAtFor(DUBAI, '2026-04-31')).toBeNull()
+    expect(slotAtFor(DUBAI, '2026-02-30', '13:00:00')).toBeNull()
+    expect(weekStartFor('2026-02-30')).toBeNull()
+
+    // The leap-year boundary, both ways round. 2028 is a leap year; 2026 is not.
+    expect(deadlineAtFor(DUBAI, '2026-02-29')).toBeNull()
+    expect(deadlineAtFor(DUBAI, '2028-02-29')?.toISOString()).toBe('2028-02-29T07:00:00.000Z')
+  })
 })
 
 describe('slotAtFor', () => {

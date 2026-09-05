@@ -289,6 +289,11 @@ class FakeQuery implements PromiseLike<Result> {
     return this
   }
 
+  neq(column: string, value: unknown) {
+    this.filters.push({ apply: (row) => readPath(row, column) !== value })
+    return this
+  }
+
   is(column: string, value: unknown) {
     this.filters.push({ apply: (row) => (readPath(row, column) ?? null) === value })
     return this

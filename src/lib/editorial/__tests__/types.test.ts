@@ -15,16 +15,23 @@ import {
   PLAN_STATUSES,
   ROUTINE_DEFAULTS,
   ROUTINE_STATUSES,
+  TERMINAL_EXECUTION_STATUSES,
+  TERMINAL_PLAN_STATUSES,
   clearedFootageAccountSchema,
+  formatPreferencesPatchSchema,
   formatPreferencesSchema,
+  ianaTimezoneSchema,
   itemFootageSchema,
   itemMaterialSchema,
+  offLimitsPatchSchema,
   offLimitsSchema,
+  parseTimeOfDay,
   planContextSchema,
   planItemDraftSchema,
   planSourceSchema,
   routinePatchSchema,
   routineStatusSchema,
+  timeOfDaySchema,
   weeklyReviewReportSchema,
 } from '../types'
 
@@ -100,6 +107,84 @@ describe('editorial vocabulary', () => {
     expect(routinePatchSchema.safeParse({ morning_time: '08:30' }).success).toBe(true)
     expect(routinePatchSchema.safeParse({ morning_time: '08:30:00' }).success).toBe(true)
     expect(routinePatchSchema.safeParse({ slot_times: [] }).success).toBe(false)
+  })
+
+  it('refuses `status` and `owner_user_id` on a patch', () => {
+    // `status` moves only through `setRoutineStatus`, which records who stopped the routine and
+    // why and refuses to bring an archived one back. `owner_user_id` is the account the routine
+    // PUBLISHES and SPENDS as, set once at create — a settings PATCH that could move it would let
+    // a staff member point a client's routine at a different publisher.
+    expect(routinePatchSchema.safeParse({ status: 'archived' }).success).toBe(false)
+    expect(routinePatchSchema.safeParse({ status: 'active' }).success).toBe(false)
+    expect(
+      routinePatchSchema.safeParse({ owner_user_id: '11111111-1111-4111-8111-111111111111' }).success,
+    ).toBe(false)
+  })
+
+  it('validates the timezone at the WRITE boundary, not only when the clock is read', () => {
+    // Storing a typo makes the UTC fallback permanent, and a UTC day boundary is four hours early
+    // in the Gulf. This is the last place the client can still be told.
+    expect(ianaTimezoneSchema.safeParse('Asia/Dubai').success).toBe(true)
+    expect(ianaTimezoneSchema.safeParse('UTC').success).toBe(true)
+    expect(ianaTimezoneSchema.safeParse('Mars/Olympus_Mons').success).toBe(false)
+    expect(ianaTimezoneSchema.safeParse('GMT+4').success).toBe(false)
+    expect(routinePatchSchema.safeParse({ timezone: 'Asia/Duabi' }).success).toBe(false)
+  })
+
+  it('refuses a deadline that is not after the morning time, mirroring the DB CHECK', () => {
+    // Without this the pair reaches Postgres, comes back a 23514, and the API answers 500 for what
+    // is a form error the client can fix.
+    expect(routinePatchSchema.safeParse({ morning_time: '08:30', deadline_time: '11:00' }).success).toBe(true)
+    expect(routinePatchSchema.safeParse({ morning_time: '11:00', deadline_time: '08:30' }).success).toBe(false)
+    expect(routinePatchSchema.safeParse({ morning_time: '08:30', deadline_time: '08:30' }).success).toBe(false)
+    // One alone is checked by the database against the stored value, which is the only place that
+    // knows it — so a single-field patch must NOT be refused here.
+    expect(routinePatchSchema.safeParse({ deadline_time: '06:00' }).success).toBe(true)
+  })
+
+  it('uses ONE time validator, and it rejects hour 24', () => {
+    expect(timeOfDaySchema.safeParse('00:00').success).toBe(true)
+    expect(timeOfDaySchema.safeParse('23:59:59').success).toBe(true)
+    expect(timeOfDaySchema.safeParse('24:00').success).toBe(false)
+    expect(timeOfDaySchema.safeParse('12:60').success).toBe(false)
+    expect(timeOfDaySchema.safeParse('').success).toBe(false)
+    // The schema and the parser agree by construction: the schema IS the parser.
+    for (const value of ['24:00', '12:60', 'noon', '']) {
+      expect(parseTimeOfDay(value)).toBeNull()
+      expect(timeOfDaySchema.safeParse(value).success).toBe(false)
+    }
+    // And the item draft uses the same one, so a slot time cannot pass one gate and fail the other.
+    expect(planItemDraftSchema.safeParse({ headline: 'h', reason: 'r', slot_time: '24:00' }).success).toBe(false)
+    expect(planItemDraftSchema.safeParse({ headline: 'h', reason: 'r', slot_time: '21:00' }).success).toBe(true)
+  })
+
+  it('a PATCH schema injects no defaults', () => {
+    // ⚠ The defect: `formatPreferencesSchema.parse({ max_carousel_slides: 5 })` returns
+    // `prefer_clip_reel: true` as well. Sending that as a patch silently re-enables a preference the
+    // client turned off, in a request that looks like it only touched the slide count.
+    expect(formatPreferencesSchema.parse({ max_carousel_slides: 5 })).toEqual({
+      prefer_clip_reel: true,
+      max_carousel_slides: 5,
+    })
+    expect(formatPreferencesPatchSchema.parse({ max_carousel_slides: 5 })).toEqual({ max_carousel_slides: 5 })
+    expect(offLimitsPatchSchema.parse({ war_conflict: false })).toEqual({ war_conflict: false })
+    expect(routinePatchSchema.parse({ off_limits: { war_conflict: false } })).toEqual({
+      off_limits: { war_conflict: false },
+    })
+  })
+
+  it('the patch and full jsonb schemas describe the same fields', () => {
+    // Two hand-maintained lists would drift; both are built from one.
+    expect(Object.keys(formatPreferencesPatchSchema.shape).sort()).toEqual(
+      Object.keys(formatPreferencesSchema.shape).sort(),
+    )
+    expect(Object.keys(offLimitsPatchSchema.shape).sort()).toEqual([...OFF_LIMITS_KEYS].sort())
+  })
+
+  it('names the terminal plan statuses, and they are all real statuses', () => {
+    expect([...TERMINAL_PLAN_STATUSES].sort()).toEqual(['cancelled', 'completed', 'empty', 'failed'])
+    for (const status of TERMINAL_PLAN_STATUSES) expect(PLAN_STATUSES).toContain(status)
+    for (const status of TERMINAL_EXECUTION_STATUSES) expect(ITEM_EXECUTION_STATUSES).toContain(status)
   })
 
   it('keeps unknown keys on the record-shaped jsonb columns', () => {
