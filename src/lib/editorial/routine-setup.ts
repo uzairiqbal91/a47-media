@@ -88,6 +88,7 @@ import {
   sameBannedBeats,
 } from './off-limits'
 import { readStoredFootageAccounts, stampClearedFootageAccounts } from './footage-accounts'
+import { normalizePrimaryBeats } from './primary-beats'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
@@ -99,10 +100,17 @@ const TIER1_SOURCES_SECTION = 'section_9'
 const TIER1_SOURCES_FIELD = 'section_9.region_specific_tier1_sources'
 
 export { readStoredFootageAccounts, stampClearedFootageAccounts } from './footage-accounts'
-
-/** A beat is a topic label, not a paragraph. */
-export const PRIMARY_BEAT_MAX_CHARS = 60
-export const PRIMARY_BEATS_MAX = 12
+/**
+ * Re-exported for the server. The definitions live in `primary-beats.ts` because the WIZARD needs
+ * the two caps and this module reaches `node:dns` through `addWorkspaceFeed`'s SSRF-safe probe — a
+ * value import of two numbers from here put that in the browser bundle and broke the build. Only
+ * `npm run build` catches it; `tsc` and vitest are both green while it is true.
+ */
+export {
+  normalizePrimaryBeats,
+  PRIMARY_BEATS_MAX,
+  PRIMARY_BEAT_MAX_CHARS,
+} from './primary-beats'
 
 // ─── Reading what the interview needs ────────────────────────────────────────────────────────────
 
@@ -292,29 +300,6 @@ async function readInstagramConnection(
 }
 
 // ─── Normalising what the client typed ───────────────────────────────────────────────────────────
-
-/**
- * Chips, not prose. See the module docblock for why the shape is constrained at the write.
- *
- * Deduplicated case-insensitively so "Fintech" and "fintech" do not both reach a `CLIENT METADATA`
- * line; the FIRST spelling wins, because it is the one the client typed first and the casing is
- * theirs.
- */
-export function normalizePrimaryBeats(input: readonly unknown[]): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const raw of input) {
-    if (typeof raw !== 'string') continue
-    const beat = stripPromptTags(raw).replace(/\s+/g, ' ').trim().slice(0, PRIMARY_BEAT_MAX_CHARS)
-    if (!beat) continue
-    const key = beat.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(beat)
-    if (out.length >= PRIMARY_BEATS_MAX) break
-  }
-  return out
-}
 
 // ─── The save ────────────────────────────────────────────────────────────────────────────────────
 

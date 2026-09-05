@@ -36,7 +36,9 @@ import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { OFF_LIMITS_PROMPTS, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
 import { OFF_LIMITS_KEYS } from '@/lib/editorial/types'
-import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/routine-setup'
+// From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
+// import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
+import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import type { RoutineDraft } from '@/lib/editorial/routine-draft'
 

@@ -38,11 +38,8 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import {
-  loadRoutineSetupContext,
-  saveRoutineSetup,
-  PRIMARY_BEATS_MAX,
-} from '@/lib/editorial/routine-setup'
+import { loadRoutineSetupContext, saveRoutineSetup } from '@/lib/editorial/routine-setup'
+import { PRIMARY_BEATS_MAX } from '@/lib/editorial/primary-beats'
 import {
   ianaTimezoneSchema,
   offLimitsSchema,
