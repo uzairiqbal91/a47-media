@@ -87,6 +87,17 @@ export function todaySetupHref(workspaceId: string): string {
 export const TODAY_REVIEW_PARAM = 'review'
 
 /**
+ * The same value's name on the API — `GET /api/w/[ws]/today/review?week=YYYY-MM-DD`.
+ *
+ * Two names for one value, deliberately, and this is the only place either is spelled. The PAGE's
+ * URL is client-facing and has to say what the param selects (`/today?review=2026-08-31` reads);
+ * the ROUTE is already `/today/review`, where `?review=` would name itself twice. What must not
+ * differ is the VALIDATOR, so both readers are {@link readReviewWeek} and neither route parses a
+ * date of its own.
+ */
+export const REVIEW_WEEK_PARAM = 'week'
+
+/**
  * The Today page with its weekly review open at one week.
  *
  * A missing or unreadable week produces the bare route, exactly as {@link todayHref} does — except

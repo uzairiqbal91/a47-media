@@ -45,26 +45,39 @@ describe('the ?review= param is read, all the way from the bell to the store', (
     expect(card).toMatch(/<TodayWeeklyReview[\s\S]*week=\{reviewWeek\}/)
   })
 
-  it('the section sends it to the route, through the shared param name', () => {
+  it('the section sends it to the route under the ROUTE’s own param name', () => {
     const section = read('components/workspace/today/TodayWeeklyReview.tsx')
 
-    expect(section).toContain('TODAY_REVIEW_PARAM')
-    // The whole query string, asserted as one branch: a `toContain('TODAY_REVIEW_PARAM')` would
-    // still pass if the param were built and then never appended to the URL.
+    // The page's param is `?review=` and the route's is `?week=` — two names for one value, both
+    // spelled in `today-date-param.ts` and both read by the same validator. The rename is exactly
+    // where a hand-built string would break, so the whole query branch is asserted rather than the
+    // constant's name: a `toContain('REVIEW_WEEK_PARAM')` would still pass if the param were built
+    // and then never appended to the URL.
+    expect(section).toContain('REVIEW_WEEK_PARAM')
     expect(section).toMatch(
-      /week \? `\?\$\{TODAY_REVIEW_PARAM\}=\$\{encodeURIComponent\(week\)\}` : ''/,
+      /week \? `\?\$\{REVIEW_WEEK_PARAM\}=\$\{encodeURIComponent\(week\)\}` : ''/,
     )
     expect(section).toMatch(/fetch\(`\/api\/w\/\$\{workspaceId\}\/today\/review\$\{query\}`/)
   })
 
-  it('the GET route reads it, and refuses a repeated one', () => {
+  it('the GET route reads that same name, and refuses a repeated one', () => {
     const route = read('app/api/w/[workspaceId]/today/review/route.ts')
 
     expect(route).toContain('readReviewWeek')
     // `getAll`, not `get`: `get` returns the FIRST of a repeated param, which would silently pick
     // one where the reader is built to refuse.
-    expect(route).toMatch(/searchParams\.getAll\(TODAY_REVIEW_PARAM\)/)
+    expect(route).toMatch(/searchParams\.getAll\(REVIEW_WEEK_PARAM\)/)
     expect(route).toMatch(/loadWeeklyReviewView\([\s\S]*weekStart[\s\S]*\)/)
+  })
+
+  it('both spellings are read by ONE validator, so they cannot mean two things', () => {
+    const module = read('components/workspace/today/today-date-param.ts')
+    expect(module).toMatch(/export const TODAY_REVIEW_PARAM = 'review'/)
+    expect(module).toMatch(/export const REVIEW_WEEK_PARAM = 'week'/)
+    // One reader, one date check. Two parsers is how `?review=` and `?week=` start disagreeing
+    // about whether 29 February 2026 exists.
+    expect(read('app/api/w/[workspaceId]/today/review/route.ts')).toContain('readReviewWeek')
+    expect(read('app/w/[workspaceId]/today/page.tsx')).toContain('readReviewWeek')
   })
 
   it('the notification links here through the shared href builder, not a hand-built string', () => {

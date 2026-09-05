@@ -20,7 +20,12 @@
  * `REVOKE ALL … FROM anon, authenticated`, so a browser-session client raises Postgres 42501 rather
  * than returning an empty list. The read runs on `actor.client` after the human is authorised.
  *
- * ── `?review=` ──
+ * ── `?week=` ──
+ *
+ * The PAGE's deep link is `?review=`; this route's param is `?week=`, because the route is already
+ * `/today/review` and `?review=` there would name itself twice. Both spellings live in
+ * `today-date-param.ts` and both are read by the SAME `readReviewWeek`, so the two names can never
+ * mean two different things.
  *
  * `readReviewWeek` fails closed: a repeated param, or anything that is not a real calendar date,
  * resolves to no week — which means the latest report. That is the safe direction here, unlike
@@ -43,7 +48,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { loadWeeklyReviewView } from '@/lib/editorial/weekly-review'
-import { readReviewWeek, TODAY_REVIEW_PARAM } from '@/components/workspace/today/today-date-param'
+import { readReviewWeek, REVIEW_WEEK_PARAM } from '@/components/workspace/today/today-date-param'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -64,8 +69,8 @@ export async function GET(req: NextRequest, { params }: Params) {
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   // `searchParams.get` returns the FIRST of a repeated param. `getAll` is what lets the reader see
-  // `?review=a&review=b` and refuse it, rather than silently picking one.
-  const raw = req.nextUrl.searchParams.getAll(TODAY_REVIEW_PARAM)
+  // `?week=a&week=b` and refuse it, rather than silently picking one.
+  const raw = req.nextUrl.searchParams.getAll(REVIEW_WEEK_PARAM)
   const weekStart = readReviewWeek(raw.length > 1 ? raw : raw[0])
 
   // `canGenerate` is the SAME predicate that guards the route the button posts to — `isStaffActor`,

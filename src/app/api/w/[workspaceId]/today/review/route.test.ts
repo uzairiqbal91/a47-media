@@ -110,9 +110,9 @@ describe('GET /today/review', () => {
     expect(options?.requireOnboarded).not.toBe(true)
   })
 
-  it('passes the ?review= week through to the store', async () => {
+  it('passes the ?week= week through to the store', async () => {
     authorized()
-    await GET(req(`https://x/api/w/${WS}/today/review?review=2026-08-24`), { params })
+    await GET(req(`https://x/api/w/${WS}/today/review?week=2026-08-24`), { params })
     expect(loadWeeklyReviewViewMock).toHaveBeenCalledWith(expect.anything(), {
       workspaceId: WS,
       weekStart: '2026-08-24',
@@ -121,7 +121,7 @@ describe('GET /today/review', () => {
 
   it('refuses a REPEATED param rather than picking one of them', async () => {
     authorized()
-    await GET(req(`https://x/api/w/${WS}/today/review?review=2026-08-24&review=2026-08-31`), { params })
+    await GET(req(`https://x/api/w/${WS}/today/review?week=2026-08-24&week=2026-08-31`), { params })
     // `getAll`, not `get`. `get` returns the first, which silently answers a question the caller did
     // not ask — the whole fail-closed rule rides on this line.
     expect(loadWeeklyReviewViewMock).toHaveBeenCalledWith(expect.anything(), {
@@ -132,7 +132,7 @@ describe('GET /today/review', () => {
 
   it('treats an unreadable week as "the latest", not as an error', async () => {
     authorized()
-    const res = await GET(req(`https://x/api/w/${WS}/today/review?review=last-week`), { params })
+    const res = await GET(req(`https://x/api/w/${WS}/today/review?week=last-week`), { params })
     expect(res.status).toBe(200)
     expect(loadWeeklyReviewViewMock).toHaveBeenCalledWith(expect.anything(), {
       workspaceId: WS,

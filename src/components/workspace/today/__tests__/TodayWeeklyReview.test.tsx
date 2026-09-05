@@ -167,12 +167,14 @@ describe('the detail is sentences, not tiles', () => {
 })
 
 describe('the states that are not a report', () => {
-  it('asks for the ?review= week it was given', async () => {
+  it('asks the route for the week it was given, under the route’s own param name', async () => {
     serve(view())
     render(<TodayWeeklyReview workspaceId={WS} week="2026-08-24" />)
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(fetchMock.mock.calls[0][0]).toBe(`/api/w/${WS}/today/review?review=2026-08-24`)
+    // The page's deep link is `?review=`; the route's param is `?week=`. This is the hand-off where
+    // a hand-built URL would send the wrong name and silently get the latest report back.
+    expect(fetchMock.mock.calls[0][0]).toBe(`/api/w/${WS}/today/review?week=2026-08-24`)
   })
 
   it('renders NOTHING when the workspace has no routine', async () => {

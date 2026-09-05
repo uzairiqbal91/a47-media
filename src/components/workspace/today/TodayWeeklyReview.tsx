@@ -6,7 +6,7 @@ import { Loader2 } from 'lucide-react'
 
 import type { WeeklyReviewView } from '@/lib/editorial/weekly-review'
 
-import { TODAY_REVIEW_PARAM, todayReviewHref } from './today-date-param'
+import { REVIEW_WEEK_PARAM, todayReviewHref } from './today-date-param'
 import {
   answerSpeedSentence,
   bucketSentence,
@@ -88,7 +88,7 @@ export function TodayWeeklyReview({
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const query = week ? `?${TODAY_REVIEW_PARAM}=${encodeURIComponent(week)}` : ''
+      const query = week ? `?${REVIEW_WEEK_PARAM}=${encodeURIComponent(week)}` : ''
       const res = await fetch(`/api/w/${workspaceId}/today/review${query}`, {
         signal: controller.signal,
       })
