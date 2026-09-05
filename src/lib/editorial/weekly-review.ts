@@ -529,8 +529,11 @@ export async function buildWeeklyReview(
   const allTally = emptyTally()
   allTally.truncated = truncated
 
-  const weekTaskIds: string[] = []
-  const allTaskIds: string[] = []
+  // SETS, not arrays. Two plan items can carry the same `agent_task_id` — one agent turn that made
+  // two pieces — and a duplicated id would send the same ledger rows through the sum twice, which
+  // reads as a cost overrun that never happened.
+  const weekTaskIds = new Set<string>()
+  const allTaskIds = new Set<string>()
   const published: WeeklyReviewPiece[] = []
 
   for (const plan of plans) {
@@ -546,8 +549,8 @@ export async function buildWeeklyReview(
 
     for (const item of items) {
       if (item.agent_task_id) {
-        allTaskIds.push(item.agent_task_id)
-        if (inWeek) weekTaskIds.push(item.agent_task_id)
+        allTaskIds.add(item.agent_task_id)
+        if (inWeek) weekTaskIds.add(item.agent_task_id)
       }
       if (inWeek && item.execution_status === 'published' && published.length < MAX_PIECES_LISTED) {
         published.push({
@@ -582,10 +585,10 @@ export async function buildWeeklyReview(
     }
   }
 
-  const weekLedger = await readLedgerForTasks(client, routine.client_workspace_id, weekTaskIds)
+  const weekLedger = await readLedgerForTasks(client, routine.client_workspace_id, [...weekTaskIds])
   weekTally.ledgerUsd = weekLedger.usd
   weekTally.ledgerRows = weekLedger.rows
-  const allLedger = await readLedgerForTasks(client, routine.client_workspace_id, allTaskIds)
+  const allLedger = await readLedgerForTasks(client, routine.client_workspace_id, [...allTaskIds])
   allTally.ledgerUsd = allLedger.usd
   allTally.ledgerRows = allLedger.rows
 

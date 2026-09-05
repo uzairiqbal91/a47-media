@@ -573,6 +573,43 @@ describe('cost', () => {
     expect(report.week.cost.ledger_usd).toBe(0.25)
     expect(report.week.cost.ledger_rows).toBe(1)
   })
+
+  it('counts one agent task once when the same id lands in two read chunks', async () => {
+    const db = seedTypicalWeek()
+    const day = db.rows('daily_plans')[0].id as string
+
+    // One agent turn that made two pieces, far enough apart in the item list that the shared id
+    // falls in two different 50-id `in()` chunks. Within ONE chunk a duplicate is harmless —
+    // PostgREST returns each matching row once — so a two-item fixture would pass against the bug.
+    // Across chunks the same ledger row comes back twice and is summed twice, which reads as a cost
+    // overrun that never happened on exactly the busiest days.
+    for (let index = 0; index < 60; index += 1) {
+      db.rows('daily_plan_items').push(
+        item(day, {
+          position: 100 + index,
+          execution_status: 'published',
+          agent_task_id: index === 0 || index === 55 ? 'task-shared' : `task-${index}`,
+        }),
+      )
+    }
+    db.rows('workspace_cost_ledger').push({
+      id: 'l1',
+      client_workspace_id: WORKSPACE,
+      task_id: 'task-shared',
+      cost_usd: '1.000000',
+      provider: 'openrouter',
+      operation: 'x',
+    })
+
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    expect(report.week.cost.ledger_usd).toBe(1)
+    expect(report.week.cost.ledger_rows).toBe(1)
+  })
 })
 
 describe('medianOf', () => {
