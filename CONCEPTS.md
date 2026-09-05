@@ -614,6 +614,14 @@ One end-to-end generation job for a single piece of content: source article → 
 
 The exception is a post-step that produces the piece itself rather than decorating it: where the artifact *is* the output, the run stays in flight until that artifact lands, and completes only once it does. Such a run is not merely uncompleted, it is owed work, so it carries a status naming what it waits for and something outside the original request must be able to finish or fail it (the Reaper). The distinction to hold is decorative versus constitutive, not "post-step versus not" — reading it as the latter either completes a piece that does not exist yet, or strands one that does.
 
+### Daily plan
+The durable row a client's editorial routine writes each morning: the day's two to four picks with their reasons, formats and slot times, the stories passed over with the gate each failed, and two researched backups. It is the contract between three separate pieces of work that never share a process — the unattended morning run that writes it, the card the client answers, and the execution run that makes and publishes what was decided — which is why its whole lifecycle has to be readable from the row alone rather than inferred from an agent task's status.
+
+Its statuses distinguish outcomes that look alike from outside: **empty** is a thin day, a real editorial result, while **failed** means the morning run broke and nobody was told what today's plan was. Confirmation carries the same distinction — a plan confirmed by **silence** at the deadline is a day that went out unread, recorded as such per piece, and is not the same event as one a person confirmed.
+
+### Effective pick
+The pieces a daily plan will actually make: picks the client kept or left unanswered, plus any backup swapped in for a pick, at the position it inherited. An unanswered pick counts as kept because the routine's default is action — if nobody opens the card, the day still happens. Dropped picks, the picks a swap replaced, un-swapped backups, and the passed-over stories are all excluded. It answers what was *decided*, never what happened afterwards, so it reads no execution state; a decided piece can still be **held** rather than queued when the cap on what silence may publish is spent, or when it was risk-flagged and *nobody looked at it* — a pick the client explicitly kept, or a backup they swapped in, has been considered by a person and goes out even under a silent confirmation.
+
 ### Content output
 The produced piece a Run yields — its copy, caption, and the metadata describing any media attached to it. It is what the feed displays and what every publishing surface reads, and for non-regulated content it also carries the approval state the publish gate checks.
 
