@@ -51,7 +51,7 @@ Avatar tools remain registered (`catalogStatus: 'hidden'`) pending safe removal.
 | `get_workspace_status` | active | |
 | `review_content` | active | |
 | `list_content_feed` | active | |
-| `publish_content` | active | `gated` + headless-forbidden |
+| `publish_content` | active | `gated` + headless-forbidden; publishes through `publishContentOutputHeadless` (ENG-536), the one server-side publisher shared with `/api/social/post` and the daily routine. It never writes `content_output_posts` itself and never sets `review_status = 'published'` — settlement does that. |
 | `get_video_assembly` | active | |
 | `reorder_video_scenes` | active | |
 | `render_video` | active | |
@@ -183,7 +183,11 @@ Important invariants:
 - Workspace authorization is `created_by = actor OR is_staff(actor)` through `resolveWorkspaceActor()`.
 - Side-effect executors reauthorize the human actor on every call.
 - `agent_config.enabledTools` is enforced in the model tool list and again in executor code.
-- `publish_content` is gated and off by default.
+- `publish_content` is gated and off by default. It publishes through `publishContentOutputHeadless`
+  (`src/lib/social/publish-headless.ts`), which is also what `/api/social/post` and the ENG-529 daily
+  routine call — one gate stack, three callers. Making that function callable without a browser
+  session did NOT lift the tool's ban: an unattended publish is authorized by a recorded human
+  decision on a daily plan row, never by a model choosing to call a tool.
 - Raw provider request bodies, private args, authorization headers, and hook tokens must not be logged.
 - Public agent routes must not import private wait-token or Postgres effect-ledger primitives.
 
