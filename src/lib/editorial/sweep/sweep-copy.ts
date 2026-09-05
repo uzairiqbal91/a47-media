@@ -132,5 +132,3 @@ function sentence(raw: string): string {
   if (!trimmed) return 'No detail was recorded.'
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
 }
-
-export { sentence as asSentence }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { AgentTurnOutcome } from '@/lib/automation/agent-runner'
+import type { AgentTurnOutcome, RunWorkspaceAgentTurnParams } from '@/lib/automation/agent-runner'
 import { FAILURE_REASONS, HELD_REASONS } from '@/lib/editorial/types'
 
 import type { ClipReelRunner } from '../clip-reel-port'
@@ -24,8 +24,9 @@ const confirmed = () =>
 const queued = (overrides: Record<string, unknown> = {}) =>
   itemRow({ execution_status: 'queued', decision: 'keep', auto_approved: true, ...overrides } as never)
 
+/** Typed so `mock.calls[0][0]` is the real parameter object rather than an empty tuple. */
 function turnRunner(outcome: AgentTurnOutcome) {
-  return vi.fn(async () => outcome)
+  return vi.fn(async (_params: RunWorkspaceAgentTurnParams) => outcome)
 }
 
 const okTurn: AgentTurnOutcome = {
@@ -51,12 +52,7 @@ describe('the execution run (ENG-534)', () => {
 
     expect(summary).toMatchObject({ queued: 1, dispatched: 1, failed: 0 })
     expect(runAgentTurn).toHaveBeenCalledTimes(1)
-    const call = runAgentTurn.mock.calls[0][0] as {
-      workspaceId: string
-      ownerUserId: string
-      instruction: string
-      clientRequestId: string
-    }
+    const call = runAgentTurn.mock.calls[0][0]
     expect(call.workspaceId).toBe(WS)
     // The routine's owner, never the client who confirmed: this is the account that spends.
     expect(call.ownerUserId).toBe(OWNER)
@@ -112,7 +108,7 @@ describe('the execution run (ENG-534)', () => {
   it('claims the row BEFORE the agent call, so a second tick cannot dispatch it twice', async () => {
     const db = buildDb({ plans: [confirmed()], items: [queued()] })
     const seen: string[] = []
-    const runAgentTurn = vi.fn(async () => {
+    const runAgentTurn = vi.fn(async (_params: RunWorkspaceAgentTurnParams) => {
       seen.push(String(db.row('daily_plan_items', 'item-1')?.execution_status))
       return okTurn
     })
@@ -199,7 +195,7 @@ describe('the execution run (ENG-534)', () => {
     expect(String(told?.message)).toContain('made as a carousel instead')
 
     // And the agent was asked for a carousel, with the substitution stated in the instruction.
-    const call = runAgentTurn.mock.calls[0][0] as { instruction: string }
+    const call = runAgentTurn.mock.calls[0][0]
     expect(call.instruction).toContain('a carousel with 7 slides')
     expect(call.instruction).toContain('could not be used')
   })

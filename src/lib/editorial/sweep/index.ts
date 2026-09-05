@@ -105,5 +105,3 @@ export async function runEditorialSweep(
     durationMs: clock() - startedAtMs,
   }
 }
-
-export { EDITORIAL_SWEEP_BUDGET_MS, SWEEP_SLICES } from './sweep-context'

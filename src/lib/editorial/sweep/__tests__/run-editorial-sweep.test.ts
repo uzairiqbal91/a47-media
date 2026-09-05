@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { AgentTurnOutcome } from '@/lib/automation/agent-runner'
-import type { PublishHeadlessResult } from '@/lib/social/publish-headless'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import type { AgentTurnOutcome, RunWorkspaceAgentTurnParams } from '@/lib/automation/agent-runner'
+import type { PublishHeadlessInput, PublishHeadlessResult } from '@/lib/social/publish-headless'
 
 import { runEditorialSweep } from '../index'
 import { NOW, WS, buildDb, fakeClient, itemRow, planRow } from './world'
@@ -46,8 +48,8 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
       ],
     })
     const deps = {
-      runAgentTurn: vi.fn(async () => okTurn),
-      publish: vi.fn(async () => okPublish),
+      runAgentTurn: vi.fn(async (_params: RunWorkspaceAgentTurnParams) => okTurn),
+      publish: vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => okPublish),
     }
 
     // ONE tick, and the day moves exactly as far as the order allows: confirmed, queued,
@@ -75,10 +77,10 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
   it('one failing sweep does not stop the others, and the tick says which broke', async () => {
     const db = buildDb({ plans: [planRow()], items: [itemRow({ id: 'item-1' } as never)] })
     const deps = {
-      runAgentTurn: vi.fn(async () => {
+      runAgentTurn: vi.fn(async (_params: RunWorkspaceAgentTurnParams) => {
         throw new Error('the durable runtime is down')
       }),
-      publish: vi.fn(async () => okPublish),
+      publish: vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => okPublish),
     }
 
     const summary = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps })
@@ -95,7 +97,7 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
 
   it('reports how many routines it was scoped to, and spends nothing when there are none', async () => {
     const db = buildDb({ routines: [], plans: [], items: [] })
-    const deps = { runAgentTurn: vi.fn(async () => okTurn), publish: vi.fn(async () => okPublish) }
+    const deps = { runAgentTurn: vi.fn(async (_params: RunWorkspaceAgentTurnParams) => okTurn), publish: vi.fn(async () => okPublish) }
 
     const summary = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps })
 
@@ -112,7 +114,7 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
       now: NOW,
       clock: () => 0,
       deps: {
-        runAgentTurn: vi.fn(async () => {
+        runAgentTurn: vi.fn(async (_params: RunWorkspaceAgentTurnParams) => {
           throw new Error('boom')
         }),
       },
@@ -127,10 +129,10 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
 
   it('scopes every sweep to the workspace the plan belongs to', async () => {
     const db = buildDb({ plans: [planRow()], items: [itemRow({ id: 'item-1' } as never)] })
-    const runAgentTurn = vi.fn(async () => okTurn)
+    const runAgentTurn = vi.fn(async (_params: RunWorkspaceAgentTurnParams) => okTurn)
 
     await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps: { runAgentTurn } })
 
-    expect((runAgentTurn.mock.calls[0][0] as { workspaceId: string }).workspaceId).toBe(WS)
+    expect(runAgentTurn.mock.calls[0][0].workspaceId).toBe(WS)
   })
 })

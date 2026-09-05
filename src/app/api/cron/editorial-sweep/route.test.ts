@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import vercelConfig from '../../../../../vercel.json'
 
-const sweepMock = vi.fn(async () => ({
+const sweepMock = vi.fn(async (_client: unknown, _options?: unknown) => ({
   now: '2026-09-06T12:00:00.000Z',
   routines: 2,
   deadline: { due: 1, confirmed: 1, repaired: 0, queued: 3, held: 1, skipped: 0, failed: 0 },

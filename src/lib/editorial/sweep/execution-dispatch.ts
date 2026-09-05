@@ -4,12 +4,7 @@ import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store
 import { FAILURE_REASONS, HELD_REASONS, failureReason } from '@/lib/editorial/types'
 
 import { stampApprovalFromPlan } from './approve-from-plan'
-import {
-  clipReelUnavailable,
-  resolveClipReelRunner,
-  type ClipReelOutcome,
-  type ClipReelRunner,
-} from './clip-reel-port'
+import { resolveClipReelRunner, type ClipReelOutcome, type ClipReelRunner } from './clip-reel-port'
 import {
   agentFormatFor,
   buildExecutionInstruction,
@@ -515,6 +510,3 @@ async function failItem(
   })
   return 'failed'
 }
-
-/** Re-exported so a caller can assert the default is the unavailable one while ENG-535 is unmerged. */
-export { clipReelUnavailable }

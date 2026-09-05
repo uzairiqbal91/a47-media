@@ -130,7 +130,7 @@ export interface SweepItem {
 }
 
 /** Plans by id, in one read. */
-export async function listPlansByIds(
+async function listPlansByIds(
   service: SupabaseClient,
   ids: string[],
 ): Promise<Map<string, DailyPlanRow>> {

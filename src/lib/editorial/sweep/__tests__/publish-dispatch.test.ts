@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import type { SupabaseClient } from '@supabase/supabase-js'
+
 import { FAILURE_REASONS, HELD_REASONS } from '@/lib/editorial/types'
-import type { PublishHeadlessResult } from '@/lib/social/publish-headless'
+import type { PublishHeadlessInput, PublishHeadlessResult } from '@/lib/social/publish-headless'
 
 import { actionForRefusal, runPublishDispatch } from '../publish-dispatch'
 import {
@@ -58,12 +60,12 @@ const refusal = (
 describe('publish dispatch at the slot time (ENG-534)', () => {
   it('hands a due piece to the publisher with the recorded decision as its authority', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
-    const publish = vi.fn(async () => ok)
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
 
     const summary = await runPublishDispatch(await buildContext(db), { publish })
 
     expect(summary).toMatchObject({ due: 1, dispatched: 1 })
-    const input = publish.mock.calls[0][1] as Record<string, unknown>
+    const input = publish.mock.calls[0][1]
     expect(input).toMatchObject({
       contentOutputId: 'out-1',
       workspaceId: WS,
@@ -94,11 +96,11 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
       plans: [confirmed({ confirmation_kind: 'human', confirmed_by: CLIENT })],
       items: [made({ decided_by: CLIENT, format: 'clip_reel', format_delivered: 'clip_reel' })],
     })
-    const publish = vi.fn(async () => ok)
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
 
     await runPublishDispatch(await buildContext(db), { publish })
 
-    const input = publish.mock.calls[0][1] as Record<string, unknown>
+    const input = publish.mock.calls[0][1]
     expect(input).toMatchObject({ actorUserId: CLIENT, publisherUserId: OWNER, placement: 'reels' })
     expect(input.reason).toMatchObject({ decisionKind: 'human' })
   })
@@ -108,7 +110,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
       plans: [confirmed()],
       items: [made({ slot_at: '2026-09-06T17:00:00.000Z' })],
     })
-    const publish = vi.fn(async () => ok)
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
 
     const summary = await runPublishDispatch(await buildContext(db), { publish })
 
@@ -124,7 +126,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
       plans: [confirmed()],
       items: [made()],
     })
-    const publish = vi.fn(async () => ok)
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
 
     const summary = await runPublishDispatch(await buildContext(db), { publish })
 
@@ -139,7 +141,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
       plans: [confirmed()],
       items: [made()],
     })
-    const publish = vi.fn(async () => ok)
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
 
     const summary = await runPublishDispatch(await buildContext(db), { publish })
 
@@ -153,7 +155,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
 
   it('HOLDS a piece with no connected Instagram, in the publisher’s own words', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
-    const publish = vi.fn(async () =>
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
       refusal('no_connection', 'Instagram is not connected for this client. Connect it in the client’s Connectors tab.'),
     )
 
@@ -170,7 +172,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
 
   it('HOLDS a regulated client’s piece for its independent approver', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
-    const publish = vi.fn(async () =>
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
       refusal('compliance_blocked', 'This content requires an independent approval before publishing.'),
     )
 
@@ -186,7 +188,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
 
   it('LEAVES a piece publishing when the provider response was lost', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
-    const publish = vi.fn(async () =>
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
       refusal('provider_error', 'the post was submitted but the provider response was lost', 'unknown'),
     )
 
@@ -201,7 +203,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
 
   it('LEAVES a piece publishing when the publisher THREW', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
-    const publish = vi.fn(async () => {
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => {
       throw new Error('socket hang up')
     })
 
@@ -214,7 +216,7 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
 
   it('FAILS a piece a gate refused, with the gate’s own sentence', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
-    const publish = vi.fn(async () =>
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
       refusal('approval_gate', 'This content requires approval before publishing.'),
     )
 
@@ -245,7 +247,9 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
     const ctx = await buildContext(db)
 
-    await runPublishDispatch(ctx, { publish: vi.fn(async () => ok) })
+    await runPublishDispatch(ctx, {
+      publish: vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok),
+    })
     await ctx.ledger.closeAll()
 
     const runs = db.rows('editorial_routine_runs')

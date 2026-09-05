@@ -245,13 +245,6 @@ export const clipReelRunner: ClipReelRunner = async (request) => {
   }
 }
 
-/** A runner that refuses everything. Used by tests that assert the fallback, never in production. */
-export const clipReelUnavailable: ClipReelRunner = async () => ({
-  ok: false,
-  stage: 'material',
-  reason: 'no clip compositor is configured',
-})
-
 export function resolveClipReelRunner(): ClipReelRunner {
   return clipReelRunner
 }
