@@ -18,8 +18,15 @@ The **raw provider call is proven.** Three live tasks succeeded on 2026-08-25/26
 | `37ebd957-41d0-4f10-8f6f-bba9543f9f3c` | Flat endpoint + existing key accept `wan3.0-video`; `video_url` host is `oss-accelerate.aliyuncs.com` |
 | `415658ec-a95c-4986-9a8b-9c3066335d22` | The exact payload `buildWanOptions()`/`submitWanJob()` emit — incl. `prompt_extend: false`, `negative_prompt`, `ratio` — is accepted |
 | `8e8ee1b9-7102-46d3-9541-5a92c0d3f82b` | 30s ceiling is real (`output_video_duration: 30.0`) |
+| `ce2dd9e9-cf54-4040-ab27-4fcf85556e31` | `reference_video` is accepted; a 1s input plus 2s output completed and returned both authoritative usage durations |
 
-**Our pipeline is NOT proven.** Nothing above went through the submit route, the credit deduction,
+**Our reference-video billing pipeline is NOT yet proven end to end.** The reference-video smoke
+task above proves the provider payload and usage fields, but it did not go through the submit route,
+credit deduction, successful-completion reconciliation, or storage download. The earlier image-based
+R2V validation below did exercise the existing pipeline, but not the new video-input refund delta.
+Do not treat the smoke task as a substitute for post-deployment pipeline verification.
+
+The original raw-provider tasks likewise did not go through the submit route, the credit deduction,
 the poll cron, storage download, or the refund path. That is what this runbook covers. Do not
 treat the smoke tasks as a substitute.
 
