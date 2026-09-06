@@ -48,6 +48,14 @@ vi.mock('@/lib/ai/gemini-video-provider', () => ({
   reconcileGeminiCredit: vi.fn(async () => undefined),
 }))
 
+vi.mock('@/lib/ai/dashscope-video-provider', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  submitWanJob: vi.fn(async (_model: unknown, _input: unknown, opts: unknown) => {
+    state.submitted.push(opts)
+    return 'wan-task-1'
+  }),
+}))
+
 import { POST } from './route'
 
 function serviceClient() {
@@ -227,5 +235,30 @@ describe('POST /api/ai-videos persisted options', () => {
     // last-write-wins, so `img_url` — never ownership-checked — is what buildWanInput submitted.
     expect(options.imgUrl).toBe(OWN('checked.png'))
     expect(JSON.stringify(options)).not.toContain('attacker.example')
+  })
+
+  it('clamps a crafted WAN 3.0 T2V duration to 15 seconds before persistence and submission', async () => {
+    const options = await storedOptions({
+      model: 'wan3.0-t2v',
+      options: { duration: 30, resolution: '1080P' },
+    })
+
+    expect(options.duration).toBe(15)
+    expect(options.resolution).toBe('1080P')
+    expect(state.submitted).toEqual([expect.objectContaining({ duration: 15, resolution: '1080P' })])
+  })
+
+  it('clamps a crafted WAN 3.0 R2V duration to its 10-second ceiling', async () => {
+    const options = await storedOptions({
+      model: 'wan3.0-r2v',
+      options: {
+        duration: 30,
+        resolution: '720P',
+        media: [{ type: 'image', url: OWN('reference.png') }],
+      },
+    })
+
+    expect(options.duration).toBe(10)
+    expect(state.submitted).toEqual([expect.objectContaining({ duration: 10, resolution: '720P' })])
   })
 })

@@ -166,6 +166,17 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
+  it('rejects WAN 3.0 480P before credits', async () => {
+    const response = await POST(request({
+      model: 'wan3.0-t2v',
+      options: { resolution: '480P' },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Resolution must be one of: 720P, 1080P' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
   it('rejects inconsistent Seedance reference type and role before credits', async () => {
     const response = await POST(request({
       model: 'seedance-2-0',

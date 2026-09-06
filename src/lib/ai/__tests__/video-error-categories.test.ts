@@ -42,4 +42,15 @@ describe('video error model labels', () => {
 
     expect(error.suggestion).toContain('This model does not allow')
   })
+
+  it('explains provider copyright and brand rejections', () => {
+    const error = categorizeVideoError(
+      'Your prompt may reference copyrighted characters or brands. Please rephrase without IP references.',
+      'wan3.0-t2v',
+    )
+
+    expect(error.label).toBe('Copyrighted character or brand detected')
+    expect(error.suggestion).toContain('Remove copyrighted character names')
+    expect(error.suggestion).toContain('describe the original look')
+  })
 })

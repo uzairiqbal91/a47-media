@@ -23,6 +23,28 @@ The **raw provider call is proven.** Three live tasks succeeded on 2026-08-25/26
 the poll cron, storage download, or the refund path. That is what this runbook covers. Do not
 treat the smoke tasks as a substitute.
 
+## Local pre-PR validation — 2026-09-04
+
+The application pipeline was exercised locally against the configured Supabase and DashScope
+services. These rows passed through the real submit, poll, storage and billing paths:
+
+| Check | Generation ID | Result |
+|---|---|---|
+| Wan 3.0 T2V, 5s/720P | `d2e1eed8-f546-45bc-8493-bdf9fb072203` | Completed; stored video; 5 credits |
+| Wan 3.0 I2V, 5s/720P | `d3e1a574-a347-42e1-bde7-1c42d135f287` | Completed; stored video; 5 credits |
+| Wan 3.0 R2V, 5s/720P | `3223b6ea-6b79-48ac-87ce-d2de3b0d9f06` | Completed; stored video; 5 credits |
+| Wan 2.7 T2V regression, 5s/720P | `0eb1b64e-00b3-463f-a376-fc96ce598d3c` | Completed; stored video; 5 credits |
+| HappyHorse 1.1 T2V regression, 5s/720P | `afb38d83-9e1d-4ab6-8d9b-36c796522804` | Completed; stored video; 5 credits |
+| Wan 3.0 IP-policy rejection | `e16eb397-4f1d-42df-af17-b74ed66a3534` | Failed with provider context; `credits_refunded = true` |
+
+The development submit log confirmed `model: "wan3.0-video"` on the wire for a Wan 3.0
+submission, while registry tests pin that wire model for all three product modes. Route tests
+additionally pin the 15s T2V/I2V ceiling, 10s R2V ceiling, 720P/1080P-only choices, and
+pre-credit rejection of 480P.
+
+This evidence clears the hidden integration PR. Production deployment/migration verification and
+the separate un-hide gate below remain distinct steps.
+
 ## Prerequisites
 
 - [ ] Migration `supabase/migrations/20260826_add_wan3_video_models.sql` applied to prod **by hand
