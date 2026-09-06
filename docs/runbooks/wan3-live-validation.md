@@ -161,9 +161,12 @@ provider-client change was needed beyond the wire-model read above.
   an entire Starter pack on one mis-click. Withheld on blast radius, not capability.
 - **480P.** Verified working; omitted because our credit rate is resolution-only and integer, so
   480P would bill identically to 720P at 1 cr/s — pricing a draft tier as a delivery tier.
-- `last_frame`, `reference_video`, `reference_audio`, `file` (document-to-video), `link`
-  (webpage-to-video). Note `reference_video` bills its input seconds against the same 30s budget,
-  so admitting it needs a Seedance-style provider-cost floor first.
+- `last_frame`, `reference_audio`, `file` (document-to-video), `link` (webpage-to-video).
+
+`reference_video` is admitted with one product upload (the provider allows up to five). The API
+reserves against the full 15-second input cap, then reconciles once to DashScope's successful-task
+`input_video_duration + output_video_duration`. The browser duration is validation metadata only;
+it never reduces the wallet hold.
 
 ### Provider cost and margin
 
@@ -175,13 +178,16 @@ provider-client change was needed beyond the wire-model read above.
 
 - Flat rate — audio is **not** surcharged (contrast Kling, where audio is +50%), so there is no
   margin trap in leaving it on.
-- Reference **images** are not billed. Reference **video** is (see above); v1 accepts reference
-  images only, so the flat per-output-second credit rate holds.
+- Reference **images** are not billed. Reference **video** uses Alibaba's documented combined
+  input/output duration. Credits apply the repository's 30% provider-cost margin floor against
+  list price, not the temporary discount; unused held credits are refunded after success.
 - Model supports 2–30s output and a `-1` "smart duration" mode; we cap at Wan 2.7's ceilings.
 
-Margin at the flat product rate (Starter, $0.25/credit): **720P ≈ 60%** (1 cr/s vs $0.10/s cost),
-**1080P ≈ 60%** (2 cr/s vs $0.20/s). Both clear the 30% floor, so Wan 3.0 needed no repricing —
-note 1080P is thinner than Wan 2.7's ~70% because Wan 3.0 costs $0.20/s there against 2.7's $0.15.
+Output-only margin at the flat product rate (Starter, $0.25/credit): **720P ≈ 60%**
+(1 cr/s vs $0.10/s cost), **1080P ≈ 60%** (2 cr/s vs $0.20/s). Reference-video jobs use the
+cost floor instead: `ceil(list-price provider cost / $0.1167 provider budget per credit)`, where
+`$0.1167 = cheapest $0.1667 credit × 70%`. Rounding up preserves at least 30% provider-cost gross
+margin even on the cheapest credit pack.
 
 Verified live 2026-08-25/26 (ENG-417): tasks `37ebd957-…` (480P/2s), `415658ec-…` (full pipeline
 payload incl. `prompt_extend` + `negative_prompt`), `8e8ee1b9-…` (30s ceiling, returned

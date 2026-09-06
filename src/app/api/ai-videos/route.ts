@@ -8,7 +8,7 @@ import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-vide
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -224,6 +224,8 @@ export async function POST(req: NextRequest) {
   const safeOptions = (options && typeof options === 'object' && !Array.isArray(options))
     ? (options as Record<string, unknown>)
     : {}
+  let hasWan3VideoReference = false
+  let wan3ReferenceVideoDurationSec = 0
 
   const negativePromptStr = (typeof negativePrompt === 'string' ? negativePrompt : undefined)
 
@@ -242,11 +244,35 @@ export async function POST(req: NextRequest) {
       }
     }
     if (modelConfig.requiresReferences && Array.isArray(safeOptions.media)) {
-      const media = safeOptions.media as Array<{ url?: string }>
-      for (const m of media) {
-        if (typeof m.url !== 'string' || !isOwnSupabaseUpload(m.url, user.id)) {
-          return NextResponse.json({ error: 'Reference image URLs must be uploaded through the upload endpoint' }, { status: 400 })
+      const media = safeOptions.media as unknown[]
+      for (const entry of media) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          return NextResponse.json({ error: 'Each reference must be an object with a URL' }, { status: 400 })
         }
+        const m = entry as Record<string, unknown>
+        if (typeof m.url !== 'string' || !isOwnSupabaseUpload(m.url, user.id)) {
+          return NextResponse.json({ error: 'Reference URLs must be uploaded through the upload endpoint' }, { status: 400 })
+        }
+        if (model === 'wan3.0-r2v') {
+          const isVideo = m.type === 'video' || m.type === 'reference_video'
+          const isImage = m.type === 'image' || m.type === 'reference_image'
+          if (!isVideo && !isImage) {
+            return NextResponse.json({ error: 'WAN 3.0 references must be images or videos' }, { status: 400 })
+          }
+          if (isVideo) {
+            if (typeof m.durationSec !== 'number'
+              || !Number.isFinite(m.durationSec)
+              || m.durationSec < 1
+              || m.durationSec > 15) {
+              return NextResponse.json({ error: 'Reference video duration must be between 1 and 15 seconds' }, { status: 400 })
+            }
+            hasWan3VideoReference = true
+            wan3ReferenceVideoDurationSec += m.durationSec
+          }
+        }
+      }
+      if (wan3ReferenceVideoDurationSec > 15) {
+        return NextResponse.json({ error: 'Combined reference video duration must not exceed 15 seconds' }, { status: 400 })
       }
     }
     const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
@@ -590,6 +616,9 @@ export async function POST(req: NextRequest) {
   // Calculate total credit cost (model-aware)
   // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
   const billableDuration = duration === -1 ? 15 : duration
+  if (hasWan3VideoReference && wan3ReferenceVideoDurationSec + billableDuration > 30) {
+    return NextResponse.json({ error: 'WAN 3.0 input and output video duration must not exceed 30 seconds' }, { status: 400 })
+  }
   const seedance25Tier = model === 'seedance-2-5'
     ? classifySeedance25InputTier(validatedReferences)
     : undefined
@@ -599,7 +628,12 @@ export async function POST(req: NextRequest) {
   )
   const perVideoCost = seedance25Tier
     ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec)
-    : calculateVideoCreditCost(model, billableDuration, resolution, hasSeedanceVideoReference ? 15 : 0)
+    : calculateVideoCreditCost(
+      model,
+      billableDuration,
+      resolution,
+      hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? 15 : 0,
+    )
   const totalCost = perVideoCost * quantity
 
   // Upfront credit deduction

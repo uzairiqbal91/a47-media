@@ -12,6 +12,7 @@ import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
+import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -96,7 +97,7 @@ export async function GET(
 
       // Provider dispatch for polling
       const rowProvider = (row as Record<string, unknown>).provider as string | undefined
-      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string; completionTokens?: number; totalTokens?: number }
+      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string; completionTokens?: number; totalTokens?: number; inputVideoDuration?: number; outputVideoDuration?: number }
       let klingObservedSec: number | undefined // provider-reported output duration, for reconcile
 
       if (rowProvider === 'dashscope') {
@@ -110,6 +111,8 @@ export async function GET(
           videoUrl: wanResult.videoUrl,
           errorMessage: wanResult.errorMessage ? getDashScopeUserMessage(wanResult.errorCode) : undefined,
           errorCode: wanResult.errorCode,
+          inputVideoDuration: wanResult.inputVideoDuration,
+          outputVideoDuration: wanResult.outputVideoDuration,
         }
       } else if (rowProvider === 'kling') {
         // ENG-205 U7: before this branch existed, anything not-dashscope fell through to
@@ -179,6 +182,8 @@ export async function GET(
           // bills by output; no-op for other Kling modes). Post-CAS — this leg won.
           if (rowProvider === 'kling') {
             await reconcileKlingCompletion(serviceClient, row, row.model as string, resolutionFromOptions(row.options), klingObservedSec)
+          } else if (rowProvider === 'dashscope') {
+            await reconcileWan3Completion(serviceClient, row, result.inputVideoDuration, result.outputVideoDuration)
           } else if (rowProvider === 'byteplus') {
             if (row.model === 'seedance-2-5') await reconcileSeedance25Completion(serviceClient, row, result.totalTokens)
             else await reconcileSeedanceCompletion(serviceClient, row, result.completionTokens)

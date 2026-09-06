@@ -76,6 +76,8 @@ export interface WanPollResult {
   videoUrl?: string
   errorMessage?: string
   errorCode?: string
+  inputVideoDuration?: number
+  outputVideoDuration?: number
 }
 
 // ============================================================
@@ -138,8 +140,16 @@ export function buildWanInput(
   if (modelConfig && 'requiresReferences' in modelConfig && modelConfig.requiresReferences && Array.isArray(safeOpts.media)) {
     const rawMedia = safeOpts.media as Array<{ type: string; url: string; name: string }>
     const media = rawMedia.map(m => {
-      const mappedType = m.type === 'image' ? 'reference_image' : m.type
-      return { ...m, type: ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image' }
+      const mappedType = m.type === 'image'
+        ? 'reference_image'
+        : m.type === 'video' && model === 'wan3.0-r2v'
+          ? 'reference_video'
+          : m.type
+      return {
+        type: ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image',
+        url: m.url,
+        name: m.name,
+      }
     })
     return { prompt, negative_prompt: negativePrompt, media }
   }
@@ -297,5 +307,11 @@ export async function pollWanJob(taskId: string): Promise<WanPollResult> {
     videoUrl: status === 'completed' ? (data.output?.video_url as string | undefined) : undefined,
     errorMessage,
     errorCode,
+    inputVideoDuration: status === 'completed' && Number.isFinite(data.usage?.input_video_duration)
+      ? Number(data.usage.input_video_duration)
+      : undefined,
+    outputVideoDuration: status === 'completed' && Number.isFinite(data.usage?.output_video_duration)
+      ? Number(data.usage.output_video_duration)
+      : undefined,
   }
 }

@@ -737,10 +737,8 @@ export const AI_VIDEO_MODELS = {
         default: '16:9',
       },
       duration: {
-        // 10s, matching wan2.7-r2v. Wan 3.0 bills reference-VIDEO seconds against the same
-        // 30s budget as the output (input + output <= 30s), but v1 accepts reference IMAGES
-        // only, which Wan 3.0 does not bill — so the flat per-output-second credit rate holds.
-        // Admitting reference_video would need the Seedance-style provider-cost floor first.
+        // 10s, matching wan2.7-r2v. Reference-video input is reserved at its 15s provider
+        // cap and reconciled to DashScope's server-reported input/output durations.
         label: 'Duration',
         type: 'range' as const,
         min: 2,
@@ -1321,7 +1319,13 @@ const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<Model
   'seedance-2-0-mini': { '720p': 0.04536 },
 }
 
+const WAN3_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<string, number>> = {
+  '720p': 0.10,
+  '1080p': 0.20,
+}
+
 export const SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS = 15
+export const WAN3_REFERENCE_VIDEO_HOLD_SECONDS = 15
 export const SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS = 9
 
 export function calculateVideoCreditCost(
@@ -1335,16 +1339,19 @@ export function calculateVideoCreditCost(
   const is1080 = resolution === '1080P' || resolution === '1080p'
   const rate = is1080 ? 2 : 1
   const outputOnlyCost = duration * rate
-  if (!isSeedance2(model) || inputVideoDuration <= 0) return outputOnlyCost
+  if (inputVideoDuration <= 0) return outputOnlyCost
 
   const normalizedResolution = resolution.toLowerCase()
-  const providerUsdPerSecond = SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND[model as ModelId]?.[normalizedResolution]
+  const providerUsdPerSecond = model === 'wan3.0-r2v'
+    ? WAN3_PROVIDER_USD_PER_COMBINED_SECOND[normalizedResolution]
+    : isSeedance2(model)
+      ? SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND[model as ModelId]?.[normalizedResolution]
+      : undefined
   if (!providerUsdPerSecond) return outputOnlyCost
 
-  const combinedSeconds = Math.max(
-    duration + inputVideoDuration,
-    SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS,
-  )
+  const combinedSeconds = isSeedance2(model)
+    ? Math.max(duration + inputVideoDuration, SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS)
+    : duration + inputVideoDuration
   return Math.max(
     outputOnlyCost,
     Math.ceil(combinedSeconds * providerUsdPerSecond / NET_PROVIDER_BUDGET_PER_CREDIT_USD),
