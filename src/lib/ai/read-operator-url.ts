@@ -173,6 +173,72 @@ export interface ReadOperatorUrlOptions {
    * misses. Exhausting it is a NAMED refusal, never a silent stop.
    */
   fetchBudget?: { remaining: number }
+  /**
+   * ENG-568 — the video adapter, injected.
+   *
+   * ── Why a video may be a source at all ──
+   * The comment on `exemptSocialHost` below says the exemption "only buys something when we have a
+   * way to actually read the host", and ends: *adding an adapter is what should widen this — not
+   * adding a host to a list*. This is that adapter. A TikTok, an Instagram reel or a YouTube video
+   * the OPERATOR pasted is read by the watch path, and its transcript is the text — the same shape
+   * as the X adapter above, where "the post text IS the body".
+   *
+   * ── Why it is injected rather than imported ──
+   * Reading a video means Apify, ffmpeg and a paid Gemini call, and it is METERED. Importing that
+   * from here would put a vendor stack and a credit charge behind a function whose job is to fetch a
+   * page, and would make this module untestable without mocking three vendors. Injection also means
+   * the capability is absent by default: every caller that does not pass one — the clip-reel path,
+   * the automation pipeline — keeps today's behaviour, where these hosts are refused.
+   *
+   * ── Why `handles` is separate from `read` ──
+   * So the decision "is this a video URL" costs nothing and happens before any spend, and so this
+   * module needs no import from the acquisition layer to make it.
+   */
+  videoReader?: OperatorVideoReader
+}
+
+/** What the watch path gives back for a pasted video, in the shape a source needs. */
+export interface OperatorVideoRead {
+  /** The spoken words. This is the source text; a video with no speech is not a source. */
+  transcript: string
+  platform: 'youtube' | 'tiktok' | 'instagram'
+  /** `@handle` or the channel/author name, used as the outlet label. */
+  author?: string
+  /** The platform's own caption. Context that rides ahead of the transcript, never a claim. */
+  caption?: string
+  /** ISO 8601, when the platform reports one. */
+  postedAt?: string
+  /** The canonical public URL of the video, as the platform reports it. Never a signed URL. */
+  canonicalUrl: string
+}
+
+export interface OperatorVideoReader {
+  /** Pure and free: does the watch path recognise this URL? Decided BEFORE any spend. */
+  handles: (url: string) => boolean
+  /** Watch it. A refusal names an existing failure reason so the operator gets one vocabulary. */
+  read: (url: string) => Promise<
+    | { ok: true; video: OperatorVideoRead }
+    | { ok: false; reason: OperatorReadFailureReason }
+  >
+}
+
+/**
+ * Flatten a transcript into the single-line shape a persisted excerpt takes.
+ *
+ * `buildSynthesisInput` relies on byte parity between the writer's corpus and the persisted excerpt,
+ * and `scrubStructural` collapses `\r\n\t` on the way in — so a transcript with its own line breaks
+ * would be one string in the prompt and a different one in the row. Collapsing here, once, at the
+ * point the text is made, is what keeps those two identical.
+ */
+function collapseTranscript(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** "@handle on TikTok" — a video's closest thing to a headline, and what the excerpt scores against. */
+function videoHeadline(video: OperatorVideoRead): string {
+  const platformLabel = video.platform === 'youtube' ? 'YouTube' : video.platform === 'tiktok' ? 'TikTok' : 'Instagram'
+  const who = (video.author ?? '').trim()
+  return who ? `${who} on ${platformLabel}` : `A video on ${platformLabel}`
 }
 
 /** A readable host label from a URL, mirroring the research path's `sourceNameFromUrl`. */
@@ -278,6 +344,49 @@ export async function readOperatorUrl(
   // all. Both still run: this one on the URL we were handed, the verifier's on where we land.
   if (trust !== 'operator' && isSocialHost(url)) {
     return { ok: false, url, finalUrl: url, reason: 'social_host', httpStatus: null }
+  }
+
+  // ── ENG-568: a video the OPERATOR pasted, read by the watch path ──
+  //
+  // Trust-gated to `operator` for the same reason the X adapter's exemption is: the operator named
+  // this video, and a link FOLLOWED out of a post did not. A hostile post must not be able to make
+  // us spend a paid watch on a video it chose, so a followed destination falls through to the
+  // generic path and is refused by the social-host rule below exactly as before.
+  if (trust === 'operator' && opts.videoReader?.handles(url)) {
+    const watched = await opts.videoReader.read(url)
+    if (!watched.ok) {
+      return { ok: false, url, finalUrl: url, reason: watched.reason, httpStatus: null }
+    }
+    const transcript = collapseTranscript(watched.video.transcript)
+    if (!transcript) {
+      // A video with no speech has no text to cite. That is an honest refusal, not an empty source:
+      // an excerpt of nothing would pass the survivor shape and give the claim gate nothing to
+      // check, which is how a piece gets "sourced" to a clip that says nothing.
+      return { ok: false, url, finalUrl: watched.video.canonicalUrl, reason: 'empty_body', httpStatus: 200 }
+    }
+    const caption = collapseTranscript(watched.video.caption ?? '')
+    const page: FetchedSourcePage = {
+      finalUrl: watched.video.canonicalUrl,
+      httpStatus: 200,
+      // Caption first, then the spoken words: the caption is what the poster SAYS the video is, and
+      // it is the closest thing to a standfirst. Both are the platform's, neither is ours.
+      text: caption ? `${caption} ${transcript}` : transcript,
+      headline: videoHeadline(watched.video),
+      docTitle: '',
+    }
+    const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {
+      maxExcerptChars: opts.maxExcerptChars,
+      publishedDate: watched.video.postedAt,
+      outletLabel: watched.video.author || videoHeadline(watched.video),
+      trust,
+    })
+    // Stated by the producer, never derived from the URL: nothing about a tiktok.com link says the
+    // text behind it is a transcript. This is what puts the "quote only what was said" note in front
+    // of the writer and the claim judge.
+    source.sourceClass = 'video'
+    // No outbound links: a transcript is speech, and a URL "heard" in speech is not a link anyone
+    // clicked. Following one would be inventing a citation the operator never pointed at.
+    return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
   }
 
   if (isXHost(url)) {

@@ -28,11 +28,16 @@ import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
  * exception to the writer-block rule: the writer gains a visible line whose content this codebase
  * authored, not one a fetched page can populate.
  *
- * One member today. It is an enum rather than a boolean because the next label anyone wants — an
- * opinion column, a client-declared preferred outlet (ENG-339) — is a sibling of this one, and an
- * `is_press_release: true` field would have to be replaced rather than extended.
+ * It is an enum rather than a boolean because the next label anyone wants — an opinion column, a
+ * client-declared preferred outlet (ENG-339) — is a sibling of these, and an `is_press_release: true`
+ * field would have to be replaced rather than extended.
+ *
+ * `video` (ENG-568) is the second member. It marks a source whose text is a TRANSCRIPT of a video
+ * the operator pasted, read by the watch path — not a fetched page. Only the operator-pinned video
+ * adapter can produce it, which is what makes it a reliable "this came from a video" signal
+ * downstream rather than a guess from the URL.
  */
-export const SOURCE_CLASSES = ['press_release'] as const
+export const SOURCE_CLASSES = ['press_release', 'video'] as const
 export type SourceClass = (typeof SOURCE_CLASSES)[number]
 
 /** Narrow an untrusted jsonb value to the closed enum. Anything else is treated as unlabelled. */
@@ -54,6 +59,10 @@ export function sourceClassNote(sourceClass: SourceClass): string {
     case 'press_release':
       return 'company press release — attribute as the company\'s own statement, never as an '
         + 'independent study or finding'
+    case 'video':
+      return 'transcript of a video the operator supplied — attribute as what the speaker said on '
+        + 'camera, quote only words the transcript actually contains, and never describe it as a '
+        + 'published report'
   }
 }
 
@@ -398,7 +407,13 @@ export function hasStructuredSourcesBlock(text: string | null | undefined): bool
 export function formatSourceFootnote(sources: Source[]): string {
   const list = normalizeSources(sources)
   if (list.length === 0) return ''
-  const lines = list.map((s, i) => `${i + 1}. ${sourceLabel(s)} — ${s.url}`)
+  // ENG-568 — a transcript is marked as one in the published footnote. A reader following a citation
+  // to a TikTok should be told before they click that the "source" is somebody talking on camera,
+  // not a report; the label is ours, derived server-side, never page text.
+  const lines = list.map((s, i) => {
+    const kind = s.source_class === 'video' ? ' (video)' : ''
+    return `${i + 1}. ${sourceLabel(s)}${kind} — ${s.url}`
+  })
   return `\n\n---\n${SOURCES_MARKER}\n${lines.join('\n')}`
 }
 

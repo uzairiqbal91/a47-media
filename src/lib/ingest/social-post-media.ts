@@ -280,6 +280,8 @@ export interface TikTokVideo {
   caption?: string
   authorHandle?: string
   durationSeconds?: number
+  /** ISO 8601, from the actor's `createTimeISO`. */
+  postedAt?: string
   /** TikTok's own captions (`.vtt`), when the post has them. */
   captionsUrl?: string
 }
@@ -319,6 +321,7 @@ export function parseTikTokItem(row: unknown): { video: TikTokVideo } | { slides
       ...(typeof r.text === 'string' && r.text.trim() ? { caption: r.text.trim().slice(0, 2_000) } : {}),
       ...(typeof author === 'string' && author.trim() ? { authorHandle: `@${author.trim().replace(/^@+/, '')}` } : {}),
       ...(typeof meta.duration === 'number' && Number.isFinite(meta.duration) && meta.duration > 0 ? { durationSeconds: meta.duration } : {}),
+      ...(typeof r.createTimeISO === 'string' && r.createTimeISO ? { postedAt: r.createTimeISO } : {}),
       ...(captionsUrl ? { captionsUrl } : {}),
     },
   }
@@ -428,6 +431,8 @@ export type AcquiredSocialVideo =
       authorHandle?: string
       caption?: string
       durationSeconds?: number
+      /** ISO 8601 as the PLATFORM reports it — becomes the cited source's `publishedDate`. */
+      postedAt?: string
       /** Platform captions to seed the transcript, when the platform published any. */
       seedTranscript?: string
       runId?: string
@@ -488,6 +493,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       authorHandle: fetched.video.authorHandle,
       caption: fetched.video.caption,
       durationSeconds: fetched.video.durationSeconds,
+      postedAt: fetched.video.postedAt,
       ...(seed ? { seedTranscript: seed } : {}),
       runId: fetched.runId,
       costUsd: fetched.costUsd,
@@ -518,6 +524,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     authorHandle: `@${fetched.clip.ownerHandle}`,
     caption: fetched.clip.caption,
     durationSeconds: fetched.clip.durationSeconds,
+    postedAt: fetched.clip.postedAt,
     runId: fetched.runId,
     costUsd: fetched.costUsd,
   }

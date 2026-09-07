@@ -41,7 +41,11 @@ import {
 } from '@/lib/ai/research-ranking'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
-import { readOperatorUrls, type OperatorUrlRead } from '@/lib/ai/read-operator-url'
+import {
+  readOperatorUrls,
+  type OperatorUrlRead,
+  type OperatorVideoReader,
+} from '@/lib/ai/read-operator-url'
 // ENG-276 — the quality gate's primitives. Pure module plus one judge call; no cycle back to here.
 import {
   RELEVANCE_JUDGE_FAILED,
@@ -1799,6 +1803,15 @@ export async function researchTopicToArticle(params: {
    * another client's research.
    */
   workspaceId?: string | null
+  /**
+   * ENG-568 — the video adapter for pasted TikTok / Instagram reel / YouTube links.
+   *
+   * OPTIONAL, and its absence is the pre-ENG-568 behaviour: those hosts are refused by the
+   * social-host rule with the honest "attach a screenshot" message. Only the agent chat path
+   * supplies one, because reading a video is METERED and needs an actor to bill — the automation
+   * pipeline and the Studio search route pass none and are unchanged.
+   */
+  videoReader?: OperatorVideoReader
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -1918,7 +1931,12 @@ export async function researchTopicToArticle(params: {
     // The shared `fetchBudget` matters MORE here than on the search path: a post plus the one link
     // it points at is two fetches per pasted URL, so the call-counting rate limit sees even less of
     // the real fan-out and the byte cap is what actually bounds it.
-    const reads = flattenReads(await readOperatorUrls(sourceUrls, { budget: fetchBudget }))
+    const reads = flattenReads(await readOperatorUrls(sourceUrls, {
+      budget: fetchBudget,
+      // ENG-568 — absent for every caller but agent chat, which is what keeps a pasted video a
+      // refusal everywhere it has always been one.
+      ...(params.videoReader ? { videoReader: params.videoReader } : {}),
+    }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
     // piece: with no excerpt for a source they named, there is nothing honest to cite.
@@ -2109,7 +2127,13 @@ export async function researchTopicToArticle(params: {
   // it at the gate. Two answers to one question, and the warning was the permissive one.
   const socialOnly =
     survivors.length > 0 &&
-    !hasNonSocialSource(survivors.map((sv) => ({ url: sv.finalUrl || sv.candidate.url })))
+    // ENG-568 — the class travels with the URL here, or this warning and the publish gate would
+    // answer the same question differently: the gate reads `content_outputs.sources`, which carries
+    // `source_class`, so a video-only set would be flagged at publish while the chat said nothing.
+    !hasNonSocialSource(survivors.map((sv) => ({
+      url: sv.finalUrl || sv.candidate.url,
+      source_class: sourceClassOfSurvivor(sv),
+    })))
   if (survivors.length === 0) {
     // Every survivor lacked a citable url/title, so nothing can be persisted for U8 to judge. Writing
     // an article from them would ship a factual piece with an empty `sources` array — unpublishable

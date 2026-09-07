@@ -22,6 +22,7 @@ import {
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { createOperatorVideoReader } from '@/lib/agent/operator-video-source'
 import { isSourceClass } from '@/lib/content/sources'
 import { MAX_CITED_SOURCES } from '@/lib/content/source-budget'
 import {
@@ -1421,6 +1422,16 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           forcedNews: detection.timeWordsPresent,
           now,
         },
+        // ENG-568 — the DURABLE twin of the inline producer's reader. Both must supply one, or a
+        // pasted video is citable in one runtime and refused in the other depending on which served
+        // the turn. Keyed on the effect's own idempotency key, so a replay recomputes the same
+        // per-video dedupe id and cannot double-charge.
+        videoReader: createOperatorVideoReader({
+          serviceClient: input.client,
+          workspaceId: input.context.workspaceId,
+          actorUserId: input.context.actorUserId,
+          idempotencyKey: input.context.effect.providerIdempotencyKey,
+        }),
       })
       if (!result.ok) {
         for (const url of input.sourceUrls) {

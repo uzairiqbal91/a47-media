@@ -1,0 +1,149 @@
+/**
+ * ENG-568 — the adapter that lets a video the OPERATOR pasted be a citable source.
+ *
+ * ─── What Andre decided, and what this does not do ───
+ *
+ * D4 (2026-09-07): a video is citable ONLY when the operator pasted it. Videos the agent finds on
+ * its own stay uncitable — `scan_trending` still returns no source URLs, and a link FOLLOWED out of
+ * a post still holds search-class trust and is refused. D10: the PUBLISH gate is unchanged. A piece
+ * whose only source is a pasted video is cited with a receipt and still classifies
+ * `factual_unverified`, exactly as a pasted X post does today, because one account's video is one
+ * account's assertion. Nothing here touches `content-class.ts`.
+ *
+ * ─── Why the charge lives here ───
+ *
+ * `read-operator-url.ts` fetches pages; it has no actor, no credit account and no vendor budget, and
+ * giving it one would put a paid Gemini call behind a function whose failure mode today is a 404. So
+ * the money is here, in the agent path that already resolves an actor, and the reader is INJECTED
+ * into research. A caller that passes none — the automation pipeline, the Studio search route —
+ * keeps the pre-ENG-568 behaviour where these hosts are refused.
+ *
+ * ─── Why the dedupe id is per VIDEO ───
+ *
+ * `deduct_credits` dedupes on `p_dedupe_id`, and one research call can carry several pasted videos.
+ * The effect's own idempotency key is per TOOL CALL, so using it directly would charge once and let
+ * every video after the first ride free — the same class of bug as the non-UUID dedupe id that made
+ * every inspection charge silently fail for weeks. Mixing the URL in gives one charge per video,
+ * still replay-safe: a replayed effect recomputes the same key per URL and the RPC's guard absorbs
+ * the second attempt.
+ */
+import { createHash } from 'node:crypto'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { classifyWatchUrl } from '@/lib/ingest/social-post-media'
+import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
+import { WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
+import { watchVideoTarget } from './watch-video-run'
+import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
+
+export interface OperatorVideoReaderDeps {
+  serviceClient: SupabaseClient
+  workspaceId: string
+  /** The acting human. Billed, exactly as every other agent render is. */
+  actorUserId: string
+  /**
+   * The effect-ledger idempotency key for THIS research call (or a per-call uuid inline). Mixed with
+   * each video's URL so one research call carrying three videos charges three times, once each.
+   */
+  idempotencyKey: string
+  /** How many videos ONE research call may watch. A pasted list is not a budget to spend. */
+  maxVideos?: number
+}
+
+/** A pasted list is not a licence to spend: three watches is nine credits, and that is the ceiling. */
+export const MAX_VIDEO_SOURCES_PER_RESEARCH = 3
+
+/**
+ * Map a watch failure onto the vocabulary `readOperatorUrl` already speaks, so the operator gets one
+ * set of words whether a link was a dead page or an unwatchable video.
+ */
+function reasonFor(error: unknown): 'unsupported_target' | 'empty_body' | 'fetch_failed' {
+  if (error instanceof WatchVideoError) {
+    switch (error.code) {
+      // The platform says no: private, removed, region-locked, or a shape we do not read.
+      case 'unavailable':
+      case 'unsupported_post':
+        return 'unsupported_target'
+      // Too long or too large to watch is not "the page was empty", but it IS "there is no text".
+      case 'too_long':
+      case 'too_large':
+        return 'unsupported_target'
+      default:
+        return 'fetch_failed'
+    }
+  }
+  return 'fetch_failed'
+}
+
+/**
+ * Build the reader `researchTopicToArticle` injects. Charging, watching and the per-call cap all
+ * live in the closure, so `read-operator-url.ts` stays a module about fetching.
+ */
+export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): OperatorVideoReader {
+  const cap = deps.maxVideos ?? MAX_VIDEO_SOURCES_PER_RESEARCH
+  let watched = 0
+
+  return {
+    // Pure and free. Decided before any spend, and before `readOperatorUrl` issues any request.
+    handles: (url: string) => classifyWatchUrl(url).ok,
+
+    read: async (url: string) => {
+      if (watched >= cap) {
+        return { ok: false, reason: 'fan_out_exceeded' }
+      }
+      const target = classifyWatchUrl(url)
+      if (!target.ok) return { ok: false, reason: 'unsupported_target' }
+      watched += 1
+
+      // Meter BEFORE the vendor call, as every other paid agent read does. `deduct_credits` is
+      // atomic: an error means NO charge landed, so there is nothing to refund on this branch.
+      const dedupeId = dedupeUuidFromIdempotencyKey(
+        `${deps.idempotencyKey}:${createHash('sha256').update(url).digest('hex')}`,
+      )
+      const { error: deductError } = await deps.serviceClient.rpc('deduct_credits', {
+        p_publisher_id: deps.actorUserId,
+        p_amount: WATCH_VIDEO_CREDIT_COST,
+        p_description: 'Agent video source read (research_topic)',
+        p_related_id: null,
+        p_dedupe_id: dedupeId,
+      })
+      if (deductError) {
+        // Never swallow this. A dedupe id the RPC rejects made every inspection charge fail silently
+        // for weeks, and the only symptom was the agent apologising in chat.
+        console.error('[agent-credits] deduct_credits failed (video source):', deductError.message)
+        return { ok: false, reason: 'fetch_failed' }
+      }
+
+      try {
+        const result = await watchVideoTarget(target, {
+          serviceClient: deps.serviceClient,
+          workspaceId: deps.workspaceId,
+          actorUserId: deps.actorUserId,
+        })
+        return {
+          ok: true,
+          video: {
+            transcript: result.analysis.transcript,
+            platform: result.platform,
+            canonicalUrl: result.sourceUrl,
+            ...(result.author ? { author: result.author } : {}),
+            ...(result.caption ? { caption: result.caption } : {}),
+            ...(result.postedAt ? { postedAt: result.postedAt } : {}),
+          },
+        }
+      } catch (error) {
+        // Refund the whole post-charge region in ONE place, exactly as the tool does: an unavailable
+        // video, a vendor error and a timeout all give the credits back.
+        const { error: refundError } = await deps.serviceClient.rpc('refund_credits', {
+          p_publisher_id: deps.actorUserId,
+          p_amount: WATCH_VIDEO_CREDIT_COST,
+          p_description: 'video source read refund',
+          p_related_id: null,
+          p_video_gen_id: null,
+        })
+        if (refundError) console.error('[video-source] refund failed:', refundError.message)
+        return { ok: false, reason: reasonFor(error) }
+      }
+    },
+  }
+}

@@ -114,6 +114,9 @@ describe('parseTikTokItem — the recorded shape', () => {
     expect(parsed.video.durationSeconds).toBe(56)
     expect(parsed.video.caption).toContain('Something amazing')
     expect(parsed.video.captionsUrl).toMatch(/captions\.vtt$/)
+    // The date is what makes a cited video source datable in a footnote; without it every watched
+    // video publishes undated. `createTimeISO` is the key the 2026-09-07 recording actually carries.
+    expect(parsed.video.postedAt).toBe('2026-09-02T00:03:08.000Z')
   })
 
   it('a photo slideshow is named as such, not misread as a video', () => {
@@ -205,6 +208,8 @@ describe('acquireSocialVideo — TikTok', () => {
     expect(res.sourceUrl).toBe(POST)
     expect(res.authorHandle).toBe('@tiktok')
     expect(res.durationSeconds).toBe(56)
+    // Forwarded, not re-derived — this is the hop that used to drop the date on the floor.
+    expect(res.postedAt).toBe('2026-09-02T00:03:08.000Z')
     expect(res.bytes).toBe(7_384_384)
     expect(res.seedTranscript).toContain('Katy Perry')
 
