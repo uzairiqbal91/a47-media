@@ -46,6 +46,7 @@ Select the angle (by zero-based index) that best aligns with the creator lens ab
     temperature: 0.3,
     maxTokens: 128,
     responseFormat: { type: 'json_object' },
+    tag: 'automation.angle-select',
   })
 
   const parsed = parseAIResponse(response)

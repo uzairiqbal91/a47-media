@@ -538,6 +538,7 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
          */
         timeout: 45_000,
         maxRetries: 1,
+        tag: 'agent.scan-trending',
         // Enforceable only on X. Sent only there so the other platforms' results are not labelled
         // with a bound that did not apply to them.
         ...(spec.windowEnforced

@@ -2,17 +2,28 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
 import { scanTrendingForWorkspace } from '@/lib/agent/scan-trending-service'
+import {
+  SCAN_PLATFORMS,
+  SCAN_PLATFORM_SPECS,
+  type ScanPlatform,
+} from '@/lib/agent/scan-trending'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
 import {
+  listRecentPostsForAccount,
+  type AccountPost,
+} from '@/lib/ingest/instagram-account-posts'
+import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
+  type CostSink,
   type InstagramReelCandidate,
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import type { DailyPlanItemRow, EditorialRoutineRow } from '@/types/database'
 
+import type { MorningFeedRead, MorningUnsearchedPlatform } from './morning-pack'
 import {
   CANDIDATE_SUMMARY_CHARS,
   CANDIDATE_WINDOW_HOURS,
@@ -21,6 +32,9 @@ import {
   FOOTAGE_TOTAL_BUDGET_MS,
   MAX_CANDIDATES,
   MAX_FOOTAGE_ACCOUNTS,
+  MAX_WATCHED_ACCOUNTS,
+  WATCHED_POSTS_PER_ACCOUNT,
+  WATCHED_TOTAL_BUDGET_MS,
   RECENT_OUTPUT_DAYS,
   RECENT_PICK_DAYS,
   UAE_HOLIDAYS_2026,
@@ -91,13 +105,13 @@ export async function loadFootageCandidates(
   if (licensed.length === 0) return []
 
   const polled = licensed.slice(0, MAX_FOOTAGE_ACCOUNTS)
-  const deadline = Date.now() + FOOTAGE_TOTAL_BUDGET_MS
 
-  // In parallel and individually caught: §8's own rule is that a clip is never worth the morning,
-  // so one dead handle must cost its own candidates and nothing else.
-  const perAccount = await Promise.all(
+  // In parallel, individually caught, and capped by a REAL timer: §8's own rule is that a clip is
+  // never worth the morning, so one dead handle must cost its own candidates and nothing else. The
+  // guard here used to be a `Date.now()` comparison inside each callback — all of which run at the
+  // same instant under `Promise.all`, so it could never fire. See {@link withCap}.
+  const perAccount = await withCap(
     polled.map(async (account) => {
-      if (Date.now() >= deadline) return []
       try {
         const reels = await listRecentReelsForAccount({
           handle: account.handle,
@@ -122,6 +136,7 @@ export async function loadFootageCandidates(
         return []
       }
     }),
+    FOOTAGE_TOTAL_BUDGET_MS,
   )
 
   return perAccount.flat()
@@ -189,12 +204,48 @@ export async function assembleMorningPack(
       .length,
   }
 
-  const scans = await runScans(client, { routine, planId, attempt })
+  // ENG-556 — what each feed actually contributed. Counted from the articles already in hand, so
+  // this costs no extra read; built from the FEED list rather than the article list so a feed that
+  // returned nothing still appears as 0. A missing row explains nothing; a zero explains a lot.
+  const articlesPerSlug = new Map<string, number>()
+  for (const article of articles) {
+    // `source` is nullable on the row. A story with no source cannot be attributed to a feed, so it
+    // is left out of the per-feed counts rather than invented into one.
+    if (!article.source) continue
+    articlesPerSlug.set(article.source, (articlesPerSlug.get(article.source) ?? 0) + 1)
+  }
+  const feedsRead: MorningFeedRead[] = enabledFeeds.map((feed) => ({
+    name: feed.name,
+    slug: feed.source_slug,
+    articles: articlesPerSlug.get(feed.source_slug) ?? 0,
+    status: feed.last_fetch_status ?? null,
+  }))
+  // ⚠ Derived from the RAW read, not from `candidates`: the candidate list drops rows with no url
+  // or title, so deriving it there would let the receipt name a count as "its ceiling" that is
+  // several below the actual ceiling. The two halves of that sentence have to come from one array.
+  const candidatesCapped = articles.length >= MAX_CANDIDATES
 
-  const [recentOutput, recentPicks, footage] = await Promise.all([
+  const scans = await runScans(client, { routine, planId, attempt })
+  const unsearchedPlatforms = describeUnsearchedPlatforms(routine.scan_platforms ?? [])
+
+  const clearedAccounts = clearedAccountsOf(routine)
+
+  // Every Apify run the watched step makes is billed to the routine's OWNER, the same publisher
+  // account the scans charge. There is no acting human in a cron.
+  const sink: CostSink = {
+    service: client,
+    workspaceId: routine.client_workspace_id,
+    actorUserId: routine.owner_user_id,
+  }
+
+  // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
+  // filter the same list on different ticks and neither depends on the other's result, so running
+  // them in series would add a minute to every morning for no reason.
+  const [recentOutput, recentPicks, footage, watched] = await Promise.all([
     readRecentOutput(client, routine.client_workspace_id, now),
     readRecentPicks(client, routine.client_workspace_id, now),
-    loadFootageCandidates(client, { routine, accounts: clearedAccountsOf(routine) }),
+    loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
+    loadWatchedAccountLeads(clearedAccounts, sink),
   ])
 
   const { timezone } = resolveRoutineTimezone(routine)
@@ -209,7 +260,13 @@ export async function assembleMorningPack(
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
     candidates,
-    leads: scans.leads,
+    feedsRead,
+    unsearchedPlatforms,
+    candidatesCapped,
+    // Trending topics first, then what the watched accounts posted. One list because they are the
+    // same KIND of thing — chatter that may steer a pick and may never be its source — and the
+    // prompt, the validator and `SOCIAL_HOST_SUFFIXES` already treat that kind correctly.
+    leads: [...scans.leads, ...watched.leads],
     footage,
     recentOutput,
     recentPicks,
@@ -220,11 +277,14 @@ export async function assembleMorningPack(
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
     },
-    scanSummaries: scans.summaries,
+    scanSummaries: [...scans.summaries, watched.summary],
     maxPieces: maxPiecesForDay(routine, now),
     videoAllowed: !regulated,
     feedHealth,
     creditsCharged: scans.creditsCharged,
+    // Counted, not `scanSummaries.length`: the watched step files a summary even when it made no
+    // vendor call at all, and one of the two is a spend record.
+    vendorCalls: scans.summaries.length + watched.vendorCalls,
   }
 }
 
@@ -266,16 +326,32 @@ async function runScans(
     })
 
     if (!outcome.ok) {
-      summaries.push({ platform, status: `error:${outcome.reason}`, note: outcome.message })
+      summaries.push({
+        platform,
+        platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
+        status: `error:${outcome.reason}`,
+        note: outcome.message,
+      })
       continue
     }
     if (outcome.charged) creditsCharged += 1
 
     summaries.push({
       platform,
+      // ENG-556 — recorded, not re-derived. The card cannot import `SCAN_PLATFORM_SPECS` (that
+      // module pulls in OpenRouter and `node:crypto`), and title-casing the platform key on the
+      // client produced "Tiktok" and "Linkedin" beside the correct labels in the same block.
+      platform_label: outcome.result.platform_label,
       status: outcome.result.status,
       topics_found: outcome.result.topics.length,
-      note: outcome.result.unreadable_reason,
+      // `unreadable_reason` on `platform_unreadable`; on `uncorroborated` the count of topics the
+      // scan found and could not evidence, which is what stops "read, nothing trending" being said
+      // about a platform that was not quiet.
+      note:
+        outcome.result.unreadable_reason
+        ?? (outcome.result.discarded_uncorroborated
+          ? `${outcome.result.discarded_uncorroborated} topic(s) had no post behind them`
+          : undefined),
     })
 
     for (const topic of outcome.result.topics) {
@@ -290,6 +366,199 @@ async function runScans(
   }
 
   return { leads, summaries, creditsCharged }
+}
+
+
+/**
+ * ENG-558 — what the accounts this client WATCHES posted, as leads.
+ *
+ * ── Why these are leads and not candidates ──
+ *
+ * A competitor's post is evidence about what an audience is engaging with. It is not a story we can
+ * stand behind: it carries no publisher, no byline and nothing the claim gate could check. It
+ * therefore arrives as a {@link MorningLead}, which by SHAPE has no id `morning-validate.ts` will
+ * accept as a source — the same structural guarantee the trending scan's topics already rely on,
+ * inherited rather than re-argued. `instagram.com` also sits on `SOCIAL_HOST_SUFFIXES`, so the
+ * validator refuses one as a source even if the model tries.
+ *
+ * ── Gated on `read_for_ideas`, not on membership ──
+ *
+ * ENG-557 split the list in two. An account we may cut clips from is not automatically one we read,
+ * and vice versa. Reading a handle ticked only for clips would spend a run the client never asked
+ * for; the filter is the tick, exactly as `loadFootageCandidates` filters on `clips_allowed`.
+ *
+ * ── Cost ──
+ *
+ * One Apify run per account, capped by `ACCOUNT_POSTS_MAX_CHARGE_USD`, at most
+ * {@link MAX_WATCHED_ACCOUNTS} of them, the lot abandoned after {@link WATCHED_TOTAL_BUDGET_MS}.
+ * Per-account failures are tolerated: `listRecentPostsForAccount` answers `[]` rather than throwing,
+ * so one private or renamed handle costs its own leads and nothing else.
+ */
+async function loadWatchedAccountLeads(
+  accounts: ClearedFootageAccount[] | null,
+  sink: CostSink,
+): Promise<{ leads: MorningLead[]; summary: PlanScanSummary; vendorCalls: number }> {
+  // `null` means the routine's `cleared_footage_accounts` could not be read AT ALL. That is our
+  // failure, and reporting it to the client as "you have not asked us to watch anyone" is the same
+  // collapse `assessPackThinness` goes to lengths to avoid.
+  if (accounts === null) {
+    return {
+      leads: [],
+      vendorCalls: 0,
+      summary: {
+        platform: 'instagram_watch',
+        // ENG-556 records a label on every summary; the card renders it verbatim rather
+        // than title-casing the key, which would put "Instagram_watch" on a screen.
+        platform_label: 'Watched accounts',
+        status: 'accounts_unreadable',
+        topics_found: 0,
+        note: 'the saved list of watched accounts could not be read',
+      },
+    }
+  }
+
+  if (accounts.length === 0) {
+    return {
+      leads: [],
+      vendorCalls: 0,
+      summary: {
+        platform: 'instagram_watch',
+        platform_label: 'Watched accounts',
+        status: 'no_accounts',
+        topics_found: 0,
+      },
+    }
+  }
+
+  const watched = accounts.filter((account) => account.read_for_ideas !== false)
+  if (watched.length === 0) {
+    // Accounts exist; every one is ticked for clips only. Telling this client to add accounts they
+    // already added is worse than saying nothing — ENG-557 created this split deliberately.
+    return {
+      leads: [],
+      vendorCalls: 0,
+      summary: {
+        platform: 'instagram_watch',
+        platform_label: 'Watched accounts',
+        status: 'not_read_for_ideas',
+        topics_found: 0,
+        note: `${accounts.length} cleared account(s), none ticked "read for ideas"`,
+      },
+    }
+  }
+
+  const polled = watched.slice(0, MAX_WATCHED_ACCOUNTS)
+
+  // A REAL deadline. The first version tested `Date.now() >= deadline` inside each callback, which
+  // `Promise.all` invokes at the same instant — every check ran at t≈0 against a 60-second budget,
+  // so nothing was ever abandoned and the constant described a guard that did not exist. `withCap`
+  // races the lot against one timer instead.
+  const perAccount = await withCap(
+    polled.map((account) =>
+      listRecentPostsForAccount(
+        { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT },
+        sink,
+      ).catch((error: unknown) => {
+        // `listRecentPostsForAccount` catches its own vendor failures; this covers everything
+        // outside that try — a missing env read, a client constructor throw — because a rejection
+        // here would propagate out of `assembleMorningPack` and take the whole card with it.
+        console.error('[morning-pack] watched account listing failed', {
+          handle: account.handle,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return [] as AccountPost[]
+      }),
+    ),
+    WATCHED_TOTAL_BUDGET_MS,
+  )
+
+  // De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than
+  // a field nobody reads: now that a post is attributed to the account that OWNS it, one collab
+  // between two watched accounts comes back from both queries as the same post.
+  const seen = new Set<string>()
+  const posts: AccountPost[] = []
+  for (const post of perAccount.flat()) {
+    if (seen.has(post.postUrl)) continue
+    seen.add(post.postUrl)
+    posts.push(post)
+  }
+
+  const leads: MorningLead[] = posts.map((post, index) => ({
+    platform: 'instagram_watch',
+    // Position in the morning's own list, not a ranking anyone measured. The scan's `rank` means
+    // the same thing and the prompt reads them the same way.
+    rank: index + 1,
+    // The caption IS the topic here. It is client-adjacent text written by someone who is not us,
+    // and it reaches the prompt inside `wrapUserContent` with every other lead.
+    topic: post.caption,
+    // "posted this" only when the ROW named the owner. Otherwise all we know is where we found it.
+    whyTrending:
+      `${post.account} ${post.ownerConfirmed ? 'posted this' : 'is where this surfaced'}`
+      + `${post.postType ? ` (${post.postType.toLowerCase()})` : ''}`,
+    traction:
+      post.engagement === null
+        ? 'engagement not reported'
+        : `${post.engagement} likes and comments`,
+  }))
+
+  return {
+    leads,
+    vendorCalls: polled.length,
+    summary: {
+      platform: 'instagram_watch',
+      platform_label: 'Watched accounts',
+      status: posts.length > 0 ? 'found' : 'nothing_found',
+      topics_found: leads.length,
+      note: `read ${polled.length} watched account(s)`,
+    },
+  }
+}
+
+/**
+ * Run everything, and stop waiting after `budgetMs` — the slow ones yield `[]`.
+ *
+ * The guard both this and `loadFootageCandidates` used to carry compared `Date.now()` inside
+ * callbacks that all start together, so it could never fire. This one is a real timer: each promise
+ * races the deadline, so a hung Apify poll costs its own account's leads and the morning goes on.
+ */
+async function withCap<T>(work: Promise<T[]>[], budgetMs: number): Promise<T[][]> {
+  const expiry = new Promise<T[]>((resolve) => {
+    const timer = setTimeout(() => resolve([]), budgetMs)
+    // Never hold a serverless invocation open on a timer that has already lost the race.
+    timer.unref?.()
+  })
+  return Promise.all(work.map((one) => Promise.race([one, expiry])))
+}
+
+/**
+ * The platforms this routine did NOT scan this morning, with the reason each one was skipped.
+ *
+ * ENG-556. Two different absences, and the difference is the whole point of the line:
+ *
+ *   * a platform the SPEC says cannot be read (Instagram, TikTok, LinkedIn) — our finding, measured,
+ *     and nothing a client can change;
+ *   * a readable platform the client simply has switched off — theirs to turn back on.
+ *
+ * Reported for every known platform the routine did not run, so "why is there no Instagram
+ * research" is answered on the card instead of in a code comment nobody can reach.
+ */
+function describeUnsearchedPlatforms(
+  scanned: readonly string[],
+): MorningUnsearchedPlatform[] {
+  const ran = new Set(scanned)
+  return SCAN_PLATFORMS.filter((platform) => !ran.has(platform)).map((platform) => {
+    const spec = SCAN_PLATFORM_SPECS[platform]
+    return {
+      platform,
+      label: spec.label,
+      reason:
+        spec.unreadable
+        // Deliberately NOT "switch it on in your settings": `scan_platforms` has no screen. The
+        // chat is the only door, so that is what the sentence points at.
+        ?? `${spec.label} can be scanned. This routine is not set to scan it — ask in the chat to `
+          + 'add it.',
+    }
+  })
 }
 
 /** The last three days of published titles — the repeat gate's evidence, not a preference. */

@@ -221,6 +221,11 @@ export interface JudgeGroundedArgs {
    * It is a CEILING, not a target: raising it costs nothing on a call that does not use it.
    */
   maxTokens?: number
+  /**
+   * ENG-571 — usage-meter attribution for this judge call (e.g. `judge.source-verify`). Optional;
+   * absent → the meter records the call untagged. Never reaches the prompt.
+   */
+  tag?: string | null
 }
 
 /** Build the fail-closed sentinel for a schema. */
@@ -287,7 +292,7 @@ function buildSystemPrompt(
  * fail-closed sentinel. Never throws for a call/parse/validation failure.
  */
 export async function judgeGrounded(args: JudgeGroundedArgs): Promise<GroundedVerdict> {
-  const { untrustedText, question, verdictSchema, model, timeoutMs = JUDGE_TIMEOUT_MS, checkedText, considerSourceLabels, maxTokens = JUDGE_MAX_TOKENS } = args
+  const { untrustedText, question, verdictSchema, model, timeoutMs = JUDGE_TIMEOUT_MS, checkedText, considerSourceLabels, maxTokens = JUDGE_MAX_TOKENS, tag: meterTag } = args
 
   // Per-call unguessable boundary suffix. Node crypto — production code, not a
   // workflow script. The base tag is strip-list-registered, so any `<source_body…>`
@@ -333,6 +338,7 @@ export async function judgeGrounded(args: JudgeGroundedArgs): Promise<GroundedVe
       responseFormat: { type: 'json_object' },
       timeout: timeoutMs,
       maxRetries: 1,
+      tag: meterTag ?? null,
     })
     raw = completion.content
     finishReason = completion.finishReason

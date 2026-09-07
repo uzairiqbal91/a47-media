@@ -72,10 +72,14 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
       regulated: false,
     },
     scanSummaries: [],
+    feedsRead: [],
+    unsearchedPlatforms: [],
+    candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
     feedHealth: { enabled: 2, failing: 0 },
     creditsCharged: 2,
+    vendorCalls: 1,
     ...over,
   }
 }

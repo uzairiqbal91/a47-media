@@ -73,8 +73,58 @@ describe('ROUTINE_FEED_SUGGESTIONS', () => {
   })
 
   it('tags the UAE outlets UAE, so they still reach the existing feed-build pool', () => {
-    for (const s of ROUTINE_FEED_SUGGESTIONS.filter((s) => s.tier !== 'global')) {
-      expect(s.jurisdiction, s.name).toBe('UAE')
+    // ENG-559 relaxed this. It used to read `tier !== 'global'` ⟹ `jurisdiction === 'UAE'`, which
+    // conflated two different axes: `tier` is EDITORIAL STRENGTH (the G2 source gate) and
+    // `jurisdiction` is a POOL BOUNDARY (feed-build's `.eq('jurisdiction','UAE')`). A Gulf-wide
+    // business outlet is tier-1 on the first axis and must not be UAE on the second — AGBI is a
+    // strong source AND would put Saudi and Qatari stories into every UAE workspace's pool.
+    //
+    // The dangerous direction is still asserted, here and above: nothing tagged UAE may be a
+    // `global` wire, and every `global` wire is tagged GLOBAL. What is NOT machine-checkable is
+    // whether a NEW regional feed was tagged UAE by mistake; that is a review question, and
+    // pretending a test covers it would be worse than saying so.
+    const uae = ROUTINE_FEED_SUGGESTIONS.filter((s) => s.jurisdiction === 'UAE')
+    expect(uae.length).toBeGreaterThan(0)
+    for (const s of uae) {
+      expect(s.tier, s.name).not.toBe('global')
+    }
+  })
+
+  it('keeps every UAE outlet IN the UAE pool — the silent direction', () => {
+    // Review finding: relaxing the old implication dropped this half entirely. Tag Emirates Woman
+    // or PropertyNews.ae GLOBAL by mistake and every test still passed, while feed-build's
+    // `.eq('jurisdiction','UAE')` excluded them from every workspace's idea-card pool forever — a
+    // feed the client ticked, sees listed as enabled, and never gets a story from. That failure is
+    // SILENT; the regional-in-the-UAE-pool one is loud.
+    const uaeOutlets = [
+      'Khaleej Times — UAE',
+      'Gulf News',
+      'The National — UAE',
+      "What's On Dubai",
+      'Fintech News Middle East',
+      'Emirates Woman',
+      'PropertyNews.ae',
+    ]
+    for (const name of uaeOutlets) {
+      const feed = ROUTINE_FEED_SUGGESTIONS.find((s) => s.name === name)
+      expect(feed, `${name} is missing from the suggestions`).toBeDefined()
+      expect(feed!.jurisdiction, name).toBe('UAE')
+    }
+  })
+
+  it('pins every suggestion to one side or the other', () => {
+    // Neither list may quietly grow a member nobody decided about.
+    expect(ROUTINE_FEED_SUGGESTIONS).toHaveLength(13)
+  })
+
+  it('keeps every regional feed OUT of the UAE pool', () => {
+    // The explicit list is the point: a feed added here is a decision someone made about which
+    // workspaces should see its stories, not a default that drifted.
+    const regional = ['AGBI', 'Economy Middle East', 'Wamda', 'Arab News']
+    for (const name of regional) {
+      const feed = ROUTINE_FEED_SUGGESTIONS.find((s) => s.name === name)
+      expect(feed, `${name} is missing from the suggestions`).toBeDefined()
+      expect(feed!.jurisdiction, name).toBe('GLOBAL')
     }
   })
 

@@ -175,6 +175,55 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
   }
 }
 
+/**
+ * ENG-560 — "start setup again": the interview from the top, without destroying what a reset does
+ * not mean.
+ *
+ * ── Why this is not just `draftFromContext({ ...context, routine: null })` ──
+ *
+ * That was the obvious implementation and it is a data-loss bug. The fresh branch returns
+ * `clearedFootage: []`, and `cleared_footage_accounts` is one of the columns `upsertRoutine`
+ * replaces WHOLESALE. So the first save after a reset would silently delete every §8 permission
+ * record the workspace held — the exact failure `footage-accounts.ts` exists to prevent, arriving
+ * through the front door with a green tick. A recorded permission is a claim someone made about the
+ * real world, not a preference to be defaulted.
+ *
+ * The same reasoning covers custom feeds: a publication the client pasted by hand is not something
+ * the defaults know how to re-suggest, so a reset that dropped them would quietly narrow the
+ * newsroom's reading and nothing on the screen would say so.
+ *
+ * ── What a reset therefore means here ──
+ *
+ * Every answer the interview ASKS goes back to its default — times, pieces per day, off-limits
+ * topics, formats, which suggested publications are ticked. Two things are carried forward, and both
+ * are shown on the steps that own them, so removing them stays possible and stays deliberate:
+ *
+ *   * the cleared footage accounts, on the formats-and-footage step
+ *   * feeds the client added themselves, on the reading step
+ *
+ * The client can still empty either. The difference is that they have to mean it.
+ */
+export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
+  const fresh = draftFromContext({ ...context, routine: null })
+  const current = context.routine ? draftFromContext(context) : null
+
+  return {
+    ...fresh,
+    // ⚠ RESET EXPLICITLY. `draftFromContext` reads both of these from the CONTEXT rather than the
+    // routine, so they are identical in its fresh and edit branches and `{ ...context, routine:
+    // null }` carried them straight through. The confirm dialog says "every answer goes back to its
+    // default" and names exactly two exceptions; the beat going stale is the case the button exists
+    // for, and a client who pressed it found their old beat still typed in on step 1.
+    primaryBeats: [],
+    offLimitsExtra: '',
+    // Carried, not defaulted. See the docblock — this list is a licence record.
+    clearedFootage: current?.clearedFootage ?? [],
+    // A hand-added publication survives; the SUGGESTED ones go back to the default tick set, which
+    // is what "start again" means for a choice the interview re-asks.
+    customFeedIds: current?.customFeedIds ?? [...fresh.customFeedIds],
+  }
+}
+
 /** Names for the feeds the draft says will be read, in the order the client sees them. */
 export function draftFeedNames(draft: RoutineDraft, context: RoutineSetupContext): string[] {
   const wanted = new Set(draft.suggestionFeedUrls)
@@ -222,7 +271,10 @@ export function draftToReviewInput(
 }
 
 /** The PUT body. Shaped by the route's `bodySchema`, which is `.strict()` — extra keys are a 400. */
-export function draftToRequestBody(draft: RoutineDraft): Record<string, unknown> {
+export function draftToRequestBody(
+  draft: RoutineDraft,
+  options: { wasReset?: boolean } = {},
+): Record<string, unknown> {
   return {
     timezone: draft.timezone,
     morning_time: draft.morningTime,
@@ -250,5 +302,11 @@ export function draftToRequestBody(draft: RoutineDraft): Record<string, unknown>
     primary_beats: draft.primaryBeats,
     suggestion_feed_urls: draft.suggestionFeedUrls,
     custom_feed_ids: draft.customFeedIds,
+    // ENG-560 — always present so the `.strict()` schema sees the same key set either way.
+    //
+    // It does NOT fail loudly when absent: the route's `z.boolean().optional().default(false)`
+    // parses a body without the key and records an ordinary edit. Said plainly because the previous
+    // wording claimed a guarantee the schema does not give.
+    was_reset: options.wasReset === true,
   }
 }

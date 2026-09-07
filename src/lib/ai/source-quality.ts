@@ -63,26 +63,44 @@ import {
 import type { SourceClass } from '@/lib/content/sources'
 
 /**
- * The relevance judge's model.
+ * The relevance judge's model. The VALUE and its measurement live in `text-models.ts`.
  *
- * SONNET, NOT HAIKU (KTD2). Aboutness is a subtler question than substantiation: "this page is
- * mostly about something else" needs the topic's actual claim held in mind while reading a body that
- * mentions it in passing. The 2026-08-09 study made the same call before its first judge call, on the
- * method ground that a judge too weak for the question returns noise, and noise biases toward the
- * null — a gate built on a noisy verdict blocks good sources and clears junk at roughly the same
- * rate, which is the failure mode the retired article-level topic gate died of.
+ * NOT HAIKU (KTD2), and that argument is unchanged by ENG-571. Aboutness is a subtler question than
+ * substantiation: "this page is mostly about something else" needs the topic's actual claim held in
+ * mind while reading a body that mentions it in passing. The 2026-08-09 study made the same call
+ * before its first judge call, on the method ground that a judge too weak for the question returns
+ * noise, and noise biases toward the null — a gate built on a noisy verdict blocks good sources and
+ * clears junk at roughly the same rate, which is the failure mode the retired article-level topic
+ * gate died of.
+ *
+ * ENG-571 moved this off Sonnet 4.5 to `openai/gpt-5.6-terra`, which is a stronger reader than
+ * Haiku, not a weaker one, so KTD2 still holds. It was chosen on STRICTNESS rather than price: on 30
+ * real sources it agreed with Sonnet 87% of the time and on the four disagreements it was never the
+ * stricter one. This gate drops a source when it is unsure, so a harsher model loses research
+ * silently — that column, not the agreement rate, is why it was safe to move.
  */
-export const RELEVANCE_JUDGE_MODEL = 'anthropic/claude-sonnet-4.5'
+// ENG-571 — the value now lives in `text-models.ts` with the measurement that chose it. Imported as
+// well as re-exported: `export { X } from` does NOT bind the name in this module's own scope, and
+// the only local reader is the `model:` field below.
+import { RELEVANCE_JUDGE_MODEL } from './text-models'
+
+export { RELEVANCE_JUDGE_MODEL }
 
 /**
  * Per-call timeout for the relevance judge.
  *
  * NOT `JUDGE_TIMEOUT_MS` (15s). That constant is tuned for the U2 verify path's NON-reasoning Haiku,
- * which stops at ~22 tokens. Sonnet is reasoning-capable and spends 78–188 reasoning tokens before it
- * writes JSON (measured in ENG-171's calibration), so a 15s budget would convert ordinary thinking
- * into a timeout — and under KTD5's keep-and-mark semantics a timeout is not a rejection but a
+ * which stops at ~22 tokens. A reasoning-capable judge spends tokens before it writes JSON — Sonnet
+ * 4.5 measured 78–188 in ENG-171's calibration — so a 15s budget would convert ordinary thinking
+ * into a timeout, and under KTD5's keep-and-mark semantics a timeout is not a rejection but a
  * SILENTLY UNGATED source. A gate that degrades to "off" under load is worse than no gate, because
  * nothing distinguishes the two.
+ *
+ * ENG-571 kept 25s while moving the model to `gpt-5.6-terra`, which is far faster here (1.5s typical,
+ * 2.0s at the tail, and only 3 reasoning tokens against Grok's 603 on the same question). The
+ * headroom is now large rather than tight. It is deliberately NOT tightened to match: the cost of
+ * this number being too small is a source that passes ungated, and nothing in the measurement argues
+ * for buying a smaller safety margin.
  *
  * 25s sits inside the research call's own deadline arithmetic: the gate is bounded further by the
  * remaining-time clamp in {@link judgeSourceRelevance}, so this is a ceiling, never an extension.
@@ -255,6 +273,7 @@ export async function judgeSourceRelevance(
       model: RELEVANCE_JUDGE_MODEL,
       timeoutMs: Math.min(RELEVANCE_TIMEOUT_MS, remainingMs),
       maxTokens: RELEVANCE_MAX_TOKENS,
+      tag: 'judge.relevance',
     })
   } catch {
     // `judgeGrounded` already swallows call/parse failures, so reaching here is a contract error. It

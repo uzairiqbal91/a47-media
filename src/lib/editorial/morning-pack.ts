@@ -57,6 +57,22 @@ export const MAX_FOOTAGE_ACCOUNTS = 5
 /** Reels fetched per cleared account. */
 export const FOOTAGE_REELS_PER_ACCOUNT = 8
 
+/**
+ * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
+ *
+ * Separate from {@link MAX_FOOTAGE_ACCOUNTS} because they bound different lists and different
+ * money: that one caps the accounts whose CLIPS we may cut, this one caps the accounts we merely
+ * read. A client may watch a dozen competitors and license none of them.
+ *
+ * Five and eight are the same shape as the footage caps for the same reason §8 gives: a longer list
+ * is a slower morning, not a better one.
+ */
+export const MAX_WATCHED_ACCOUNTS = 5
+export const WATCHED_POSTS_PER_ACCOUNT = 8
+
+/** The whole watched-account step gives up after this. A lead is never worth the morning. */
+export const WATCHED_TOTAL_BUDGET_MS = 60_000
+
 /** The whole footage step gives up after this, fetched or not. A clip is never worth the morning. */
 export const FOOTAGE_TOTAL_BUDGET_MS = 90_000
 
@@ -112,7 +128,14 @@ export interface MorningCandidate {
   feedArticleId: string | null
 }
 
-/** One trending topic. CHATTER — it can steer a pick, it can never BE a pick's source. */
+/**
+ * One piece of chatter. It can steer a pick; it can never BE a pick's source.
+ *
+ * Two producers now (ENG-558): the trending scan, and the posts of accounts the client watches. One
+ * SHAPE on purpose — a lead has no id `morning-validate.ts` will accept as a source, and that is a
+ * structural guarantee rather than a rule the prompt asks for. Adding a second lead type by giving
+ * it the same shape means it inherits that guarantee instead of needing its own.
+ */
 export interface MorningLead {
   platform: string
   rank: number
@@ -130,6 +153,39 @@ export interface MorningFootageCandidate {
   postUrl: string | null
   /** False when the account is no longer on the routine's cleared list. Such a clip is unusable. */
   cleared: boolean
+}
+
+/**
+ * One enabled feed, and what it actually contributed this morning — ENG-556.
+ *
+ * Built for every ENABLED feed, including the ones that returned nothing, because "Al Jazeera: 0"
+ * is the line that explains a thin day and a feed missing from a list explains nothing. `articles`
+ * counts what reached the pack, so a feed whose stories were all older than the 48-hour window
+ * reads 0 rather than being absent.
+ */
+export interface MorningFeedRead {
+  /** The publication as the client named it. */
+  name: string
+  /** `feed_articles.source` — the join, kept so a name change cannot orphan a count. */
+  slug: string
+  articles: number
+  /** `workspace_feed_sources.last_fetch_status`, verbatim. Null when it has never been fetched. */
+  status: string | null
+}
+
+/**
+ * A place we did NOT look this morning, and why — ENG-556.
+ *
+ * Andre had to ask why there was no Instagram research. The answer existed in a code comment
+ * (`scan-trending.ts`: images and video behind a login, a measured check returned nothing) and
+ * nowhere a human could see. A scan that never ran leaves no trace by definition, so the absence
+ * has to be recorded deliberately or the card can only ever show what DID happen.
+ */
+export interface MorningUnsearchedPlatform {
+  platform: string
+  label: string
+  /** The platform spec's own sentence, or a plain one when the client simply switched it off. */
+  reason: string
 }
 
 export interface MorningCalendar {
@@ -162,6 +218,12 @@ export interface MorningPack {
   calendar: MorningCalendar
   guardrails: MorningGuardrails
   scanSummaries: PlanScanSummary[]
+  /** Every enabled feed and how many of its stories reached this pack. ENG-556. */
+  feedsRead: MorningFeedRead[]
+  /** Where we did not look, and why. ENG-556. */
+  unsearchedPlatforms: MorningUnsearchedPlatform[]
+  /** True when the 48-hour read filled {@link MAX_CANDIDATES} and there may be older stories. */
+  candidatesCapped: boolean
   /** The day's cap: `max_pieces`, or `weekend_max_pieces` on a Saturday or Sunday. */
   maxPieces: number
   /**
@@ -175,6 +237,14 @@ export interface MorningPack {
   feedHealth: { enabled: number; failing: number }
   /** Credits actually spent assembling this pack (the scans). */
   creditsCharged: number
+  /**
+   * Vendor calls actually MADE assembling this pack.
+   *
+   * Counted, not derived from `scanSummaries.length`. ENG-558 broke that derivation: the watched
+   * step files one summary whether it made five Apify runs or none at all, so the run's recorded
+   * `vendor_calls` was wrong in one direction or the other every morning.
+   */
+  vendorCalls: number
 }
 
 /**
@@ -194,14 +264,19 @@ export interface ThinPackVerdict {
 /**
  * Is this pack too thin to ask a model about?
  *
- * A pack with NO candidates and no usable scan is not a thin editorial day — it is an input
- * failure, and calling a model about it would cost a completion to be told what we already know.
- * The three answers are separated because they need three different screens, and because collapsing
- * them is how "your feeds are broken" gets reported to a client as "there was nothing worth
- * posting today".
+ * A pack with NO candidates is not a thin editorial day — it is an input failure, and calling a
+ * model about it would cost a completion to be told what we already know. The three answers are
+ * separated because they need three different screens, and because collapsing them is how "your
+ * feeds are broken" gets reported to a client as "there was nothing worth posting today".
+ *
+ * ⚠ CANDIDATES only. Leads deliberately do not count, because a pick must BE a candidate —
+ * `morning-validate.ts` accepts no other id — so a pack with leads and no candidates is one the
+ * model cannot answer. ENG-558 is what made that bite: watched accounts post most mornings, so
+ * counting leads would have turned nearly every broken-feeds day into a paid completion and the
+ * `feeds_unreadable` screen would have stopped appearing.
  */
 export function assessPackThinness(pack: MorningPack): ThinPackVerdict {
-  if (pack.candidates.length > 0 || pack.leads.length > 0) {
+  if (pack.candidates.length > 0) {
     return { thin: false, reason: null, sentence: null }
   }
 
@@ -268,14 +343,21 @@ export function expandOffLimits(raw: unknown): string[] {
   return OFF_LIMITS_KEYS.filter((key) => flags[key]).map((key) => OFF_LIMITS_WORDING[key])
 }
 
-/** The routine's cleared accounts, defensively parsed. An unreadable list clears nothing. */
-export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageAccount[] {
+/**
+ * The routine's cleared accounts, defensively parsed. An unreadable list clears nothing.
+ *
+ * `null` means UNREADABLE, which is not the same fact as "empty". Callers that only need to know
+ * what is licensed can treat both as nothing; the ones that tell the CLIENT what happened must not,
+ * because reporting our own unreadable column as their setup gap sends them to fix a list that is
+ * already correct.
+ */
+export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageAccount[] | null {
   const parsed = clearedFootageAccountsSchema.safeParse(routine.cleared_footage_accounts ?? [])
   if (!parsed.success) {
     console.error('[morning-pack] cleared_footage_accounts is unreadable; treating as empty', {
       routineId: routine.id,
     })
-    return []
+    return null
   }
   return parsed.data
 }

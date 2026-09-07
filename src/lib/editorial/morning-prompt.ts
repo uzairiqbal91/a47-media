@@ -129,16 +129,21 @@ export const MAX_PARKED = 5
  * dropped half the morning's stories with nothing anywhere saying so. Worse than the loss: a cut
  * lands in the middle of a candidate, leaving a half-written headline the model can still name.
  *
- * So both blocks that can grow are rendered under an EXPLICIT budget, whole entries at a time, and
+ * So every block that can grow is rendered under an EXPLICIT budget, whole entries at a time, and
  * the prompt says how many were left out. The dropped candidates simply never get picked — the
  * validator only accepts ids the pack contains, and this makes the pack and the prompt agree about
  * which ids those are.
+ *
+ * ENG-558 made CHATTER a third such block. Five watched accounts × eight posts is 40 leads at ~460
+ * chars each ≈ 18,400, before the trending scan's leads are added — so the default would have
+ * sliced a caption in half while the header above it still announced the full count.
  */
 // ENG-555 doubled this with MAX_CANDIDATES. Not decoration: `wrapUserContent` truncates at 10,000
 // by DEFAULT, and this explicit budget is the only thing standing between 80 candidates and a block
 // cut in half mid-headline with nothing anywhere saying so.
 export const CANDIDATES_BLOCK_MAX_CHARS = 48_000
 export const FOOTAGE_BLOCK_MAX_CHARS = 6_000
+export const CHATTER_BLOCK_MAX_CHARS = 8_000
 
 /** Carousel slides. The renderer's practical range; the playbook's own band is 5–7. */
 export const MIN_SLIDES = 2
@@ -383,21 +388,35 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
   }
   lines.push('')
 
-  lines.push(`## Trending chatter (${pack.leads.length}) — NEVER a source`)
+  lines.push(`## Chatter (${pack.leads.length}) — NEVER a source`)
   if (pack.leads.length === 0) {
-    lines.push('(nothing usable came back from the scans)')
+    // ENG-558 widened this block's producers from one to two, so the empty sentence had to stop
+    // naming only the scans: a workspace that watches accounts and runs no scan would have been
+    // told the scans were quiet, which is true and answers a question nobody asked.
+    lines.push('(nothing came back from the trending scans or the watched accounts)')
   } else {
-    lines.push(
-      wrapUserContent(
-        'chatter',
-        pack.leads
-          .map((lead) => `${lead.platform} #${lead.rank}: ${lead.topic} — ${lead.whyTrending} (${lead.traction})`)
-          .join('\n'),
+    const rendered = renderUnderBudget(
+      pack.leads.map(
+        (lead) => `${lead.platform} #${lead.rank}: ${lead.topic} — ${lead.whyTrending} (${lead.traction})`,
       ),
+      CHATTER_BLOCK_MAX_CHARS,
     )
+    lines.push(wrapUserContent('chatter', rendered.text, CHATTER_BLOCK_MAX_CHARS))
+    if (rendered.dropped > 0) {
+      lines.push(`(${rendered.dropped} further piece(s) of chatter are not shown.)`)
+    }
     lines.push(
       'Use these only to judge how much people care about a candidate above. A pick must still be '
       + 'one of the numbered candidates.',
+    )
+    // ENG-558. Said explicitly because a watched account's post READS like a story — it has a
+    // headline's shape and a real publisher's name on it — in a way a trending topic does not, and
+    // the temptation to treat it as a candidate is correspondingly stronger.
+    lines.push(
+      'An `instagram_watch` line is a post by an account this client WATCHES. It tells you what a '
+      + 'competitor covered and how it landed. It is not a story you may pick: it has no publisher '
+      + 'we can check and no facts we can stand behind. If it points at something real, find that '
+      + 'story among the numbered candidates and pick THAT.',
     )
   }
   lines.push('')

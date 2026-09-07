@@ -29,11 +29,11 @@ date: 2026-04-05
 
 The AI Video Generator has two separate prompt enhancement systems:
 
-1. **Our "Enhance prompt" button** — Claude Sonnet (via OpenRouter) with Perplexity Sonar web search pre-pass. Originally available for all models. Located in `/api/ai-videos/enhance-prompt/route.ts` with model-specific system prompts.
+1. **Our "Enhance prompt" button** — `VIDEO_PROMPT_MODEL` via OpenRouter (`openai/gpt-5.6-terra` since ENG-571; Sonnet 4.5 when this was written) with a Perplexity Sonar web-search pre-pass. Originally available for all models. Located in `/api/ai-videos/enhance-prompt/route.ts` with model-specific system prompts.
 
 2. **DashScope's native `prompt_extend`** — Boolean parameter (default `true`). Their server-side LLM automatically rewrites prompts for Wan 2.7 models. Documented in [Alibaba Cloud API Reference](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference).
 
-When a user clicked our Enhance button for a Wan model AND `prompt_extend` was `true` (default), the prompt was rewritten twice — once by Claude Sonnet, then again by DashScope's LLM. This caused over-processed, drifting results.
+When a user clicked our Enhance button for a Wan model AND `prompt_extend` was `true` (DashScope's default at the time), the prompt was rewritten twice — once by our enhancer, then again by DashScope's LLM. This caused over-processed, drifting results.
 
 ## Investigation
 
@@ -51,7 +51,7 @@ Two independent LLM-based prompt rewriting systems with overlapping scope:
 
 | System | Provider | Trigger | Scope |
 |--------|----------|---------|-------|
-| Our Enhance button | Claude Sonnet + Perplexity | User clicks button | All models (if not gated) |
+| Our Enhance button | `VIDEO_PROMPT_MODEL` + Perplexity | User clicks button | All models (if not gated) |
 | DashScope `prompt_extend` | DashScope LLM | Automatic (default on) | Wan models only |
 
 Without explicit gating, both could run sequentially on the same prompt, causing double enhancement.
@@ -65,7 +65,7 @@ Without explicit gating, both could run sequentially on the same prompt, causing
 
 ### Key Code
 
-**UI gate** — `VideoGeneratorForm.tsx:560`
+**UI gate** — `VideoGeneratorForm.tsx:839` (the gate has since widened to `isSeedance || isSeedance2Model || isKlingProvider`; Wan is still excluded)
 ```typescript
 const isSeedance = selectedModelId === 'seedance-1-5'
 
@@ -78,14 +78,14 @@ const isSeedance = selectedModelId === 'seedance-1-5'
 **Wan model config** — `ai-video-models.ts`
 ```typescript
 promptExtend: {
-  label: 'Auto-enhance prompt',
+  label: 'Prompt Extend',
   type: 'boolean' as const,
-  default: true,
+  default: false,   // ⚠ REVERSED 2026-04-08 — see wan27-prompt-extend-quality-degradation.md
   help: 'DashScope auto-expands your prompt for better results',
 },
 ```
 
-**Backend passthrough** — `dashscope-video-provider.ts:111`
+**Backend passthrough** — `dashscope-video-provider.ts:179` (the default is decided in `buildWanOptions`, `:155`)
 ```typescript
 parameters: {
   ...(options.prompt_extend !== undefined && { prompt_extend: options.prompt_extend }),
@@ -122,17 +122,16 @@ Reason: [why]
 
 | Model | Provider | Enhancement Path | Reason |
 |-------|----------|-----------------|--------|
-| Seedance 1.5 | BytePlus | Client-side (Claude Sonnet) | No native enhancement in BytePlus API |
+| Seedance 1.5 | BytePlus | Client-side (`VIDEO_PROMPT_MODEL`) | No native enhancement in BytePlus API |
 | Wan 2.7 T2V | DashScope | Provider native (`prompt_extend`) | DashScope LLM optimized for their model |
 | Wan 2.7 I2V | DashScope | Provider native (`prompt_extend`) | Same as T2V |
 | Wan 2.7 R2V | DashScope | Provider native (`prompt_extend`) | Same as T2V |
 
 ## Related Documentation
 
-- `docs/reference/wan2.7-api-specs.md` — Full Wan 2.7 API parameters
-- `docs/reference/wan-prompt-guide.md` — Prompt optimization for Wan models
+- `src/lib/ai/prompt-assets/wan-2.7-prompt-guide.md` — prompt optimisation for Wan models. A runtime-loaded asset: AGENTS.md forbids relocating or deleting it. (Both former `docs/reference/` files are gone.)
+- `docs/solutions/integration-issues/wan27-prompt-extend-quality-degradation.md` — **supersedes the Wan verdict below.** `prompt_extend: true` was measured as producing *worse* video, and the default was flipped to `false` on 2026-04-08.
 - `docs/solutions/integration-issues/enhance-prompt-over-enhancement-and-vision-context.md` — Earlier fix for prompt character limit violations from enhancement
 - `docs/solutions/performance-issues/retry-amplification-timeout-enhance-prompt.md` — Retry amplification in enhance-prompt pipeline
 - `docs/solutions/integration-issues/context-aware-prompt-enhancement-web-search-prepass.md` — Perplexity web search pre-pass architecture
-- `docs/brainstorms/2026-04-04-multi-model-video-generation-brainstorm.md` — Multi-model integration decisions
 - [Alibaba Cloud Wan Text-to-Video API Reference](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference)

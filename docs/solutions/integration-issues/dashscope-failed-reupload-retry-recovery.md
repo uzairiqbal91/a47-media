@@ -95,7 +95,7 @@ for (const row of failedDashscope) {
 ## Cross-References
 
 - [Immediate CDN Video Serve](../performance-issues/ai-video-immediate-cdn-serve-background-reupload.md) — Original CDN serve + background reupload architecture
-- [CDN Serve Test Results](../performance-issues/cdn-immediate-serve-test-results.md) — Production test data
+- [CDN immediate serve](../performance-issues/ai-video-immediate-cdn-serve-background-reupload.md) — design and production test data
 - [BytePlus Queue Management](../integration-issues/byteplus-queue-buffer-concurrent-limit-management.md) — Queue system context
 - [Webhook + Polling Race Condition](../integration-issues/byteplus-webhook-polling-race-condition-cas-idempotency.md) — CAS pattern used in reupload
 - PR #172 (`feat/wan27-multi-model-video`)

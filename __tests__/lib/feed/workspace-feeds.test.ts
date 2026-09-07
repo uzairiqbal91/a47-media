@@ -133,6 +133,102 @@ beforeEach(() => {
 
 // ── addWorkspaceFeed ───────────────────────────────────────────────────────
 
+/**
+ * ENG-559 review — the discovery WIRING inside `probeFeedUrl`.
+ *
+ * The thirteen discovery tests exercise the pure `discoverFeedUrls`. None of them touched the
+ * caller, so the one-hop cap, the self-advertisement guard, the second-candidate fallback and the
+ * `discoveredFrom` carriage were all untested: inverting `allowDiscovery` or dropping the recursion
+ * left the suite green.
+ */
+describe('addWorkspaceFeed — following a page to its feed', () => {
+  const base = { workspaceId: WS, name: 'Paper', tier: 'tier1' as const, createdBy: USER }
+
+  const pageAdvertising = (...hrefs: string[]) =>
+    `<!DOCTYPE html><html><head>${hrefs
+      .map((h) => `<link rel="alternate" type="application/rss+xml" href="${h}">`)
+      .join('')}</head><body>a page</body></html>`
+
+  it('follows the advertised feed and records where it came from', async () => {
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(
+        response(pageAdvertising('/feed.xml'), { contentType: 'text/html' }),
+      )
+      .mockResolvedValueOnce(response(rss(3)))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://paper.test/' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(result.discoveredFrom).toBe('https://paper.test/')
+    expect(client.inserted).toHaveLength(1)
+  })
+
+  it('reports NO discovery when the pasted address was already a feed', async () => {
+    vi.mocked(safeFetch).mockResolvedValue(response(rss(2)))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://paper.test/rss' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(result.discoveredFrom).toBeNull()
+  })
+
+  it('FALLS BACK to the second advertised feed when the first is dead', async () => {
+    // A site listing a stale category feed ahead of its live one used to fail outright.
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(
+        response(pageAdvertising('/stale.xml', '/live.xml'), { contentType: 'text/html' }),
+      )
+      .mockResolvedValueOnce(response('nope', { status: 404, contentType: 'text/html' }))
+      .mockResolvedValueOnce(response(rss(2)))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://paper.test/' })
+
+    expect(result.ok).toBe(true)
+  })
+
+  it('does NOT follow a second hop — one page, one feed', async () => {
+    // The discovered URL is probed with `allowDiscovery: false`. Without that a chain of pages
+    // could walk a site on one rate-limited POST.
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(
+        response(pageAdvertising('/page-two'), { contentType: 'text/html' }),
+      )
+      .mockResolvedValueOnce(
+        response(pageAdvertising('/feed.xml'), { contentType: 'text/html' }),
+      )
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://paper.test/' })
+
+    expect(result.ok).toBe(false)
+    // Two fetches, never a third.
+    expect(vi.mocked(safeFetch).mock.calls).toHaveLength(2)
+  })
+
+  it('says the feed was UNUSABLE rather than that the page named none', async () => {
+    // We found the link. Telling the client to go and look for one is the research task the whole
+    // feature exists to remove.
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(
+        response(pageAdvertising('/empty.xml'), { contentType: 'text/html' }),
+      )
+      .mockResolvedValueOnce(response(rss(0)))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://paper.test/' })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.reason).toMatch(/could not be used/i)
+    expect(result.reason).not.toMatch(/does not say where its feed is/i)
+  })
+})
+
 describe('addWorkspaceFeed — what it refuses', () => {
   const base = { workspaceId: WS, name: 'Paper', tier: 'tier1' as const, createdBy: USER }
 

@@ -16,6 +16,7 @@ import { PASSED_OVER_CAVEAT } from '../today-copy'
 import { WORKSPACE_ID, PLAN_ID, item, plan, routine, view } from './today-fixtures'
 import type { TodayView } from '@/lib/editorial/today-view'
 import { MAX_BACKUPS } from '@/lib/editorial/types'
+import type { Json } from '@/types/database'
 
 vi.mock('@/hooks/useIsPhoneViewport', () => ({
   useViewport: () => ({ isPhone: false, isResolved: true }),
@@ -320,6 +321,40 @@ describe('the swap sheet', () => {
     expect(within(sheet).queryByText('A story only one outlet carries')).toBeNull()
   })
 
+  it('links each backup, so a story can be READ before it is swapped in', async () => {
+    // The whole request. This is the screen where the swap is actually chosen.
+    serve(view())
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', {
+      name: /UAE banks told to publish fee tables in full/,
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+
+    const sheet = await screen.findByRole('dialog')
+    expect(within(sheet).getByRole('link', { name: 'Gulf News' })).toHaveAttribute(
+      'href',
+      'https://example.com/backup',
+    )
+  })
+
+  it('puts that link OUTSIDE the selection button', async () => {
+    // An <a> inside a <button> is invalid HTML and the button's click would swallow it: a client
+    // trying to read the story would select it instead. This asserts the containment, because the
+    // rendered output looks identical either way.
+    serve(view())
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', {
+      name: /UAE banks told to publish fee tables in full/,
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+
+    const sheet = await screen.findByRole('dialog')
+    const link = within(sheet).getByRole('link', { name: 'Gulf News' })
+    expect(link.closest('button')).toBeNull()
+  })
+
   it('states the consequence — the pick being replaced will not be made', async () => {
     serve(view())
     await renderCard(view())
@@ -515,6 +550,205 @@ describe('the passed-over list', () => {
   })
 })
 
+/**
+ * ENG-554 — every list that shows a story links back to where it came from.
+ *
+ * The data was never missing. `morning-validate.ts` calls `sourcesForCandidate` for picks,
+ * rejections AND parked stories, and a backup is built by the same pick path — so all four lists
+ * carried `sources` from the day the card shipped, and three of them simply never read it. Andre
+ * asked for the swap and passed-over links after two days of live cards.
+ */
+describe('every list links back to the story', () => {
+  /**
+   * The card's OUTBOUND links — the source chips — and nothing else.
+   *
+   * ENG-560 added a "Routine settings" link to the same card, so `queryByRole('link')` no longer
+   * distinguishes "no source chip was rendered" from "the card has navigation on it". An `http`
+   * href is the property every one of these tests is actually about.
+   */
+  const outboundLinks = () =>
+    screen
+      .queryAllByRole('link')
+      .filter((el) => (el.getAttribute('href') ?? '').startsWith('http'))
+
+  it('a backup is clickable — it is a story that may go out instead of a pick', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A researched backup')
+    const link = screen.getByRole('link', { name: 'Gulf News' })
+    expect(link).toHaveAttribute('href', 'https://example.com/backup')
+    expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+  })
+
+  it('a passed-over story is clickable, because the client is invited to disagree with it', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A story only one outlet carries')
+    expect(screen.getByRole('link', { name: 'Khaleej Times' })).toHaveAttribute(
+      'href',
+      'https://example.com/rejected',
+    )
+  })
+
+  it('a parked story is clickable', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A story held for Thursday')
+    expect(screen.getByRole('link', { name: 'Zawya' })).toHaveAttribute(
+      'href',
+      'https://example.com/parked',
+    )
+  })
+
+  it('calls a passed-over link "Read it", not "Sources"', async () => {
+    // The caveat above that list says it is a judgement the client may disagree with. Calling the
+    // link a source of something we are not making would name the wrong act.
+    serve(view())
+    await renderCard(view())
+
+    const passedOver = await screen.findByRole('region', { name: 'Passed over' })
+    expect(within(passedOver).getByText('Read it')).toBeInTheDocument()
+    expect(within(passedOver).queryByText('Sources')).toBeNull()
+  })
+
+  it('renders no chip at all for a story with no usable source, rather than an empty link', async () => {
+    // A link a client cannot click looks like something already checked.
+    const bare = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({ id: 'backup-1', kind: 'backup', headline: 'No sources here', sources: [] }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(bare)
+    await renderCard(bare)
+
+    await screen.findByText('No sources here')
+    expect(screen.queryByRole('link', { name: 'Gulf News' })).toBeNull()
+  })
+
+  it('drops a SCHEMELESS url instead of opening an in-app 404', async () => {
+    // Review finding: the first version's `hostOf` catch returned the raw URL, so `example.com/x`
+    // rendered as its own label with an href the browser resolved against the app — a new tab onto
+    // our own 404. `hostnameOf` returns '' for anything that is not valid http(s), so it is dropped.
+    const schemeless = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A schemeless source',
+            sources: [{ title: 'x', url: 'example.com/story', publisher: null }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(schemeless)
+    await renderCard(schemeless)
+
+    await screen.findByText('A schemeless source')
+    expect(screen.queryByText('example.com/story')).toBeNull()
+    // Scoped to OUTBOUND links: ENG-560 put a "Routine settings" link on this card, so a bare
+    // `queryByRole('link')` now finds the card's own navigation and asserts nothing about sources.
+    expect(outboundLinks()).toHaveLength(0)
+  })
+
+  it('drops a WHITESPACE-only url rather than rendering an invisible clickable chip', async () => {
+    // `execution-directive.ts` reads the same column and rejects `!url.trim()`, so a chip rendered
+    // from whitespace would claim a source the dispatcher would refuse the piece for lacking.
+    const blank = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A blank source',
+            sources: [{ title: 'x', url: '   ', publisher: '  ' }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(blank)
+    await renderCard(blank)
+
+    await screen.findByText('A blank source')
+    expect(outboundLinks()).toHaveLength(0)
+  })
+
+  it('refuses a javascript: url', async () => {
+    const nasty = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A nasty source',
+            sources: [{ title: 'x', url: 'javascript:alert(1)', publisher: 'Looks Real' }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(nasty)
+    await renderCard(nasty)
+
+    await screen.findByText('A nasty source')
+    expect(screen.queryByText('Looks Real')).toBeNull()
+  })
+
+  it('calls a BACKUP link "Read it" too — the same row says the same thing in both places', async () => {
+    // Review finding: the card's backup list took the default "Sources" while the swap sheet passed
+    // "Read it", so one story was described two ways on two surfaces.
+    serve(view())
+    await renderCard(view())
+
+    const backups = await screen.findByRole('region', { name: 'Backups' })
+    expect(within(backups).getByText('Read it')).toBeInTheDocument()
+    expect(within(backups).queryByText('Sources')).toBeNull()
+  })
+
+  it('skips a malformed source entry instead of rendering a dead link', async () => {
+    const malformed = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'One good, one broken',
+            sources: [
+              { title: 'no url at all', publisher: 'Ghost Outlet' },
+              { title: 'fine', url: 'https://example.com/ok', publisher: 'Real Outlet' },
+            ],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(malformed)
+    await renderCard(malformed)
+
+    await screen.findByText('One good, one broken')
+    expect(screen.getByRole('link', { name: 'Real Outlet' })).toBeInTheDocument()
+    expect(screen.queryByText('Ghost Outlet')).toBeNull()
+  })
+})
+
 describe('the three empties are three different screens', () => {
   it('no routine → the setup interview, and no card at all', async () => {
     const none = view({ routine: null, today: null, preview: null, planDate: null })
@@ -581,6 +815,352 @@ describe('the three empties are three different screens', () => {
       await screen.findByText(/Today’s card could not be made: the model returned nothing usable/),
     ).toBeInTheDocument()
     expect(screen.queryByText('Nothing worth posting today')).toBeNull()
+  })
+})
+
+/**
+ * ENG-556 — the card accounts for its own morning.
+ *
+ * Andre: "I noticed that there wasn't any research done on the social media Instagram posts.
+ * What's the reason for this?" He had to ask, and the answer existed — Instagram was measured on
+ * 2026-09-03 and marked unreadable — but it lived in a code comment.
+ */
+describe('what we looked at this morning', () => {
+  const CONTEXT = {
+    candidate_count: 71,
+    candidates_capped: false,
+    feeds_read: [
+      { name: 'Gulf News', slug: 'gulfnews', articles: 25, status: 'ok: 25 items' },
+      { name: 'Khaleej Times — UAE', slug: 'kt', articles: 25, status: 'ok: 25 items' },
+      { name: 'Al Jazeera English', slug: 'aj', articles: 0, status: 'ok: 25 items' },
+    ],
+    scan_summaries: [
+      { platform: 'x', status: 'found', topics_found: 4 },
+      { platform: 'reddit', status: 'nothing_found', topics_found: 0 },
+    ],
+    unsearched_platforms: [
+      {
+        platform: 'instagram',
+        label: 'Instagram',
+        reason: 'Instagram cannot be read for story discovery. Its posts are images and video behind a login.',
+      },
+    ],
+  }
+
+  // `context as Json`, not `{ context } as never`: `as never` made the whole argument assignable
+  // to anything, so a renamed or retyped `daily_plans.context` would still compile and these seven
+  // tests would fail at assertion time with an opaque "button not found".
+  const withReceipt = (context: unknown = CONTEXT) =>
+    view({
+      today: { plan: plan({ context: context as Json }), items: [], events: [] },
+      preview: null,
+    })
+
+  async function openReceipt(payload: ReturnType<typeof view>) {
+    serve(payload)
+    await renderCard(payload)
+    fireEvent.click(await screen.findByRole('button', { name: /What we looked at this morning/ }))
+  }
+
+  it('is collapsed by default — it is the reasoning behind the card, not the card', async () => {
+    const v = withReceipt()
+    serve(v)
+    await renderCard(v)
+
+    expect(
+      await screen.findByRole('button', { name: /What we looked at this morning/ }),
+    ).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Gulf News')).toBeNull()
+  })
+
+  it('names every publication read and what each gave', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Gulf News')).toBeInTheDocument()
+    expect(screen.getAllByText('25 stories')).toHaveLength(2)
+  })
+
+  it('shows a feed that gave NOTHING — that is what tells a quiet day from a dead feed', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Al Jazeera English')).toBeInTheDocument()
+    expect(screen.getByText('nothing new')).toBeInTheDocument()
+  })
+
+  it('ANSWERS THE INSTAGRAM QUESTION on the card, in the reason we measured', async () => {
+    // The complaint this whole unit exists for.
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Instagram:')).toBeInTheDocument()
+    expect(screen.getByText(/images and video behind a login/)).toBeInTheDocument()
+  })
+
+  it('reports a scan that ran and found nothing differently from one that broke', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('X: 4 topics.')).toBeInTheDocument()
+    expect(screen.getByText('Reddit: read, nothing trending.')).toBeInTheDocument()
+  })
+
+  it('says when the read hit its ceiling, so a full pack is not mistaken for the whole world', async () => {
+    // `candidate_count` is the FILTERED list and the cap is measured on the raw read, so the two
+    // numbers can differ — the sentence used to name this count as "its ceiling", which is a
+    // contradiction inside itself whenever a row was dropped for a missing url.
+    await openReceipt(withReceipt({ ...CONTEXT, candidate_count: 38, candidates_capped: true }))
+
+    expect(await screen.findByText(/38 stories/)).toBeInTheDocument()
+    expect(screen.getByText(/crowd out a quieter one/)).toBeInTheDocument()
+  })
+
+  it('says a FAILED feed could not be read, never that its paper was quiet', async () => {
+    // `status` was threaded from the database through the pack and the plan context and then never
+    // rendered, so a 503 from Gulf News displayed as "nothing new" — and on a feeds-unreadable day
+    // the card and the receipt contradicted each other on the same screen.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        feeds_read: [{ name: 'Gulf News', slug: 'gulfnews', articles: 0, status: 'failed: 503' }],
+      }),
+    )
+
+    expect(await screen.findByText('could not be read')).toBeInTheDocument()
+    expect(screen.queryByText('nothing new')).toBeNull()
+  })
+
+  it.each([
+    ['platform_unreadable', /not searched/],
+    ['no_subject', /has not said what it covers/],
+    ['uncorroborated', /could not evidence/],
+  ])('does NOT report %s as "read, nothing trending"', async (status, needle) => {
+    // All three carry zero topics. Collapsing them asserts the platform was quiet, which is false
+    // for every one of them — and `uncorroborated` reached production saying exactly that about an
+    // X scan that had found five real banking topics it could not cite.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [{ platform: 'x', platform_label: 'X', status, topics_found: 0 }],
+      }),
+    )
+
+    expect(await screen.findByText(needle)).toBeInTheDocument()
+    expect(screen.queryByText('X: read, nothing trending.')).toBeNull()
+  })
+
+  it('uses the label the run recorded, not one title-cased on the client', async () => {
+    // `charAt(0).toUpperCase()` produced "Tiktok" and "Linkedin" beside the spec's own correct
+    // labels in the "Not searched" list directly below.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [
+          { platform: 'tiktok', platform_label: 'TikTok', status: 'nothing_found', topics_found: 0 },
+        ],
+      }),
+    )
+
+    expect(await screen.findByText('TikTok: read, nothing trending.')).toBeInTheDocument()
+  })
+
+  it('drops a scan entry with no platform instead of narrating it', async () => {
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [{}, [], { platform: 'x', platform_label: 'X', status: 'found', topics_found: 2 }],
+      }),
+    )
+
+    expect(await screen.findByText('X: 2 topics.')).toBeInTheDocument()
+    expect(screen.queryByText(/A platform/)).toBeNull()
+  })
+
+  it('renders NOTHING for a plan written before this shipped', async () => {
+    // Every key absent. A card that predates the receipt is not an empty state worth a heading.
+    const old = withReceipt({})
+    serve(old)
+    await renderCard(old)
+
+    expect(screen.queryByRole('button', { name: /What we looked at this morning/ })).toBeNull()
+  })
+
+  it('survives a malformed context instead of taking the card down with it', async () => {
+    const junk = withReceipt({ feeds_read: 'not an array', scan_summaries: [null, 42] })
+    serve(junk)
+    await renderCard(junk)
+
+    expect(screen.queryByRole('button', { name: /What we looked at this morning/ })).toBeNull()
+  })
+})
+
+/**
+ * ENG-559 — a run of thin days is a different fact from a thin day.
+ *
+ * Shahroz Personal Branding has beat `consulting` and is fed UAE general news; it returned "nothing
+ * worth posting" two days running, and each statement was TRUE. The morning run explains why in the
+ * model's own words and the card shows that sentence — but no single run can see that the same
+ * thing happened yesterday, so without this the client is told "a quiet day" every day forever.
+ */
+describe('a run of thin days', () => {
+  // Dates must be CONSECUTIVE and must start at the card's own `planDate`, because the count walks
+  // days now rather than rows. `view()`'s planDate is 2026-09-05.
+  const thinHistory = (count: number) =>
+    Array.from({ length: 7 }, (_, i) => {
+      const date = new Date('2026-09-05T00:00:00.000Z')
+      date.setUTCDate(date.getUTCDate() - i)
+      return {
+        planDate: date.toISOString().slice(0, 10),
+        status: (i < count ? 'empty' : 'completed') as 'empty' | 'completed',
+        confirmationKind: null,
+        confirmedByName: null,
+        pieces: i < count ? 0 : 3,
+        thinDay: i < count,
+      }
+    })
+
+  const thinDayView = (runLength: number, thinReason = 'nothing_worth_posting') =>
+    view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'Nothing matched the beat.',
+          context: { thin_reason: thinReason },
+        } as never),
+        items: [],
+        events: [],
+      },
+      preview: null,
+      history: thinHistory(runLength),
+    })
+
+  it('says nothing extra on the FIRST thin day — a quiet day is a real result', async () => {
+    const one = thinDayView(1)
+    serve(one)
+    await renderCard(one)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('still says nothing on the second — two is a coincidence', async () => {
+    const two = thinDayView(2)
+    serve(two)
+    await renderCard(two)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('names the pattern on the third, and points at the feeds', async () => {
+    const three = thinDayView(3)
+    serve(three)
+    await renderCard(three)
+
+    expect(await screen.findByText('3 days running with nothing to post.')).toBeInTheDocument()
+    expect(
+      screen.getByText(/publications this newsroom reads do not cover what it writes about/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Check which publications you read' }),
+    ).toHaveAttribute('href', `/w/${WORKSPACE_ID}/today/setup`)
+  })
+
+  it('keeps the run’s OWN reason as the body — the warning adds to it, never replaces it', async () => {
+    const three = thinDayView(3)
+    serve(three)
+    await renderCard(three)
+
+    expect(await screen.findByText('Nothing matched the beat.')).toBeInTheDocument()
+  })
+
+  it('stays silent when the workspace has NO FEEDS — that is a setup step, not a coverage problem', async () => {
+    // Review finding: the warning read `thin_day` alone, so a workspace with nothing switched on
+    // was told its publications do not cover its beat.
+    const noFeeds = thinDayView(5, 'no_feeds')
+    serve(noFeeds)
+    await renderCard(noFeeds)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('stays silent after a feed OUTAGE that has recovered', async () => {
+    // Three days of `feeds_unreadable` is not evidence about coverage, and `feedsUnreadable` reads
+    // CURRENT status — so a recovered outage suppressed nothing and sent the client to change
+    // publications that had simply been down.
+    const outage = thinDayView(5, 'feeds_unreadable')
+    serve(outage)
+    await renderCard(outage)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('stays silent when the feeds are simply unreadable — that has its own screen', async () => {
+    const broken = view({
+      today: null,
+      preview: null,
+      feedHealth: { enabled: 2, failing: 2, unreadable: true, firstError: 'ETIMEDOUT' },
+      history: thinHistory(5),
+    })
+    serve(broken)
+    await renderCard(broken)
+
+    await screen.findByText('Your news feeds could not be read')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+})
+
+/**
+ * ENG-560 — the settings had no door.
+ *
+ * `todaySetupHref` shipped with two callers, both inside empty states: "no routine yet" and "every
+ * feed is broken". A client whose newsroom was WORKING could not reach its own settings, and every
+ * "I can't change the feeds / the times / the off-limits topics" report was this one omission.
+ *
+ * `today-date-param-has-a-reader.test.ts` was green throughout, because it only asserts the helper
+ * is referenced SOMEWHERE in the card — the two empty-state links satisfy that. So the assertion
+ * that matters is this one: the link is reachable from the state a client is actually in.
+ */
+describe('the routine settings door', () => {
+  it('is on the ordinary working card, not only in an empty state', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('UAE banks told to publish fee tables in full')
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toHaveAttribute(
+      'href',
+      `/w/${WORKSPACE_ID}/today/setup`,
+    )
+  })
+
+  it('is there on a thin day, which is exactly when the feeds need changing', async () => {
+    const thin = view({
+      today: { plan: plan({ status: 'empty', thin_day: true, thin_day_reason: 'quiet.' }), items: [], events: [] },
+      preview: null,
+    })
+    serve(thin)
+    await renderCard(thin)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toBeInTheDocument()
+  })
+
+  it('is there on a paused routine, so a client can adjust before restarting', async () => {
+    const paused = view({ routine: routine({ status: 'paused', pause_reason: 'Away' }) })
+    serve(paused)
+    await renderCard(paused)
+
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toBeInTheDocument()
+  })
+
+  it('is absent when there is no routine — "Set up my newsroom" is that state’s one action', async () => {
+    const none = view({ routine: null, today: null, preview: null, planDate: null })
+    serve(none)
+    await renderCard(none)
+
+    await screen.findByText('No newsroom set up yet')
+    expect(screen.queryByRole('link', { name: 'Routine settings' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Set up my newsroom' })).toBeInTheDocument()
   })
 })
 
