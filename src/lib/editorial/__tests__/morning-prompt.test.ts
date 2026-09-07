@@ -47,6 +47,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
     videoAllowed: true,
     feedHealth: { enabled: 2, failing: 0 },
     creditsCharged: 2,
+    vendorCalls: 1,
     ...over,
   }
 }
