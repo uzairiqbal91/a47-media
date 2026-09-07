@@ -41,12 +41,12 @@ actually *about* the requested topic. It reaches the network through an injected
 const { excerpt, topic, deadlineAt, judge = judgeGrounded, now = Date.now } = args
 ```
 
-`src/lib/ai/source-quality.ts:244` — and `judgeGrounded` (`src/lib/ai/grounded-judge.ts:289`) calls
+`src/lib/ai/source-quality.ts:262` — and `judgeGrounded` (`src/lib/ai/grounded-judge.ts:294`) calls
 `callOpenRouterWithFinishReason`, which reaches a real `fetch`.
 
 The gate is wired into `findVerifiedResearchSources` the same way — a dependency whose **production
-default is the real function** (`src/lib/ai/research-topic.ts:713`), called per searched source at
-`:814`. `researchTopicToArticle` invokes that helper at `:1731` **without** a `deps` argument, so
+default is the real function** (`src/lib/ai/research-topic.ts:795`), called per searched source at
+`:911`. `researchTopicToArticle` invokes that helper at `:2046` **without** a `deps` argument, so
 every article-level test takes the default, and every default leads to OpenRouter.
 
 The pipeline's pre-existing suite, `__tests__/lib/ai/research-topic.test.ts` (139 `it()` blocks, 152
@@ -56,14 +56,14 @@ cases after `it.each` expansion), already mocked three modules for exactly this 
 
 **The suite stayed green.** Not by luck — by two fail-safe translations in series:
 
-1. `judgeGrounded` fails **closed**, returning a sentinel (`src/lib/ai/grounded-judge.ts:227`):
+1. `judgeGrounded` fails **closed**, returning a sentinel (`src/lib/ai/grounded-judge.ts:232`):
    ```ts
    function closedVerdict(schema: VerdictSchema): GroundedVerdict {
      return { verdict: schema.closedVerdict, score: schema.closedScore, failed: true }
    }
    ```
 2. `judgeSourceRelevance` translates that sentinel into **keep-and-mark**
-   (`src/lib/ai/source-quality.ts:270`):
+   (`src/lib/ai/source-quality.ts:289`):
    ```ts
    if (verdict.failed) return { verdict: RELEVANCE_JUDGE_FAILED, score: null }
    ```
@@ -95,8 +95,11 @@ file that was reaching it.
 | Fails **closed** (blocks/drops) | Happy-path fixtures lose their subject | **Red** — you find out immediately |
 | Fails **open** (keeps, marks, degrades) | Indistinguishable from a clean verdict | **Green** — nothing tells you |
 | Fails open *and* is best-effort/async | Same, plus no latency tell | **Green** — nothing tells you |
+| **Mocked** (double present) | N/A — the double answers | **Green** — and the *request* it received is now unchecked |
 
 Write the mock for the bottom two rows *before* running the suite, because running it proves nothing.
+
+And once the mock is in place, note what it costs. A double restores the suite's error channel for the *outcome* and removes it for the *input*: the only reader of the arguments you hand a `vi.fn()` is the assertion you write against them, so a payload assertion there is a claim about your own memory rather than about the dependency. That is the inverse failure, and it has its own writeup — [a sibling actor's input field is accepted, billed, and returns nothing](../integration-issues/a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md), where a mocked Apify runner let a wrong-but-plausible field ship, be billed, and return nothing. The two rules compose: mock the boundary you must not cross, then pair every input assertion with a negative on the sibling field the mock cannot refuse.
 
 ### 3. Mock at the narrowest depth that still exercises the deterministic halves
 
@@ -134,7 +137,7 @@ existing law applied one layer out: *make the failure mode an explicit recorded 
 absence* (session history; the same rule as `declarationLoadFailed`).
 
 The gate already records its own blindness. A `judge_failed` verdict scores `relevance: null`
-(`src/lib/ai/research-ranking.ts:146`), and that null is persisted per source
+(`src/lib/ai/research-ranking.ts:151`), and that null is persisted per source
 (`researchRecencySourceRecords`, `src/lib/ai/research-ranking.ts`). So **pre-fix, every persisted audit
 record carried `relevance: null` on every source** — a flat, unmistakable tell. Nothing asserted on it.
 
@@ -157,7 +160,7 @@ Three costs, all of which landed here before the fix:
 3. **The assertions you cannot write until the dependency is controllable.** Mocking the judge made two
    guards possible that were unwriteable before, because both need a *deliberate* adverse verdict: a gate
    removal must land in `news.research_recency.dropped` beside the surviving source
-   (`__tests__/lib/ai/research-topic.test.ts:2734`), and page text must never enter that record (`:2774`).
+   (`__tests__/lib/ai/research-topic.test.ts:2811`), and page text must never enter that record (`:2844`).
    With a live judge, `off_topic` is not something the test can cause.
 
 **Mutation testing is not the backstop here** (session history). This repo treats the mutation probe as
@@ -202,7 +205,7 @@ vi.mock('@/lib/ai/verify-sources', …)       // verifySources
 ```
 
 Runtime path of one test: `researchTopicToArticle` → `findVerifiedResearchSources`
-(`src/lib/ai/research-topic.ts:1731`, no `deps`) → `deps.judgeRelevance` = real `judgeSourceRelevance`
+(`src/lib/ai/research-topic.ts:2046`, no `deps`) → `deps.judgeRelevance` = real `judgeSourceRelevance`
 → real `judgeGrounded` → real `fetch`. Outcome: transport fails, or an unrelated Tavily `fetch` stub
 feeds it an unparseable body → `failed: true` → `judge_failed` → source kept, unmarked in every
 assertion. **Green.**
@@ -255,6 +258,11 @@ needs another test.
 - [a-never-throwing-catch-turns-a-fail-loud-guard-back-into-a-silent-failure.md](a-never-throwing-catch-turns-a-fail-loud-guard-back-into-a-silent-failure.md)
   — the production-side twin: there a caller's never-throwing catch swallowed a fail-loud guard's signal;
   here a fail-open translation swallows the *suite's* signal. Same shape, different consumer.
+- [a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md](../integration-issues/a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md)
+  — the **inverse** of this doc, and the reason the two belong read together. Here a dependency was
+  left *unmocked* and its fail-open posture ate the suite's signal. There a dependency *was* mocked,
+  correctly, and the request it received became whatever the author believed — a green test proving
+  self-consistency while the vendor accepted the payload, billed the run, and returned nothing.
 - [a-read-site-is-not-a-live-caller.md](a-read-site-is-not-a-live-caller.md)
   — the inverse wiring error. Both are answered the same way: trace to an actual caller, and check which
   arguments it passes.
