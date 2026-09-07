@@ -9,6 +9,7 @@ import type {
 } from '../morning-pack'
 import type { MorningPick, MorningResponse } from '../morning-prompt'
 import { validateMorningPlan } from '../morning-validate'
+import { MAX_BACKUPS } from '../types'
 
 /**
  * ENG-532 — the hard validator's rules, against a hand-built pack.
@@ -317,14 +318,68 @@ describe('validateMorningPlan — caps', () => {
     ])
   })
 
-  it('keeps at most two backups', () => {
+  it('caps backups at MAX_BACKUPS, whatever that number currently is', () => {
+    // ENG-555 raised the target from 2 to 5. Asserted against the constant rather than a literal:
+    // this test read `toHaveLength(2)` and would have gone green again at any new hardcoded number,
+    // including one that disagreed with what the prompt asks the model for.
+    const ids = Array.from({ length: MAX_BACKUPS + 3 }, (_, i) => `b${i}`)
+    const result = validateMorningPlan(
+      pack({ candidates: ids.map((id) => candidate(id)) }),
+      response({ picks: [], backups: ids.map((id) => pick(id)) }),
+      ROUTINE,
+    )
+
+    expect(result.backups).toHaveLength(MAX_BACKUPS)
+  })
+
+  it('offers every safe backup when there are fewer than MAX_BACKUPS — it is a target, not a floor', () => {
     const result = validateMorningPlan(
       pack(),
-      response({ backups: [pick('c2'), pick('c3'), pick('c4')] }),
+      response({ picks: [], backups: [pick('c2'), pick('c3')] }),
       ROUTINE,
     )
 
     expect(result.backups).toHaveLength(2)
+  })
+
+  it('NEVER PUBLISHES a story the run also rejected — the pick case is the dangerous one', () => {
+    // Review finding: the first version of this guard covered backups only. A backup needs a human
+    // tap; a PICK goes out on silence, so a story the run refused at G4 could publish to a client's
+    // account while the same story sat under "Passed over" saying it failed brand safety.
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        picks: [pick('c1'), pick('c2')],
+        backups: [],
+        rejected: [{ candidate_id: 'c2', gate: 'G4', reason: 'names a private family' }],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((p) => p.headline)).toEqual(['Headline for c1'])
+    expect(result.notes.join(' ')).toMatch(/dropped a pick the run also rejected at G4/)
+  })
+
+  it('NEVER offers a swap into a story the run also rejected', () => {
+    // The safety contract of ENG-555. `picks` and `backups` share a `seen` set so one candidate
+    // cannot be both, but `rejected` is a separate array that consults nothing — so a model that
+    // contradicted itself produced a backup AND a rejection for one story, and the card offered a
+    // one-tap swap into something it had refused on brand safety. Fails closed: rejection wins.
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        picks: [pick('c1')],
+        backups: [pick('c2'), pick('c3')],
+        rejected: [{ candidate_id: 'c2', gate: 'G4', reason: 'names a private family' }],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.backups.map((b) => b.headline)).toEqual(['Headline for c3'])
+    // A rejection carries the CANDIDATE's title, not the headline the model wrote for the pick it
+    // is no longer going to be.
+    expect(result.rejected.map((r) => r.headline)).toContain('Story c2')
+    expect(result.notes.join(' ')).toMatch(/dropped a backup the run also rejected at G4/)
   })
 
   it('clamps slide_count into the renderer\'s range and defaults a carousel to six', () => {

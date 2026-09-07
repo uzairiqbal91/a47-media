@@ -308,7 +308,7 @@ PROPOSED (3)
 2. ...
 3. ...
 
-BACKUPS (2)
+BACKUPS (up to 5)
 - <story> · format · why it is second
 
 REJECTED (top 6 by score, with the gate or reason)

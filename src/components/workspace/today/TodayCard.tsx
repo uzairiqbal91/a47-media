@@ -26,6 +26,7 @@ import {
 } from './today-copy'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
+import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 /**
  * ENG-533 (ENG-529 U3) — the morning card: `/w/[workspaceId]/today`.
@@ -548,6 +549,17 @@ export function TodayCard({
         </section>
       )}
 
+      {/* ENG-555 review — the ZERO case is the one this sentence exists for, and it lived inside
+          `backups.length > 0` so it never rendered. A thin morning shows picks, then "Passed over",
+          and no explanation for the missing swap list: exactly the "the agent only bothered"
+          reading the sentence was written to prevent. */}
+      {answerable && backups.length === 0 && picks.length > 0 && (
+        <p className="mt-5 text-[12px] leading-relaxed text-muted-foreground">
+          No story cleared the bar for a swap today. The ones that failed a check are in “Passed
+          over” below, with the reason.
+        </p>
+      )}
+
       {/* ENG-556 — what the run actually read this morning.
           Andre had to ask why there was no Instagram research, and the answer existed only in a
           code comment. Three of the seven complaints in this round were "why did it do that?", and
@@ -558,8 +570,24 @@ export function TodayCard({
       {backups.length > 0 && (
         <section className="mt-5" aria-label="Backups">
           <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-            Already researched — swap either in
+            Already researched — swap any of these in
           </h2>
+          {/* ENG-555. The run aims for MAX_BACKUPS and offers fewer when fewer stories cleared the
+              gates, so a short list is a RESULT rather than an omission — and saying so is what
+              stops it reading as "the agent only bothered with two". Never shown at the target,
+              where the count speaks for itself. */}
+          {/* `answerable`, not a second weaker liveness test. The first version read
+              `plan?.status === 'proposed'` alone, which drops the historical and paused clauses —
+              so a paused routine offered no swap controls while still saying "today", and a past
+              date said "today" about itself. */}
+          {backups.length < MAX_BACKUPS && answerable && (
+            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+              {backups.length === 1
+                ? 'One story cleared the bar for a swap today.'
+                : `${backups.length} stories cleared the bar for a swap today.`}{' '}
+              The ones that failed a check are in “Passed over” below, with the reason.
+            </p>
+          )}
           <ul className="mt-2 space-y-2">
             {backups.map((backup) => (
               <li key={backup.id} className="rounded-lg border border-black/10 bg-card p-3">
