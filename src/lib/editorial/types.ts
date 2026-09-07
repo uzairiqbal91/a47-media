@@ -94,6 +94,20 @@ export const TERMINAL_PLAN_STATUSES: readonly PlanStatus[] = Object.freeze([
   'failed',
 ])
 
+/**
+ * Backups the card offers per day — ENG-555, raised from 2.
+ *
+ * Andre, 2026-09-07: "for swap content, we need at least 5 swap content. the current one is way to
+ * few." Five is a TARGET, never a floor: a backup is drawn only from stories that cleared gates
+ * G1-G6, so a day with three safe stories offers three and says so. Filling to five out of the
+ * rejected pile would offer a client a story the run itself refused.
+ *
+ * Lives here rather than in `morning-prompt.ts` because the CARD needs the same number to say "only
+ * 3 cleared the bar today", and a display copy of a number the pipeline enforces is the shape that
+ * ends up telling a client one thing while the run does another.
+ */
+export const MAX_BACKUPS = 5
+
 /** Which list on the card an item sits in. */
 export const ITEM_KINDS = ['pick', 'backup', 'rejected', 'parked'] as const
 export type ItemKind = (typeof ITEM_KINDS)[number]

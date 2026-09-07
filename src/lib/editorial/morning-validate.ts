@@ -124,8 +124,32 @@ export function validateMorningPlan(
     if (resolved) picks.push(resolved)
   }
 
+  /**
+   * ENG-555 — a story the model ALSO rejected is never offered as a swap.
+   *
+   * `picks` and `backups` share the `seen` set, so one candidate cannot be both. `rejected` is a
+   * separate array built by `rejectionDrafts`, which consults nothing — so a model that proposed a
+   * story as a backup AND listed it under a failed gate produced both rows, and the card offered a
+   * client a one-tap swap into a story it had itself refused on brand safety.
+   *
+   * Nothing prevented that before; it was unlikely while the target was two backups and the model
+   * had slots to spare. Raising the target to five is exactly the pressure that makes a model reach
+   * back into the pile it has already been through, so the guard lands with the raise.
+   *
+   * It fails CLOSED: the rejection wins. "This failed G4" and "I would publish this instead of a
+   * pick" are contradictory claims about one story, and there is only one safe way to resolve them.
+   */
+  const rejectedIds = new Set(response.rejected.map((entry) => entry.candidate_id))
+
   const backups: ResolvedPick[] = []
   for (const backup of response.backups) {
+    if (rejectedIds.has(backup.candidate_id)) {
+      const gate = response.rejected.find((r) => r.candidate_id === backup.candidate_id)?.gate
+      notes.push(
+        `dropped a backup the run also rejected at ${gate ?? 'a gate'}: "${backup.headline}"`,
+      )
+      continue
+    }
     const resolved = resolvePick(backup, byId, footageById, pack, seen, notes, 'backup')
     if (resolved) backups.push(resolved)
   }

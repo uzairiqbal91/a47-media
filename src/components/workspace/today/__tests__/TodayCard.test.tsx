@@ -15,6 +15,7 @@ import { TodayCard } from '../TodayCard'
 import { PASSED_OVER_CAVEAT } from '../today-copy'
 import { WORKSPACE_ID, PLAN_ID, item, plan, routine, view } from './today-fixtures'
 import type { TodayView } from '@/lib/editorial/today-view'
+import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 vi.mock('@/hooks/useIsPhoneViewport', () => ({
   useViewport: () => ({ isPhone: false, isResolved: true }),
@@ -209,6 +210,86 @@ describe('Keep / Swap / Drop', () => {
     fireEvent.click(within(group).getByRole('button', { name: 'drop' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/already locked in/)
+  })
+})
+
+/**
+ * ENG-555 — five swaps instead of two, and what the card says when there are fewer.
+ *
+ * Andre: "for swap content, we need at least 5 swap content. the current one is way to few." Five
+ * is a TARGET. A backup is drawn only from stories that cleared gates G1-G6, so a thin day offers
+ * fewer and the card says so — filling to five out of the rejected pile would hand a client a
+ * one-tap swap into a story the run itself refused.
+ */
+describe('how many swaps the card offers', () => {
+  const withBackups = (count: number) =>
+    view({
+      today: {
+        plan: plan(),
+        items: [
+          item({ id: 'pick-1', kind: 'pick', headline: 'The pick' }),
+          ...Array.from({ length: count }, (_, i) =>
+            item({
+              id: `backup-${i}`,
+              kind: 'backup',
+              position: i + 1,
+              headline: `Backup number ${i}`,
+              slot_time: null,
+              slot_at: null,
+            }),
+          ),
+        ],
+        events: [],
+      },
+      preview: { willPublish: 1, willHold: 0, heldItemIds: [] },
+    })
+
+  it('lists every backup the run produced, not the two it used to cap at', async () => {
+    const five = withBackups(5)
+    serve(five)
+    await renderCard(five)
+
+    await screen.findByText('Backup number 0')
+    for (let i = 0; i < 5; i += 1) {
+      expect(screen.getByText(`Backup number ${i}`)).toBeInTheDocument()
+    }
+  })
+
+  it('drops the two-only wording — the heading no longer says "either"', async () => {
+    const five = withBackups(5)
+    serve(five)
+    await renderCard(five)
+
+    await screen.findByText('Backup number 0')
+    expect(screen.getByText('Already researched — swap any of these in')).toBeInTheDocument()
+    expect(screen.queryByText(/swap either in/)).toBeNull()
+  })
+
+  it('says how many cleared when the run found fewer than it aimed for', async () => {
+    const two = withBackups(2)
+    serve(two)
+    await renderCard(two)
+
+    await screen.findByText('Backup number 0')
+    expect(screen.getByText(/2 stories cleared the bar for a swap today/)).toBeInTheDocument()
+  })
+
+  it('says it in the singular for one', async () => {
+    const one = withBackups(1)
+    serve(one)
+    await renderCard(one)
+
+    await screen.findByText('Backup number 0')
+    expect(screen.getByText(/One story cleared the bar for a swap today/)).toBeInTheDocument()
+  })
+
+  it('stays quiet at the full target — the count already speaks for itself', async () => {
+    const five = withBackups(MAX_BACKUPS)
+    serve(five)
+    await renderCard(five)
+
+    await screen.findByText('Backup number 0')
+    expect(screen.queryByText(/cleared the bar for a swap today/)).toBeNull()
   })
 })
 

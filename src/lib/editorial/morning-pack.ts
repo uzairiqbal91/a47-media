@@ -41,8 +41,15 @@ import {
 /** Feed articles considered. 48 hours is playbook G3's freshness gate, made the read's window. */
 export const CANDIDATE_WINDOW_HOURS = 48
 
-/** How many feed articles reach the prompt. Above this the pack stops being readable in one call. */
-export const MAX_CANDIDATES = 40
+/**
+ * How many feed articles reach the prompt.
+ *
+ * ENG-555 raised this from 40. Five backups have to come from somewhere, and the answer must be
+ * "more stories to choose from", never "a lower bar" — the gates decide what is offerable and this
+ * is the only other lever. Raise `CANDIDATES_BLOCK_MAX_CHARS` with it or the extra candidates are
+ * silently truncated out of the prompt.
+ */
+export const MAX_CANDIDATES = 80
 
 /** Cleared footage accounts polled per morning. §8: a longer list is a slower morning, not a better one. */
 export const MAX_FOOTAGE_ACCOUNTS = 5

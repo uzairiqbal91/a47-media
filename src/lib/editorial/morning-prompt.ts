@@ -7,7 +7,7 @@ import {
   FOOTAGE_CAPTION_CHARS,
   type MorningPack,
 } from './morning-pack'
-import { ITEM_BUCKETS, ITEM_FORMATS } from './types'
+import { ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the ONE model call the morning run makes, and the shape it must answer in.
@@ -44,17 +44,42 @@ export const MORNING_MODEL = 'anthropic/claude-sonnet-4.5'
 /** Low, not zero: the pick is a judgement, and a deterministic one repeats yesterday's mistake. */
 export const MORNING_TEMPERATURE = 0.3
 
-/** Enough for 4 picks, 2 backups, 8 rejections and their reasons, with the day's context. */
-export const MORNING_MAX_TOKENS = 6_000
+/**
+ * Enough for 4 picks, 5 backups, 8 rejections and their reasons, with the day's context.
+ *
+ * ENG-555 raised this from 6,000 alongside the backup target. The old comment said "4 picks, 2
+ * backups, 8 rejections" and that was already the honest ceiling — three more backups, each
+ * carrying an angle, a reason and seven scores, does not fit. A truncated JSON answer is not a
+ * smaller plan: it fails the schema and the whole morning is recorded as `failed`.
+ */
+export const MORNING_MAX_TOKENS = 10_000
 
-/** Under the platform's 300 s function ceiling with the write still to do. */
-export const MORNING_TIMEOUT_MS = 120_000
+/**
+ * The model call's own budget, inside the route's 300 s ceiling.
+ *
+ * ENG-555 raised this from 120 s, on measurement rather than feel. `editorial_routine_runs` for the
+ * four completed morning runs before this change:
+ *
+ *   A47      92.3 s and 108.7 s   (3 picks, 40 candidates, 2 backups)
+ *   Shahroz  56.1 s and 60.1 s    (thin day, 40 candidates)
+ *
+ * Those are WHOLE runs — the scans, the feed reads, the model call and the write. A47 was already
+ * spending most of a 120 s model budget on 40 candidates and two backups, and this unit doubles the
+ * candidates and asks for three more backups. Leaving the cap where it was would have turned a slow
+ * morning into `failed`, which is not a smaller plan: it is no card at all.
+ *
+ * 180 s keeps the worst case inside the route. Pack assembly is bounded by its own budgets (the
+ * footage step gives up at 90 s, the scans are two vendor calls), so pack + 180 s stays clear of
+ * `maxDuration = 300`.
+ */
+export const MORNING_TIMEOUT_MS = 180_000
 
 /** Rejections shown on the card. The playbook shows the top six; eight leaves room to rank. */
 export const MAX_REJECTED = 8
 
-/** Backups the card offers per day. Two, per §2.4. */
-export const MAX_BACKUPS = 2
+// MAX_BACKUPS moved to `types.ts` in ENG-555 — the card reads it too. Re-exported so this module's
+// existing importers keep working and there is still exactly one declaration.
+export { MAX_BACKUPS }
 
 /** Parked stories carried to a future day. */
 export const MAX_PARKED = 5
@@ -71,7 +96,10 @@ export const MAX_PARKED = 5
  * validator only accepts ids the pack contains, and this makes the pack and the prompt agree about
  * which ids those are.
  */
-export const CANDIDATES_BLOCK_MAX_CHARS = 24_000
+// ENG-555 doubled this with MAX_CANDIDATES. Not decoration: `wrapUserContent` truncates at 10,000
+// by DEFAULT, and this explicit budget is the only thing standing between 80 candidates and a block
+// cut in half mid-headline with nothing anywhere saying so.
+export const CANDIDATES_BLOCK_MAX_CHARS = 48_000
 export const FOOTAGE_BLOCK_MAX_CHARS = 6_000
 
 /** Carousel slides. The renderer's practical range; the playbook's own band is 5–7. */
@@ -250,7 +278,15 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       + 'lighter pieces land, routine business news does not.',
     )
   }
-  lines.push(`Propose AT MOST ${pack.maxPieces} pick(s) today, and at most ${MAX_BACKUPS} backups.`)
+  lines.push(`Propose AT MOST ${pack.maxPieces} pick(s) today, and UP TO ${MAX_BACKUPS} backups.`)
+  // ENG-555. The number is a target and the gates are not negotiable, so the instruction says both.
+  // Without this the model reads "up to 5" as a quota and reaches into stories it has already
+  // decided against — precisely the list a client must never be offered a swap from.
+  lines.push(
+    'A backup is a story you would be content to publish INSTEAD of a pick, so it must clear every '
+    + 'gate a pick clears. NEVER offer a story you also rejected. If fewer clear the gates, return '
+    + 'fewer — a short list of safe stories is the correct answer and padding it is not.',
+  )
   if (!pack.videoAllowed) {
     lines.push(
       'THIS WORKSPACE CANNOT PUBLISH VIDEO. Its compliance jurisdiction refuses every video at '

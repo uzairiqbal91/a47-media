@@ -21,6 +21,7 @@ import {
   statusLine,
 } from './today-copy'
 import { useTodayPlan } from './useTodayPlan'
+import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 /**
  * ENG-533 (ENG-529 U3) — the morning card: `/w/[workspaceId]/today`.
@@ -480,8 +481,20 @@ export function TodayCard({
       {backups.length > 0 && (
         <section className="mt-5" aria-label="Backups">
           <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-            Already researched — swap either in
+            Already researched — swap any of these in
           </h2>
+          {/* ENG-555. The run aims for MAX_BACKUPS and offers fewer when fewer stories cleared the
+              gates, so a short list is a RESULT rather than an omission — and saying so is what
+              stops it reading as "the agent only bothered with two". Never shown at the target,
+              where the count speaks for itself. */}
+          {backups.length < MAX_BACKUPS && plan?.status === 'proposed' && (
+            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+              {backups.length === 1
+                ? 'One story cleared the bar for a swap today.'
+                : `${backups.length} stories cleared the bar for a swap today.`}{' '}
+              Anything that failed a check is in “Passed over” below, with the reason.
+            </p>
+          )}
           <ul className="mt-2 space-y-2">
             {backups.map((backup) => (
               <li key={backup.id} className="rounded-lg border border-black/10 bg-card p-3">
