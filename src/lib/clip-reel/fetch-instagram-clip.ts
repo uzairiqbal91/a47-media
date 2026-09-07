@@ -101,8 +101,26 @@ export type FetchClipResult =
   | { ok: true; clip: InstagramReelCandidate; runId: string; costUsd: number | null }
   | { ok: false; reason: string; runId?: string; costUsd?: number | null; indeterminate?: boolean }
 
+/**
+ * One entry as it may actually arrive here.
+ *
+ * ENG-557 — deliberately looser than `ClearedFootageAccount`. Callers hand this function
+ * `routine.cleared_footage_accounts` STRAIGHT OFF THE ROW: raw jsonb that never went through
+ * `clearedFootageAccountSchema`, written by every previous version of the settings screen. The
+ * schema's `.default(true)` makes `read_for_ideas` and `clips_allowed` required in its OUTPUT type,
+ * which is right for a parsed value and wrong as a demand on an unparsed one.
+ *
+ * Only `handle` is required, because only `handle` is what this function matches on.
+ */
+export type ClearedFootageEntryLike = Omit<Partial<ClearedFootageAccount>, 'handle'> & {
+  handle: string
+}
+
 /** The cleared list as the routine stores it. A bare handle list is accepted for convenience. */
-export type ClearedFootageInput = ReadonlyArray<ClearedFootageAccount | string> | null | undefined
+export type ClearedFootageInput =
+  | ReadonlyArray<ClearedFootageEntryLike | string>
+  | null
+  | undefined
 
 /** Footage status as `daily_plan_items.material.footage.status` spells it. */
 export type FootageStatus = 'none' | 'candidate' | 'fetched' | 'supplied' | 'unlicensed'
@@ -144,7 +162,7 @@ export function clearedEntryFor(
   clearedAccounts: ClearedFootageInput,
   ownerHandle: string | null | undefined,
   platform = 'instagram',
-): ClearedFootageAccount | { handle: string } | null {
+): ClearedFootageEntryLike | { handle: string } | null {
   const owner = normaliseHandle(ownerHandle)
   if (!owner || !clearedAccounts?.length) return null
   for (const entry of clearedAccounts) {
@@ -153,7 +171,21 @@ export function clearedEntryFor(
       continue
     }
     if ((entry.platform ?? 'instagram').toLowerCase() !== platform.toLowerCase()) continue
-    if (normaliseHandle(entry.handle) === owner) return entry
+    if (normaliseHandle(entry.handle) !== owner) continue
+    // ENG-557 — being ON the list is no longer clip clearance.
+    //
+    // The list now carries two independent permissions per account: "read their posts for ideas"
+    // (needs nothing) and "we may use their clips" (the §8 licence). Watching an account for story
+    // ideas must not quietly license their video, and this is the one predicate every clip path
+    // asks — `resolveFootageForPick`, the compositor's clearance gate and the morning pack all go
+    // through it. Leaving it as membership would have granted a licence nobody claimed the moment
+    // the first read-only handle was added.
+    //
+    // `!== false` rather than `=== true`: a legacy entry has no such key, `clearedFootageAccountSchema`
+    // defaults it TRUE, and a raw object read straight off the row (this function accepts those)
+    // must behave the same way rather than revoking a licence on a parse it never went through.
+    if (entry.clips_allowed === false) continue
+    return entry
   }
   return null
 }

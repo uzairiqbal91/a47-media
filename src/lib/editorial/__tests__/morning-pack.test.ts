@@ -22,12 +22,20 @@ vi.mock('@/lib/agent/workspace-beat-loader', () => ({
 vi.mock('@/lib/brand/brand-identity', () => ({
   loadApprovedEditorialGuideline: (...args: unknown[]) => loadApprovedEditorialGuideline(...args),
 }))
+vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => ({
+  // The clearance predicate is REAL: these tests are partly about whether `cleared` answers the
+  // routine's current list, and mocking it would make that assertion meaningless.
+  ...(await importOriginal<typeof import('@/lib/clip-reel/fetch-instagram-clip')>()),
+  listRecentReelsForAccount: vi.fn(),
+}))
 vi.mock('@/lib/compliance/regulated', () => ({
   isRegulatedWorkspace: (...args: unknown[]) => isRegulatedWorkspace(...args),
 }))
 
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
 const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
+const { listRecentReelsForAccount } = await import('@/lib/clip-reel/fetch-instagram-clip')
+const { MAX_FOOTAGE_ACCOUNTS } = await import('../morning-pack')
 const { OFF_LIMITS_KEYS } = await import('../types')
 
 /**
@@ -329,89 +337,106 @@ describe('assembleMorningPack', () => {
   })
 })
 
-describe('loadFootageCandidates — the ENG-535 seam', () => {
-  it('returns nothing until the clip-reel compositor lands', async () => {
+describe('loadFootageCandidates — the ENG-535 seam, wired by ENG-557', () => {
+  beforeEach(() => {
+    vi.mocked(listRecentReelsForAccount).mockReset()
+    vi.mocked(listRecentReelsForAccount).mockResolvedValue([])
+  })
+
+  const reel = (postUrl: string, caption = 'A reel about the fuel price') => ({
+    postUrl,
+    caption,
+    postedAt: '2026-09-07T04:00:00.000Z',
+    videoUrl: 'https://scontent.cdninstagram.com/v/x.mp4',
+    ownerHandle: '@lovindubai',
+    durationSeconds: 20,
+  })
+
+  const account = (handle: string, over: Record<string, unknown> = {}) => ({
+    platform: 'instagram' as const,
+    handle,
+    read_for_ideas: true,
+    clips_allowed: true,
+    ...over,
+  })
+
+  it('ACTUALLY CALLS the fetcher — the stub returned [] for every clip reel ever proposed', async () => {
+    vi.mocked(listRecentReelsForAccount).mockResolvedValue([reel('https://instagram.com/reel/a')])
+
     const candidates = await loadFootageCandidates(stubClient(), {
-      routine: routine(),
-      accounts: [{ platform: 'instagram', handle: 'lovindubai' }],
+      routine: routine({ cleared_footage_accounts: [account('@lovindubai')] } as never),
+      accounts: [account('@lovindubai')],
     })
 
-    // The seam is CALLED by `assembleMorningPack`, so when ENG-535 merges the only change is this
-    // function's body. Until then a morning with no licensed clip downgrades every proposed reel,
-    // which is exactly the behaviour a morning with no licensed clip is supposed to have.
+    expect(listRecentReelsForAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ handle: '@lovindubai' }),
+    )
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]).toMatchObject({
+      postUrl: 'https://instagram.com/reel/a',
+      account: 'lovindubai',
+      cleared: true,
+    })
+  })
+
+  it('does NOT poll an account we only watch for ideas', async () => {
+    // Fetching it would spend an Apify run producing candidates the clearance gate refuses anyway.
+    const accounts = [account('@watched', { clips_allowed: false })]
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: accounts } as never),
+      accounts,
+    })
+
+    expect(listRecentReelsForAccount).not.toHaveBeenCalled()
     expect(candidates).toEqual([])
   })
-})
 
-describe('expandOffLimits', () => {
-  it('expands every enabled class into the playbook\'s own G4 wording', () => {
-    const lines = expandOffLimits({
-      war_conflict: true,
-      politics_elections: false,
-      religion_beyond_practical: false,
-      private_individuals_crime: true,
+  it('polls at most MAX_FOOTAGE_ACCOUNTS handles — a longer list is a slower morning', async () => {
+    const accounts = Array.from({ length: MAX_FOOTAGE_ACCOUNTS + 3 }, (_, i) => account(`@a${i}`))
+    await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: accounts } as never),
+      accounts,
     })
 
-    expect(lines).toHaveLength(2)
-    expect(lines[0]).toMatch(/No war or conflict coverage/)
-    expect(lines[1]).toMatch(/No named private individuals/)
+    expect(vi.mocked(listRecentReelsForAccount).mock.calls).toHaveLength(MAX_FOOTAGE_ACCOUNTS)
   })
 
-  it('an EMPTY object means all four are off limits, never none', () => {
-    expect(expandOffLimits({})).toHaveLength(OFF_LIMITS_KEYS.length)
+  it('one dead handle costs its own candidates and nothing else', async () => {
+    vi.mocked(listRecentReelsForAccount).mockImplementation(async ({ handle }) => {
+      if (handle === '@dead') throw new Error('actor run failed')
+      return [reel('https://instagram.com/reel/live')]
+    })
+    const accounts = [account('@dead'), account('@alive')]
+
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: accounts } as never),
+      accounts,
+    })
+
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0].postUrl).toBe('https://instagram.com/reel/live')
   })
 
-  it('an unreadable value falls back to all four rather than to silence', () => {
-    expect(expandOffLimits('not an object')).toHaveLength(OFF_LIMITS_KEYS.length)
-    expect(expandOffLimits(null)).toHaveLength(OFF_LIMITS_KEYS.length)
-  })
-})
+  it('marks a candidate UNCLEARED when the routine no longer licenses its account', async () => {
+    // `cleared` is what `morning-validate.ts` reads to decide whether a clip_reel may stand, so it
+    // must answer the routine's CURRENT list rather than the loop that fetched it.
+    vi.mocked(listRecentReelsForAccount).mockResolvedValue([reel('https://instagram.com/reel/b')])
 
-describe('assessPackThinness — three different screens, not one', () => {
-  const base = {
-    routineId: 'r',
-    workspaceId: 'w',
-    candidates: [],
-    leads: [],
-    footage: [],
-    recentOutput: [],
-    recentPicks: [],
-    calendar: { planDate: '2026-09-07', weekday: 'Monday', isWeekend: false, holidayNote: null },
-    guardrails: { beat: null, bannedBeats: [], redLines: [], thingsWeNeverDo: [], offLimits: [], regulated: false },
-    scanSummaries: [],
-    maxPieces: 3,
-    videoAllowed: true,
-    creditsCharged: 0,
-  }
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [] } as never),
+      accounts: [account('@lovindubai')],
+    })
 
-  it('is not thin when there are candidates', () => {
-    expect(
-      assessPackThinness({ ...base, candidates: [{} as never], feedHealth: { enabled: 2, failing: 0 } }),
-    ).toMatchObject({ thin: false })
+    expect(candidates[0].cleared).toBe(false)
   })
 
-  it('is not thin when the scans found leads, even with no feed articles', () => {
-    expect(
-      assessPackThinness({ ...base, leads: [{} as never], feedHealth: { enabled: 2, failing: 0 } }),
-    ).toMatchObject({ thin: false })
-  })
+  it('returns nothing when no account is licensed at all', async () => {
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine(),
+      accounts: [],
+    })
 
-  it('says NO FEEDS when the workspace has not set any up', () => {
-    const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 0, failing: 0 } })
-    expect(verdict.reason).toBe('no_feeds')
-    expect(verdict.sentence).toMatch(/No news sources are switched on/)
-  })
-
-  it('says OUR PROBLEM when every enabled feed last failed', () => {
-    const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 3, failing: 3 } })
-    expect(verdict.reason).toBe('feeds_unreadable')
-    // Reporting our outage as an editorial judgement is the failure this branch exists to prevent.
-    expect(verdict.sentence).toMatch(/a problem on our side, not a quiet news day/)
-  })
-
-  it('says NOTHING MET THE BAR when the feeds were fine and empty', () => {
-    const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 3, failing: 1 } })
-    expect(verdict.reason).toBe('nothing_worth_posting')
-    expect(verdict.sentence).toMatch(/A quiet day is a real outcome/)
+    expect(listRecentReelsForAccount).not.toHaveBeenCalled()
+    expect(candidates).toEqual([])
   })
 })

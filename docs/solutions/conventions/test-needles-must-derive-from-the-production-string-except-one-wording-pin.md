@@ -12,6 +12,7 @@ applies_when:
   - "writing an ordering guard with indexOf, or any assertion built on index arithmetic"
   - "writing a negative assertion such as not.toContain or not.toMatch against a literal needle"
   - "the exact wording of a string is load-bearing because a measurement or experiment tested that wording"
+  - "the needle is produced by an LLM under a prompt — the prompt names one spelling and the model returns a family"
 tags:
   - "vacuous-guard"
   - "test-needle"
@@ -95,7 +96,7 @@ While it lasted, the suite was green and the ordering guard for the block's posi
 **Rule 1 — a needle spelled twice can go stale; a needle imported cannot.** Export the string from
 the module that owns it and import it into the test. This does not make the rename get *caught*; it
 makes the failure mode stop existing (at the basis commit, `src/lib/lens/writer-constraints.ts:412`; on
-`main` today the export is at `:645-646` and its consumer at `:666`):
+`main` at 2026-09-07 the export is at `:694-695` and its consumer at `:715`):
 
 ```ts
 export const CONSTRAINTS_HEADING =
@@ -107,7 +108,7 @@ export function renderConstraintsBlock(c: DerivedConstraints): string {
 
 On `main` the consumer is now a two-arm ternary — `renderConstraintsBlock(resolved:
 ResolvedWriterConstraints)` selecting `resolved.provenance === 'confirmed' ? CONFIRMED_HEADING :
-CONSTRAINTS_HEADING` (`:648`, `:666`). That is the rule holding under growth, not drifting from it:
+CONSTRAINTS_HEADING` (`:644`, `:715`). That is the rule holding under growth, not drifting from it:
 when a second load-bearing heading arrived it got its own export, not a second hand-spelling.
 
 **Rule 2 — know which of your assertions shout and which of them smile.** This is the asymmetry
@@ -262,6 +263,20 @@ Does **not** apply where the test deliberately asserts a *foreign* string the mo
 (a vendor's error text, a forbidden token). There the literal is the point, and importing it from
 production would be backwards.
 
+**Applies with an added clause where the producer is an LLM: derive the asked wording, then enumerate
+the emitted ones.** A prompt-named sentinel is spelled by production code, so Rule 1 reaches it — and
+Rule 1 is still the highest-value assertion here, because deriving the needle from the prompt is the
+only thing that goes red when someone edits the *prompt*. But a model is not a parser: the prompt names
+one spelling and the model returns a family, so derivation alone tests the one spelling the guard was
+never going to miss. ENG-568 is the instance. `src/lib/ai/youtube-prompts.ts` asks the model to write
+`(no spoken words)`; the shipped guard test
+(`src/lib/ai/__tests__/read-operator-url-video.test.ts:62-74`) pins four spellings, of which exactly
+one is derivable — `No spoken words.`, `(No speech)` and `There is no audible speech in this video` are
+spelled by no module in this repo — plus one negative case so a later widening has something to argue
+with. Those three are not surplus hand-spellings for Rule 4's budget to trim; they are what the
+producer actually emits. Rule 4's "one deliberate literal" governs strings this repo *owns*. See
+[An empty-string guard never fires when the prompt tells the model to report absence in words](../logic-errors/an-empty-string-guard-never-fires-when-the-prompt-tells-the-model-to-say-it-in-words.md).
+
 ## Examples
 
 ### 1. The failure, exactly as it stood
@@ -345,7 +360,7 @@ grep -rnE "queryBy(Text|Role|LabelText|TestId)\(.*\)\)\.toBeNull\(\)" __tests__/
 ### 6. The rule applied — and the hole it left (PR #624)
 
 PR #624 (ENG-317) is this convention working. It is cited **by slug, in shipped production code**,
-`src/components/clients/WriterConstraintsCard.tsx:143-146`:
+`src/components/clients/WriterConstraintsCard.tsx:158-161`:
 
 > A negative assertion that re-spells the sentence rots silently: the copy changes, the test still
 > asserts the absence of a string nothing renders any more, and it stays green while the label leaks

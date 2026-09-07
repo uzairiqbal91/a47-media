@@ -94,6 +94,12 @@ export const HEADLESS_DIRECTIVE = [
   'If this instruction names no story, that is still a research task and never a reason to skip'
   + ' straight to generate: choose one specific topic this brand is credible on and research that.',
   'A refusal telling you to research first is an instruction to follow, not a fault to report.',
+  // ENG-568 — an unattended run can now watch a video and cite it, so it needs the same rule the
+  // chat has: a video is a SOURCE only when the instruction itself supplied it. Without this line
+  // "cover what is trending" could reach a video the run found on its own, spend 3 credits watching
+  // it, and cite one account's clip as the evidence for a piece nobody reviewed before it published.
+  'A video is a source only if THIS instruction pasted its link; never go looking for one to cite,'
+  + ' and remember a video-only piece stays unverified and cannot publish.',
   'Never reissue an identical failing call, and never tell the operator a backend, system or'
   + ' technical fault has occurred unless a tool actually reported one.]',
 ].join(' ')

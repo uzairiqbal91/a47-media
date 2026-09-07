@@ -11,7 +11,10 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
+import {
+  TRANSIENT_ATTACHMENT_BUCKET,
+  TRANSIENT_VIDEO_BUCKET,
+} from '@/lib/workspace/workspace-references'
 
 export const maxDuration = 120
 
@@ -29,28 +32,39 @@ const TTL_MS = envInt('CHAT_ATTACHMENTS_TTL_HOURS', 24) * 60 * 60 * 1000
 // so a busy workspace's tail is enumerated rather than starved.
 const MAX_DELETES_PER_RUN = envInt('CHAT_ATTACHMENTS_CLEANUP_MAX', 20000)
 
-export async function GET(request: NextRequest) {
-  const cronSecret = process.env.CRON_SECRET
-  const authHeader = request.headers.get('authorization')
-  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+const PAGE = 1000
 
-  const serviceClient = await createServiceClient()
-  const cutoff = Date.now() - TTL_MS
+type SweepOutcome =
+  | { ok: true; scanned: number; deleted: number }
+  /** The bucket could not be listed at all — missing on this deployment, or storage refused. */
+  | { ok: false; scanned: number; deleted: number; error: string }
+
+/**
+ * Expire one bucket's objects, spending at most `budget` deletes.
+ *
+ * The budget is SHARED across buckets (ENG-566 added a second one) rather than per-bucket: the cap
+ * exists so a run finishes inside `maxDuration`, and two independent caps would double the worst
+ * case. Video objects are far larger and far fewer than images, so in practice the images spend it.
+ */
+async function sweepBucket(
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+  bucket: string,
+  cutoff: number,
+  budget: number,
+): Promise<SweepOutcome> {
+  if (budget <= 0) return { ok: true, scanned: 0, deleted: 0 }
 
   // List the workspace folders under the bucket root (paginated). Folder entries have no dot
   // in their name; object names carry an extension (and Supabase's `.emptyFolderPlaceholder`).
   const workspaceFolders: string[] = []
-  const PAGE = 1000
   let offset = 0
   while (workspaceFolders.length < 100_000) {
-    const { data, error } = await serviceClient.storage
-      .from(TRANSIENT_ATTACHMENT_BUCKET)
-      .list('', { limit: PAGE, offset })
+    const { data, error } = await serviceClient.storage.from(bucket).list('', { limit: PAGE, offset })
     if (error) {
-      console.error('[chat-attachments-cleanup] list root error:', error.message)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      // NOT fatal to the whole run. A bucket can legitimately be absent on a preview or a rebuilt
+      // environment (they are created by hand), and one missing bucket must not stop the other from
+      // being swept — that would silently strand every expired object in it.
+      return { ok: false, scanned: 0, deleted: 0, error: error.message }
     }
     if (!data || data.length === 0) break
     for (const entry of data) {
@@ -65,7 +79,7 @@ export async function GET(request: NextRequest) {
   const toDelete: string[] = []
 
   for (const workspaceId of workspaceFolders) {
-    if (toDelete.length >= MAX_DELETES_PER_RUN) break
+    if (toDelete.length >= budget) break
     // Paginate the per-workspace listing (a single limit:1000 leaves a busy workspace's tail never
     // enumerated). Object names are random UUIDs uncorrelated with age, so an expired object can sort
     // anywhere — without pagination it could be starved forever behind newer, unexpired uploads.
@@ -73,7 +87,7 @@ export async function GET(request: NextRequest) {
     let capReached = false
     while (!capReached) {
       const { data: files, error } = await serviceClient.storage
-        .from(TRANSIENT_ATTACHMENT_BUCKET)
+        .from(bucket)
         .list(workspaceId, { limit: PAGE, offset: wsOffset })
       if (error || !files || files.length === 0) break
 
@@ -82,7 +96,7 @@ export async function GET(request: NextRequest) {
         const created = f.created_at ? new Date(f.created_at).getTime() : 0
         if (created > 0 && created < cutoff) {
           toDelete.push(`${workspaceId}/${f.name}`)
-          if (toDelete.length >= MAX_DELETES_PER_RUN) {
+          if (toDelete.length >= budget) {
             capReached = true
             break
           }
@@ -98,17 +112,60 @@ export async function GET(request: NextRequest) {
     const CHUNK = 100
     for (let i = 0; i < toDelete.length; i += CHUNK) {
       const chunk = toDelete.slice(i, i + CHUNK)
-      const { error } = await serviceClient.storage.from(TRANSIENT_ATTACHMENT_BUCKET).remove(chunk)
+      const { error } = await serviceClient.storage.from(bucket).remove(chunk)
       if (error) {
-        console.error('[chat-attachments-cleanup] remove chunk failed:', error.message)
+        console.error(`[chat-attachments-cleanup] remove chunk failed (${bucket}):`, error.message)
         continue
       }
       deleted += chunk.length
     }
   }
 
+  return { ok: true, scanned, deleted }
+}
+
+export async function GET(request: NextRequest) {
+  const cronSecret = process.env.CRON_SECRET
+  const authHeader = request.headers.get('authorization')
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const serviceClient = await createServiceClient()
+  const cutoff = Date.now() - TTL_MS
+
+  // ENG-566 — video uploads live in their own bucket and expire on the same clock. An orphan from an
+  // upload whose `finalize` never ran is aged out here too: cleanup keys on the object's age, not on
+  // whether anything ever claimed it.
+  const buckets = [TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET]
+  const perBucket: Record<string, { scanned: number; deleted: number; error?: string }> = {}
+  let scanned = 0
+  let deleted = 0
+  const failures: string[] = []
+
+  for (const bucket of buckets) {
+    const outcome = await sweepBucket(serviceClient, bucket, cutoff, MAX_DELETES_PER_RUN - deleted)
+    scanned += outcome.scanned
+    deleted += outcome.deleted
+    perBucket[bucket] = {
+      scanned: outcome.scanned,
+      deleted: outcome.deleted,
+      ...(outcome.ok ? {} : { error: outcome.error }),
+    }
+    if (!outcome.ok) {
+      console.error(`[chat-attachments-cleanup] list root error (${bucket}):`, outcome.error)
+      failures.push(bucket)
+    }
+  }
+
+  // Only a total failure is a 500: one unlistable bucket is reported and the rest still ran.
+  if (failures.length === buckets.length) {
+    return NextResponse.json({ error: perBucket[buckets[0]]?.error ?? 'sweep failed', buckets: perBucket }, { status: 500 })
+  }
+
   console.log(
-    `[chat-attachments-cleanup] scanned=${scanned} deleted=${deleted} ttlHours=${TTL_MS / 3_600_000}`,
+    `[chat-attachments-cleanup] scanned=${scanned} deleted=${deleted} ttlHours=${TTL_MS / 3_600_000}`
+    + (failures.length ? ` skipped=${failures.join(',')}` : ''),
   )
-  return NextResponse.json({ scanned, deleted, ttlHours: TTL_MS / 3_600_000 })
+  return NextResponse.json({ scanned, deleted, ttlHours: TTL_MS / 3_600_000, buckets: perBucket })
 }

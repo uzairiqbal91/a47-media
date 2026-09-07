@@ -298,3 +298,70 @@ describe('resolveFootageForPick — the ONE gate', () => {
     expect(mocks.run).not.toHaveBeenCalled()
   })
 })
+
+
+/**
+ * ENG-557 — the list now carries two independent permissions, and only one of them is a licence.
+ *
+ * Before this, being ON `cleared_footage_accounts` WAS clip clearance. Merging the watch list into
+ * it — one list, two ticks, which is what Andre chose — would otherwise have granted a §8 licence
+ * to every account added merely to be read for story ideas, silently, the first time one was added.
+ */
+describe('clips_allowed is what clears a clip, not membership', () => {
+  it('clears an account ticked for clips', () => {
+    expect(
+      isClearedFootageAccount(
+        [{ platform: 'instagram', handle: '@a47news', clips_allowed: true, read_for_ideas: true }],
+        '@a47news',
+      ),
+    ).toBe(true)
+  })
+
+  it('REFUSES an account we only watch for ideas', () => {
+    expect(
+      isClearedFootageAccount(
+        [{ platform: 'instagram', handle: '@a47news', clips_allowed: false, read_for_ideas: true }],
+        '@a47news',
+      ),
+    ).toBe(false)
+  })
+
+  it('still clears a LEGACY entry that predates the ticks', () => {
+    // Every stored entry was added back when the list meant clip clearance and carries a permission
+    // note because the route always demanded one. Reading a missing key as `false` would revoke a
+    // licence nobody revoked.
+    expect(
+      isClearedFootageAccount(
+        [{ platform: 'instagram', handle: '@a47news', permission_note: 'DM, 4 Sept' }],
+        '@a47news',
+      ),
+    ).toBe(true)
+  })
+
+  it('still accepts a bare handle string', () => {
+    expect(isClearedFootageAccount(['@a47news'], '@a47news')).toBe(true)
+  })
+
+  it('does not return a read-only entry from clearedEntryFor either', () => {
+    // The note lookup and the credit line both go through this. A read-only account must not be
+    // able to supply a clearance note for a clip it never licensed.
+    expect(
+      clearedEntryFor(
+        [{ platform: 'instagram', handle: '@a47news', clips_allowed: false, read_for_ideas: true }],
+        '@a47news',
+      ),
+    ).toBeNull()
+  })
+
+  it('picks the licensed account when a read-only one shares the list', () => {
+    expect(
+      isClearedFootageAccount(
+        [
+          { platform: 'instagram', handle: '@watched', clips_allowed: false, read_for_ideas: true },
+          { platform: 'instagram', handle: '@licensed', clips_allowed: true, read_for_ideas: true },
+        ],
+        '@licensed',
+      ),
+    ).toBe(true)
+  })
+})

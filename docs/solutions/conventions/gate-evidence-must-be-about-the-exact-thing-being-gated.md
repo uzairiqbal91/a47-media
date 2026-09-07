@@ -48,7 +48,7 @@ instead — invisibly, because the piece it produced looked fine.
 
 The gate's stated guarantee is narrow and load-bearing. `runAgentLoop` owns one
 `TurnUrlState` per turn and passes it by reference into every tool executor
-(`src/lib/agent/agent-tools.ts:171-181`); the loop writes the URLs detected in the
+(`src/lib/agent/agent-tools.ts:240-244`, threaded as `urls?: TurnUrlState` at `:643`); the loop writes the URLs detected in the
 operator's own message, executors mark them from their own **server-side** results, and —
 in the file's own words — "nothing the model puts in a tool argument can mark a URL
 resolved."
@@ -100,6 +100,9 @@ Three corollaries that each cost a review round:
 - **A downstream guard is not a substitute unless you check what it actually fires on.**
   "The `empty_body` check will catch it" was wrong here for a precise reason: `empty_body`
   fires only for a body with *no* text at all, and a login wall carries nav and prompt copy.
+  The same guard failed the same way again on 2026-09-07 — a silent video whose transcript is
+  the non-empty string `(no spoken words)` (ENG-568 / PR #828); see
+  [an empty-string guard never fires when the prompt tells the model to say it in words](../logic-errors/an-empty-string-guard-never-fires-when-the-prompt-tells-the-model-to-say-it-in-words.md).
 
 **A temporal corollary: line 1 has a tense.** "The exact body that will ship" is a claim about a
 *future* string, but lines 2–3 only test identity at the instant of the check. A gate can name the
@@ -191,8 +194,8 @@ cues means "I can't tell," so the gate blocked a perfectly clear instruction and
 operator a question they had already answered (session history). A later review of the same
 logic in PR #460 derived the other half — the slug case — from first principles.
 
-Fixed with `operatorProse()` (`src/lib/agent/agent-tools.ts:286-288`), which strips every
-URL before matching, and a Unicode-aware whole-word `hasCue` (`:263-268`), consumed at
+Fixed with `operatorProse()` (`src/lib/agent/agent-tools.ts:343-345`), which strips every
+URL before matching, and a Unicode-aware whole-word `hasCue` (`:354-359`), consumed at
 `:288-299`:
 
 ```ts
@@ -217,7 +220,7 @@ page* `reference_routed`. A post the operator meant as a source would leave the 
 nothing read and nothing cited.
 
 ```ts
-// src/lib/agent/agent-tools.ts:3059
+// src/lib/agent/agent-tools.ts:3703
 if (!resolvedFrom) markTurnUrl(context?.urls, url, 'reference_routed')
 ```
 
@@ -230,7 +233,7 @@ gate keeps blocking until the source reader or the operator settles it.
 was treated as image bytes, took the `reference_routed` short-circuit, and left the gate
 with no read at all. Query strings carry filenames constantly — share cards, tracking, CDN
 hints — so this is an ordinary URL, not a contrived one. Fixed by matching the parsed
-`pathname` (`src/lib/agent/agent-tools.ts:205-210`, used at `:325`):
+`pathname` (`src/lib/agent/agent-tools.ts:262-267`, used at `:395`):
 
 ```ts
 function hasNonTextPath(url: string): boolean {
@@ -263,16 +266,16 @@ which is worse than refusing" — and the login wall was extracted, passed as a 
 cited. That is a regression from the honest `social_host` refusal those hosts gave *before*
 ENG-176, and it re-opens ENG-135's page-chrome-as-evidence class.
 
-The exemption is now adapter-gated. The X branch (`src/lib/ai/read-operator-url.ts:276`)
+The exemption is now adapter-gated. The X branch (`src/lib/ai/read-operator-url.ts:410`)
 returns before the generic fetch, so by construction the only URLs reaching the generic path
 are hosts we have no reader for:
 
 ```ts
-// src/lib/ai/read-operator-url.ts:327
+// src/lib/ai/read-operator-url.ts:461
 exemptSocialHost: false,
 ```
 
-Relying on the downstream `empty_body` guard (`src/lib/ai/verify-sources.ts:561`) was
+Relying on the downstream `empty_body` guard (`src/lib/ai/verify-sources.ts:595`) was
 explicitly considered and rejected: it fires only when extraction yields *no* text, and a
 login wall has nav and prompt copy. Tests at
 `src/lib/ai/__tests__/read-operator-url.test.ts:133` (a no-adapter social host is refused,
@@ -284,13 +287,13 @@ marker is load-bearing, not decorative).
 Worth a line because it is the same mistake in a different dimension. U8's rule — a cited
 set of only social posts is `factual_unverified`, never publishable as verified fact —
 landed in `derivePipelineContentClass`
-(`src/lib/content/content-class.ts:46-72`, the `hasNonSocialSource === false` arm at `:68`),
+(`src/lib/content/content-class.ts:57-83`, the `hasNonSocialSource === false` arm at `:68`),
 which recomputes from the persisted sources. The agent media path doesn't read sources; it
 reads the per-turn research outcome, and `executeResearchTopic` recorded `'factual'`
 unconditionally. So "paste a post, then make a video about it" wrote `content_class:
 'factual'` and cleared the publish gate — on the one surface where nobody re-reads the
 sources. Six reviewers converged on it. Fixed by recording the outcome from the same signal
-(`src/lib/agent/agent-tools.ts:1021-1024`):
+(`src/lib/agent/agent-tools.ts:1277-1280`):
 
 ```ts
 if (context?.research) {
@@ -300,7 +303,7 @@ if (context?.research) {
 }
 ```
 
-`deriveMediaContentClass` (`src/lib/content/content-class.ts:122-129`) already maps
+`deriveMediaContentClass` (`src/lib/content/content-class.ts:150-158`) already maps
 `'unverified'` → `factual_unverified`, so the fix belongs at the recording site, not in a
 second copy of the rule.
 
@@ -359,6 +362,13 @@ other than the property it named.
   its twin, found twice in Postgres triggers.
 - [Bare substring dedupe drops verified sources](../security-issues/bare-substring-dedupe-drops-verified-sources.md)
   — another plausible-looking check satisfied by weaker evidence than it claimed.
+- [An empty-string guard never fires when the prompt tells the model to say it in words](../logic-errors/an-empty-string-guard-never-fires-when-the-prompt-tells-the-model-to-say-it-in-words.md)
+  — the **fifth address**, two months later and outside these two PRs (ENG-568 / PR #828, merged
+  2026-09-07). Not a `TurnUrlState` clearing, so it is not a fifth row in the table above: what
+  cleared was the *survivor* shape, on a title from `videoHeadline()` while the excerpt was the
+  model's own sentence reporting an absence. It is the third corollary's second address —
+  `empty_body` again failing to fire because the body was not empty. Its adapter comment
+  (`src/lib/ai/read-operator-url.ts:177-184`) quotes corollary 2 of this doc back at the code.
 - Issue #365 (closed) is a database-level instance of the same shape: an RLS policy whose
   consistency check compared a value to itself (`sc.episode_id = sc.episode_id`) and
   therefore always passed. No writeup exists for it; noted here as prior art.
