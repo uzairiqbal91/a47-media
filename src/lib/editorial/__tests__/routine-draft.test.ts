@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest'
 
 import {
   draftFeedNames,
+  draftForStartOver,
   draftFromContext,
   draftToRequestBody,
   draftToReviewInput,
@@ -70,6 +71,7 @@ function context(overrides: Partial<RoutineSetupContext> = {}): RoutineSetupCont
     instagramConnected: true,
     instagramUsername: '@client',
     suggestedTimezone: 'Asia/Dubai',
+    history: [],
     ...overrides,
   }
 }
@@ -338,5 +340,70 @@ describe('draftToRequestBody', () => {
   it('sends null rather than an empty string for an untouched free off-limits line', () => {
     const draft = { ...draftFromContext(context()), offLimitsExtra: '   ' }
     expect(draftToRequestBody(draft).off_limits_extra).toBeNull()
+  })
+})
+
+/**
+ * ENG-560 — "start setup again".
+ *
+ * The first two cases are the whole reason this function exists rather than a call to
+ * `draftFromContext` with a null routine. That version returns `clearedFootage: []`, and because
+ * `cleared_footage_accounts` is replaced WHOLESALE on save, the first save after a reset would have
+ * deleted every recorded Instagram permission — silently, from a client who only meant to redo
+ * their answers.
+ */
+describe('draftForStartOver', () => {
+  it('KEEPS the cleared footage accounts — they are a licence record, not a preference', () => {
+    const ctx = context({
+      routine: routine({
+        cleared_footage_accounts: [
+          { handle: '@a47news', permission_note: 'DM from the owner, 4 Sept' },
+        ],
+      }),
+    })
+
+    expect(draftForStartOver(ctx).clearedFootage).toEqual([
+      { handle: '@a47news', permissionNote: 'DM from the owner, 4 Sept' },
+    ])
+  })
+
+  it('KEEPS feeds the client added by hand, which the defaults cannot re-suggest', () => {
+    const ctx = context({
+      routine: routine({}),
+      customFeeds: [
+        { id: 'custom-1', enabled: true, source_slug: 'zawya-com', name: 'Zawya' },
+      ] as RoutineSetupContext['customFeeds'],
+    })
+
+    expect(draftForStartOver(ctx).customFeedIds).toEqual(['custom-1'])
+  })
+
+  it('RESETS the answers the interview actually asks', () => {
+    const ctx = context({
+      routine: routine({
+        max_pieces: 9,
+        deadline_time: '15:00:00',
+        off_limits: {
+          war_conflict: false,
+          politics_elections: false,
+          religion_beyond_practical: false,
+          private_individuals_crime: false,
+        },
+      }),
+    })
+
+    const draft = draftForStartOver(ctx)
+
+    expect(draft.maxPieces).toBe(ROUTINE_DEFAULTS.max_pieces)
+    expect(draft.deadlineTime).toBe(ROUTINE_DEFAULTS.deadline_time)
+    // Back to all four off limits, which is what the default means for this column.
+    expect(draft.offLimits).toEqual(offLimitsSchema.parse({}))
+  })
+
+  it('is not the same thing as the edit draft — otherwise it would reset nothing', () => {
+    const ctx = context({ routine: routine({ max_pieces: 9 }) })
+
+    expect(draftFromContext(ctx).maxPieces).toBe(9)
+    expect(draftForStartOver(ctx).maxPieces).toBe(ROUTINE_DEFAULTS.max_pieces)
   })
 })

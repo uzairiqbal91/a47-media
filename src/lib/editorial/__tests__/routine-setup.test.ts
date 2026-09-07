@@ -119,6 +119,9 @@ function fakeClient(options: {
   instagram?: { connected: boolean; platform_username?: string | null } | null
 } = {}) {
   const updates: { table: string; payload: Record<string, unknown> }[] = []
+  // ENG-560 — the history is an INSERT, and the helper recorded only updates, so a marker row that
+  // never landed would have been invisible here.
+  const inserts: { table: string; rows: Record<string, unknown>[] }[] = []
 
   const builder = (table: string) => {
     const chain: Record<string, unknown> = {}
@@ -128,6 +131,10 @@ function fakeClient(options: {
     chain.update = (payload: Record<string, unknown>) => {
       updates.push({ table, payload })
       return chain
+    }
+    chain.insert = async (rows: Record<string, unknown> | Record<string, unknown>[]) => {
+      inserts.push({ table, rows: Array.isArray(rows) ? rows : [rows] })
+      return { data: null, error: null }
     }
     chain.maybeSingle = async () => {
       if (table === 'client_workspaces') {
@@ -149,7 +156,7 @@ function fakeClient(options: {
     return chain
   }
 
-  return { client: { from: builder } as never, updates }
+  return { client: { from: builder } as never, updates, inserts }
 }
 
 function patch(overrides: Partial<RoutinePatch> = {}): RoutinePatch {
@@ -634,5 +641,79 @@ describe('loadRoutineSetupContext', () => {
     const context = await loadRoutineSetupContext(on.client, WS)
     expect(context.instagramConnected).toBe(true)
     expect(context.instagramUsername).toBe('@client')
+  })
+})
+
+/**
+ * ENG-560 — the reset marker, asserted from the SAVE rather than from the button.
+ *
+ * `was_reset` crosses four layers: the wizard's body builder, the route's `.strict()` zod schema,
+ * `SaveRoutineSetupParams`, and this function. A flag that is plumbed through three of them and
+ * dropped by the fourth changes nothing visible and fails silently, so the wiring is asserted at
+ * the end of the chain — where the row either exists or does not.
+ */
+describe('saveRoutineSetup records a reset', () => {
+  it('writes a routine_reset row when the interview was run from the top', async () => {
+    const { client, inserts } = fakeClient()
+
+    await saveRoutineSetup(client, {
+      workspaceId: WS,
+      actorUserId: ACTOR,
+      routine: patch(),
+      primaryBeats: [],
+      offLimitsExtra: null,
+      suggestionFeedUrls: [],
+      customFeedIds: [],
+      wasReset: true,
+    })
+
+    const events = inserts.filter((entry) => entry.table === 'editorial_routine_events')
+    expect(events).toHaveLength(1)
+    expect(events[0].rows[0]).toMatchObject({
+      event_type: 'routine_reset',
+      actor_kind: 'human',
+      actor_user_id: ACTOR,
+      field: null,
+    })
+  })
+
+  it('writes NO marker for an ordinary edit', async () => {
+    const { client, inserts } = fakeClient()
+
+    await saveRoutineSetup(client, {
+      workspaceId: WS,
+      actorUserId: ACTOR,
+      routine: patch(),
+      primaryBeats: [],
+      offLimitsExtra: null,
+      suggestionFeedUrls: [],
+      customFeedIds: [],
+    })
+
+    expect(inserts.filter((entry) => entry.table === 'editorial_routine_events')).toEqual([])
+  })
+
+  it('writes NO marker when the routine save was REFUSED', async () => {
+    // The marker must describe something that happened. An archived routine aborts the save, and a
+    // reset row for a save that wrote nothing is a false record.
+    vi.mocked(upsertRoutine).mockResolvedValue({
+      ok: false,
+      reason: 'routine_archived',
+      routine: ROUTINE_ROW,
+    })
+    const { client, inserts } = fakeClient()
+
+    await saveRoutineSetup(client, {
+      workspaceId: WS,
+      actorUserId: ACTOR,
+      routine: patch(),
+      primaryBeats: [],
+      offLimitsExtra: null,
+      suggestionFeedUrls: [],
+      customFeedIds: [],
+      wasReset: true,
+    })
+
+    expect(inserts.filter((entry) => entry.table === 'editorial_routine_events')).toEqual([])
   })
 })

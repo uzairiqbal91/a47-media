@@ -89,7 +89,11 @@ import {
 } from './off-limits'
 import { readStoredFootageAccounts, stampClearedFootageAccounts } from './footage-accounts'
 import { normalizePrimaryBeats } from './primary-beats'
-import { listRoutineChanges, type RoutineChangeEntry } from './routine-history'
+import {
+  listRoutineChanges,
+  recordRoutineChanges,
+  type RoutineChangeEntry,
+} from './routine-history'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
@@ -326,6 +330,13 @@ export interface SaveRoutineSetupParams {
   suggestionFeedUrls: readonly string[]
   /** Ids of the workspace's non-suggestion feeds that should be ON. */
   customFeedIds: readonly string[]
+  /**
+   * ENG-560 — the client ran the interview from the top rather than editing one answer.
+   *
+   * Recorded as its own history row, because a reset produces a BURST of `setting_changed` rows and
+   * without a marker the history reads as a dozen unrelated edits made in the same second.
+   */
+  wasReset?: boolean
   now?: Date
 }
 
@@ -394,6 +405,19 @@ export async function saveRoutineSetup(
 
   const upserted = await upsertRoutine(client, params.workspaceId, patch, params.actorUserId)
   if (!upserted.ok) return { ok: false, reason: upserted.reason }
+
+  // ENG-560 — the marker row, AFTER the upsert so a refused save records no reset. `upsertRoutine`
+  // has already written one `setting_changed` row per answer the reset actually moved; this says
+  // why they arrived together. Best-effort like every other history write.
+  if (params.wasReset) {
+    await recordRoutineChanges(client, {
+      routineId: upserted.routine.id,
+      workspaceId: params.workspaceId,
+      eventType: 'routine_reset',
+      actorKind: 'human',
+      actorUserId: params.actorUserId,
+    })
+  }
 
   // The four booleans as they now stand ON THE ROW, not as they arrived in the patch: the patch is
   // partial and `off_limits` is shallow-merged, so the row is the only place that knows the answer
