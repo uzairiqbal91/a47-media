@@ -11,6 +11,10 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
  *
  * Layer 1 said the right words and handed the text back. This file covers Layer 2: holding the send
  * and re-issuing it, under the SAME `clientRequestId`, until the conversation frees up.
+ *
+ * How long it holds is decided by the server. An earlier version stopped at a flat two minutes and
+ * so gave up on healthy work — an article turn outlives that easily — so the panel now keeps waiting
+ * for as long as it can see a live turn on the conversation, and gives up in seconds when it cannot.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -47,12 +51,25 @@ vi.mock('next/navigation', () => ({
 
 import { ChatPanel } from '@/components/workspace/ChatPanel'
 import { AGENT_BUSY_CODE } from '@/lib/agent/client/chat-send-errors'
-import { QUEUE_MAX_WAIT_MS, QUEUE_RETRY_BASE_MS } from '@/lib/agent/client/chat-send-queue'
+import {
+  QUEUE_MAX_WAIT_MS,
+  QUEUE_RETRY_BASE_MS,
+  QUEUE_RETRY_MAX_MS,
+} from '@/lib/agent/client/chat-send-queue'
 
 interface TransportOptions {
   clientRequestId: () => string
   onTaskId: (taskId: string) => void
+  onConversationId: (conversationId: string) => void
 }
+
+const CONVERSATION = '77777777-7777-4777-8777-777777777777'
+
+/**
+ * What `/active-task` answers for this conversation — the other tab's turn, in the default case.
+ * This is the signal the queue now waits on, so every test states it.
+ */
+let liveTask: { id: string; status: string } | null = null
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
@@ -82,6 +99,8 @@ describe('ChatPanel — a send the server refused', () => {
     vi.clearAllMocks()
     // Pinned so a delay under test is the backoff itself, not the backoff plus a random spread.
     vi.spyOn(Math, 'random').mockReturnValue(0)
+    // The ordinary case this feature exists for: another tab is mid-turn on this conversation.
+    liveTask = { id: 'task-other', status: 'running' }
     URL.createObjectURL = vi.fn(() => 'blob:local-preview')
     URL.revokeObjectURL = vi.fn()
     mocks.createTransport.mockReturnValue({
@@ -91,6 +110,7 @@ describe('ChatPanel — a send the server refused', () => {
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+      if (url.includes('/active-task')) return jsonResponse({ task: liveTask })
       return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
     }) as never
   })
@@ -106,13 +126,24 @@ describe('ChatPanel — a send the server refused', () => {
    */
   async function sendAndHold(): Promise<HTMLTextAreaElement> {
     mocks.sendMessages.mockRejectedValue(refusedSend())
-    render(<ChatPanel />)
-    fireEvent.click(await screen.findByTitle('New Chat'))
-    const input = await screen.findByPlaceholderText(/Message Acme agent/) as HTMLTextAreaElement
+    const input = await mountChat()
     vi.useFakeTimers()
     fireEvent.change(input, { target: { value: TYPED } })
     fireEvent.click(screen.getByTitle('Send'))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    return input
+  }
+
+  /**
+   * Mounted and sitting on an existing conversation, which is where a refusal actually happens: the
+   * operator opened the conversation another tab is already working in. Without an id there is no
+   * conversation to ask about, and the queue treats a refusal as unexplained.
+   */
+  async function mountChat(): Promise<HTMLTextAreaElement> {
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/) as HTMLTextAreaElement
+    await act(async () => { transportOptions().onConversationId(CONVERSATION) })
     return input
   }
 
@@ -123,9 +154,7 @@ describe('ChatPanel — a send the server refused', () => {
 
   async function sendAndFail(error: Error) {
     mocks.sendMessages.mockRejectedValue(error)
-    render(<ChatPanel />)
-    fireEvent.click(await screen.findByTitle('New Chat'))
-    const input = await screen.findByPlaceholderText(/Message Acme agent/) as HTMLTextAreaElement
+    const input = await mountChat()
     fireEvent.change(input, { target: { value: TYPED } })
     fireEvent.click(screen.getByTitle('Send'))
     await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
@@ -207,16 +236,40 @@ describe('ChatPanel — a send the server refused', () => {
     expect(bubblesSaying(TYPED)).toHaveLength(0)
   })
 
-  it('stops waiting after the deadline and falls back to Layer 1', async () => {
+  it('keeps waiting well past the old two-minute deadline while the turn is genuinely running', async () => {
+    // THE regression. A flat two-minute clock gave the operator their text back mid-article, with
+    // the turn it was waiting for still visibly working in the other tab.
     const input = await sendAndHold()
 
-    // The turn being waited on may itself be stuck. Holding in silence forever would leave the
-    // message recoverable from nowhere.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+
+    expect(screen.getByText(/waiting for the current message to finish/i)).toBeInTheDocument()
+    expect(screen.queryByText(/back in the box/i)).not.toBeInTheDocument()
+    expect(input).toBeDisabled()
+  })
+
+  it('hands the text back in seconds when nothing running explains the refusal', async () => {
+    // Refused, but the conversation shows no turn at all. There is nothing to wait for, so waiting
+    // would just be silence — and ten minutes of it.
+    liveTask = null
+    const input = await sendAndHold()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+
+    expect(screen.getByText(/nothing is running that explains it/i)).toBeInTheDocument()
+    expect(input.value).toBe(TYPED)
+    expect(input).not.toBeDisabled()
+  })
+
+  it('stops at the backstop, so a stuck turn cannot hold a message forever', async () => {
+    const input = await sendAndHold()
+
+    // Still "running" the whole way — this is the turn that never ends.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(QUEUE_MAX_WAIT_MS + QUEUE_RETRY_BASE_MS * 2)
+      await vi.advanceTimersByTimeAsync(QUEUE_MAX_WAIT_MS + QUEUE_RETRY_MAX_MS * 2)
     })
 
-    expect(screen.getByText(/still running after two minutes/i)).toBeInTheDocument()
+    expect(screen.getByText(/has been running for ten minutes/i)).toBeInTheDocument()
     expect(input.value).toBe(TYPED)
     expect(input).not.toBeDisabled()
   })

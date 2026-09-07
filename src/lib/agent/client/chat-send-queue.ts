@@ -26,19 +26,43 @@ export const QUEUE_RETRY_MAX_MS = 12_000
 export const QUEUE_RETRY_JITTER_MS = 2_000
 
 /**
- * Total wait before the queue gives up and falls back to Layer 1's behaviour.
+ * Backstop, NOT the rule.
  *
- * A bound is required, not cosmetic: the turn being waited on may itself be stuck, and a queue with
- * no deadline would retry in silence until the tab closed, with the operator's message visible
- * nowhere it can be recovered from.
+ * The first version of this queue gave up on a fixed two-minute clock, and the clock was measuring
+ * the wrong thing: an article turn routinely runs longer than two minutes, so the queue handed the
+ * operator their text back while the very turn it was waiting for was still visibly working. The
+ * wait is now decided by what the server says is running (see `queueGiveUpReason`), and this bound
+ * exists only so a bug in that check cannot hold a message forever with no way to recover it.
  */
-export const QUEUE_MAX_WAIT_MS = 120_000
+export const QUEUE_MAX_WAIT_MS = 600_000
+
+/**
+ * Consecutive refusals with NO live turn in sight before the queue stops believing the wait.
+ *
+ * More than one on purpose. The active-task endpoint reports a turn as `running` for seconds after
+ * its stream ends — it still has rows to persist and a title to write — and can equally answer null
+ * in the gap before a just-created turn becomes visible. One disagreement between "the server
+ * refused us" and "the server shows nothing running" is timing. Three in a row is a refusal nobody
+ * can explain, and the operator is better off holding their own words than watching a silent retry.
+ */
+export const QUEUE_MAX_UNEXPLAINED_REFUSALS = 3
+
+export type QueueGiveUpReason =
+  /** The backstop above: something is running and shows no sign of finishing. */
+  | 'expired'
+  /** Refused, repeatedly, with nothing running that accounts for it. */
+  | 'unexplained'
+  /** The queue lost its place — the operator switched conversations, or the transcript moved. */
+  | 'dropped'
 
 export const QUEUE_WAITING_NOTICE = 'Waiting for the current message to finish…'
 
-/** Shown when the deadline passes. The text goes back to the composer at the same moment. */
-export const QUEUE_GAVE_UP_NOTICE
-  = 'The previous message is still running after two minutes. Your text is back in the box — send it again when you are ready.'
+/** Shown when the queue stops. In every case the text goes back to the composer at the same moment. */
+export const QUEUE_GIVE_UP_NOTICES: Record<QueueGiveUpReason, string> = {
+  expired: 'The previous message has been running for ten minutes and still has not finished. Your text is back in the box — send it again when you are ready.',
+  unexplained: 'Your message could not be sent, and nothing is running that explains it. Your text is back in the box — send it again.',
+  dropped: 'Your message was not sent. Your text is back in the box — send it again when you are ready.',
+}
 
 export interface QueuedSend {
   /**
@@ -65,6 +89,19 @@ export function retryDelayMs(attempt: number, random: () => number = Math.random
   return step + Math.floor(random() * QUEUE_RETRY_JITTER_MS)
 }
 
-export function queueExpired(queued: Pick<QueuedSend, 'startedAt'>, now: number): boolean {
-  return now - queued.startedAt >= QUEUE_MAX_WAIT_MS
+/**
+ * Whether to stop waiting, and why — or `null` to keep waiting.
+ *
+ * `unexplainedRefusals` is the count of consecutive refusals the caller could NOT match to a live
+ * turn on the conversation. That is the whole change from the first version: a wait is justified by
+ * work actually running, not by a stopwatch, so a ten-minute article is waited out in full while a
+ * refusal with nothing behind it is handed back in seconds.
+ */
+export function queueGiveUpReason(
+  state: { startedAt: number; unexplainedRefusals: number },
+  now: number,
+): QueueGiveUpReason | null {
+  if (now - state.startedAt >= QUEUE_MAX_WAIT_MS) return 'expired'
+  if (state.unexplainedRefusals >= QUEUE_MAX_UNEXPLAINED_REFUSALS) return 'unexplained'
+  return null
 }

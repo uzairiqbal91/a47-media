@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  QUEUE_MAX_UNEXPLAINED_REFUSALS,
   QUEUE_MAX_WAIT_MS,
   QUEUE_RETRY_BASE_MS,
   QUEUE_RETRY_JITTER_MS,
   QUEUE_RETRY_MAX_MS,
-  queueExpired,
+  queueGiveUpReason,
   retryDelayMs,
 } from '@/lib/agent/client/chat-send-queue'
 
@@ -35,14 +36,44 @@ describe('chat send queue — backoff', () => {
   })
 })
 
-describe('chat send queue — deadline', () => {
-  it('holds while the wait is short', () => {
-    expect(queueExpired({ startedAt: 1_000 }, 1_000 + QUEUE_MAX_WAIT_MS - 1)).toBe(false)
+describe('chat send queue — when to stop waiting', () => {
+  const START = 1_000
+  const waited = (ms: number) => START + ms
+
+  it('keeps waiting while a running turn explains every refusal', () => {
+    // The regression this replaces: a flat two-minute clock gave up on a healthy article turn and
+    // handed the operator their text back while the work they were waiting for was still going.
+    const nineMinutes = 9 * 60_000
+    expect(queueGiveUpReason({ startedAt: START, unexplainedRefusals: 0 }, waited(nineMinutes)))
+      .toBeNull()
   })
 
-  it('gives up once the wait is spent', () => {
-    // The turn being waited on may itself be stuck. Without this the operator's message is held by
-    // a loop that never reports, and is recoverable from nowhere.
-    expect(queueExpired({ startedAt: 1_000 }, 1_000 + QUEUE_MAX_WAIT_MS)).toBe(true)
+  it('stops at the backstop, so a stuck turn cannot hold a message forever', () => {
+    expect(queueGiveUpReason({ startedAt: START, unexplainedRefusals: 0 }, waited(QUEUE_MAX_WAIT_MS)))
+      .toBe('expired')
+    expect(
+      queueGiveUpReason({ startedAt: START, unexplainedRefusals: 0 }, waited(QUEUE_MAX_WAIT_MS - 1)),
+    ).toBeNull()
+  })
+
+  it('stops quickly when nothing running explains the refusal', () => {
+    // Seconds, not ten minutes. There is nothing to wait for, so waiting is just silence.
+    expect(
+      queueGiveUpReason(
+        { startedAt: START, unexplainedRefusals: QUEUE_MAX_UNEXPLAINED_REFUSALS },
+        waited(20_000),
+      ),
+    ).toBe('unexplained')
+  })
+
+  it('tolerates a single disagreement between the refusal and the task view', () => {
+    // The endpoint reports a turn as running for seconds after its stream ends, and answers null in
+    // the gap before a new one is visible. One mismatch is timing, not a reason to give up.
+    expect(
+      queueGiveUpReason(
+        { startedAt: START, unexplainedRefusals: QUEUE_MAX_UNEXPLAINED_REFUSALS - 1 },
+        waited(20_000),
+      ),
+    ).toBeNull()
   })
 })

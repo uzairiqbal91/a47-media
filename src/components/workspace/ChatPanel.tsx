@@ -34,10 +34,11 @@ import {
 } from '@/lib/agent/client/a47-workflow-chat-transport'
 import { chatSendErrorNotice } from '@/lib/agent/client/chat-send-errors'
 import {
-  QUEUE_GAVE_UP_NOTICE,
+  QUEUE_GIVE_UP_NOTICES,
   QUEUE_WAITING_NOTICE,
-  queueExpired,
+  queueGiveUpReason,
   retryDelayMs,
+  type QueueGiveUpReason,
   type QueuedSend,
 } from '@/lib/agent/client/chat-send-queue'
 import {
@@ -1092,12 +1093,45 @@ export function ChatPanel() {
   }, [releaseQueuedSend])
 
   /**
+   * ENG-540 — is this conversation genuinely still working?
+   *
+   * The queue's give-up decision hangs on this. `fetchParkedTask` cannot answer it: that one
+   * deliberately reports only a `waiting`/`user_input` park and returns null for a running turn,
+   * which is the exact case the queue waits on.
+   *
+   * An unreadable answer counts as BUSY. A probe that failed is not evidence that nothing is
+   * running, and treating it as such would hand the operator their text back mid-turn — the bug
+   * this replaced. The ten-minute backstop still bounds the wait if the probe is wrong forever.
+   */
+  const conversationIsBusy = useCallback(async (): Promise<boolean> => {
+    const cached = activeTaskRef.current
+    if (cached && !TERMINAL_TASK_STATUSES.has(cached.status)) return true
+    const conversation = conversationIdRef.current
+    if (!conversation) return false
+    try {
+      const response = await fetch(
+        `/api/agent/${workspace.id}/conversations/${conversation}/active-task`,
+      )
+      if (!response.ok) return true
+      const snapshot = snapshotFromActiveTask(await response.json())
+      return Boolean(snapshot && !TERMINAL_TASK_STATUSES.has(snapshot.status))
+    } catch {
+      return true
+    }
+  }, [workspace.id])
+
+  /**
    * ENG-540 — the queue itself.
    *
    * Re-sends the refused turn on a backoff until the conversation frees up. `regenerate()` rather
    * than `sendMessage()` because the refused message is still in `chat.messages`: regenerate keeps
    * it and repeats the request (ai@7 slices to `messageIndex + 1` for a user message), where a
    * second `sendMessage` would push a duplicate bubble for every attempt.
+   *
+   * How long it waits is decided by the SERVER, not by a clock here. The first version stopped at a
+   * flat two minutes and so gave up on healthy work — a long article turn outlives that easily, and
+   * the operator got their text back while the reason for the wait was still running in the other
+   * tab. Now a refusal only counts against the queue when nothing on the conversation explains it.
    *
    * Safety does not rest on this loop being careful. `create_agent_turn` resolves a repeat of the
    * same `client_request_id` to the same task before it ever checks whether the conversation is
@@ -1107,12 +1141,23 @@ export function ChatPanel() {
     if (!queuedSend) return
     let cancelled = false
     let attempt = 0
+    /** Consecutive refusals with no live turn behind them. Reset by any sighting of one. */
+    let unexplainedRefusals = 0
     let timer: ReturnType<typeof setTimeout> | null = null
+
+    const giveUp = (reason: QueueGiveUpReason) => {
+      releaseQueuedSend(QUEUE_GIVE_UP_NOTICES[reason])
+    }
+    const verdict = () => queueGiveUpReason(
+      { startedAt: queuedSend.startedAt, unexplainedRefusals },
+      Date.now(),
+    )
 
     const attemptSend = async () => {
       if (cancelled) return
-      if (queueExpired(queuedSend, Date.now())) {
-        releaseQueuedSend(QUEUE_GAVE_UP_NOTICE)
+      const expired = verdict()
+      if (expired) {
+        giveUp(expired)
         return
       }
       const active = chatRef.current
@@ -1125,7 +1170,7 @@ export function ChatPanel() {
         || chatKeyRef.current !== queuedSend.chatKey
         || messages[messages.length - 1]?.role !== 'user'
       ) {
-        releaseQueuedSend(QUEUE_GAVE_UP_NOTICE)
+        giveUp('dropped')
         return
       }
       busyRefusalRef.current = false
@@ -1133,15 +1178,25 @@ export function ChatPanel() {
       try {
         await active.regenerate()
       } catch {
-        if (!cancelled) releaseQueuedSend(QUEUE_GAVE_UP_NOTICE)
+        if (!cancelled) giveUp('dropped')
         return
       }
       if (cancelled) return
-      // Refused again — wait longer and try once more. Anything else, including success this loop
-      // did not observe, is not ours to keep holding.
+      // Anything other than a refusal, including a success this loop did not observe, is not ours
+      // to keep holding.
       if (!busyRefusalRef.current) {
         queuedSendRef.current = null
         setQueuedSend(null)
+        return
+      }
+      // Refused again — so ask whether that refusal has a running turn behind it. This is the
+      // difference between waiting out a long piece of work and waiting on nothing.
+      const busy = await conversationIsBusy()
+      if (cancelled) return
+      unexplainedRefusals = busy ? 0 : unexplainedRefusals + 1
+      const stop = verdict()
+      if (stop) {
+        giveUp(stop)
         return
       }
       timer = setTimeout(() => { void attemptSend() }, retryDelayMs(attempt))
@@ -1152,7 +1207,7 @@ export function ChatPanel() {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [queuedSend, releaseQueuedSend])
+  }, [queuedSend, releaseQueuedSend, conversationIsBusy])
 
   /** ENG-540 — a queue belongs to one conversation; switching away abandons it. */
   useEffect(() => {
