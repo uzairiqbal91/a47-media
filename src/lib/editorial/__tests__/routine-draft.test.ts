@@ -222,7 +222,14 @@ describe('the EDIT path — pre-filled from the saved routine', () => {
 
   it('pre-fills the cleared footage accounts with their permission notes', () => {
     expect(draft.clearedFootage).toEqual([
-      { handle: '@dubaifoodie', permissionNote: 'written agreement, 12 Aug' },
+      // ENG-557 — a stored entry that predates the ticks opens with BOTH on, which is what being
+      // on this list meant when it was written.
+      {
+        handle: '@dubaifoodie',
+        permissionNote: 'written agreement, 12 Aug',
+        readForIdeas: true,
+        clipsAllowed: true,
+      },
     ])
   })
 
@@ -319,13 +326,30 @@ describe('draftToRequestBody', () => {
     const draft = {
       ...draftFromContext(context()),
       clearedFootage: [
-        { handle: '@good', permissionNote: 'written agreement' },
-        { handle: '@nonote', permissionNote: '  ' },
-        { handle: '   ', permissionNote: 'orphan note' },
+        { handle: '@good', permissionNote: 'written agreement', readForIdeas: true, clipsAllowed: true },
+        { handle: '@nonote', permissionNote: '  ', readForIdeas: true, clipsAllowed: true },
+        { handle: '   ', permissionNote: 'orphan note', readForIdeas: true, clipsAllowed: true },
+        // ENG-557 — a watch-only account is VALID with no note. It claims no licence, so there is
+        // nothing for a note to record.
+        { handle: '@watchonly', permissionNote: '', readForIdeas: true, clipsAllowed: false },
+        // Both ticks off claims nothing at all; the row is dropped rather than saved as a handle
+        // that does nothing.
+        { handle: '@nothing', permissionNote: '', readForIdeas: false, clipsAllowed: false },
       ],
     }
     expect(draftToRequestBody(draft).cleared_footage_accounts).toEqual([
-      { handle: '@good', permission_note: 'written agreement' },
+      {
+        handle: '@good',
+        permission_note: 'written agreement',
+        read_for_ideas: true,
+        clips_allowed: true,
+      },
+      {
+        handle: '@watchonly',
+        permission_note: undefined,
+        read_for_ideas: true,
+        clips_allowed: false,
+      },
     ])
   })
 
@@ -333,7 +357,15 @@ describe('draftToRequestBody', () => {
     const draft = draftFromContext(context({ routine: routine() }))
     const accounts = draftToRequestBody(draft).cleared_footage_accounts as Record<string, unknown>[]
     for (const account of accounts) {
-      expect(Object.keys(account).sort()).toEqual(['handle', 'permission_note'])
+      // ENG-557 added the two ticks. `added_by`/`added_at` stay absent — they are the server's
+      // licence record, stamped from the verified actor, and a body that could set them proves
+      // nothing.
+      expect(Object.keys(account).sort()).toEqual([
+        'clips_allowed',
+        'handle',
+        'permission_note',
+        'read_for_ideas',
+      ])
     }
   })
 

@@ -106,6 +106,7 @@ export async function generateQaLensForClient(
         temperature: QA_LENS_TEMPERATURE,
         timeout: QA_LENS_TIMEOUT_MS,
         maxRetries: QA_LENS_MAX_RETRIES,
+        tag: 'onboarding.qa-lens',
       }
     )
   } catch (err) {

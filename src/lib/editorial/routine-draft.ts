@@ -40,6 +40,10 @@ import type { RoutineFeedSuggestionState, RoutineSetupContext } from './routine-
 export interface ClearedFootageDraft {
   handle: string
   permissionNote: string
+  /** ENG-557 — read their posts for story ideas. Needs no permission and claims none. */
+  readForIdeas: boolean
+  /** ENG-557 — we may cut their video into a reel. THIS is what `permissionNote` records. */
+  clipsAllowed: boolean
 }
 
 export interface RoutineDraft {
@@ -158,6 +162,10 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     clearedFootage: footage.map((account) => ({
       handle: account.handle,
       permissionNote: account.permission_note ?? '',
+      // `!== false`, so an entry stored before the ticks existed opens with both ON — which is what
+      // this list meant when that entry was written.
+      readForIdeas: account.read_for_ideas !== false,
+      clipsAllowed: account.clips_allowed !== false,
     })),
     timezone: routine.timezone,
     morningTime: displayTime(routine.morning_time),
@@ -278,14 +286,18 @@ export function draftToRequestBody(
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
     off_limits_extra: normalizeOffLimitsExtra(draft.offLimitsExtra),
-    // An account with no permission note is DROPPED rather than sent and refused: the note is
-    // required by the route, and a half-filled row left behind in the form must not be able to fail
-    // a whole interview at the last screen.
     cleared_footage_accounts: draft.clearedFootage
-      .filter((account) => account.handle.trim() && account.permissionNote.trim())
+      // ENG-557 — a row is DROPPED when it claims nothing, or when it claims a clip licence with no
+      // note. Dropped here rather than refused at the last screen: a half-filled row left behind in
+      // the form must not be able to fail a whole interview.
+      .filter((account) => account.handle.trim())
+      .filter((account) => account.readForIdeas || account.clipsAllowed)
+      .filter((account) => !account.clipsAllowed || account.permissionNote.trim())
       .map((account) => ({
         handle: account.handle.trim(),
-        permission_note: account.permissionNote.trim(),
+        permission_note: account.permissionNote.trim() || undefined,
+        read_for_ideas: account.readForIdeas,
+        clips_allowed: account.clipsAllowed,
       })),
     primary_beats: draft.primaryBeats,
     suggestion_feed_urls: draft.suggestionFeedUrls,

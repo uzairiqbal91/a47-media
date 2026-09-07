@@ -2,14 +2,37 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@ai-sdk/provider-utils'
 
+import { withPromptCache } from './prompt-cache'
+import { meteredFetch } from './usage-meter'
+
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
 
 type WorkflowFetch = typeof globalThis.fetch
+
+/**
+ * ENG-571 — what the usage meter records against every request this model makes. Plain strings
+ * only: the model is serialized into the workflow's durable state and rebuilt on resume, so this
+ * must survive `WORKFLOW_SERIALIZE` / `WORKFLOW_DESERIALIZE` unchanged.
+ */
+export interface OpenRouterWorkflowModelMeter {
+  tag: string
+  workspaceId?: string | null
+  taskId?: string | null
+}
 
 export interface OpenRouterWorkflowModelOptions {
   apiKey?: string
   referer?: string
   fetch?: WorkflowFetch
+  meter?: OpenRouterWorkflowModelMeter
+  /**
+   * ENG-571 — ask the provider to cache the repeated prefix (system brief + tool schemas).
+   *
+   * A BOOLEAN, not a function, because this object crosses the durable workflow boundary as plain
+   * data; a callback here would fail to serialize and take chat down, which is the failure
+   * `tool-registrations.ts:44-50` records.
+   */
+  cachePrompt?: boolean
 }
 
 /**
@@ -41,11 +64,31 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
   readonly specificationVersion = 'v4'
   readonly modelId: string
   private readonly referer?: string
+  private readonly meter?: OpenRouterWorkflowModelMeter
+  private readonly cachePrompt?: boolean
   private readonly delegate: LanguageModelV4
 
   constructor(modelId: string, options: OpenRouterWorkflowModelOptions = {}) {
     this.modelId = modelId
     this.referer = options.referer
+    this.meter = options.meter
+    this.cachePrompt = options.cachePrompt
+    // Order matters, outermost first:
+    //   meter → cache breakpoint → error normalizer → real fetch
+    // The meter is outermost so it times and prices the request the provider ACTUALLY receives,
+    // breakpoint included, and so `cached_tokens` lands on the row that proves caching works. The
+    // normalizer stays innermost so a wrapped-200 failure is recorded with the status it assigns
+    // rather than as a healthy 200.
+    const baseFetch = normalizeOpenRouterFetch(options.fetch ?? globalThis.fetch)
+    const cached = options.cachePrompt ? withPromptCache(baseFetch) : baseFetch
+    const fetch = options.meter
+      ? meteredFetch(cached, {
+          label: 'agent',
+          tag: options.meter.tag,
+          workspaceId: options.meter.workspaceId ?? null,
+          taskId: options.meter.taskId ?? null,
+        })
+      : cached
     const provider = createOpenAICompatible({
       name: 'openrouter',
       baseURL: OPENROUTER_BASE_URL,
@@ -57,7 +100,7 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
           ?? 'http://localhost:3000',
         'X-Title': 'A47 WorkflowAgent Runtime',
       },
-      fetch: normalizeOpenRouterFetch(options.fetch ?? globalThis.fetch),
+      fetch,
       includeUsage: true,
     })
     this.delegate = provider.chatModel(modelId)
@@ -67,12 +110,21 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
     return {
       modelId: model.modelId,
       referer: model.referer,
+      meter: model.meter,
+      cachePrompt: model.cachePrompt,
     }
   }
 
-  static [WORKFLOW_DESERIALIZE](options: { modelId: string; referer?: string }) {
+  static [WORKFLOW_DESERIALIZE](options: {
+    modelId: string
+    referer?: string
+    meter?: OpenRouterWorkflowModelMeter
+    cachePrompt?: boolean
+  }) {
     return new OpenRouterWorkflowLanguageModel(options.modelId, {
       referer: options.referer,
+      meter: options.meter,
+      cachePrompt: options.cachePrompt,
     })
   }
 

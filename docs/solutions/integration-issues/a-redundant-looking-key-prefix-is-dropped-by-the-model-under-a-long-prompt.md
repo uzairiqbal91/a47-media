@@ -14,7 +14,7 @@ symptoms:
 root_cause: "wrong_api"
 resolution_type: "code_fix"
 severity: "high"
-framework_version: "anthropic/claude-sonnet-4.5 via OpenRouter (pinned at src/lib/ai/openrouter.ts:3)"
+framework_version: "anthropic/claude-sonnet-4.5 via OpenRouter — INHERITED, not pinned: the seeder passes no model key, so it takes DEFAULT_TEXT_MODEL (src/lib/ai/openrouter.ts:20). ENG-571 left that default on Sonnet 4.5 deliberately; the seeder was not one of the ten measured jobs."
 related_components:
   - "src/lib/clients/editorial-guideline-seeder.ts — `qualifyShortenedFieldKeys`, the fix"
   - "src/lib/clients/editorial-guideline-schema.ts — `EDITORIAL_GUIDELINE_SECTION_SPEC`, where every field key is `section_<n>.<name>` inside a map already keyed by section id"
@@ -45,7 +45,7 @@ Editorial-guideline generation started returning HTTP 422 for the MENA Fintech c
 
 **Ruled out: `document_too_long`.** The obvious first guess, since MENA Fintech is the client with the most onboarding material. The workspace's Master Lens document is 16,234 characters. The budget is `LENS_DOCUMENT_MAX_CHARS` (`src/lib/lens/lens-assembly.ts:91`), which is *derived*, never literal: `Math.ceil(LONGEST_LIVE_LENS_DOCUMENT_CHARS * LENS_DOCUMENT_HEADROOM)` = `ceil(19_392 × 1.5)` = **29,088** (`lens-assembly.ts:61` and `:75`). The document sits at 56% of budget. Not it — and that branch would have returned a `limit`/`actual` pair naming the real numbers, which nobody had read.
 
-**Ruled out: a recent code change.** `git log` over the four files that define the contract — `editorial-guideline-schema.ts`, `editorial-guideline-validator.ts`, `config-seeder-prompt-loader.ts`, `docs/config_seeder_prompt.md` — showed nothing since `25cbfb90` (ENG-241, PR #562), which predates the last *successful* generation. Every `editorial_guideline_versions.json_payload` persisted up to 2026-08-18 carries correctly-prefixed keys. So the code that writes, prompts, and validates the payload was byte-identical between the runs that worked and the runs that didn't.
+**Ruled out: a recent code change.** `git log` over the four files that define the contract — `editorial-guideline-schema.ts`, `editorial-guideline-validator.ts`, `config-seeder-prompt-loader.ts`, `docs/config_seeder_prompt.md` (the prompt asset's path at the time; it now lives at `src/lib/ai/prompt-assets/config-seeder.md`) — showed nothing since `25cbfb90` (ENG-241, PR #562), which predates the last *successful* generation. Every `editorial_guideline_versions.json_payload` persisted up to 2026-08-18 carries correctly-prefixed keys. So the code that writes, prompts, and validates the payload was byte-identical between the runs that worked and the runs that didn't.
 
 That second dead end is the interesting one. "The code didn't change" is normally a strong signal that the trigger is environmental. Here it was — but not in the usual sense: the *model* is part of the code path, and its behaviour is a function of the inputs, not just of the commits.
 
@@ -90,7 +90,7 @@ The prefix is visibly redundant — and that appearance is the trap, because **t
 
 Two further properties make the prefix un-guessable rather than merely redundant: the section numbers are **sparse historical survivors**, not a `1..N` range (ENG-241 deleted twelve: §1, §2, §5, §6, §7, §8, §11, §12, §13, §16, §18 and §19; the residue is why "15 fields" spans sections 3–17), and the field names themselves — `red_lines`, `things_we_never_do` — carry no hint of their section. Nothing in the payload lets a reader reconstruct the prefix once it is gone.
 
-Under a long prompt the Config Seeder model (`anthropic/claude-sonnet-4.5`, pinned at `src/lib/ai/openrouter.ts:3`) helpfully normalises the repetition away and emits `"red_lines"`.
+Under a long prompt the Config Seeder model (`anthropic/claude-sonnet-4.5` — inherited from `DEFAULT_TEXT_MODEL` at `src/lib/ai/openrouter.ts:20`; the seeder passes no `model` key of its own) helpfully normalises the repetition away and emits `"red_lines"`.
 
 `validateGuidelinePayload` (`src/lib/clients/editorial-guideline-validator.ts`) looks up each *declared* key in the `fields` map, finds none, and pushes all 15 onto `missing` (line 274). The un-prefixed keys land in `extra` (line 310, which is why they read as `section_3.fields.banned_beats`) — and `extra` is **explicitly non-blocking**: the validity test is `missing.length === 0 && typeMismatches.length === 0` (line 322), documented at line 10. So `extra` alone would never have failed the run; `missing` is what did.
 
@@ -154,7 +154,7 @@ section_17: {
 
 Run the overlay first and a competitors list the model *had* filled in under the bare key would be silently blanked — a wrong document instead of a loud 422.
 
-**2. A worked example in the prompt** — `OUTPUT_OVERRIDE` rule 6, `src/lib/ai/config-seeder-prompt-loader.ts:83-105`. Rule 6 now names the trap explicitly ("The prefix looks redundant inside a map already keyed by section id; emit it anyway. A shortened key is a MISSING field to the reader.") and shows a correct/WRONG pair using `section_15.red_lines`. This is the belt; the normaliser is the braces — and only the normaliser is deterministic.
+**2. A worked example in the prompt** — `OUTPUT_OVERRIDE` rule 7, `src/lib/ai/config-seeder-prompt-loader.ts:104-126` (it was rule 6 when this was written; rule 6 is now the `question_set` / `transcript_draft` rule). It names the trap explicitly ("The prefix looks redundant inside a map already keyed by section id; emit it anyway. A shortened key is a MISSING field to the reader.") and shows a correct/WRONG pair using `section_15.red_lines`. This is the belt; the normaliser is the braces — and only the normaliser is deterministic.
 
 ### Why a normaliser was viable here, when it wasn't in the agent runtime
 
@@ -201,7 +201,9 @@ And it is safe because the tolerance is *provably unable to fabricate*. It consu
 
 **8. A successful re-generation lands UNAPPROVED.** Fixing the 422 restores generation, not delivery: creating a new version displaces the approved one, so from that instant the agent has no guideline until someone approves again (see ENG-316 / PR #599). After recovering from a failure like this, check the approval state rather than assuming the client is whole.
 
-**9. Editing `docs/config_seeder_prompt.md` changes model behaviour, not just documentation.** `loadConfigSeederPrompt` reads the entire file and appends `OUTPUT_OVERRIDE` to it (`config-seeder-prompt-loader.ts:110-121`), so every byte of that 211-line file is in the live system prompt. Its "Output validation" bullet (line 194) now describes the payload path incompletely — it says an unknown key is stored as `extra`, which stopped being the whole story once `qualifyShortenedFieldKeys` began renaming bare keys ahead of the validator — and its "if any check fails, re-run once" remedy (line ~198) is falsified by this incident, where a re-run failed 2/2 because the trigger is deterministic in input size, not random. Treat that file as code.
+**9. Editing the Config Seeder prompt asset changes model behaviour, not just documentation.** The file has moved out of `docs/` and now lives at `src/lib/ai/prompt-assets/config-seeder.md` — a runtime-loaded asset that AGENTS.md forbids relocating or deleting. `loadConfigSeederPrompt` reads the whole file and appends `OUTPUT_OVERRIDE` to it (`config-seeder-prompt-loader.ts:131-144`), so every byte of it is in the live system prompt. Treat it as code.
+
+Both defects this incident exposed in that file have since been repaired in place: its "Output validation" bullet now describes `qualifyShortenedFieldKeys` running ahead of the validator, and its "re-run once" remedy now states that the drift is deterministic in prompt length, so a second identical run fails identically. Verify against the asset rather than against this paragraph.
 
 **10. The CI checks did not run, and a red check of that shape is not evidence.** Both GitHub Actions checks (`vitest`, `rpc-trycatch-guard`) went red in ~3 seconds with *"The job was not started because recent account payments have failed or your spending limit needs to be increased"* — a billing block. A green one would have been no more informative. The merge was gated on a full local run instead:
 

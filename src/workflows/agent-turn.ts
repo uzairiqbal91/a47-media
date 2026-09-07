@@ -602,7 +602,15 @@ async function runWorkflowAgentStream(
     : []
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
-    model: createOpenRouterWorkflowModel(AGENT_MODEL),
+    model: createOpenRouterWorkflowModel(AGENT_MODEL, {
+      // 'agent.chat' | 'agent.automation' | 'agent.cron' — automations run through this same loop
+      // (788 of 1,145 turns in the 30 days to 2026-09-07), so the trigger is the cut that matters.
+      meter: { tag: `agent.${loaded.task.triggerType}`, workspaceId: loaded.task.workspaceId, taskId: loaded.task.id },
+      // ENG-571 — the brief and the 21 tool schemas are ~19k tokens re-sent on every step, and
+      // 90.5% of non-first steps land inside the 5-minute cache window. Measured: $0.0607 → $0.0105
+      // per repeated step.
+      cachePrompt: true,
+    }),
     instructions: loaded.systemPrompt,
     tools: createWorkflowToolAdapters({
       task: {

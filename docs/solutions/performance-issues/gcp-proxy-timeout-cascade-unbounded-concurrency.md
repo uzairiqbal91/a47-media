@@ -10,6 +10,12 @@ date: 2026-03-16
 
 # GCP Proxy Timeout Cascades from Unbounded Concurrent Requests
 
+> **Scope: this describes the standalone VPS video worker, not this repository.** Every `worker/**`
+> path below is relative to the worker repo. This platform reaches it over `VIDEO_WORKER_URL`
+> (`src/lib/agent/agent-tools.ts`); there is no `worker/` directory and no `p-queue` dependency
+> here, so grepping this repo for these paths correctly finds nothing. The surface is live, not
+> retired — B-roll and clip acquisition run on that worker.
+
 ## Symptom
 
 With `SCENE_CONCURRENCY=2`, scenes 2+ consistently get zero YouTube b-roll clips. Pipeline logs show cascading 25-second timeouts on proxy requests. Only the first scene's clips succeed.

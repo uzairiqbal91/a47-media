@@ -430,8 +430,26 @@ The compare-and-swap by which exactly one of several concurrent handlers takes o
 
 The claim must move the generation to a state it was not already in; swapping a state onto itself always "succeeds" and so grants every racer ownership at once. What the intermediate state is named does not matter and has changed over time — that it is *distinct* is the whole mechanism. Winning the claim proves only ownership: it says nothing about whether the completion work then succeeded, so a claim is never sufficient licence for an irreversible follow-on action such as spending the generation's one Credit refund (see Cap-and-reconcile).
 
+### Attempt clock
+The timestamp a queued job's age is measured from, reset each time the job is attempted rather than
+fixed at the row's creation. Any pass that reclaims stalled work — a stale sweep, a recovery scan, a
+reaper — has to age the *current attempt* against this, never the row's birth.
+
+The distinction is not bookkeeping. A job that retries or re-routes to a fallback is, against its
+creation time, instantly older than any reasonable staleness bound — so a recovery pass measuring
+from birth would treat a render that just started as abandoned, and fail-and-refund live work. The
+same clock is what separates queue wait from execution time when either is being measured, which is
+why it is stamped at admission rather than at submission.
+
 ### Provider concurrency ceiling
 Each video provider's own bound on simultaneous in-flight work, which the Drain and submit-time admission count per provider — one provider's activity never consumes another's headroom, because the ceilings differ by orders of magnitude (hundreds for one provider, single digits for a prepaid package on another). A single global counter cannot express both: it either over-admits into the small ceiling or starves everyone behind the saturated one.
+
+A ceiling is an **acceptance** number, not a throughput promise, and reading it as the latter is the
+recurring mistake. A provider that admits fifty submissions may run them through far fewer workers, so
+completions trickle out a couple at a time while every slot is legitimately occupied — which looks
+exactly like a local queue that is failing to parallelise. Before concluding the platform is the
+bottleneck, establish which side is holding the work: our own in-flight count against the provider's,
+measured at the same moment.
 
 Crossing a ceiling is not necessarily a rejection at submit: a provider may ACCEPT the work (a success response) and kill it asynchronously as over-limit. That failure classifies as retryable infrastructure, never a generation failure — the work returns to pending with its Credit charge held and its provider task identity cleared so the Drain resubmits it, and the user never sees a refusal for work that was simply queued too eagerly.
 
@@ -647,6 +665,31 @@ The produced piece a Run yields — its copy, caption, and the metadata describi
 
 A run may accumulate several outputs across regenerations, of which exactly one is current; readers resolve the current one rather than the newest row, and writers that attach media or move approval state must target that same one. Where the media is constitutive rather than decorative, the output lands *before* the media does — so an output existing is not evidence that the piece is finished, and treating the two as equivalent is what lets a run report success with nothing to show.
 
+### Pre-pass
+A cheap call made *before* the main generation call, whose output is folded into that call's prompt — a
+classifier deciding whether research is worth doing, a vision read of an attached image, a web lookup
+for facts the model would not know. The inverse of **Best-effort**, which runs after the thing it
+decorates and may fail without cost: a pre-pass runs first, and several may run concurrently before
+the main call begins.
+
+Its contract is to degrade to *nothing* rather than to fail. A pre-pass that errors, times out or
+returns an unusable answer contributes empty context and the main call proceeds without it, so the
+visible result is a blander output rather than an error — which means a pre-pass that has silently
+stopped working looks exactly like one that correctly decided it had nothing to add. Anything gating
+a pre-pass therefore needs its own measurement, because a gate stuck closed and a gate working
+perfectly produce the same logs.
+
+### Prompt guide asset
+A block of prompt text kept as a file and read at run time rather than compiled into the code, so a
+model's instructions can be edited without a deployment. Each one belongs to a specific generation
+target, and the instructions a model actually receives are assembled from it.
+
+Two consequences follow, and both have caught people. Editing one changes model behaviour, not
+documentation — every byte is in the live system prompt, so it is code that happens to be prose. And
+because it is resolved by path at run time, moving or deleting one breaks generation in a way no type
+check or test import will catch, which is why the project treats their location as a standing
+invariant rather than a convention.
+
 ### Best-effort
 A decorative step that runs after the thing it decorates is already committed, and whose contract is that failing costs only itself. A best-effort step never blocks the write it follows, never fails the Run, and leaves the artifact exactly as it found it — so illustration, media linking, and archival cleanup are best-effort, while a step the piece is meaningless without is constitutive and is not.
 
@@ -701,6 +744,28 @@ a fresh measurement taken at display time, which would describe whatever the tex
 A length band derived from the target and offered to an operator who has none saved, rendered as visibly provisional. It is deliberately **tighter than the range the writer's prompt states**, because a prompt range is generous on purpose — nothing counts the result — while this seeds a rule that is counted. It enforces nothing and writes nothing until the operator applies and confirms it, at which point it becomes the real confirmation-attributed band. Confirming one arms a counted rule — a breaching piece is saved, is not refused, and carries a recorded flag for a human — which is why the confirm surface states that consequence rather than treating the click as bookkeeping. A workspace that has confirmed no band is not measured for length at all, so confirming is what brings the client's pieces into the count.
 
 A client's own stated limits outrank it: where the client wrote a cap in their own guideline, that prefills the fields and no suggestion is offered.
+
+### Measured job
+A text-generation job whose model was chosen by replaying its own real production inputs against
+candidate models and comparing the results, and which therefore names that model at its own call
+site. Most other jobs name none and take the platform's shared default — not as a decision, but as
+the absence of one. Some name a model with no measurement behind it, which is the weaker case this
+term exists to separate out: naming is not measuring.
+
+The distinction is what makes a model change safe to reason about. A measured job's choice is scoped
+to the job it was measured on, so it carries the evidence that selected it and the conditions that
+would reverse it; changing it affects that job alone. The shared default is therefore never the place
+to record a choice: editing it moves every unmeasured job at once, on evidence gathered from none of
+them. The same trap sits one level down, in any model constant several jobs read and in any options
+object several branches share — a measurement covering some readers of a symbol does not license
+editing the symbol.
+
+Being measured is not the same as being settled. A job can be measured, moved, and still rest on
+weaker evidence than it looks — a human check that failed to reproduce the automated one, for
+instance — so a measured job records what would justify reverting it, not merely what justified the
+move. Distinct from the **Video model registry** and **Image model registry**, which declare the
+models a publisher may *choose between*; a measured job's model is an internal routing decision no
+publisher sees.
 
 ## Carousel rendering & QA
 
@@ -891,13 +956,15 @@ The tenth cause is unlike the rest in *when* it arrives. The other nine are pres
 
 The eleventh cause is a property of neither the guard nor its runner, but of the **probe's sampling frame** — and it is the one that survives the discipline built for the other ten. A **Mutation probe** is only as good as the population it plants from, and when the planted changes are drawn from the subject's own visible domain, passing proves the subject sees what it was written to see and nothing about what it was never built to notice. This bites hardest where the guard is an *instrument* rather than a test — a comparator, extractor or scorer whose output licenses a decision — because the same author usually writes the matchers and the plants, reasoning from one list both times. The signature is a clean sweep alongside a result that reads as agreement, where the agreement is really an empty comparison: a dimension that never matched anything compares equal to itself for any input. It is invisible to a probe (every plant genuinely discriminated correct from broken) and to a review of the checks (each one is real). What finds it is asking where the plant list came from, and deriving a second list from what the *downstream consumer* reads rather than from what the instrument extracts; what bounds it is reporting per-dimension coverage, so an untested dimension reads as untested rather than as clean.
 
-The enumerated causes are all properties of a *test*, of the runner reporting on tests, or of the probe used to validate one, and the count above should be read as scoped to those — not as the whole of guard vacuity. Logic **in production** goes vacuous by mechanisms none of them describes, and there are at least two, told apart by what the emptied logic does instead of what it should.
+The enumerated causes are all properties of a *test*, of the runner reporting on tests, or of the probe used to validate one, and the count above should be read as scoped to those — not as the whole of guard vacuity. Logic **in production** goes vacuous by mechanisms none of them describes, and there are at least three, told apart by what the emptied logic does instead of what it should.
 
 The first **permits**: a runtime conditional whose predicate reads state an earlier step in the same request has already overwritten, so no input can satisfy it and the branch it guards runs every time. The second **scrambles**: an ordering rule — a comparator, a cap, a top-N, a deduplication key — keyed on a field no production path ever writes. Every comparison then comes out equal, the sort becomes the identity function, and a documented "keep the most recent" degrades to "keep whatever order the collection happened to be in", while the cap still returns the right *number* of items and any overflow note it prints is still accurate.
 
 Both invert the usual signature. A vacuous test reports green while catching nothing; vacuous production logic silently permits or silently reorders, and either reads from the outside exactly like the feature working. Both are invisible to a mutation probe pointed at the test suite, and invisible to single-file review — in the first case because the conditional and its predicate are each individually correct and only their ordering is wrong, in the second because the comparator is correct and it is the *absence of a writer for its key*, in another module entirely, that empties it. The second is the quieter: the first at least produces side effects someone can go looking for, while the second leaves behind only a selection nobody recorded.
 
-What finds the first is asking whether an input exists, at that point in the request, that would make the condition false — and whether deleting the guard entirely would change any observable behavior. What finds the second is a different question, and not one about the logic at all: does any production path write the field this rule reads, or is every value it compares the fallback?
+The third also **permits**, but for a reason the first does not cover and a different question finds. Its predicate reads a correct, freshly computed value; what is wrong is the *shape* it tests for. A guard against nothing — an emptiness or falsiness check — is only a valid test for absence when the producer is obliged to produce emptiness. Where the producer instead reports absence as content, the value that means nothing is never the value that *is* nothing, and the branch never runs. The obligation lives outside the type system and usually outside the file: a storage default that makes a column non-empty, a schema default that fills a field, or a prompt instructing a model to say in words that it found nothing. A type checker cannot see it, because every spelling of the report is a valid instance of the declared type, and the guard reads as correct in isolation — it is only wrong once the producing contract is in view. This one is the most durable of the three, because a comment above such a guard naming the exact risk it fails to prevent reads to every later reviewer as evidence the risk was handled.
+
+What finds the first is asking whether an input exists, at that point in the request, that would make the condition false — and whether deleting the guard entirely would change any observable behavior. What finds the second is a different question, and not one about the logic at all: does any production path write the field this rule reads, or is every value it compares the fallback? What finds the third is going to the producer and reading what it emits for the absent case — the default, the schema, or the prompt — rather than reasoning about the guard, and then checking whether any recorded sample of that producer's real output is already in the repository saying otherwise. Where the producer is a model, the recorded samples are the evidence: pinning the exact wording a prompt asks for is necessary but not sufficient, because a model paraphrases what it was asked to write, so the guard must accept the family of phrasings and be paired with a negative case proving it does not refuse genuine content.
 
 A twelfth cause belongs to the test family but is the only member whose *detectability* is governed from outside it — by a **production component's declared failure posture consuming the suite's error channel**. Where a component is deliberately built to *fail open* — to keep, mark, degrade, or return a neutral value when its dependency does not answer — an unreachable dependency and a clean verdict become the same observable. A suite that never doubled that dependency then exercises the component's degraded path on every run while asserting the outcomes of its healthy one, and stays green for a reason no assertion states. The usual alarm for a missing double is a red test or a hang; this family removes that alarm by construction, which inverts the normal intuition: **the more carefully a component is designed to degrade gracefully, the more silently its absence passes.** The gap itself is an ordinary missing double, which is why it stays inside the test family; what is novel is that reading the suite cannot reveal it, because a suite that legitimately does not mock a module looks identical. It is invisible to a **Mutation probe** aimed at the component, because the mutation is absorbed by the same fail-open branch the suite was already taking, and it is invisible to the diff-first sweep, which asks whether the new line has a test at all and is answered truthfully with yes — by the component's own unit suite, while a different suite runs it inert. What finds it is asking, for each newly added component, what its existing callers' tests would assert if its dependency were removed entirely — and treating "the same thing" as the finding. What prevents it is asserting on the *degradation record* the component already writes: a fail-open component that records why it opened turns a silent absence into a value a test can pin, which is the same rule as preferring an explicit flag over an inferred absence.
 

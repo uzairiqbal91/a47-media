@@ -78,9 +78,33 @@ const SAVE_WINDOW_MS = 60_000
 const footageAccountInputSchema = z
   .object({
     handle: z.string().trim().min(1).max(200),
-    permission_note: z.string().trim().min(1).max(2000),
+    /**
+     * ENG-557 — we may read their posts for story ideas. No permission is needed and none is
+     * claimed, so this carries no note.
+     */
+    read_for_ideas: z.boolean().default(true),
+    /** ENG-557 — we may cut their video into a reel. THIS is the claim `permission_note` records. */
+    clips_allowed: z.boolean().default(true),
+    /**
+     * Optional at the field level and REQUIRED by the refinement below when `clips_allowed` is set.
+     *
+     * It was unconditionally required, which was correct while the list meant one thing. Now an
+     * account watched only for ideas would be forced to carry a licence note for a licence nobody
+     * is claiming — and a note written to satisfy a form is exactly what makes the §8 record
+     * worthless for the accounts that do need one.
+     */
+    permission_note: z.string().trim().max(2000).optional(),
   })
   .strict()
+  .refine((entry) => !entry.clips_allowed || Boolean(entry.permission_note?.trim()), {
+    message:
+      'Record how you got permission before allowing an account\'s clips to be used.',
+    path: ['permission_note'],
+  })
+  .refine((entry) => entry.read_for_ideas || entry.clips_allowed, {
+    message: 'Remove the account instead of switching both of its permissions off.',
+    path: ['handle'],
+  })
 
 /**
  * The interview's answers.
@@ -215,6 +239,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
       platform: 'instagram' as const,
       handle: account.handle,
       permission_note: account.permission_note,
+      // ENG-557 — carried explicitly. `added_by`/`added_at` are still stamped server-side from the
+      // verified actor by `stampClearedFootageAccounts`; these two are the client's own answer and
+      // are the only fields on this row a client is entitled to set.
+      read_for_ideas: account.read_for_ideas,
+      clips_allowed: account.clips_allowed,
     })),
   }
 

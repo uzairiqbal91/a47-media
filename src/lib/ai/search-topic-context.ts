@@ -18,6 +18,7 @@ export async function searchTopicContext(prompt: string): Promise<string | null>
         maxTokens: 400,
         timeout: 12_000,
         maxRetries: 1,
+        tag: 'search.visual-context',
       }
     )
     const trimmed = result.trim()

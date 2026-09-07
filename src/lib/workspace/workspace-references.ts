@@ -43,13 +43,45 @@
  */
 
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import {
+  TRANSIENT_ATTACHMENT_BUCKET,
+  TRANSIENT_VIDEO_BUCKET,
+  isVideoAttachmentPath,
+} from './storage-buckets'
 
-/** Transient chat-upload bucket. Keys are `{workspaceId}/{uuid}.{ext}`; objects expire via the
- *  `chat-attachments-cleanup` cron (Supabase Storage has no native TTL). */
-export const TRANSIENT_ATTACHMENT_BUCKET = 'agent-chat-attachments'
+/**
+ * The bucket names live in a leaf module (see its header): this file imports `node:crypto`
+ * transitively through `mirror-images`, and the client composer needs the names too. Re-exported
+ * here so every server caller keeps one import site.
+ *
+ * `agent-chat-attachments` holds transient chat IMAGE uploads, keyed `{workspaceId}/{uuid}.{ext}`;
+ * objects expire via the `chat-attachments-cleanup` cron (Supabase Storage has no native TTL).
+ */
+export { TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, isVideoAttachmentPath }
 
-/** Buckets the agent path may source reference images from. Anything else is not own-storage. */
+/**
+ * ENG-566 — transient chat VIDEO uploads, in their own bucket rather than beside the images.
+ *
+ * The separation is the point, not tidiness. `OWN_REFERENCE_BUCKETS` below is what
+ * `reference_images`, the brand-kit promote route and the image re-host all trust, and every one of
+ * them assumes raster bytes: the promote route derives a content type from the blob and stores it as
+ * a brand asset, and the generation path hands a reference straight to an image model. Admitting a
+ * 200 MB MP4 into that set would make each of them wrong at once, silently. So the video bucket is
+ * NOT own-reference storage — it is reachable only through {@link resolveWorkspaceVideoReference}
+ * (what `watch_video` uses) and {@link resolveChatAttachmentReference} (what carries an attachment
+ * from the composer to the turn).
+ *
+ * Provisioned by hand like the others — see the header note. PRIVATE, 200 MB, `video/mp4` and
+ * `video/webm` only, zero storage.objects policies:
+ *
+ *     Storage → New bucket → name: agent-chat-video   public: OFF
+ */
+
+/** Buckets the agent path may source reference IMAGES from. Anything else is not own-storage. */
 const OWN_REFERENCE_BUCKETS: readonly string[] = [BRAND_KIT_BUCKET, TRANSIENT_ATTACHMENT_BUCKET]
+
+/** Buckets a chat attachment may live in: the image buckets, plus transient video. */
+const CHAT_ATTACHMENT_BUCKETS: readonly string[] = [...OWN_REFERENCE_BUCKETS, TRANSIENT_VIDEO_BUCKET]
 
 /** A normalized own-storage reference: the bucket + object path, token-free. */
 export interface OwnStorageReference {
@@ -65,7 +97,7 @@ export type WorkspaceReferenceResult =
   | { ok: false; reason: WorkspaceReferenceRejection }
 
 /** The configured Supabase host, read per call (tests set the env without a module reload). */
-function supabaseHost(): string | null {
+export function supabaseHost(): string | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   if (!url) return null
   try {
@@ -81,7 +113,12 @@ function supabaseHost(): string | null {
  * neither, or points at a bucket/host that is not ours. Never returns the raw input: callers
  * re-sign from the pair, so an expiring token dies here.
  */
-export function normalizeOwnStorageReference(input: string): OwnStorageReference | null {
+export function normalizeOwnStorageReference(
+  input: string,
+  /** Which buckets count as ours for THIS call. Defaults to the reference-image buckets, so every
+   *  caller that predates ENG-566 keeps exactly the surface it had. */
+  allowedBuckets: readonly string[] = OWN_REFERENCE_BUCKETS,
+): OwnStorageReference | null {
   const raw = input.trim()
   if (!raw || raw.length > 2048) return null
 
@@ -110,7 +147,7 @@ export function normalizeOwnStorageReference(input: string): OwnStorageReference
     path = raw.slice(slash + 1)
   }
 
-  if (!OWN_REFERENCE_BUCKETS.includes(bucket)) return null
+  if (!allowedBuckets.includes(bucket)) return null
 
   // Signed/public URLs may percent-encode the path; normalize once, and fail closed on junk.
   try {
@@ -134,9 +171,11 @@ export function normalizeOwnStorageReference(input: string): OwnStorageReference
 export function resolveWorkspaceReference(
   input: string,
   workspaceId: string,
+  /** ENG-566 — narrow or widen the bucket set. Omitted keeps the reference-image buckets. */
+  allowedBuckets: readonly string[] = OWN_REFERENCE_BUCKETS,
 ): WorkspaceReferenceResult {
   if (!input || typeof input !== 'string') return { ok: false, reason: 'malformed' }
-  const ref = normalizeOwnStorageReference(input)
+  const ref = normalizeOwnStorageReference(input, allowedBuckets)
   if (!ref) {
     // Distinguish "not a reference" from "a reference, but not ours" for the operator-facing
     // error message; both are refusals either way.
@@ -147,6 +186,30 @@ export function resolveWorkspaceReference(
     return { ok: false, reason: 'wrong_workspace' }
   }
   return { ok: true, ref }
+}
+
+/**
+ * ENG-566 — the guard for a chat attachment of ANY kind: an image in the reference buckets, or a
+ * video in the transient video bucket. Used where an attachment travels as an attachment (the chat
+ * route's intake, the message re-signing) rather than as a reference image.
+ */
+export function resolveChatAttachmentReference(
+  input: string,
+  workspaceId: string,
+): WorkspaceReferenceResult {
+  return resolveWorkspaceReference(input, workspaceId, CHAT_ATTACHMENT_BUCKETS)
+}
+
+/**
+ * ENG-566 — the guard for a chat VIDEO, and only that. `watch_video` resolves an operator's
+ * uploaded clip through this, so an image path (or a brand-kit asset) is refused with a message
+ * that names the right tool rather than being signed and handed to a video model.
+ */
+export function resolveWorkspaceVideoReference(
+  input: string,
+  workspaceId: string,
+): WorkspaceReferenceResult {
+  return resolveWorkspaceReference(input, workspaceId, [TRANSIENT_VIDEO_BUCKET])
 }
 
 /** Batch form for the tool executor: every entry must pass, or the whole call is refused. */

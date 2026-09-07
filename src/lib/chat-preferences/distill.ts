@@ -121,6 +121,7 @@ async function distillWithSystem(
       maxTokens: 256,
       timeout: 15_000,
       maxRetries: 1,
+      tag: 'chat.preference-distill',
     })
     return parseDistilled(response)
   } catch (err) {
