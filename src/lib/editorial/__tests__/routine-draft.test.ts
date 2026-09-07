@@ -394,8 +394,17 @@ describe('draftForStartOver', () => {
       }),
     })
 
+    // The two ENG-557 ticks come with it. They are part of the same licence record — whether we may
+    // read the account for ideas and whether we may cut clips from it are both permissions the
+    // client granted, and a reset that kept the handle while dropping them would quietly re-grant
+    // one and revoke the other.
     expect(draftForStartOver(ctx).clearedFootage).toEqual([
-      { handle: '@a47news', permissionNote: 'DM from the owner, 4 Sept' },
+      {
+        handle: '@a47news',
+        permissionNote: 'DM from the owner, 4 Sept',
+        readForIdeas: true,
+        clipsAllowed: true,
+      },
     ])
   })
 
