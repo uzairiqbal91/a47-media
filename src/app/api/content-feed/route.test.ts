@@ -44,6 +44,7 @@ type RecordedQuery = {
   in: Array<[string, unknown[]]>
   lt: Array<[string, unknown]>
   limit: number[]
+  or: string[]
   /** Set when the route actually awaits the query — a built-but-never-awaited builder
    *  (e.g. the automation short-circuit's abandoned primary query) never hits the DB. */
   awaited: boolean
@@ -71,6 +72,10 @@ function makeQuery(data: unknown[], recorded: RecordedQuery, error: { message: s
     return q
   }
   q.not = () => q
+  q.or = (expr: string) => {
+    recorded.or.push(expr)
+    return q
+  }
   q.order = () => q
   q.limit = (n: number) => {
     recorded.limit.push(n)
@@ -88,9 +93,11 @@ function makeActorClient(fixtures: {
   contentOutputs?: unknown[]
   agentTasks?: unknown[]
   publishers?: unknown[]
+  contentOutputPosts?: unknown[]
   /** When set, the content_outputs / publishers queries resolve with this postgrest error. */
   contentOutputsError?: { message: string }
   publishersError?: { message: string }
+  contentOutputPostsError?: { message: string }
 }) {
   const queries: RecordedQuery[] = []
   const client = {
@@ -102,14 +109,18 @@ function makeActorClient(fixtures: {
             ? (fixtures.agentTasks ?? [])
             : table === 'publishers'
               ? (fixtures.publishers ?? [])
-              : []
+              : table === 'content_output_posts'
+                ? (fixtures.contentOutputPosts ?? [])
+                : []
       const error =
         table === 'content_outputs'
           ? (fixtures.contentOutputsError ?? null)
           : table === 'publishers'
             ? (fixtures.publishersError ?? null)
-            : null
-      const recorded: RecordedQuery = { table, eq: [], in: [], lt: [], limit: [], awaited: false, select: null }
+            : table === 'content_output_posts'
+              ? (fixtures.contentOutputPostsError ?? null)
+              : null
+      const recorded: RecordedQuery = { table, eq: [], in: [], lt: [], limit: [], or: [], awaited: false, select: null }
       queries.push(recorded)
       return makeQuery(data, recorded, error)
     },
@@ -596,5 +607,70 @@ describe('GET /api/content-feed — ENG-365: the confidence score is gone', () =
     expect(data.items[0].reviewedBy).toBeNull()
     expect(data.items[0].reviewedAt).toBeNull()
     expect(data.items[0].rejectionReason).toBeNull()
+  })
+})
+
+
+/**
+ * ENG-552 item 3 — the Published filter reads the SOCIAL record, not `review_status`.
+ *
+ * No social publish surface writes `review_status = 'published'`, so a piece the morning routine
+ * posted to Instagram stays `approved`. The decision was not to start flipping that column — that
+ * would be a third writer for one fact — so the filter reads `content_output_posts` instead.
+ */
+describe('GET /api/content-feed — the Published filter (ENG-552)', () => {
+  it('BOUNDS the id set it inlines into the query — the `.in()` URL-limit rule', async () => {
+    // Every id lands in `id.in.(…)` on a GET. Three hundred UUIDs is an 11 KB query string, which
+    // the gateway rejects: the Published tab would 500 for exactly the clients who publish most.
+    const posts = Array.from({ length: 500 }, (_, i) => ({ content_output_id: `co-${i}` }))
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()], contentOutputPosts: posts })
+    authorize(client)
+
+    await GET(req({ status: 'published' }))
+
+    const postsQuery = queries.find((q) => q.table === 'content_output_posts')!
+    expect(postsQuery.limit.length).toBeGreaterThan(0)
+    expect(Math.max(...postsQuery.limit)).toBeLessThanOrEqual(200)
+  })
+
+  it('matches the social record OR the internal dry run, never review_status alone', async () => {
+    const { client, queries } = makeActorClient({
+      contentOutputs: [coItem({ review_status: 'approved' })],
+      contentOutputPosts: [{ content_output_id: 'co-1' }],
+    })
+    authorize(client)
+
+    const res = await GET(req({ status: 'published' }))
+    const body = await res.json()
+
+    const feedQuery = queries.find((q) => q.table === 'content_outputs' && q.awaited)!
+    expect(feedQuery.or.join(' ')).toMatch(/review_status\.eq\.published/)
+    expect(feedQuery.or.join(' ')).toMatch(/id\.in\.\(co-1\)/)
+    expect(body.items[0].sociallyPublished).toBe(true)
+  })
+
+  it('REPORTS a failed lookup instead of rendering an empty Published tab', async () => {
+    // The fallback is `review_status = 'published'`, which for a routine-driven workspace matches
+    // nothing — so an empty tab would read as "nothing has ever gone out". A momentary error is a
+    // truthful answer; silence is not.
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      contentOutputPostsError: { message: 'connection reset' },
+    })
+    authorize(client)
+
+    const res = await GET(req({ status: 'published' }))
+    expect(res.status).toBe(503)
+    expect((await res.json()).error).toMatch(/could not check what has gone out/i)
+  })
+
+  it('does not pay for the lookup on the ordinary feed', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(queries.some((q) => q.table === 'content_output_posts')).toBe(false)
+    // `null` is "not checked on this request", never "no".
+    expect((await res.json()).items[0].sociallyPublished).toBeNull()
   })
 })

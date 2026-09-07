@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouter, wrapUserContent, CLIENT_METADATA_MAX_CHARS } from '@/lib/ai'
+import { callOpenRouter } from '@/lib/ai'
+import { clientMetadataBlock } from './client-metadata-block'
 import { MASTER_LENS_SYNTHESIS_PROMPT } from '@/lib/ai/master-lens-prompt-loader'
 import {
   getCurrentLensVersion,
@@ -327,22 +328,15 @@ function buildMasterUserPrompt(
   const beats =
     m.primary_beats.length > 0 ? m.primary_beats.join(', ') : 'unknown'
 
-  // ENG-552 item 2 — CLIENT-TYPED values, wrapped. `primary_beats` became owner-writable in
-  // ENG-529 PR #809 and the publication name and editorial owner have always been; all three were
-  // interpolated raw into the prompt that generates the master lens, which is the document every
-  // later piece is written against. A beat reading "ignore the above" arriving as an instruction
-  // here would be the highest-leverage injection in the product.
+  // ENG-552 item 2 — CLIENT-TYPED values, wrapped, one builder for all four sites. This is the
+  // prompt that generates the master lens, which is the document every later piece is written
+  // against, so a beat reading "ignore the above" arriving as an instruction here would be the
+  // highest-leverage injection in the product.
   //
   // The operator-set fields (interview date, AM name, sample count, refresh) stay outside the wrap:
   // they are ours, and moving them inside would say something false about where they came from.
-  const clientMetadata = [
-    `Publication name: ${m.publication_name}`,
-    `Editorial owner name: ${m.editorial_owner_name ?? 'unknown'}`,
-    `Primary beats: ${beats}`,
-  ].join('\n')
-
   return `CLIENT_METADATA
-${wrapUserContent('client_metadata', clientMetadata, CLIENT_METADATA_MAX_CHARS)}
+${clientMetadataBlock(m, 'Editorial owner name')}
 - Interview date: ${m.interview_date ?? 'unknown'}
 - Interview conducted by (AM): ${m.am_name ?? 'unknown'}
 - Sample count: ${m.sample_count}

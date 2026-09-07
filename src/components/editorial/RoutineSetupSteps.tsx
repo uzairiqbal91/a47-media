@@ -274,7 +274,8 @@ export interface StepReadingProps extends StepProps {
     name: string
     feedUrl: string
     tier: string
-    jurisdiction: string
+    /** Omitted for a local publication: the server derives it from the workspace's jurisdiction. */
+    jurisdiction?: string
   }) => Promise<{ ok: boolean; error?: string }>
 }
 
@@ -336,11 +337,16 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
       name: name.trim(),
       feedUrl: url.trim(),
       tier: feedKind,
-      // Tier and jurisdiction co-vary for a hand-added feed because the client is answering one
-      // question ("what kind of publication is this"). They are separate axes on the SHIPPED list —
-      // ENG-559 has four regional feeds that are tier1 and GLOBAL — and nothing here stops a
-      // suggestion from using them independently.
-      jurisdiction: feedKind === 'global' ? 'GLOBAL' : 'UAE',
+      // Only the GLOBAL answer names a jurisdiction. "Not global" is not the same claim as "UAE":
+      // the tag is a POOL BOUNDARY, and hardcoding `'UAE'` here would tag a non-AE client's own
+      // local paper with a jurisdiction their feed-build never selects — accepted, ingesting
+      // nightly, producing zero idea cards, silently. Left off, the server derives it from the
+      // workspace's own jurisdiction, which is the value the read side translates against.
+      //
+      // Tier and jurisdiction still co-vary for a hand-added feed because the client is answering
+      // ONE question. They are separate axes on the SHIPPED list — ENG-559 has four regional feeds
+      // that are tier1 and GLOBAL — and nothing here stops a suggestion using them independently.
+      jurisdiction: feedKind === 'global' ? 'GLOBAL' : undefined,
     })
     setAdding(false)
     if (result.ok) {

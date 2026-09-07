@@ -454,7 +454,11 @@ function ItemActions({
           Approve
         </Button>
       )}
-      {item.reviewStatus === 'approved' && onPublish && (
+      {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. A routine-published piece
+          stays `approved` in the column, so the card said "Published" (from `displayStatus`) with a
+          live Publish button beside it — and pressing it would have flipped `review_status` to
+          `published`, creating the third writer for one fact that this unit exists to avoid. */}
+      {item.reviewStatus === 'approved' && item.sociallyPublished !== true && onPublish && (
         <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
           Publish
         </Button>

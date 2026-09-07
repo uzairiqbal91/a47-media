@@ -1,6 +1,10 @@
 -- ENG-552 item 1 — the workspace-archive trigger must not cancel a piece that is already going out.
 --
--- NOT APPLIED ANYWHERE YET. Apply with `scripts/eng552-apply-migration.sh` (staging first).
+-- APPLIED to staging and production on 2026-09-07, by hand, with
+-- `scripts/eng552-apply-migration.sh` (staging first). This file is the record of it.
+--
+-- Re-running is safe — it is one `CREATE OR REPLACE` — but check first:
+-- `scripts/eng552-apply-migration.sh verify` reports `already_spares_publishing`.
 --
 -- ─── The divergence this closes ───
 --

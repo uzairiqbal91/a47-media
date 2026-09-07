@@ -78,30 +78,45 @@ interface FeedRow {
  * Bounded by the workspace, so this is one indexed read over that client's own posts rather than a
  * table scan, and it is only issued when the Published filter is on.
  *
- * Answers `[]` on failure. The caller then falls back to the `review_status` predicate alone, which
- * is the pre-ENG-552 behaviour: fewer results, never wrong ones. A filter that silently widened on
- * a failed read would be the worse direction.
+ * ⚠ BOUNDED BY COUNT TOO. Every id returned is inlined into a PostgREST `id.in.(…)` on a GET, and
+ * this file already states the rule 150 lines up: "Bound the id set (the `.in()` URL-limit rule)".
+ * Three hundred UUIDs is an 11 KB query string, which the gateway rejects — so the Published tab
+ * would 500 for exactly the clients who have published the most. Newest first, so the window is the
+ * recent posts a person is actually looking for.
+ *
+ * A failed read is REPORTED, never answered with `[]`. The fallback would be
+ * `review_status = 'published'`, and this route's own comment says no social publish surface writes
+ * that value — so for a routine-driven workspace it matches nothing, and the client would read an
+ * empty tab as "nothing has ever gone out". A momentary error is the better answer.
  */
+const PUBLISHED_FILTER_WINDOW = 200
+
+type PublishedIdsRead =
+  | { ok: true; ids: Set<string> }
+  | { ok: false; message: string }
+
 async function readSociallyPublishedIds(
   client: SupabaseClient,
   workspaceId: string,
-): Promise<string[]> {
+): Promise<PublishedIdsRead> {
   const { data, error } = await client
     .from('content_output_posts')
-    .select('content_output_id, content_outputs!inner(client_workspace_id)')
+    .select('content_output_id, created_at, content_outputs!inner(client_workspace_id)')
     .eq('status', 'completed')
     .eq('content_outputs.client_workspace_id', workspaceId)
+    .order('created_at', { ascending: false })
+    .limit(PUBLISHED_FILTER_WINDOW)
 
   if (error) {
     console.error('[content-feed] could not read published posts for the filter:', error.message)
-    return []
+    return { ok: false, message: error.message }
   }
 
   const ids = new Set<string>()
   for (const row of (data ?? []) as { content_output_id?: string | null }[]) {
     if (row.content_output_id) ids.add(row.content_output_id)
   }
-  return [...ids]
+  return { ok: true, ids }
 }
 
 export async function GET(req: NextRequest) {
@@ -312,10 +327,21 @@ export async function GET(req: NextRequest) {
   }
 
   // ENG-552 item 3 — only paid for when the Published filter is actually on.
-  const sociallyPublishedIds =
-    status === 'published' ? await readSociallyPublishedIds(actor.client, workspaceId) : []
+  const publishedRead: PublishedIdsRead =
+    status === 'published'
+      ? await readSociallyPublishedIds(actor.client, workspaceId)
+      : { ok: true, ids: new Set<string>() }
 
-  const sociallyPublishedIdSet = new Set(sociallyPublishedIds)
+  if (!publishedRead.ok) {
+    // Never an empty Published tab on a failed read: that reads as "nothing has ever gone out".
+    return NextResponse.json(
+      { error: 'We could not check what has gone out. Try again in a moment.' },
+      { status: 503 },
+    )
+  }
+
+  const sociallyPublishedIdSet = publishedRead.ids
+  const sociallyPublishedIds = [...sociallyPublishedIdSet]
 
   const primary = await buildFeedQuery(feedSelect(true), {
     requirementsFilterAvailable: true,

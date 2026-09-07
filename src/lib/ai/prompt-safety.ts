@@ -25,6 +25,11 @@
  *       master_lens (via `wrapDocumentContent` — lens documents never meet
  *       `sanitizeForPrompt`, see KTD12 note below), sample_inputs,
  *       lens_interview, client_metadata, section_spec
+ *   - clients/client-metadata-block.ts (ENG-552 item 2):
+ *       client_metadata — the one builder for the OTHER three sites that carry this block:
+ *       master-lens-generator.ts, qa-lens-generator.ts, interview-question-generator.ts. All
+ *       three interpolated the client's publication name, editorial owner and beats RAW until
+ *       ENG-552; `primary_beats` became owner-writable in ENG-529 PR #809.
  *   - editorial-guideline-transcript-extractor.ts:
  *       transcript, current_payload, question_set
  *   - editorial-guideline-question-generator.ts:
@@ -310,6 +315,20 @@ export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LEN
 }
 
 /**
+ * Budget for a CLIENT_METADATA block — ENG-552 item 2.
+ *
+ * A publication name, an editorial owner and a beat list. Generous for three short fields and far
+ * under any prompt's own budget, so the cap exists to bound a pathological value rather than to
+ * shape a normal one. `sanitizeForPrompt` truncates at it; nothing here is a document.
+ *
+ * ONE declaration, and it now really is one: `editorial-guideline-seeder.ts` carried a module-local
+ * copy at 5,000 under the same name, so a reader who grepped it got two answers. Per-field caps
+ * live in `clients/client-metadata-block.ts`, which is what stops one field silently eating another
+ * under this shared budget.
+ */
+export const CLIENT_METADATA_MAX_CHARS = 4_000
+
+/**
  * Wrap user content in XML delimiters for safe prompt embedding.
  * Claude treats XML-delimited content as data, not instructions.
  *
@@ -317,18 +336,6 @@ export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LEN
  * `</transcript>` strings embedded in user content are stripped before
  * the wrap is added, so the boundary is well-defined for Claude.
  */
-/**
- * Budget for a CLIENT_METADATA block — ENG-552 item 2.
- *
- * A publication name, an editorial owner and a beat list. Generous for three short fields and far
- * under any prompt's own budget, so the cap exists to bound a pathological value rather than to
- * shape a normal one. `sanitizeForPrompt` truncates at it; nothing here is a document.
- *
- * One declaration because four prompt sites now use it, and a per-file copy is how three of them
- * end up with a different idea of how much client text is acceptable.
- */
-export const CLIENT_METADATA_MAX_CHARS = 4_000
-
 export function wrapUserContent(tag: string, content: string, maxLength?: number): string {
   const sanitized = sanitizeForPrompt(content, maxLength)
   return `<${tag}>\n${sanitized}\n</${tag}>`

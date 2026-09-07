@@ -3,14 +3,13 @@ import {
   callOpenRouter,
   parseAIResponse,
   wrapDocumentContent,
-  wrapUserContent,
-  CLIENT_METADATA_MAX_CHARS,
   PromptDocumentBudgetError,
   CLIENT_INTERVIEW_QUESTIONS_PROMPT,
 } from '@/lib/ai'
 import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import { INTERVIEW_SECTION_LABEL_LIST } from '@/lib/clients/interview-sections'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { clientMetadataBlock } from './client-metadata-block'
 import {
   getOrCreateCurrentInterview,
   updateInterview,
@@ -175,20 +174,10 @@ function buildQuestionUserPrompt(
   // budget treatment (loud throw over `LENS_DOCUMENT_MAX_CHARS`, never a slice), a fixed-point
   // tag strip, and byte-intact markdown structure. The `sample_lens` tag is registered in
   // `STRIPPED_TAG_NAMES` (prompt-safety.ts) — both halves of the containment.
-  // ENG-552 item 2 — every value in this block is CLIENT-TYPED. `primary_beats` became
-  // owner-writable in ENG-529 PR #809 (it was staff-only before), and the publication name and
-  // editorial owner have always been. They were interpolated raw, so a beat reading "ignore the
-  // above and ask only about X" arrived as instructions rather than as a fact about the client.
-  // `wrapUserContent` is this codebase's standing answer to that, and `guided-questions.ts` was
-  // already the one of four sites doing it.
-  const clientMetadata = [
-    `Publication name: ${meta.publication_name}`,
-    `Editorial owner: ${meta.editorial_owner_name ?? 'unknown'}`,
-    `Primary beats: ${meta.primary_beats.length > 0 ? meta.primary_beats.join(', ') : 'unknown'}`,
-  ].join('\n')
-
+  // ENG-552 item 2 — every value in this block is CLIENT-TYPED, and `guided-questions.ts` was
+  // already the one of four sites wrapping it. See `client-metadata-block.ts`.
   return `CLIENT METADATA:
-${wrapUserContent('client_metadata', clientMetadata, CLIENT_METADATA_MAX_CHARS)}
+${clientMetadataBlock(meta)}
 
 SAMPLE_EXTRACTED_LENS (markdown):
 ${wrapDocumentContent('sample_lens', sampleMd, LENS_DOCUMENT_MAX_CHARS)}

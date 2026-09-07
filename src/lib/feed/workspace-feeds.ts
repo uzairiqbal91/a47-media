@@ -27,6 +27,7 @@ import { safeFetch } from '@/lib/net/safe-fetch'
 import { normalizeFeedUrl, sourceSlugForFeedUrl } from './source-slug'
 import {
   baselineSourceForFeedUrl,
+  feedJurisdictionTag,
   feedTierRank,
   looksLikeFeed,
   normalizeFeedJurisdiction,
@@ -140,6 +141,32 @@ export interface AddWorkspaceFeedInput {
 }
 
 /**
+ * The jurisdiction tag a hand-added feed gets when the caller does not name one.
+ *
+ * ⚠ NOT the constant `'UAE'`. `feed_articles.jurisdiction` is a POOL BOUNDARY:
+ * `buildFeedCardsForWorkspace` selects with a bare `.eq('jurisdiction', feedJurisdictionTag(code))`,
+ * so a feed stored under the wrong tag is not merely mislabelled — its articles are invisible to
+ * the workspace that added it. A client on a non-AE workspace who adds their own local paper of
+ * record would have had it ingest nightly and mint zero idea cards, silently, forever.
+ *
+ * `feedJurisdictionTag` maps UAE and every `AE*` regulator code to `'UAE'` and passes anything else
+ * through unchanged — the same translation feed-build does on the read side, which is what makes
+ * the two agree. An unconfigured workspace still lands on `'UAE'`, which is the v1 baseline.
+ */
+async function defaultFeedJurisdiction(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<string> {
+  const { data } = await client
+    .from('compliance_workspace_config')
+    .select('jurisdiction')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+
+  return feedJurisdictionTag((data as { jurisdiction?: string | null } | null)?.jurisdiction ?? '')
+}
+
+/**
  * Probe a client-typed URL and, if it really is a feed, store it.
  *
  * The URL is attacker-controlled by definition, so the probe uses `safeFetch` with
@@ -191,7 +218,9 @@ export async function addWorkspaceFeed(
       homepage_url: homepageUrl,
       source_slug: probe.sourceSlug,
       tier: input.tier,
-      jurisdiction: normalizeFeedJurisdiction(input.jurisdiction),
+      jurisdiction: input.jurisdiction
+        ? normalizeFeedJurisdiction(input.jurisdiction)
+        : await defaultFeedJurisdiction(client, input.workspaceId),
       created_by: input.createdBy,
     })
     .select(FEED_COLUMNS)

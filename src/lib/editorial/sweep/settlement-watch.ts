@@ -247,6 +247,13 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
 
   // ENG-552 item 5 — the right shape, a different length. Recorded and the piece goes out.
   //
+  // ⚠ RECORDED, NOT YET SURFACED. Nothing reads `daily_plan_events` for this type: the weekly
+  // review does not query the table and no component renders `TodayView.events`. This is the
+  // measurement step — before ENG-552 the count was unenforced and unmeasured, so there was no way
+  // to know whether the renderer systematically comes up short — and the reader is a follow-up
+  // (ENG-552 item 5b). Until then the rows are only reachable by SQL, which is worth saying out
+  // loud rather than leaving a future reader to discover.
+  //
   // Written BEFORE the approval and the `made` flip, so a crash between them leaves a divergence
   // recorded for a piece that is redone rather than a piece that went out with no record of it.
   // `recordEvent` swallows its own failures, so this cannot cost the settlement either way.
@@ -258,7 +265,13 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
       eventType: 'slide_count_divergence',
       actorKind: 'system',
       payload: {
+        // `requested` is what the EXECUTOR WAS TOLD — `slideCountFor(item)`, the same defaulted and
+        // clamped number `buildExecutionInstruction` puts in the directive. `plan_slide_count` is
+        // the plan's own raw column beside it, so a reader can tell "the plan said nothing and we
+        // asked for the default 7" from "the plan said 12 and we clamped it to 10". One without
+        // the other is a number nobody can interpret a year from now.
         requested: verdict.slideCountDivergence.requested,
+        plan_slide_count: item.slide_count ?? null,
         delivered: verdict.slideCountDivergence.delivered,
         content_output_id: output.id,
         headline: item.headline,

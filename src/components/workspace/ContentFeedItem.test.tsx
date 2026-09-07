@@ -366,6 +366,41 @@ describe('a socially published piece reads as Published', () => {
     expect(screen.getByText('Approved')).toBeInTheDocument()
   })
 
+  it('does NOT offer Publish on a piece that already went out', () => {
+    // None of the tests above passed `onPublish`, so none of them saw this: the chip read
+    // "Published" and a live Publish button sat beside it. Pressing it POSTs to the internal
+    // publish route, which writes `review_status = 'published'` — the third writer for one fact
+    // that this whole unit exists to avoid creating.
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: true })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Published')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull()
+  })
+
+  it('DOES offer Publish on a piece that has not gone out', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeInTheDocument()
+  })
+
   it('does not override a REJECTED piece', () => {
     // A rejected piece that somehow carries a completed post is a contradiction worth seeing rather
     // than smoothing over — but the override only ever fires on an explicit `true`, so the rejected

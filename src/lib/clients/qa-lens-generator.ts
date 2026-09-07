@@ -1,10 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import {
-  callOpenRouter,
-  wrapUserContent,
-  CLIENT_METADATA_MAX_CHARS,
-  CLIENT_INTERVIEW_LENS_PROMPT,
-} from '@/lib/ai'
+import { callOpenRouter, CLIENT_INTERVIEW_LENS_PROMPT } from '@/lib/ai'
+import { clientMetadataBlock } from './client-metadata-block'
 import {
   parseMarkdownToLensData,
   validateLensData,
@@ -168,15 +164,9 @@ function buildQaUserPrompt(
   answers: Record<string, string>,
   additionalNotes: string
 ): string {
-  // ENG-552 item 2 — client-typed values, wrapped. See `interview-question-generator.ts` for why.
-  const clientMetadata = [
-    `Publication name: ${meta.publication_name}`,
-    `Editorial owner: ${meta.editorial_owner_name ?? 'unknown'}`,
-    `Primary beats: ${meta.primary_beats.length > 0 ? meta.primary_beats.join(', ') : 'unknown'}`,
-  ].join('\n')
-
+  // ENG-552 item 2 — client-typed values, wrapped. See `client-metadata-block.ts` for why.
   return `CLIENT METADATA:
-${wrapUserContent('client_metadata', clientMetadata, CLIENT_METADATA_MAX_CHARS)}
+${clientMetadataBlock(meta)}
 
 CAPTURED ANSWERS:
 - Brand Voice & Personality: ${answers.brand_voice}

@@ -20,7 +20,10 @@ case "${1:-verify}" in
     VAR=SUPABASE_STAGING_DB_URL; EXPECT_CLUSTER='aws-0-'; LABEL=staging ;;
 esac
 
-DSN="$(grep -E "^${VAR}=" .env.local | head -1 | cut -d= -f2- | tr -d '"'"'"'')"
+# `|| true` is load-bearing: `set -euo pipefail` makes a grep that matches nothing kill the script
+# before the message below can be printed, so the operator of a PRODUCTION-targeting script would
+# get a bare exit 1 and no reason.
+DSN="$(grep -E "^${VAR}=" .env.local 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"'' || true)"
 if [ -z "$DSN" ]; then echo "$VAR not found in .env.local" >&2; exit 1; fi
 
 case "$DSN" in
@@ -35,8 +38,11 @@ identity() {
   # The data discriminator, plus the one thing this migration changes.
   psql "$DSN" -At -c "select 'feed_idea_cards=' || (select count(*) from feed_idea_cards)
     || '  fn_exists=' || (select count(*) from pg_proc where proname='${FN}')
-    || '  already_spares_publishing=' || coalesce((select position('publishing' in prosrc) > 0
+    || '  already_spares_publishing=' || coalesce((select position('''cancelled'', ''publishing''' in prosrc) > 0
          from pg_proc where proname='${FN}'), false);"
+  # ⚠ The probe matches the PREDICATE, not the word. `position('publishing' in prosrc)` answered
+  # true for the replacement's own ENG-552 comment block, so a re-run after a partial apply reported
+  # the migration as already in place whatever the NOT IN list actually said.
 }
 
 confirm() {
