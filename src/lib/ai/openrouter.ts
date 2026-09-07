@@ -967,7 +967,12 @@ export function parseAIResponse<T = any>(response: string): T | null {
  */
 export async function callOpenRouterVision(
   systemPrompt: string,
-  images: Array<{ base64: string; mimeType?: string } | { url: string }>,
+  /**
+   * `label`, when given, is emitted as a text part immediately BEFORE the image ("Slide 3 of 8:").
+   * Anthropic's and Google's own guidance for multi-image prompts: name each image before the model
+   * sees it, or "the third image" is a guess about ordering. ENG-567.
+   */
+  images: Array<({ base64: string; mimeType?: string } | { url: string }) & { label?: string }>,
   userText: string,
   options: {
     temperature?: number
@@ -987,13 +992,16 @@ export async function callOpenRouterVision(
     responseFormat,
   } = options
 
-  const contentParts: VisionContentPart[] = images.map((img) => {
+  const contentParts: VisionContentPart[] = []
+  for (const img of images) {
+    if (img.label) contentParts.push({ type: 'text' as const, text: img.label })
     if ('url' in img) {
-      return { type: 'image_url' as const, image_url: { url: img.url } }
+      contentParts.push({ type: 'image_url' as const, image_url: { url: img.url } })
+    } else {
+      const mime = img.mimeType || 'image/jpeg'
+      contentParts.push({ type: 'image_url' as const, image_url: { url: `data:${mime};base64,${img.base64}` } })
     }
-    const mime = img.mimeType || 'image/jpeg'
-    return { type: 'image_url' as const, image_url: { url: `data:${mime};base64,${img.base64}` } }
-  })
+  }
 
   contentParts.push({ type: 'text' as const, text: userText })
 

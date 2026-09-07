@@ -731,7 +731,7 @@ export function createAgentToolRegistry(
       name: 'read_image_url',
       label: 'Reading the image',
       description:
-        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference.',
+        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). 1 credit either way.',
       inputSchema: z.object({
         url: workflowHttpUrl('The public http(s) image URL').max(2_048),
         question: z.string().trim().max(500).optional().describe('Optional focus for the visual analysis.'),
