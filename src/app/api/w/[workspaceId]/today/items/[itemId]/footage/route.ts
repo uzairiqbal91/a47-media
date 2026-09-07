@@ -65,6 +65,7 @@ import {
   TRANSIENT_ATTACHMENT_BUCKET,
   transientAttachmentPath,
 } from '@/lib/workspace/workspace-references'
+import { sniffVideo } from '@/lib/agent/chat-attachments'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -81,27 +82,16 @@ const FOOTAGE_WINDOW_MS = 60_000
  */
 export const MAX_FOOTAGE_UPLOAD_BYTES = 4 * 1024 * 1024
 
-/** What a phone or a desktop editor actually produces. Sniffed, never taken from the header. */
-const VIDEO_SIGNATURES: { ext: string; mime: string; test: (b: Buffer) => boolean }[] = [
-  {
-    // ISO base media (MP4 / MOV / M4V): `....ftyp` at offset 4.
-    ext: 'mp4',
-    mime: 'video/mp4',
-    test: (b) => b.length > 12 && b.subarray(4, 8).toString('latin1') === 'ftyp',
-  },
-  {
-    ext: 'webm',
-    mime: 'video/webm',
-    test: (b) => b.length > 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3,
-  },
-]
-
-function sniffVideo(buffer: Buffer): { ext: string; mime: string } | null {
-  for (const signature of VIDEO_SIGNATURES) {
-    if (signature.test(buffer)) return { ext: signature.ext, mime: signature.mime }
-  }
-  return null
-}
+/**
+ * ENG-566 moved the sniffer to `chat-attachments.ts`, beside `sniffRasterImage`, when the chat
+ * composer became the second caller. Same signatures, same posture — one copy, so a container this
+ * route accepts and the chat upload rejects cannot happen.
+ *
+ * ⚠ The BUCKET below is a separate question, tracked as ENG-569: this route writes video into
+ * `agent-chat-attachments`, whose production config is 10 MB and images only. Moving it to
+ * `agent-chat-video` also means teaching the clip-reel consumer chain to re-sign from that bucket,
+ * so it is deliberately not folded into this change.
+ */
 
 /**
  * A link the client pasted.
