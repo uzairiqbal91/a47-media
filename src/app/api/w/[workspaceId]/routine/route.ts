@@ -136,6 +136,14 @@ const bodySchema = z
     suggestion_feed_urls: z.array(z.string().trim().min(1).max(2000)).max(50),
     /** Ids of this workspace's own added feeds that should be ON. */
     custom_feed_ids: z.array(z.string().uuid()).max(100),
+    /**
+     * ENG-560 — this save is the end of a "start setup again", not an ordinary edit.
+     *
+     * Optional and defaulted, so an older client that does not send it saves exactly as before. It
+     * only ever adds a marker ROW to the history; it changes no setting and grants no permission,
+     * which is why a client-supplied value is acceptable here at all.
+     */
+    was_reset: z.boolean().optional().default(false),
   })
   .strict()
 
@@ -249,6 +257,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       offLimitsExtra: body.off_limits_extra ?? null,
       suggestionFeedUrls: body.suggestion_feed_urls,
       customFeedIds: body.custom_feed_ids,
+      wasReset: body.was_reset,
     })
 
     if (!result.ok) {
