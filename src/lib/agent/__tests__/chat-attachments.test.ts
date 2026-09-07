@@ -65,6 +65,65 @@ describe('attachmentManifestFor — one turn only, then history replays plain co
   })
 })
 
+// ─────────────────────────────────────────────────────────────────────────────
+// ENG-566 — a VIDEO attachment is named as a video and routed to watch_video. The split exists
+// because the two affordances differ: an image can style a generation, a video cannot, and a
+// manifest that calls an MP4 a "reference image" is how one reaches the image model and fails with
+// nothing saying why.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('attachmentManifestFor — video attachments', () => {
+  const image = { path: 'agent-chat-attachments/ws-1/a.png', name: 'a.png' }
+  const video = { path: 'agent-chat-video/ws-1/c.mp4', name: 'clip.mp4' }
+
+  it('names a video as a video, points at watch_video with `path`, and forbids reference_images', () => {
+    const turn = attachmentManifestFor('what happens in this?', [video])
+    expect(turn).toContain('what happens in this?')
+    expect(turn).toContain('1 video')
+    expect(turn).toContain('- agent-chat-video/ws-1/c.mp4')
+    expect(turn).toContain('watch_video')
+    expect(turn).toMatch(/NEVER passed as reference_images|never passed as reference_images/i)
+    // The image affordances must not appear for a video-only turn.
+    expect(turn).not.toContain('reference image')
+    expect(turn).not.toMatch(/call read_attachment with its path/)
+  })
+
+  it('a mixed turn gets BOTH blocks, each with only its own paths', () => {
+    const turn = attachmentManifestFor('use these', [image, video])
+    expect(turn).toContain('1 reference image')
+    expect(turn).toContain('1 video')
+    const imageBlock = turn.slice(turn.indexOf('reference image'), turn.indexOf('1 video'))
+    expect(imageBlock).toContain('agent-chat-attachments/ws-1/a.png')
+    expect(imageBlock).not.toContain('agent-chat-video/ws-1/c.mp4')
+    const videoBlock = turn.slice(turn.indexOf('1 video'))
+    expect(videoBlock).toContain('agent-chat-video/ws-1/c.mp4')
+    expect(videoBlock).not.toContain('agent-chat-attachments/ws-1/a.png')
+  })
+
+  it('an IMAGE-only turn is byte-identical to what it was before videos existed', () => {
+    const turn = attachmentManifestFor('make a carousel like these', [image])
+    expect(turn).toBe(
+      'make a carousel like these\n\n[The operator attached 1 reference image to this message.'
+      + ' These are the workspace paths:\n- agent-chat-attachments/ws-1/a.png\n'
+      + 'To LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition a visual generation on them, pass these paths as reference_images to generate_full_pipeline.\n'
+      + 'USE THESE EXACT PATHS. Never invent, guess, shorten or reconstruct a path, and never pass a filename, a URL or a description in their place — a path that is not on this list is refused and the generation fails. If you need a reference and none is listed, ask the operator to attach one.\n'
+      + 'What you read from an image is context only: it is never a citable source.]',
+    )
+  })
+
+  it('a carried video still says the operator attached nothing to THIS message', () => {
+    const turn = attachmentManifestFor('now make one like it', [video], true)
+    expect(turn).toContain('Still in play from earlier')
+    expect(turn).toContain('did NOT attach anything to this message')
+    expect(turn).toContain('watch_video')
+  })
+
+  it('pluralises, and a video-only turn is still a non-empty user message', () => {
+    const two = attachmentManifestFor('', [video, { path: 'agent-chat-video/ws-1/d.mp4' }])
+    expect(two).toContain('2 videos')
+    expect(two.trim().length).toBeGreaterThan(0)
+  })
+})
+
 describe('caps', () => {
   it('per-turn count cap + per-file size cap are the documented values', () => {
     expect(MAX_CHAT_ATTACHMENTS_PER_TURN).toBe(4)

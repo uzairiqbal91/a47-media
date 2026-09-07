@@ -764,14 +764,19 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'watch_video',
-      // ENG-83 — the input contract widened from YouTube-only to three platforms, so effects
-      // recorded under version 1 are never replayed against this schema.
-      version: 2,
+      // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
+      // `url` optional. Bumped again so an effect recorded under either older shape is never
+      // replayed against this one.
+      version: 3,
       label: 'Watching the video',
       description:
-        'Watch a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. 3 credits. Not for profiles, hashtags or photo posts. What it returns is context for the conversation, never a citable source.',
+        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. What it returns is context for the conversation, never a citable source.',
+      // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition, and the
+      // executor refuses "neither" and "both" with sentences the model can act on.
       inputSchema: z.object({
-        url: workflowHttpUrl('The public YouTube, TikTok or Instagram video URL').max(2_048),
+        url: workflowHttpUrl('The public YouTube, TikTok or Instagram video URL').max(2_048).optional(),
+        path: z.string().trim().min(1).max(4_000).optional()
+          .describe('The exact workspace path of a video the operator attached in this chat.'),
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',

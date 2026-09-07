@@ -21,10 +21,12 @@ import {
   Archive,
   ArchiveRestore,
   Search,
+  Film,
 } from 'lucide-react'
 import type { ChatSearchResult } from '@/lib/agent/chat-search'
 import { toast } from 'sonner'
 import { uploadChatAttachment } from '@/app/w/[workspaceId]/actions'
+import { createClient as createSupabaseBrowserClient } from '@/lib/supabase/client'
 import {
   createA47WorkflowChatTransport,
   type ActiveAgentTaskSnapshot,
@@ -38,6 +40,7 @@ import {
 import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
+  MAX_CHAT_VIDEO_BYTES,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import { formatAgentTaskProgress, streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
@@ -280,6 +283,60 @@ interface PendingAttachment {
   previewUrl: string
   path?: string
   uploading: boolean
+  /** ENG-566 — a video chip shows a film icon and the file size, never an `<img>`. */
+  kind?: 'image' | 'video'
+  /** Human-readable size, shown on a video chip so a slow upload reads as "big" rather than "stuck". */
+  sizeLabel?: string
+}
+
+/**
+ * ENG-566 — attach a video by uploading it straight to storage.
+ *
+ * Three steps, and the middle one never touches our compute: the route mints a signed upload URL,
+ * `uploadToSignedUrl` (the same call `TemplateUploadForm` uses) sends the bytes browser → Supabase,
+ * and `finalize` reads the first bytes back to prove it is really a video before it becomes an
+ * attachment. Images keep the Server Action, which can sniff inline because the bytes pass through
+ * it; a 200 MB video cannot, which is the whole reason this path exists.
+ */
+async function uploadChatVideo(
+  workspaceId: string,
+  file: File,
+): Promise<{ ok: true; path: string; name: string } | { ok: false; error: string }> {
+  const failed = async (res: Response, fallback: string) => {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null
+    return { ok: false as const, error: data?.error || fallback }
+  }
+
+  const signRes = await fetch(`/api/w/${workspaceId}/chat-video/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileSize: file.size, contentType: file.type }),
+  })
+  if (!signRes.ok) return failed(signRes, 'Could not start the upload.')
+  const signed = (await signRes.json()) as { token: string; bucket: string; objectPath: string }
+
+  const supabase = createSupabaseBrowserClient()
+  const { error: uploadError } = await supabase.storage
+    .from(signed.bucket)
+    .uploadToSignedUrl(signed.objectPath, signed.token, file)
+  if (uploadError) {
+    return { ok: false, error: `Could not upload "${file.name}" — ${uploadError.message}` }
+  }
+
+  const finalizeRes = await fetch(`/api/w/${workspaceId}/chat-video/finalize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ objectPath: signed.objectPath, name: file.name }),
+  })
+  if (!finalizeRes.ok) return failed(finalizeRes, 'That upload could not be checked.')
+  const done = (await finalizeRes.json()) as { path: string; name: string }
+  return { ok: true, path: done.path, name: done.name }
+}
+
+/** MB, one decimal under 10 — enough for "why is this slow", not a precision claim. */
+function fileSizeLabel(bytes: number): string {
+  const mb = bytes / (1024 * 1024)
+  return mb < 10 ? `${mb.toFixed(1)} MB` : `${Math.round(mb)} MB`
 }
 
 function revokeBlobPreview(attachment: PendingAttachment) {
@@ -1355,27 +1412,56 @@ export function ChatPanel() {
     let room = MAX_CHAT_ATTACHMENTS_PER_TURN - attachments.length
     for (const file of list) {
       if (room <= 0) {
-        toast.error(`Only ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message — the rest were skipped`)
+        toast.error(`Only ${MAX_CHAT_ATTACHMENTS_PER_TURN} attachments per message — the rest were skipped`)
         break
       }
-      if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
-        toast.error(`"${file.name}" isn't a supported image — use PNG, JPEG, WebP, or GIF`)
+      // ENG-566 — a video takes a different route entirely (direct to storage, then a server-side
+      // sniff), so the kind is decided here, once, before anything is uploaded.
+      const isVideo = /^video\/(mp4|quicktime|webm)$/i.test(file.type)
+      const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
+      if (!isVideo && !isImage) {
+        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video`)
         continue
       }
-      if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
-        toast.error(`"${file.name}" is over 10MB`)
+      const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : MAX_CHAT_ATTACHMENT_BYTES
+      if (file.size > cap) {
+        toast.error(
+          isVideo
+            ? `"${file.name}" is ${fileSizeLabel(file.size)} — videos must be under ${MAX_CHAT_VIDEO_BYTES / 1024 / 1024} MB`
+            : `"${file.name}" is over 10MB`,
+        )
         continue
       }
 
       room -= 1
       const id = crypto.randomUUID()
-      const previewUrl = URL.createObjectURL(file)
+      // A video chip renders a film icon, so it needs no object URL to hold open.
+      const previewUrl = isVideo ? '' : URL.createObjectURL(file)
       setAttachments((current) => [
         ...current,
-        { id, name: file.name, previewUrl, uploading: true },
+        {
+          id,
+          name: file.name,
+          previewUrl,
+          uploading: true,
+          kind: isVideo ? 'video' : 'image',
+          ...(isVideo ? { sizeLabel: fileSizeLabel(file.size) } : {}),
+        },
       ])
       let revokePreview = false
       try {
+        if (isVideo) {
+          const result = await uploadChatVideo(workspace.id, file)
+          if (result.ok) {
+            setAttachments((current) => current.map((attachment) => (
+              attachment.id === id ? { ...attachment, uploading: false, path: result.path } : attachment
+            )))
+          } else {
+            toast.error(result.error)
+            setAttachments((current) => current.filter((attachment) => attachment.id !== id))
+          }
+          continue
+        }
         const formData = new FormData()
         formData.append('file', file)
         const result = await uploadChatAttachment(workspace.id, formData)
@@ -1910,14 +1996,21 @@ export function ChatPanel() {
               <div
                 key={attachment.id}
                 className="relative h-14 w-14 rounded-lg border border-black/10 overflow-hidden bg-muted group"
-                title={attachment.name}
+                title={attachment.sizeLabel ? `${attachment.name} · ${attachment.sizeLabel}` : attachment.name}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={attachment.previewUrl}
-                  alt={attachment.name}
-                  className="h-full w-full object-cover"
-                />
+                {attachment.kind === 'video' ? (
+                  <div className="h-full w-full flex flex-col items-center justify-center gap-0.5 px-1 text-muted-foreground">
+                    <Film className="h-4 w-4" />
+                    <span className="text-[9px] leading-none tabular-nums">{attachment.sizeLabel}</span>
+                  </div>
+                ) : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={attachment.previewUrl}
+                    alt={attachment.name}
+                    className="h-full w-full object-cover"
+                  />
+                )}
                 {attachment.uploading && (
                   <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
                     <Loader2 className="h-4 w-4 animate-spin text-white" />
@@ -1950,7 +2043,7 @@ export function ChatPanel() {
           <input
             ref={attachInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm"
             multiple
             hidden
             onChange={(event) => {
@@ -1969,7 +2062,7 @@ export function ChatPanel() {
               || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
             }
             className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
-            title={`Attach an image (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
+            title={`Attach an image or a video (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
             <Paperclip className="h-4 w-4" />
           </button>
