@@ -48,10 +48,19 @@ const HOUR_MS = 60 * 60 * 1000
 /** Smaller than any real video container's header — anything under this is not a file we can read. */
 const MIN_VIDEO_BYTES = 1_000
 
-/** What the composer offers. MOV is ISO base media and is stored as mp4; the SNIFF decides at finalize. */
+/**
+ * What the composer offers — and it must be a SUBSET of the bucket's own `allowed_mime_types`.
+ *
+ * The bucket is the thing that actually binds: supabase-js sends the browser `File`'s type on the
+ * multipart part, and storage rejects a type outside its list before any of our code runs. The
+ * bucket is `{video/mp4, video/webm}` on both environments, so listing `video/quicktime` here (and
+ * in the picker's `accept`) only promised iPhone operators an upload that fails at the PUT with a
+ * raw storage error. MOV support is a bucket change on BOTH environments, tracked separately —
+ * until then this list tells the truth. `chat-attachments.ts` still SNIFFS MOV, deliberately: a
+ * container that lies about itself is caught server-side either way.
+ */
 const ALLOWED_UPLOAD_TYPES: Record<string, 'mp4' | 'webm'> = {
   'video/mp4': 'mp4',
-  'video/quicktime': 'mp4',
   'video/webm': 'webm',
 }
 
