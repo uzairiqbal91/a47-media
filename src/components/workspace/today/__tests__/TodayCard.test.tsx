@@ -245,18 +245,18 @@ describe('how many swaps the card offers', () => {
     })
 
   it('lists every backup the run produced, not the two it used to cap at', async () => {
-    const five = withBackups(5)
-    serve(five)
-    await renderCard(five)
+    const full = withBackups(MAX_BACKUPS)
+    serve(full)
+    await renderCard(full)
 
     await screen.findByText('Backup number 0')
-    for (let i = 0; i < 5; i += 1) {
+    for (let i = 0; i < MAX_BACKUPS; i += 1) {
       expect(screen.getByText(`Backup number ${i}`)).toBeInTheDocument()
     }
   })
 
   it('drops the two-only wording — the heading no longer says "either"', async () => {
-    const five = withBackups(5)
+    const five = withBackups(MAX_BACKUPS)
     serve(five)
     await renderCard(five)
 
@@ -281,6 +281,17 @@ describe('how many swaps the card offers', () => {
 
     await screen.findByText('Backup number 0')
     expect(screen.getByText(/One story cleared the bar for a swap today/)).toBeInTheDocument()
+  })
+
+  it('SAYS SO when nothing cleared — the case the sentence exists for', async () => {
+    // Review finding: this lived inside `backups.length > 0`, so the one state it was written for
+    // rendered nothing at all.
+    const none = withBackups(0)
+    serve(none)
+    await renderCard(none)
+
+    await screen.findByText('The pick')
+    expect(screen.getByText(/No story cleared the bar for a swap today/)).toBeInTheDocument()
   })
 
   it('stays quiet at the full target — the count already speaks for itself', async () => {

@@ -478,6 +478,17 @@ export function TodayCard({
         </section>
       )}
 
+      {/* ENG-555 review — the ZERO case is the one this sentence exists for, and it lived inside
+          `backups.length > 0` so it never rendered. A thin morning shows picks, then "Passed over",
+          and no explanation for the missing swap list: exactly the "the agent only bothered"
+          reading the sentence was written to prevent. */}
+      {answerable && backups.length === 0 && picks.length > 0 && (
+        <p className="mt-5 text-[12px] leading-relaxed text-muted-foreground">
+          No story cleared the bar for a swap today. The ones that failed a check are in “Passed
+          over” below, with the reason.
+        </p>
+      )}
+
       {backups.length > 0 && (
         <section className="mt-5" aria-label="Backups">
           <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
@@ -487,12 +498,16 @@ export function TodayCard({
               gates, so a short list is a RESULT rather than an omission — and saying so is what
               stops it reading as "the agent only bothered with two". Never shown at the target,
               where the count speaks for itself. */}
-          {backups.length < MAX_BACKUPS && plan?.status === 'proposed' && (
+          {/* `answerable`, not a second weaker liveness test. The first version read
+              `plan?.status === 'proposed'` alone, which drops the historical and paused clauses —
+              so a paused routine offered no swap controls while still saying "today", and a past
+              date said "today" about itself. */}
+          {backups.length < MAX_BACKUPS && answerable && (
             <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
               {backups.length === 1
                 ? 'One story cleared the bar for a swap today.'
                 : `${backups.length} stories cleared the bar for a swap today.`}{' '}
-              Anything that failed a check is in “Passed over” below, with the reason.
+              The ones that failed a check are in “Passed over” below, with the reason.
             </p>
           )}
           <ul className="mt-2 space-y-2">

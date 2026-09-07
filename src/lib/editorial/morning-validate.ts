@@ -3,7 +3,6 @@ import { isSocialHost } from '@/lib/net/social-hosts'
 import type { MorningCandidate, MorningFootageCandidate, MorningPack } from './morning-pack'
 import {
   DEFAULT_SLIDES,
-  MAX_BACKUPS,
   MAX_PARKED,
   MAX_REJECTED,
   MAX_SLIDES,
@@ -12,6 +11,7 @@ import {
   type MorningPick,
   type MorningResponse,
 } from './morning-prompt'
+import { MAX_BACKUPS } from './types'
 import type { ItemFormat, PlanItemDraft, PlanSource } from './types'
 
 /**
@@ -117,39 +117,53 @@ export function validateMorningPlan(
     }
   }
 
+  /**
+   * ENG-555 — a story the model ALSO rejected is never proposed, as a pick OR as a backup.
+   *
+   * `picks` and `backups` share the `seen` set, so one candidate cannot be both. `rejected` is a
+   * SEPARATE array built by `rejectionDrafts`, which consults nothing — so a model that
+   * contradicted itself, naming a story under a failed gate and proposing it anyway, produced both
+   * rows.
+   *
+   * ⚠ THE PICK CASE IS THE WORSE ONE, and the first version of this guard only covered backups.
+   * A backup needs a human tap to go anywhere. A PICK goes out on silence: `decideConfirmation`
+   * auto-approves an unanswered card at the deadline, so a story the run itself refused on brand
+   * safety could publish to a client's Instagram account while the same story sat under "Passed
+   * over" saying it failed G4. The reasoning that justified the guard — raising the target is the
+   * pressure that makes a model reach back into the pile — applies at least as hard to picks, which
+   * were never the slot under pressure and were never checked.
+   *
+   * It fails CLOSED: the rejection wins. "This failed G4" and "I would publish this" are
+   * contradictory claims about one story, and there is only one safe way to resolve them.
+   *
+   * One Map, not a Set plus a `.find`: the gate is wanted wherever membership is, and two derived
+   * structures over the same array is two things to keep in step.
+   */
+  const rejectedGates = new Map(
+    response.rejected.map((entry) => [entry.candidate_id, entry.gate] as const),
+  )
+
+  const dropContradicted = (
+    entries: MorningPick[],
+    kind: 'pick' | 'backup',
+  ): MorningPick[] =>
+    entries.filter((entry) => {
+      if (!rejectedGates.has(entry.candidate_id)) return true
+      notes.push(
+        `dropped a ${kind} the run also rejected at ${rejectedGates.get(entry.candidate_id) ?? 'a gate'}: "${entry.headline}"`,
+      )
+      return false
+    })
+
   const seen = new Set<string>()
   const picks: ResolvedPick[] = []
-  for (const pick of response.picks) {
+  for (const pick of dropContradicted(response.picks, 'pick')) {
     const resolved = resolvePick(pick, byId, footageById, pack, seen, notes, 'pick')
     if (resolved) picks.push(resolved)
   }
 
-  /**
-   * ENG-555 — a story the model ALSO rejected is never offered as a swap.
-   *
-   * `picks` and `backups` share the `seen` set, so one candidate cannot be both. `rejected` is a
-   * separate array built by `rejectionDrafts`, which consults nothing — so a model that proposed a
-   * story as a backup AND listed it under a failed gate produced both rows, and the card offered a
-   * client a one-tap swap into a story it had itself refused on brand safety.
-   *
-   * Nothing prevented that before; it was unlikely while the target was two backups and the model
-   * had slots to spare. Raising the target to five is exactly the pressure that makes a model reach
-   * back into the pile it has already been through, so the guard lands with the raise.
-   *
-   * It fails CLOSED: the rejection wins. "This failed G4" and "I would publish this instead of a
-   * pick" are contradictory claims about one story, and there is only one safe way to resolve them.
-   */
-  const rejectedIds = new Set(response.rejected.map((entry) => entry.candidate_id))
-
   const backups: ResolvedPick[] = []
-  for (const backup of response.backups) {
-    if (rejectedIds.has(backup.candidate_id)) {
-      const gate = response.rejected.find((r) => r.candidate_id === backup.candidate_id)?.gate
-      notes.push(
-        `dropped a backup the run also rejected at ${gate ?? 'a gate'}: "${backup.headline}"`,
-      )
-      continue
-    }
+  for (const backup of dropContradicted(response.backups, 'backup')) {
     const resolved = resolvePick(backup, byId, footageById, pack, seen, notes, 'backup')
     if (resolved) backups.push(resolved)
   }

@@ -15,7 +15,7 @@ import { bucketLabel, formatLine } from './today-copy'
  *
  * Future Pro's alternative-plan sheet: selectable cards, each carrying ONE line of reasoning and a
  * consequence note, with the commit as a separate deliberate tap. Two things that matters for here:
- * selecting is not committing (a client can look at both backups without changing their day), and
+ * selecting is not committing (a client can look at every backup without changing their day), and
  * the consequence — that the pick being replaced will not be made — is stated on the sheet rather
  * than discovered afterwards on the card.
  *

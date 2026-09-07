@@ -198,7 +198,11 @@ describe('runMorningPlan — the happy path', () => {
     // `toBe('anthropic/claude-sonnet-4.5')`, so it failed on a deliberate model change and would
     // have gone green again at any new hardcoded name, including one that disagreed with what the
     // run actually sends. What matters is that the plan records the model that ran.
+    // Against the constant AND against the shape of a real OpenRouter slug. The literal it replaced
+    // failed on a deliberate change; the bare constant goes green at EVERY name, including a typo
+    // that only surfaces as a 400 at 08:30. This catches the typo without pinning the choice.
     expect(context.model).toBe(MORNING_MODEL)
+    expect(MORNING_MODEL).toMatch(/^anthropic\/claude-[a-z0-9.-]+$/)
     expect(context.candidate_count).toBe(2)
     expect(context.credits_charged).toBe(1)
     expect(context.weekday).toBe('Monday')

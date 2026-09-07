@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { EditorialRoutineRow } from '@/types/database'
 
 import { runMorningPlan, type MorningRunDeps, type MorningRunOutcome } from './morning-run'
+import { MORNING_MODEL_WORST_CASE_MS } from './morning-prompt'
 import { markPlanFailed } from './plan-store'
 import { listActiveRoutines } from './routine-store'
 import { isMorningWindow, localDateFor } from './time'
@@ -34,12 +35,25 @@ export const SWEEP_BUDGET_MS = 285_000
 /**
  * Stop starting new routines when less than this is left.
  *
- * A morning run is two live searches (up to 120 s each by the scan's own timeout) plus a
- * completion, so a routine started with 60 s left is a routine that will be killed mid-flight —
- * leaving a claimed plan in `planning` that only the reaper can free. Better to leave it for the
- * next minute's invocation, which is 60 seconds away and has a full budget.
+ * A routine started with less time than it can consume is a routine that gets killed mid-flight,
+ * and the cost is not one lost card: `claimPlanForDate` has already inserted the row, so the plan
+ * sits in `planning` where `(routine_id, plan_date)` UNIQUE blocks every retry until the reaper
+ * frees it 20 minutes later — most of the morning window — and the reclaim bumps `attempt`, which
+ * changes the scan idempotency key and charges both trending scans a SECOND time.
+ *
+ * ⚠ DERIVED, NOT GUESSED. This read 120 s while `MORNING_TIMEOUT_MS` was raised to 240 s, so the
+ * sweep would start a routine with half the time one model call was allowed to take. Three
+ * hand-tuned numbers in three files is how that happens; `morning-budget.test.ts` now asserts the
+ * chain against the route's own ceiling.
+ *
+ * The pack allowance is the footage step's own budget (90 s) plus room for the two scans and the
+ * reads around them. Reserving the true worst case means a busy minute starts fewer routines — and
+ * a deferred routine runs 60 seconds later with a full budget, which is strictly better than a
+ * stranded one blocking its own retry for twenty minutes.
  */
-export const MIN_MS_PER_ROUTINE = 120_000
+export const MORNING_PACK_ALLOWANCE_MS = 100_000
+
+export const MIN_MS_PER_ROUTINE = MORNING_MODEL_WORST_CASE_MS + MORNING_PACK_ALLOWANCE_MS
 
 export interface MorningSweepSummary {
   considered: number

@@ -57,67 +57,67 @@ export const MORNING_MODEL = 'anthropic/claude-sonnet-5'
 export const MORNING_TEMPERATURE = 0.3
 
 /**
- * Enough for 4 picks, 5 backups, 8 rejections and their reasons, with the day's context.
+ * Completion budget: the answer AND the thinking that precedes it.
  *
- * ENG-555 raised this from 6,000 alongside the backup target. The old comment said "4 picks, 2
- * backups, 8 rejections" and that was already the honest ceiling — three more backups, each
- * carrying an angle, a reason and seven scores, does not fit. A truncated JSON answer is not a
- * smaller plan: it fails the schema and the whole morning is recorded as `failed`.
+ * Three picks, five backups and eight rejections, each with an angle, a reason and seven scores, is
+ * already a large payload — that was the reason for the raise from 6,000. Sonnet 5 is a reasoning
+ * model and spends tokens before it writes, so the thinking has to fit on top of it.
+ *
+ * Raising it costs nothing on a run that does not use it: `max_tokens` is a ceiling, not a target,
+ * and only generated tokens are billed. Too high costs nothing; too low costs the card.
+ *
+ * ⚠ The cap alone does not make exhaustion VISIBLE — see the `callOpenRouterWithFinishReason` note
+ * at the call site. A budget that runs out still returns empty content, and without the finish
+ * reason that is indistinguishable from a model that answered badly.
  */
 export const MORNING_MAX_TOKENS = 16_000
 
-/*
- * ENG-552 item 6 raised this again, from 10,000, with the move to Sonnet 5.
- *
- * A reasoning model spends tokens THINKING before it writes, and this cap covers both. The answer
- * alone is already large here — three picks, five backups and eight rejections, each with an angle,
- * a reason and seven scores — so the thinking has to fit on top of a payload that was the reason
- * for the last raise.
- *
- * Raising it costs nothing on a run that does not use it: `max_tokens` is a ceiling, not a target,
- * and only tokens actually generated are billed. The asymmetry is the whole argument — too high
- * costs nothing, too low costs the card.
- */
 
 /**
- * The model call's own budget, inside the route's 300 s ceiling.
+ * ONE model fetch's budget.
  *
- * ENG-555 raised this from 120 s, on measurement rather than feel. `editorial_routine_runs` for the
- * four completed morning runs before this change:
+ * ⚠ THIS IS A PER-FETCH NUMBER, NOT A PER-RUN ONE, and the first version of this change treated it
+ * as the latter. `askTheModel` retries once (a schema failure is worth one more try with the zod
+ * errors appended), so the run's worst case is {@link MORNING_MODEL_ATTEMPTS} × this — which is why
+ * the call now passes `maxRetries: 1` and stops `callOpenRouter` from multiplying it again by its
+ * own default of 3. Left as it was, one morning could have spent 3 × 240 s × 2 inside a 300 s route.
  *
- *   A47      92.3 s and 108.7 s   (3 picks, 40 candidates, 2 backups)
- *   Shahroz  56.1 s and 60.1 s    (thin day, 40 candidates)
+ * 90 s per fetch × 2 attempts = 180 s of model, plus a 100 s pack reserve = 280 s inside the
+ * route's `maxDuration = 300`. `morning-budget.test.ts` does that arithmetic, and it FAILED at the
+ * first numbers I picked (240 s × 2 + 120 s = 360 s) — which is the point of having it.
  *
- * Those are WHOLE runs — the scans, the feed reads, the model call and the write. A47 was already
- * spending most of a 120 s model budget on 40 candidates and two backups, and this unit doubles the
- * candidates and asks for three more backups. Leaving the cap where it was would have turned a slow
- * morning into `failed`, which is not a smaller plan: it is no card at all.
+ * ⚠ PROVISIONAL. Sonnet 5 is a reasoning model and slower than the 4.5 runs these numbers are
+ * sized against (A47's whole morning: 92.3 s and 108.7 s). 90 s per fetch may prove too short, and
+ * the failure would be a timed-out morning rather than a slow one. The route's ceiling is the hard
+ * constraint, so buying more per-fetch time means giving up the repair attempt, not raising the
+ * total — a trade to make with `editorial_routine_runs.finished_at - started_at` in hand, which is
+ * the measurement the model switch skipped.
  *
- * 180 s keeps the worst case inside the route. Pack assembly is bounded by its own budgets (the
- * footage step gives up at 90 s, the scans are two vendor calls), so pack + 180 s stays clear of
- * `maxDuration = 300`.
+ * `morning-budget.test.ts` asserts the whole chain against the route's ceiling, because three
+ * hand-tuned numbers in three files is how a 2× raise landed with the sweep's reservation untouched.
  */
-export const MORNING_TIMEOUT_MS = 240_000
+export const MORNING_TIMEOUT_MS = 90_000
 
-/*
- * ENG-552 item 6 raised this again, from 180 s, with the move to Sonnet 5.
+/** `askTheModel`'s own retry: one repair attempt with the schema errors appended, then it gives up. */
+export const MORNING_MODEL_ATTEMPTS = 2
+
+/**
+ * The vendor client's retry count for this call.
  *
- * A reasoning model is slower per answer, and the measured runs behind the last raise were on
- * Sonnet 4.5: A47's whole morning already took 92.3 s and 108.7 s at 40 candidates and two backups.
- * This unit doubled the candidates, the backup target went 2 → 5, and now the model thinks first.
- *
- * 240 s still clears the route: pack assembly is bounded by its own budgets (footage gives up at
- * 90 s, the scans are two vendor calls) and `maxDuration` is 300 s. That is a real margin rather
- * than a comfortable one, so the FIRST measured mornings on Sonnet 5 should be checked against
- * `editorial_routine_runs.finished_at - started_at` before anything else is added to this path.
+ * ONE. `callOpenRouter` defaults to 3 and retries any error whose message does not name OpenRouter
+ * — an `AbortSignal.timeout` TimeoutError qualifies — so the default would multiply the per-fetch
+ * budget by three before `askTheModel`'s own loop even ran. A timeout here is not worth retrying
+ * blind: the repair attempt above is the retry that knows why it failed.
  */
+export const MORNING_VENDOR_RETRIES = 1
+
+/** Worst-case model wall clock for one routine. What the sweep must reserve. */
+export const MORNING_MODEL_WORST_CASE_MS =
+  MORNING_TIMEOUT_MS * MORNING_MODEL_ATTEMPTS * MORNING_VENDOR_RETRIES
 
 /** Rejections shown on the card. The playbook shows the top six; eight leaves room to rank. */
 export const MAX_REJECTED = 8
 
-// MAX_BACKUPS moved to `types.ts` in ENG-555 — the card reads it too. Re-exported so this module's
-// existing importers keep working and there is still exactly one declaration.
-export { MAX_BACKUPS }
 
 /** Parked stories carried to a future day. */
 export const MAX_PARKED = 5

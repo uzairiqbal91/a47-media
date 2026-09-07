@@ -338,6 +338,24 @@ describe('validateMorningPlan — caps', () => {
     expect(result.backups).toHaveLength(2)
   })
 
+  it('NEVER PUBLISHES a story the run also rejected — the pick case is the dangerous one', () => {
+    // Review finding: the first version of this guard covered backups only. A backup needs a human
+    // tap; a PICK goes out on silence, so a story the run refused at G4 could publish to a client's
+    // account while the same story sat under "Passed over" saying it failed brand safety.
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        picks: [pick('c1'), pick('c2')],
+        backups: [],
+        rejected: [{ candidate_id: 'c2', gate: 'G4', reason: 'names a private family' }],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((p) => p.headline)).toEqual(['Headline for c1'])
+    expect(result.notes.join(' ')).toMatch(/dropped a pick the run also rejected at G4/)
+  })
+
   it('NEVER offers a swap into a story the run also rejected', () => {
     // The safety contract of ENG-555. `picks` and `backups` share a `seen` set so one candidate
     // cannot be both, but `rejected` is a separate array that consults nothing — so a model that

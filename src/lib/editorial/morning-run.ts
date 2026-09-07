@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import type { EditorialRoutineRow } from '@/types/database'
 
 import { assessPackThinness, type MorningPack } from './morning-pack'
@@ -10,7 +10,9 @@ import {
   MORNING_MODEL,
   MORNING_SYSTEM_PROMPT,
   MORNING_TEMPERATURE,
+  MORNING_MODEL_ATTEMPTS,
   MORNING_TIMEOUT_MS,
+  MORNING_VENDOR_RETRIES,
   buildMorningUserPrompt,
   morningResponseSchema,
   type MorningResponse,
@@ -413,21 +415,51 @@ type AskResult =
  * transient fault, and a third completion costs the morning without changing the answer.
  */
 async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<AskResult> {
+  /**
+   * `callOpenRouterWithFinishReason`, not `callOpenRouter` — ENG-555 review.
+   *
+   * Raising `MORNING_MAX_TOKENS` to 16,000 was meant to keep a reasoning model from running out
+   * mid-answer. It does not make running out VISIBLE: `callOpenRouter` discards `finish_reason`, so
+   * an exhausted budget returns empty or truncated content, fails the schema, and is reported as
+   * "the model's answer did not match the required shape" — then RETRIED with zod path errors
+   * telling the model to fix fields it never reached, a second full-price call that cannot succeed
+   * for the same reason.
+   *
+   * That is the exact trap `grounded-judge.ts` documents twice and the reason it uses this variant.
+   * A budget exhaustion is now named as one, in the run row and in the retry.
+   */
   const call =
     deps?.callModel
-    ?? ((systemPrompt: string, userPrompt: string) =>
-      callOpenRouter(systemPrompt, userPrompt, {
+    ?? (async (systemPrompt: string, userPrompt: string) => {
+      const completion = await callOpenRouterWithFinishReason(systemPrompt, userPrompt, {
         model: MORNING_MODEL,
         temperature: MORNING_TEMPERATURE,
         maxTokens: MORNING_MAX_TOKENS,
         timeout: MORNING_TIMEOUT_MS,
         responseFormat: { type: 'json_object' },
-      }))
+        // ENG-555 review — `callOpenRouter` defaults to THREE retries and retries any error whose
+        // message does not name OpenRouter, which an `AbortSignal.timeout` TimeoutError does not.
+        // Left at the default, one morning could spend 3 x the per-fetch budget x the two attempts
+        // below, inside a 300 s route. A blind retry of a timeout is not the useful retry anyway —
+        // the loop below is, because it knows what was wrong with the answer.
+        maxRetries: MORNING_VENDOR_RETRIES,
+      })
+
+      if (completion.finishReason === 'length') {
+        // Thrown rather than returned as content: the loop below treats a throw as a vendor
+        // failure and stops, which is right. Retrying an exhausted budget with "your answer was
+        // rejected" spends a second call on the same wall.
+        throw new Error(
+          `the model ran out of its ${MORNING_MAX_TOKENS}-token budget before finishing its answer`,
+        )
+      }
+      return completion.content
+    })
 
   let retryErrors: string[] | undefined
   let lastReason = 'the model produced no usable answer'
 
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= MORNING_MODEL_ATTEMPTS; attempt += 1) {
     let raw: string
     try {
       raw = await call(MORNING_SYSTEM_PROMPT, buildMorningUserPrompt(pack, { retryErrors }))
