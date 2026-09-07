@@ -18,6 +18,10 @@ const persistedTurnStateSchema = z.strictObject({
       state: z.enum(['unresolved', 'read', 'refused', 'reference_routed', 'asked']),
       detail: z.string().trim().max(1_000).optional(),
     })).max(20),
+    // ENG-83 — declared HERE in the change that first writes it, for the reason on `articleId`
+    // below: an undeclared key fails the save and a rejected load wipes the turn. Optional so a row
+    // persisted before the field existed still loads. Counts `watch_video` charges this turn.
+    watchVideoCalls: z.number().int().min(0).max(1_000).optional(),
   }),
   research: z.strictObject({
     outcome: z.enum(['factual', 'unverified']).nullable(),

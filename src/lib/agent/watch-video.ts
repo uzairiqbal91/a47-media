@@ -62,6 +62,13 @@ export const MAX_VIDEO_SECONDS = 15 * 60
 /** D11: 200 MB at source this pass; 500 MB needs resumable uploads and is a follow-up. */
 export const MAX_SOURCE_VIDEO_BYTES = 200 * 1024 * 1024
 
+/**
+ * How many videos one turn may watch. A model in a loop can now trigger a 3-credit read from any
+ * pasted link; this bounds a runaway turn at 9 credits the way `MAX_CHAT_ATTACHMENTS_PER_TURN`
+ * bounds uploads. Counted on the turn state, so the durable path sees it across calls.
+ */
+export const MAX_WATCH_VIDEO_PER_TURN = 3
+
 /** Platform captions are a seed, not the answer; cap what we paste so they cannot crowd the prompt. */
 const MAX_SEED_TRANSCRIPT_CHARS = 20_000
 

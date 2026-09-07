@@ -1,0 +1,239 @@
+/**
+ * ENG-83 — `watch_video` on a TikTok or Instagram link: acquire → (shrink) → analyze as bytes,
+ * one charge, refund on any definite failure, and a per-turn ceiling.
+ *
+ * Acquisition and the model call are mocked at their module seams; the executor's own decisions —
+ * classify before spend, count before charge, read the file for the inline path, dynamic-import the
+ * shrink path, clean the temp dir, refund on failure — run for real.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { mkdtemp, readdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+})
+
+const acquireMock = vi.fn()
+vi.mock('@/lib/ingest/social-post-media', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/social-post-media')>()
+  return { ...actual, acquireSocialVideo: (...a: unknown[]) => acquireMock(...a) }
+})
+const bytesMock = vi.fn()
+const youtubeMock = vi.fn()
+vi.mock('@/lib/agent/watch-video', async (orig) => {
+  const actual = await orig<typeof import('@/lib/agent/watch-video')>()
+  return {
+    ...actual,
+    analyzeVideoBytes: (...a: unknown[]) => bytesMock(...a),
+    analyzeYouTubeVideo: (...a: unknown[]) => youtubeMock(...a),
+  }
+})
+const prepareMock = vi.fn()
+vi.mock('@/lib/agent/prepare-video', () => ({ prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a) }))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return { ...actual, resolveWorkspaceActor: vi.fn() }
+})
+vi.mock('@/lib/agent/tool-policy', async (orig) => {
+  const actual = await orig<typeof import('@/lib/agent/tool-policy')>()
+  return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
+})
+
+import { executeAgentTool, createTurnUrlState, type AgentToolContext } from '@/lib/agent/agent-tools'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { MAX_WATCH_VIDEO_PER_TURN, SHRINK_ABOVE_BYTES, WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+const WS = '11111111-1111-1111-1111-111111111111'
+const USER = 'user-1'
+const TIKTOK = 'https://www.tiktok.com/@tiktok/video/7680721699171601694'
+const REEL = 'https://www.instagram.com/reel/DVBOpRPgc9Q/'
+const ANALYSIS = {
+  transcript: 'Hi, it is Katy Perry, and something amazing has been happening.',
+  breakdown: '## BREAKDOWN\n**Hook:** a celebrity to camera.\n**Overall:** a platform promo.',
+  raw: 'x',
+  model: 'google/gemini-3.8-flash',
+}
+
+let callLog: string[]
+let client: SupabaseClient
+let scratch: string
+
+function makeClient(opts?: { insufficientCredits?: boolean }) {
+  return {
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      callLog.push(`rpc:${fn}`)
+      if (fn === 'deduct_credits') {
+        if (opts?.insufficientCredits) return { data: null, error: { message: 'Insufficient credits' } }
+        if (args.p_amount !== WATCH_VIDEO_CREDIT_COST) throw new Error(`unexpected amount ${args.p_amount}`)
+      }
+      return { data: null, error: null }
+    },
+    from: () => ({ insert: async () => ({ error: null }) }),
+  } as unknown as SupabaseClient
+}
+
+async function acquiredFile(bytes: number, extra: Record<string, unknown> = {}) {
+  const path = join(scratch, `source-${Math.random().toString(36).slice(2)}.mp4`)
+  await writeFile(path, Buffer.alloc(bytes, 1))
+  return {
+    ok: true,
+    platform: 'tiktok',
+    path,
+    bytes,
+    sourceUrl: TIKTOK,
+    authorHandle: '@tiktok',
+    caption: 'Something amazing',
+    durationSeconds: 56,
+    seedTranscript: 'WEBVTT\n\n00:00:00.000 --> 00:00:01.100\nHi, it is Katy Perry,',
+    ...extra,
+  }
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  callLog = []
+  client = makeClient()
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client, actorUserId: USER, workspaceId: WS, via: 'owner' } as never)
+  bytesMock.mockResolvedValue(ANALYSIS)
+  youtubeMock.mockResolvedValue(ANALYSIS)
+  prepareMock.mockResolvedValue({ bytes: Buffer.alloc(512, 2), durationSeconds: 56 })
+  scratch = await mkdtemp(join(tmpdir(), 'a47-watch-social-test-'))
+})
+
+describe('TikTok: acquire, then watch as bytes', () => {
+  it('charges once, reads the file inline when small, passes the captions seed, and reports the platform facts', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
+    const ctx: AgentToolContext = { urls: createTurnUrlState(`watch ${TIKTOK}`) }
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client, null, ctx)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.platform).toBe('tiktok')
+    expect(data.author).toBe('@tiktok')
+    expect(data.caption).toBe('Something amazing')
+    expect(data.duration_seconds).toBe(56)
+    expect(data.source_url).toBe(TIKTOK)
+    expect(data.model).toBe('google/gemini-3.8-flash')
+    expect(data.transcript).toContain('Katy Perry')
+
+    // Acquisition was scoped to the workspace and capped at the source limit.
+    const [target, opts] = acquireMock.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>]
+    expect(target).toMatchObject({ platform: 'tiktok', url: TIKTOK })
+    expect(opts.maxBytes).toBe(200 * 1024 * 1024)
+    expect((opts.sink as Record<string, unknown>).workspaceId).toBe(WS)
+
+    // Inline path: the bytes on disk went straight to the model with the seed; no ffmpeg.
+    expect(prepareMock).not.toHaveBeenCalled()
+    const [input] = bytesMock.mock.calls[0] as [{ bytes: Buffer; seedTranscript?: string }]
+    expect(input.bytes.length).toBe(2048)
+    expect(input.seedTranscript).toContain('Katy Perry')
+
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+    expect(ctx.urls?.watchVideoCalls).toBe(1)
+    // The pasted URL is a reference, not a source (R27).
+    expect(ctx.urls?.urls.find((u) => u.url === TIKTOK)?.state).toBe('reference_routed')
+    // Temp dir gone.
+    expect(await readdir(scratch)).toHaveLength(1) // only our own fixture file remains
+  })
+
+  it('a large source goes through the ffmpeg shrink (dynamic import) before the model', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(SHRINK_ABOVE_BYTES + 1))
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect(prepareMock).toHaveBeenCalledTimes(1)
+    const [input] = bytesMock.mock.calls[0] as [{ bytes: Buffer }]
+    expect(input.bytes.length).toBe(512) // the shrunk output, not the source
+  })
+
+  it('a source over fifteen minutes is refused after acquisition and refunded, with no model call', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048, { durationSeconds: 16 * 60 }))
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/15 minutes/)
+    expect(res.error).toMatch(/refunded/)
+    expect(bytesMock).not.toHaveBeenCalled()
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it.each([
+    ['unavailable', 'That TikTok could not be read — it may be private, removed, or region-locked.'],
+    ['unsupported_post', 'That TikTok is a photo slideshow, which the agent cannot watch yet.'],
+    ['too_large', 'That clip is over the 200 MB limit.'],
+    ['indeterminate', 'The TikTok lookup did not finish in time and its outcome is unknown — it has been flagged for review.'],
+  ])('an acquisition failure (%s) refunds and tells the operator why', async (code, reason) => {
+    acquireMock.mockResolvedValueOnce({ ok: false, code, reason })
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toContain(reason)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(bytesMock).not.toHaveBeenCalled()
+  })
+
+  it('a model failure after acquisition refunds too', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
+    bytesMock.mockRejectedValueOnce(new WatchVideoError('too_large', 'That video is too large to send to the model in one piece.'))
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+})
+
+describe('Instagram reel', () => {
+  it('is routed the same way, with the owner handle from the actor', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(4096, { platform: 'instagram', sourceUrl: REEL, authorHandle: '@a47news.ai', seedTranscript: undefined }))
+    const res = await executeAgentTool('watch_video', { url: REEL }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.platform).toBe('instagram')
+    expect(data.author).toBe('@a47news.ai')
+    expect(data.source_url).toBe(REEL)
+  })
+})
+
+describe('YouTube is unchanged: watched by URL, nothing acquired', () => {
+  it('never calls the acquisition module', async () => {
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/jNQXAC9IVRw' }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect((res.data as Record<string, unknown>).platform).toBe('youtube')
+    expect(acquireMock).not.toHaveBeenCalled()
+    expect(youtubeMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('free refusals, before any charge', () => {
+  it('a profile link, a hashtag page, or an unknown host never reaches deduct_credits', async () => {
+    for (const url of ['https://www.tiktok.com/@tiktok', 'https://www.instagram.com/a47news.ai/', 'https://vimeo.com/1']) {
+      const res = await executeAgentTool('watch_video', { url }, WS, USER, client)
+      expect(res.success).toBe(false)
+    }
+    expect(callLog).toHaveLength(0)
+    expect(acquireMock).not.toHaveBeenCalled()
+  })
+
+  it('the per-turn ceiling refuses the fourth watch before the charge, and counts refunded attempts', async () => {
+    const ctx: AgentToolContext = { urls: createTurnUrlState('watch these') }
+    for (let i = 0; i < MAX_WATCH_VIDEO_PER_TURN; i += 1) {
+      acquireMock.mockResolvedValueOnce(await acquiredFile(1024))
+      expect((await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client, null, ctx)).success).toBe(true)
+    }
+    expect(ctx.urls?.watchVideoCalls).toBe(MAX_WATCH_VIDEO_PER_TURN)
+    const callsBefore = callLog.length
+    const refused = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client, null, ctx)
+    expect(refused.success).toBe(false)
+    expect(refused.error).toMatch(/already watched 3 videos/)
+    expect(callLog).toHaveLength(callsBefore) // no deduct, no refund
+    expect(acquireMock).toHaveBeenCalledTimes(MAX_WATCH_VIDEO_PER_TURN)
+  })
+
+  it('insufficient credits refuses before acquisition', async () => {
+    const poor = makeClient({ insufficientCredits: true })
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: poor, actorUserId: USER, workspaceId: WS, via: 'owner' } as never)
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, poor)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/Not enough credits/)
+    expect(acquireMock).not.toHaveBeenCalled()
+  })
+})
