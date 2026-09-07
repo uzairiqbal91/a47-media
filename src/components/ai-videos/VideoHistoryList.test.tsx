@@ -1,5 +1,4 @@
 import { render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { VideoHistoryList } from './VideoHistoryList'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -7,7 +6,7 @@ import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 const failedVideo = {
   id: 'failed-video',
   publisher_id: 'publisher-1',
-  prompt: 'A failed video that should stay visible',
+  prompt: 'A failed video that should stay hidden',
   model: 'seedance-1.5-pro',
   status: 'failed',
   options: {},
@@ -23,12 +22,10 @@ describe('VideoHistoryList empty state', () => {
     expect(onCreate).toHaveBeenCalledOnce()
   })
 
-  it('keeps failed generations visible and opens the shared preview', async () => {
-    const user = userEvent.setup()
+  it('does not render failed generations in creations', () => {
     render(<VideoHistoryList videos={[failedVideo]} onDelete={vi.fn()} onPrefill={vi.fn()} onUpdateMetadata={vi.fn()} onCreate={vi.fn()} />)
 
-    await user.click(screen.getByRole('button', { name: `Open video: ${failedVideo.prompt}` }))
-    expect(screen.getByRole('dialog', { name: failedVideo.prompt })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: `Open video: ${failedVideo.prompt}` })).not.toBeInTheDocument()
+    expect(screen.getByText('Your creations will appear here after you make something.')).toBeInTheDocument()
   })
 })

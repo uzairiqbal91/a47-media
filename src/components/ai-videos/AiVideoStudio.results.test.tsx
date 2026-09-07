@@ -51,6 +51,28 @@ const video = (id: string, prompt: string, createdAt: string): AiVideoGeneration
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AiVideoStudio results controls', () => {
+  it('removes a failed generation and explains an audio copyright refund', async () => {
+    const processing = {
+      ...video('video-1', 'A cat crosses the room', '2026-09-07T03:15:08.000Z'),
+      status: 'processing' as const,
+      video_url: null,
+    }
+    const failed = {
+      ...processing,
+      status: 'failed' as const,
+      error_message: 'The request failed because the output audio may be related to copyright restrictions. Request id: secret-provider-id',
+      credits_refunded: true,
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => failed }))
+
+    render(<AiVideoStudio initialVideos={[processing]} initialTotalCount={1} maxConcurrent={2} />)
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open video: A cat crosses the room' })).not.toBeInTheDocument())
+    expect(toast.error).toHaveBeenCalledWith('Generated audio was rejected', {
+      description: 'The provider flagged the generated audio for possible copyright restrictions. Try again with audio disabled. Your 5 credits were refunded.',
+    })
+  })
+
   it('shows the animated processing card before the server acknowledges a submission', async () => {
     const user = userEvent.setup()
     let acknowledge: ((value: { ok: boolean; json: () => Promise<{ ids: string[] }> }) => void) | undefined

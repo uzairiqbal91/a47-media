@@ -21,6 +21,7 @@ export default async function AiVideosPage() {
     .select('*', { count: 'exact' })
     .eq('publisher_id', user.id)
     .is('source', null) // Story Studio clips live in their own project view
+    .neq('status', 'failed')
     .order('created_at', { ascending: false })
     .limit(PAGE_SIZE)
 

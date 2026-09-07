@@ -17,6 +17,7 @@ import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboar
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 
 export interface SubmitFormData {
   prompt: string
@@ -153,11 +154,22 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
           if (res.ok) {
             const video: AiVideoGeneration = await res.json()
-            setVideos(prev => prev.map(v => v.id === id ? {
-              ...video,
-              display_name: v.display_name,
-              is_favorite: v.is_favorite,
-            } : v))
+            if (video.status === 'failed') {
+              const error = categorizeVideoError(video.error_message, video.model)
+              const refund = video.credits_refunded && video.credit_cost > 0
+                ? ` Your ${video.credit_cost} credits were refunded.`
+                : ''
+              setVideos(prev => prev.filter(v => v.id !== id))
+              setServerVideoCount(prev => Math.max(0, prev - 1))
+              setTotalVideoCount(prev => Math.max(0, prev - 1))
+              toast.error(error.label, { description: `${error.suggestion}${refund}` })
+            } else {
+              setVideos(prev => prev.map(v => v.id === id ? {
+                ...video,
+                display_name: v.display_name,
+                is_favorite: v.is_favorite,
+              } : v))
+            }
 
             if (['completed', 'failed', 'cancelled'].includes(video.status)) break
           }

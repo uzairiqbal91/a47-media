@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Download, Trash2, RotateCcw, AlertCircle } from 'lucide-react'
 import { imageModelDisplay, type AiImageGeneration } from '@/lib/ai/ai-image-models'
+import { categorizeImageError } from '@/lib/ai/image-error-categories'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { GenerationWaves } from '@/components/shared/GenerationWaves'
 
@@ -95,6 +96,7 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation, vie
   }
 
   if (image.status === 'failed') {
+    const error = categorizeImageError(image.error_message)
     return (
       <div
         data-testid={frameTestId}
@@ -104,7 +106,7 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation, vie
         <div className={isList ? 'flex h-24 w-32 shrink-0 flex-col items-center justify-center gap-2 p-4 text-center' : 'absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center'}>
           <AlertCircle className="h-6 w-6 text-destructive" />
           <p className="text-xs text-destructive line-clamp-2">
-            {image.error_message || 'Generation failed'}
+            {error.label}
           </p>
           {onRetry && (
             <button

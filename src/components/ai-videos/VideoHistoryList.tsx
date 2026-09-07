@@ -22,7 +22,7 @@ interface VideoHistoryListProps {
 
 export function VideoHistoryList({ videos, onDelete, onPrefill, onUpdateMetadata, hasMore, isLoadingMore, onLoadMore, onCreate, view = 'grid' }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
-  const visibleVideos = videos
+  const visibleVideos = videos.filter(video => video.status !== 'failed')
 
   if (visibleVideos.length === 0) {
     return <CreatorEmptyState kind="empty" onAction={onCreate} />

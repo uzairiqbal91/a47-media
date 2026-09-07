@@ -17,6 +17,7 @@ import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
+import { categorizeImageError } from '@/lib/ai/image-error-categories'
 
 interface Props {
   initialImages: AiImageGeneration[]
@@ -32,24 +33,23 @@ function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult |
   const failed = images.filter(image => image.status === 'failed')
   if (failed.length === 0) return null
 
-  const wasBlocked = failed.some(image =>
-    /sensitive|content policy|moderation|safety filter|prohibited|ipinfringement|refus/i.test(image.error_message ?? '')
-  )
-  if (wasBlocked) {
+  const errors = failed.map(image => categorizeImageError(image.error_message))
+  const firstError = errors[0]
+  if (errors.every(error => error.label === 'Prompt blocked by safety checks')) {
     return submitRefused(
       failed.length === images.length
         ? 'This prompt was blocked by the image model’s safety checks.'
         : `${failed.length} ${failed.length === 1 ? 'image was' : 'images were'} blocked by the image model’s safety checks.`,
-      'Try rephrasing it and remove restricted or sensitive details.',
+      firstError.suggestion,
     )
   }
 
   return submitRefused(
     failed.length === images.length
-      ? 'Image generation failed.'
+      ? `${firstError.label}.`
       : `${failed.length} of ${images.length} images could not be generated.`,
     failed.length === images.length
-      ? 'Please try again.'
+      ? firstError.suggestion
       : 'The successful images are available in your library.',
   )
 }

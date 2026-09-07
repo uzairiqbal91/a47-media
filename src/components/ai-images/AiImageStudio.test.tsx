@@ -335,6 +335,29 @@ describe('AiImageStudio desktop generation', () => {
     ))
   })
 
+  it('explains a rate-limited batch result without exposing the provider error', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          images: [{ id: 'busy-image', status: 'failed', error_message: 'Seedream API error 429: request_id=secret-request-id' }],
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
+
+    render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A busy prompt')
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'Image service is busy.',
+      { description: 'Wait a minute and try again, or choose a different model.' },
+    ))
+    expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('secret-request-id'), expect.anything())
+  })
+
   it('does not render persisted failed creations in image history', () => {
     render(<AiImageStudio initialImages={[failedImage]} />)
 

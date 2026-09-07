@@ -25,6 +25,7 @@ export const normalizeVoice = (row: Record<string, unknown>, metadata: MediaMeta
 
   return {
     ...item,
+    errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
     modelLabel: configuredModel?.name ?? (isCloneModel ? 'Qwen Voice Clone' : 'Voice model'),
     provider: configuredModel?.provider ?? (isCloneModel ? 'qwen' : null),
     voiceLabel: savedVoiceLabel ?? getStockVoice(modelId, voiceId)?.label ?? 'Legacy voice',

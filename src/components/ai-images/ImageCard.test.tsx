@@ -69,7 +69,7 @@ describe('ImageCard processing state', () => {
     expect(status.querySelector('svg')).not.toBeInTheDocument()
   })
 
-  it('shows the persisted failure reason instead of replacing the row with a toast', () => {
+  it('shows safe, actionable failure copy instead of the raw provider error', () => {
     render(
       <ImageCard
         image={{ ...processingImage, status: 'failed', error_message: 'Content policy rejected this request' }}
@@ -78,7 +78,8 @@ describe('ImageCard processing state', () => {
       />,
     )
 
-    expect(screen.getByText('Content policy rejected this request')).toBeInTheDocument()
+    expect(screen.getByText('Prompt blocked by safety checks')).toBeInTheDocument()
+    expect(screen.queryByText('Content policy rejected this request')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 })

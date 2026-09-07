@@ -157,8 +157,9 @@ describe('MediaDetailDialog', () => {
   it('renders a truthful voice player and failed/refunded state without invented timestamps', () => {
     const { rerender } = render(<MediaDetailDialog open item={voice} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
     expect(screen.getAllByText(voice.prompt!).length).toBeGreaterThan(0); expect(screen.getByText('0:42')).toBeInTheDocument(); expect(screen.getAllByText('ILMU TTS v2').length).toBeGreaterThan(0)
-    rerender(<MediaDetailDialog open item={{ ...voice, status: 'failed', refunded: true, mediaUrl: null }} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    rerender(<MediaDetailDialog open item={{ ...voice, status: 'failed', refunded: true, mediaUrl: null, errorMessage: 'That script took too long to synthesise. Try splitting it into shorter pieces.' }} items={[voice]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
     expect(screen.getByText('Generation failed')).toBeInTheDocument(); expect(screen.getByText(/Credits were refunded/)).toBeInTheDocument()
+    expect(screen.getByText(/That script took too long to synthesise. Try splitting it into shorter pieces./)).toBeInTheDocument()
   })
 
   it('downloads through the existing blob helper instead of a signed-url anchor', async () => {

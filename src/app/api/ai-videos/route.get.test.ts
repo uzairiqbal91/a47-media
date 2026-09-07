@@ -48,9 +48,9 @@ describe('GET /api/ai-videos sorting', () => {
     })
   })
 
-  it('includes failed rows and merges their saved metadata', async () => {
-    const failed = { id: 'video-1', prompt: 'Launch', status: 'failed', account_index: 1, provider: 'byteplus' }
-    const listQuery = queryThatResolves({ data: [failed], error: null, count: 1 })
+  it('excludes failed rows before pagination and merges metadata for visible rows', async () => {
+    const completed = { id: 'video-1', prompt: 'Launch', status: 'completed', account_index: 1, provider: 'byteplus' }
+    const listQuery = queryThatResolves({ data: [completed], error: null, count: 1 })
     const activeQuery = queryThatResolves({ count: 0 })
     const metadataQuery = queryThatResolves({ data: [{ generation_id: 'video-1', display_name: 'Launch cut', is_favorite: true }] })
     const from = vi.fn()
@@ -65,7 +65,7 @@ describe('GET /api/ai-videos sorting', () => {
     const response = await GET(new NextRequest('http://localhost/api/ai-videos'))
     const body = await response.json()
 
-    expect(listQuery.neq).not.toHaveBeenCalledWith('status', 'failed')
+    expect(listQuery.neq).toHaveBeenCalledWith('status', 'failed')
     expect(metadataQuery.eq).toHaveBeenCalledWith('publisher_id', 'user-1')
     expect(metadataQuery.eq).toHaveBeenCalledWith('media_type', 'video')
     expect(metadataQuery.in).toHaveBeenCalledWith('generation_id', ['video-1'])

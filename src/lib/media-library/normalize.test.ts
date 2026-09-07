@@ -5,7 +5,7 @@ describe('media-library normalization', () => {
   it('normalizes every generation type with deterministic keys and metadata', () => {
     expect(normalizeImage({ id: 'image-1', prompt: 'A bright city skyline at sunset', created_at: '2026-08-01T00:00:00Z', status: 'completed', image_url: 'image.png' }, { display_name: 'Cover', is_favorite: true })).toMatchObject({ key: 'image:image-1', title: 'Cover', isFavorite: true, mediaUrl: 'image.png' })
     expect(normalizeVideo({ id: 'video-1', prompt: 'A calm ocean', created_at: '2026-08-02T00:00:00Z', status: 'failed', video_url: null, duration_sec: 8, credits_refunded: true, provider: 'byteplus', queue_position: 2, error_message: 'Generation timed out' }, { display_name: 'Campaign cut', is_favorite: true })).toMatchObject({ key: 'video:video-1', title: 'Campaign cut', status: 'failed', refunded: true, durationSeconds: 8, provider: 'byteplus', queuePosition: 2, errorMessage: 'Generation timed out' })
-    expect(normalizeVoice({ id: 'voice-1', input_text: 'A daily news briefing', created_at: '2026-08-03T00:00:00Z', status: 'completed', duration_sec: 12, credits_refunded: false }, null, 'signed.mp3')).toMatchObject({ key: 'voice:voice-1', mediaUrl: 'signed.mp3' })
+    expect(normalizeVoice({ id: 'voice-1', input_text: 'A daily news briefing', created_at: '2026-08-03T00:00:00Z', status: 'failed', duration_sec: 12, credits_refunded: true, error_message: 'That script took too long to synthesise. Try splitting it into shorter pieces.' }, null, 'signed.mp3')).toMatchObject({ key: 'voice:voice-1', mediaUrl: 'signed.mp3', errorMessage: 'That script took too long to synthesise. Try splitting it into shorter pieces.' })
   })
 
   it('uses a truncated source title and merges newest first', () => {
