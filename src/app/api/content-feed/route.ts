@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import {
@@ -67,6 +68,57 @@ interface FeedRow {
  *   cursor — base64-encoded cursor for pagination (created_at|id)
  *   limit — items per page (default 20, max 50)
  */
+/**
+ * ENG-552 item 3 — the content_output ids that actually WENT OUT on a social account.
+ *
+ * `content_output_posts.status` is the social truth (`critical-invariants.md`), moved
+ * `uploading → completed | failed` by the webhook and the poll cron. `completed` is the only value
+ * that means a post is live; `uploading` is in flight and `failed` never landed.
+ *
+ * Bounded by the workspace, so this is one indexed read over that client's own posts rather than a
+ * table scan, and it is only issued when the Published filter is on.
+ *
+ * ⚠ BOUNDED BY COUNT TOO. Every id returned is inlined into a PostgREST `id.in.(…)` on a GET, and
+ * this file already states the rule 150 lines up: "Bound the id set (the `.in()` URL-limit rule)".
+ * Three hundred UUIDs is an 11 KB query string, which the gateway rejects — so the Published tab
+ * would 500 for exactly the clients who have published the most. Newest first, so the window is the
+ * recent posts a person is actually looking for.
+ *
+ * A failed read is REPORTED, never answered with `[]`. The fallback would be
+ * `review_status = 'published'`, and this route's own comment says no social publish surface writes
+ * that value — so for a routine-driven workspace it matches nothing, and the client would read an
+ * empty tab as "nothing has ever gone out". A momentary error is the better answer.
+ */
+const PUBLISHED_FILTER_WINDOW = 200
+
+type PublishedIdsRead =
+  | { ok: true; ids: Set<string> }
+  | { ok: false; message: string }
+
+async function readSociallyPublishedIds(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<PublishedIdsRead> {
+  const { data, error } = await client
+    .from('content_output_posts')
+    .select('content_output_id, created_at, content_outputs!inner(client_workspace_id)')
+    .eq('status', 'completed')
+    .eq('content_outputs.client_workspace_id', workspaceId)
+    .order('created_at', { ascending: false })
+    .limit(PUBLISHED_FILTER_WINDOW)
+
+  if (error) {
+    console.error('[content-feed] could not read published posts for the filter:', error.message)
+    return { ok: false, message: error.message }
+  }
+
+  const ids = new Set<string>()
+  for (const row of (data ?? []) as { content_output_id?: string | null }[]) {
+    if (row.content_output_id) ids.add(row.content_output_id)
+  }
+  return { ok: true, ids }
+}
+
 export async function GET(req: NextRequest) {
   const supabase = await createClient()
   const {
@@ -189,7 +241,10 @@ export async function GET(req: NextRequest) {
    * The actor is already authorized for this workspace (`created_by = actor OR is_staff(actor)`
    * above) — the same pattern active-runs/conversations use.
    */
-  const buildFeedQuery = (selectList: string, options: { requirementsFilterAvailable: boolean }) => {
+  const buildFeedQuery = (
+    selectList: string,
+    options: { requirementsFilterAvailable: boolean; sociallyPublishedIds: string[] },
+  ) => {
     let query = actor.client
       .from('content_outputs')
       .select(selectList)
@@ -215,6 +270,28 @@ export async function GET(req: NextRequest) {
       if (options.requirementsFilterAvailable) {
         query = query.in('article_requirements_status', [...ARTICLE_REQUIREMENTS_FLAGGED_STATUSES])
       }
+    } else if (status === 'published') {
+      // ENG-552 item 3 — "Published" cannot be a `review_status` filter, because NO social publish
+      // surface writes `review_status = 'published'`. `publish-headless.ts` says so outright: the
+      // agent executor appeared to, but its `content_output_posts` upsert violated a CHECK and
+      // returned before reaching that line, so the flip never ran in production either. A piece the
+      // routine posted to Instagram stays `approved`.
+      //
+      // The decision (Andre, 2026-09-07) was NOT to start flipping the column — that would make a
+      // THIRD writer for one fact, on top of `daily_plan_items.execution_status` and
+      // `content_output_posts.status`, and three records that can disagree. So the filter reads the
+      // social truth instead, and the column keeps meaning what it has always meant.
+      //
+      // The internal content-feed publish DOES write the column (a deliberate Workbench dry run),
+      // so both are matched: either is a real way for a piece to have gone out.
+      // Resolved once BEFORE this builder runs — it is called twice (primary and the fallback
+      // select) and must stay synchronous, per its own docblock: the two differ in the select list
+      // alone, and a builder that could await is a builder someone can make differ in more.
+      query = options.sociallyPublishedIds.length > 0
+        ? query.or(
+            `review_status.eq.published,id.in.(${options.sociallyPublishedIds.join(',')})`,
+          )
+        : query.eq('review_status', 'published')
     } else if (status && status !== 'all') {
       query = query.eq('review_status', status)
     }
@@ -249,7 +326,27 @@ export async function GET(req: NextRequest) {
     return query.limit(limit + 1)
   }
 
-  const primary = await buildFeedQuery(feedSelect(true), { requirementsFilterAvailable: true })
+  // ENG-552 item 3 — only paid for when the Published filter is actually on.
+  const publishedRead: PublishedIdsRead =
+    status === 'published'
+      ? await readSociallyPublishedIds(actor.client, workspaceId)
+      : { ok: true, ids: new Set<string>() }
+
+  if (!publishedRead.ok) {
+    // Never an empty Published tab on a failed read: that reads as "nothing has ever gone out".
+    return NextResponse.json(
+      { error: 'We could not check what has gone out. Try again in a moment.' },
+      { status: 503 },
+    )
+  }
+
+  const sociallyPublishedIdSet = publishedRead.ids
+  const sociallyPublishedIds = [...sociallyPublishedIdSet]
+
+  const primary = await buildFeedQuery(feedSelect(true), {
+    requirementsFilterAvailable: true,
+    sociallyPublishedIds,
+  })
   let items = primary.data as FeedRow[] | null
   let error = primary.error
 
@@ -261,7 +358,10 @@ export async function GET(req: NextRequest) {
       '[content-feed] article_requirements_status is missing — serving the legacy select '
       + `(apply supabase/migrations/20260818_content_output_article_requirements_flag.sql): ${error.message}`,
     )
-    const fallback = await buildFeedQuery(feedSelect(false), { requirementsFilterAvailable: false })
+    const fallback = await buildFeedQuery(feedSelect(false), {
+      requirementsFilterAvailable: false,
+      sociallyPublishedIds,
+    })
     items = fallback.data as FeedRow[] | null
     error = fallback.error
   }
@@ -405,6 +505,11 @@ export async function GET(req: NextRequest) {
       format: formatSpec?.spec_name ?? 'unknown',
       formatName: formatSpec?.spec_name ?? 'Unknown Format',
       reviewStatus: item.review_status ?? 'draft',
+      // ENG-552 item 3 — whether this piece is LIVE on a social account, which `review_status`
+      // does not say and was never going to. Only resolved when the Published filter is on, so the
+      // card falls back to `reviewStatus` on the ordinary feed rather than claiming "not published"
+      // from a lookup that never ran. `null` is "we did not check", not "no".
+      sociallyPublished: status === 'published' ? sociallyPublishedIdSet.has(item.id) : null,
       // §15 R20 / KTD15 — a refusing verdict is visible IN THE FEED, not only in chat.
       //
       // An unattended automation run has no conversation to announce into, so chat alone leaves a

@@ -376,7 +376,32 @@ describe('addWorkspaceFeed — what it stores', () => {
     expect(client.inserted[0]).toMatchObject({ jurisdiction: 'GLOBAL', tier: 'global' })
   })
 
-  it('defaults the jurisdiction to UAE and normalises what an operator types', async () => {
+  it('defaults to THIS WORKSPACE\'s jurisdiction, not the constant UAE', async () => {
+    // `feed_articles.jurisdiction` is a pool boundary: `buildFeedCardsForWorkspace` selects with a
+    // bare `.eq('jurisdiction', feedJurisdictionTag(code))`. A non-AE client's own local paper
+    // stored as 'UAE' is accepted, ingests nightly, and produces zero idea cards for the workspace
+    // that added it — silently, forever. The default has to translate the same way the read does.
+    vi.mocked(safeFetch).mockResolvedValue(response(rss(2)))
+
+    const saudi = fakeClient({
+      workspace_feed_sources: { data: [feed({})], error: null },
+      compliance_workspace_config: { data: [{ jurisdiction: 'SA-CMA' }], error: null },
+    })
+    await addWorkspaceFeed(saudi, { ...base, feedUrl: 'https://paper.test/feed' })
+    expect(saudi.inserted[0]).toMatchObject({ jurisdiction: 'SA-CMA' })
+  })
+
+  it('an AE regulator code still lands on UAE, the tag feed-build reads', async () => {
+    vi.mocked(safeFetch).mockResolvedValue(response(rss(2)))
+    const uae = fakeClient({
+      workspace_feed_sources: { data: [feed({})], error: null },
+      compliance_workspace_config: { data: [{ jurisdiction: 'AE-CMA' }], error: null },
+    })
+    await addWorkspaceFeed(uae, { ...base, feedUrl: 'https://paper.test/feed' })
+    expect(uae.inserted[0]).toMatchObject({ jurisdiction: 'UAE' })
+  })
+
+  it('falls back to UAE for an unconfigured workspace, and normalises what an operator types', async () => {
     vi.mocked(safeFetch).mockResolvedValue(response(rss(2)))
 
     const noneGiven = fakeClient({ workspace_feed_sources: { data: [feed({})], error: null } })

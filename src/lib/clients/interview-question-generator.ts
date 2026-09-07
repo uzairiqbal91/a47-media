@@ -9,6 +9,7 @@ import {
 import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import { INTERVIEW_SECTION_LABEL_LIST } from '@/lib/clients/interview-sections'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { clientMetadataBlock } from './client-metadata-block'
 import {
   getOrCreateCurrentInterview,
   updateInterview,
@@ -174,12 +175,10 @@ function buildQuestionUserPrompt(
   // budget treatment (loud throw over `LENS_DOCUMENT_MAX_CHARS`, never a slice), a fixed-point
   // tag strip, and byte-intact markdown structure. The `sample_lens` tag is registered in
   // `STRIPPED_TAG_NAMES` (prompt-safety.ts) — both halves of the containment.
+  // ENG-552 item 2 — every value in this block is CLIENT-TYPED, and `guided-questions.ts` was
+  // already the one of four sites wrapping it. See `client-metadata-block.ts`.
   return `CLIENT METADATA:
-- Publication name: ${meta.publication_name}
-- Editorial owner: ${meta.editorial_owner_name ?? 'unknown'}
-- Primary beats: ${
-    meta.primary_beats.length > 0 ? meta.primary_beats.join(', ') : 'unknown'
-  }
+${clientMetadataBlock(meta)}
 
 SAMPLE_EXTRACTED_LENS (markdown):
 ${wrapDocumentContent('sample_lens', sampleMd, LENS_DOCUMENT_MAX_CHARS)}
