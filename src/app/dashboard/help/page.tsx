@@ -35,7 +35,7 @@ export default async function HelpPage() {
           </p>
         </div>
         <a
-          href="mailto:support@a47media.com"
+          href="mailto:shiwei@a47.ae"
           className="mt-5 inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:mt-0"
         >
           <Mail className="size-4" aria-hidden="true" />
