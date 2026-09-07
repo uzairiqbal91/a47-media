@@ -26,6 +26,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
+import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
@@ -370,6 +371,7 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
     temperature: 0.8,
     maxTokens: 4096,
     responseFormat: { type: 'json_object' },
+    tag: 'writer.angles',
   })
 
   const parsed = parseAIResponse(aiResponse)
@@ -584,6 +586,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     maxTokens: 6144,
     timeout: 240_000,
     responseFormat: { type: 'json_object' },
+    tag: 'writer.storyboard',
   })
 
   const parsed = parseAIResponse(aiResponse)
@@ -1225,6 +1228,7 @@ ${selectedStyleRule}
       // request up to 20 slides, widening the output this must cover.
       maxTokens: 8192,
       responseFormat: { type: 'json_object' },
+      tag: 'writer.carousel',
     })
     const copyResponse = await acceptFinalWriterCompletion(copyCompletion, copyPrompt)
 
@@ -1435,6 +1439,19 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
     let userPrompt: string
     let systemPrompt: string
     let maxTokens: number
+    /**
+     * ENG-571 — which writer model this branch asks for, set BY the branch.
+     *
+     * The first version of this swap re-derived the choice from `isTextFormat` down at the options
+     * object and claimed it "cannot disagree with which branch actually ran". It could: a text run
+     * with no `format_intent` and no text-format prompt falls through to the generic VIDEO/OTHER
+     * branch, which is a different system prompt and an 8192-token budget the bake-off never
+     * measured, and it would have been swapped too. The measurement covers the free-form branch
+     * below and nothing else, so that branch is the only one that names a model.
+     */
+    let writerModel: string | null = null
+    /** The job name on the usage meter. Also set by the branch, for the same reason. */
+    let writerTag = 'writer.unbranched'
 
     if (intent && isTextFormat) {
       // FREE-FORM TEXT (#369): honor the operator's requested format verbatim
@@ -1442,6 +1459,12 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // fixed spec. The description comes from runs.metadata.format_intent.
       systemPrompt = GENERATE_FREEFORM_TEXT
       maxTokens = getFreeformTextMaxTokens(intent.words)
+      // The ONE branch the ENG-571 writer bake-off measured, on 20 real client articles: 13.5s
+      // typical against 36.0s, 30.1s at the tail against 101.6s, and the publish gate's verdict on
+      // the drafts. Thinking off because `getFreeformTextMaxTokens` was sized for a model that does
+      // none, and a reasoning model spends that budget thinking instead of writing.
+      writerModel = WRITER_TEXT_MODEL
+      writerTag = 'writer.article'
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
       // PRECEDENCE: the operator's number, then the lens's, then nothing.
@@ -1515,10 +1538,12 @@ ${JSON.stringify(storyboard, null, 2)}
 ${NO_MODEL_SOURCES_BLOCK_RULE}`,
       })
 
+    // Audio deliberately keeps the shared default: only the text writer was measured.
     } else if (audioPrompt && isAudioFormat) {
       // AUDIO FORMAT: Use format-specific audio prompt
       systemPrompt = audioPrompt
       maxTokens = getAudioFormatMaxTokens(format.spec_name)
+      writerTag = 'writer.audio'
 
       const isMultiArticle = !!(format.spec_details as Record<string, unknown>)?.multi_article
 
@@ -1624,6 +1649,9 @@ Using the storyboard as your narrative outline, produce a word-for-word broadcas
       // these through it would flatten a structured output four formats and their consumers rely on.
       systemPrompt = textPrompt
       maxTokens = getTextFormatMaxTokens(format.spec_name)
+      // Structured text (LinkedIn post and friends) — a different prompt and a different JSON
+      // contract from the free-form branch, and not measured. Stays on the shared default.
+      writerTag = 'writer.text-format'
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
       const angleContext = await fetchSelectedAngleContext(client, runId, run.selected_angle_index)
@@ -1722,6 +1750,10 @@ ${JSON.stringify(format.spec_details, null, 2)}`,
       // VIDEO / OTHER: Generic content generation
       systemPrompt = GENERATE_CONTENT
       maxTokens = 8192
+      // Reached by video and carousel runs, and by a text run carrying neither a `format_intent`
+      // nor a text-format prompt. Previously recorded to the meter as `writer.article`, which put
+      // every video generation in the bucket the writer's cost and latency were cut on.
+      writerTag = 'writer.generic'
 
       userPrompt = `
 ${protectedTopicPrompt}
@@ -1793,6 +1825,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
       maxTokens,
       timeout: 240_000,
       responseFormat: { type: 'json_object' as const },
+      // ENG-571 — both of these are set by the branch that ran, not re-derived here. Five branches
+      // share this one object, so anything computed at this line is a guess about which one it is.
+      tag: writerTag,
+      ...(writerModel ? { model: writerModel, reasoning: NO_REASONING } : {}),
     }
     // ONE injection for all five writer branches above (free-form text, both audio shapes, fixed
     // text, generic), because the gate below judges all five the same way and a copy per branch is
@@ -2274,6 +2310,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
                 temperature: 0,
                 maxTokens,
                 timeout: 240_000,
+                // Named for the job, not for "not the others". `tag` is the dimension every cost
+                // and latency read is cut on, and a bucket called `other` cannot be cut on at all —
+                // especially beside `writer.repair`, which is a DIFFERENT repair pass.
+                tag: 'writer.requirements-repair',
               },
             )
             if (repair.finishReason !== 'stop') {

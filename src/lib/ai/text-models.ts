@@ -1,0 +1,172 @@
+/**
+ * ENG-571 — which model runs which text job, and the measurement that chose it.
+ *
+ * Before this file every job picked its model inline, and most picked nothing at all and inherited
+ * `callOpenRouter`'s Sonnet 4.5 default. That made the question "what would change if we moved off
+ * Sonnet?" unanswerable without reading thirty call sites, and it makes a rollback a thirty-file
+ * diff. One constant per job, each carrying its evidence, so the whole swap is one file to read and
+ * one file to revert.
+ *
+ * ── How these were chosen ──
+ * Every figure below was measured on 2026-09-07 by replaying real production inputs through these
+ * same production functions: real client articles, real operator briefs, real research pages.
+ * `n` is real cases. Costs are OpenRouter's own per-call figures, not price-list estimates. Where
+ * the output is prose, two AI judges from rival labs compared it against Sonnet 4.5's output in
+ * BOTH orderings and only self-consistent pairs were counted. Detail: Linear ENG-571.
+ *
+ * ── The rule that cost the most to learn ──
+ * Judge the reading wherever the output is prose. A deterministic score reversed twice on this
+ * ticket: `enhance-video-prompt` looked like a clear win for the cheapest model until the prose was
+ * read, and `caption-fit` scored a model 100% on "fits the limit" when all twelve of its captions
+ * were cut off mid-word. A length or format score is not a quality score.
+ *
+ * ── A caveat the reader is owed ──
+ * The operator's own blind review of ten writer pairs did NOT reproduce the judges' preference: he
+ * chose the replacement in 5 of 10 and agreed with the judge on 4 of 9. He elected to ship anyway.
+ * The writer swap therefore rests on the publish gate and the judges, not on human confirmation.
+ * If article quality complaints appear, {@link WRITER_TEXT_MODEL} is the first thing to revert.
+ */
+
+import type { OpenRouterReasoning } from './openrouter'
+
+/**
+ * Thinking off, for models that bill it as output and spend the `max_tokens` budget on it.
+ *
+ * Sonnet 4.5 emits no reasoning tokens, so every budget in this repo predating reasoning models was
+ * sized for a model that does none. On `gpt-5.6-terra` the switch is the difference between a job
+ * that works and one that truncates: on captions, 11 of 12 usable with it against 8 of 12 without,
+ * at half the latency and 42% of the cost.
+ *
+ * ⚠ Not universally available — `google/gemini-3.8-flash` refuses it with HTTP 400. Only attach it
+ * to a model where it has been measured.
+ */
+export const NO_REASONING: OpenRouterReasoning = { effort: 'none' }
+
+/**
+ * Writing an article. `src/lib/automation/pipeline.ts`, the `isTextFormat` branches only.
+ *
+ * The slowest model call in the platform, and it sits inside `generate_full_pipeline`, which is what
+ * a chat reply spends its time waiting on. Measured against Sonnet 4.5, n = 19–20 per arm:
+ *
+ * | | Sonnet 4.5 | this |
+ * |---|---|---|
+ * | typical | 36.0s | **13.5s** |
+ * | slow one in ten | 101.6s | **30.1s** |
+ * | cost per draft | $0.0639 | $0.0417 |
+ * | completed | 100% | 100% |
+ * | passes `checkClaims`, the publish gate | **14 of 19** | **20 of 20** |
+ * | preferred by two independent judges | 9 | **52** |
+ *
+ * ⚠ The publish-gate row was first published as "2 of 5 against 13 of 13". That was wrong, and the
+ * error was in the harness, not the models: the gate ran four drafts at once against a spend meter
+ * that could not tell them apart, quadruple-counted the cost, hit its ceiling at a quarter of the
+ * real spend and stopped — leaving 54 of 115 drafts unjudged, including every draft of the arm being
+ * recommended. Re-run sequentially it is 14 of 19 against 20 of 20. Terra still wins, and wins
+ * cleanly, but Sonnet 4.5 is a 74% pass rate rather than the 40% first reported.
+ *
+ * The publish-gate row is the one that matters and it is not a matter of taste: both judge families
+ * name the same defect in Sonnet's drafts, which is that it **invents figures** — specific,
+ * checkable, wrong numbers in a regulated finance client's article, and attributions to reports the
+ * sources never mention. `claude-opus-5`, judging against its own family, still preferred this model
+ * 20–6.
+ *
+ * ⚠ Audio stays on Sonnet 4.5: only the text writer was measured, and the two share one options
+ * object at the call site. Do not widen this without measuring the audio branches.
+ */
+export const WRITER_TEXT_MODEL = 'openai/gpt-5.6-terra'
+
+/**
+ * Shortening a caption to a hard character limit. `src/lib/social/rewrite-caption.ts`.
+ *
+ * Measured on 12 real captions, where "usable" means under the limit AND the model stopped on its
+ * own rather than being cut off:
+ *
+ * | | Sonnet 4.5 | this |
+ * |---|---|---|
+ * | usable | **2 of 12** | **11 of 12** |
+ * | typical | 3.3s | 2.3s |
+ * | cost | 1.00× | 0.55× |
+ * | preferred by two independent judges | 0 | **17** |
+ *
+ * Faster, cheaper and 5.5× more likely to return something postable, with no judge verdict the
+ * other way. The gap in practice is wider still: `rewrite-caption.ts` DISCARDS a rewrite that is
+ * still over the limit and blunt-clips the original instead, so five of every six Sonnet rewrites
+ * are billed and thrown away. Per caption actually posted this is roughly nine times cheaper.
+ */
+export const CAPTION_FIT_MODEL = 'openai/gpt-5.6-terra'
+
+/**
+ * Turning an operator's idea into a video prompt. `src/app/api/ai-videos/enhance-prompt/route.ts`.
+ *
+ * Measured on 20 real operator briefs: same typical speed (6.1s against 5.5s), a better tail (7.5s
+ * against 8.7s), **31% of the cost**, and preferred **31–5** by two independent judges — Opus 16–2,
+ * Sol 15–3 — as the more filmable prompt, naming framing, timing, lighting and the closing beat
+ * where Sonnet leaves the shot vague.
+ *
+ * This job was decided wrong twice before this. It first went to the cheapest model on deterministic
+ * scores alone; reading the prose reversed that to "keep Sonnet"; and "keep Sonnet" was itself only
+ * ever a verdict against that one cheap challenger. A keep is scoped to the challengers you ran.
+ *
+ * ⚠ Measured on the Seedance prompt shape. The same call also serves Kling and Wan, which differ in
+ * their system prompt but not in the job, and they move with it.
+ */
+export const VIDEO_PROMPT_MODEL = 'openai/gpt-5.6-terra'
+
+/**
+ * "Is this page actually about the topic?" — `src/lib/ai/source-quality.ts`.
+ *
+ * Runs on every research source the platform keeps. Measured on 30 real sources: 1.4× faster, 71% of
+ * the cost, agrees with Sonnet 4.5 87% of the time, and on the four disagreements it was **never the
+ * stricter one**. That last figure is the one that matters, because this check throws a source away
+ * when it is unsure, so a slightly harsher model quietly loses research nobody sees.
+ *
+ * Fast because it barely thinks: 3 tokens of silent reasoning against Grok's 603 on the same
+ * question. It is left with reasoning ON — the measurement was taken that way and the job is well
+ * inside its 25s budget either way.
+ */
+export const RELEVANCE_JUDGE_MODEL = 'openai/gpt-5.6-terra'
+
+/**
+ * The three small background jobs, all previously on Haiku 4.5.
+ *
+ * Haiku is $85/month over 69,000 requests and none of these needs a large model. The same model wins
+ * all three for the same reason: it does no silent thinking, so it answers immediately and bills
+ * almost nothing. Each emits tags or a one-word verdict, so there is no prose here to be worse at —
+ * which is why these three are safe on deterministic scores alone.
+ *
+ * - **source-verify** ("does this page back up the topic?", n=30): 1.16× faster, **0.28× cost**,
+ *   agrees 87%, and **+2/−1 on strictness** — the only candidate as strict as Haiku. Worth ≈$60/mo
+ *   on its own, the largest of the small-job wins.
+ * - **article tagging** (n=25): 1.23× faster, 0.36× cost, 100% valid tag arrays.
+ * - **needs-search** (n=25): 1.09× faster, 0.26× cost, 100% well-formed, agrees 80%.
+ *
+ * ⚠ Deliberately NOT a change to `HAIKU_MODEL`. It had seven readers; these three moved and the
+ * other FOUR were never measured, so they stay on Haiku: chat-preference distillation
+ * (`chat-preferences/distill.ts`), rule proposal (`learning/propose-rule.ts`), carousel copy fit
+ * (`content/carousel-copy-fit.ts`) and span rewriting (`content/slop/rewrite-span.ts`). Editing the
+ * shared constant would have moved all seven on evidence covering three.
+ */
+export const SMALL_JOB_MODEL = 'google/gemini-3.5-flash-lite'
+
+/*
+ * ── Jobs deliberately NOT moved ──
+ *
+ * Recorded here so the next reader does not re-derive them.
+ *
+ * - **The chat assistant** keeps `anthropic/claude-sonnet-4.5`. It already has the fastest first
+ *   word of any candidate (2,844ms), and the model is only 6–11% of a chat turn — the wait is
+ *   `research_topic` and `generate_full_pipeline`, not the model. Prompt caching, not a swap, is
+ *   what makes it cheaper: ~$144/month with no model change at all.
+ * - **The red-line judge** keeps Sonnet 4.5. Every stronger reader refuses far more clean client
+ *   work: on 40 articles `gpt-5.6-sol` raised false alarms on 95% against Sonnet's 40%. ENG-438
+ *   found the same thing at n=130. A better judge refuses more work, not less.
+ * - **The claim check** keeps `anthropic/claude-opus-5`. A calibrated gate whose whole line is
+ *   $9.64/month; Sol would have blocked 8 of 10 publishable articles.
+ * - **The audio writer** keeps Sonnet 4.5 — unmeasured, see {@link WRITER_TEXT_MODEL}.
+ *
+ * Rejected outright as general replacements: **Grok 4.6** (77 seconds on a caption against a 20s
+ * budget, hand-verified), **GPT-5.6 Sol** (the worst judge tested, and slow), **Qwen 3.8 Flash**
+ * (OpenRouter's shared Alibaba pool refused 36–73% of requests), **Gemini 3.8 Flash** (cannot be
+ * told to stop thinking, so it truncates and the provider refuses the fix), and **Claude Sonnet 5**,
+ * which was worse than Sonnet 4.5 on every job it was tested on.
+ */

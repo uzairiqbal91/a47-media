@@ -127,6 +127,7 @@ export async function checkGuidelineAgainstLens(input: {
          */
         maxRetries: 1,
         responseFormat: { type: 'json_object' },
+        tag: 'judge.lens-coherence',
       },
     )
   } catch (err) {

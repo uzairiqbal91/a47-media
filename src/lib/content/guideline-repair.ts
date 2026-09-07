@@ -130,6 +130,7 @@ ${wrapDocumentContent('current_payload', args.body, args.maxTokens * REPAIR_DOCU
       temperature: 0,
       maxTokens: args.maxTokens,
       timeout: args.timeoutMs ?? 120_000,
+      tag: 'writer.repair',
     })
   } catch (error) {
     return {

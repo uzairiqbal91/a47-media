@@ -132,6 +132,7 @@ Score each article 0-10 for relevance to the topic description above.`
       temperature: 0.3,
       maxTokens: 2048,
       responseFormat: { type: 'json_object' },
+      tag: 'automation.article-select',
     })
 
     const parsed = parseAIResponse(response)
