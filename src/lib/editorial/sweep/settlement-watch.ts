@@ -221,7 +221,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
       `there is no execution path for the format "${item.format}"`)
   }
 
-  const verdict = checkFormat(output, expected)
+  const verdict = checkFormat(output, expected, slideCountFor(item))
   if (!verdict.ok) {
     await recordEvent(ctx.service, {
       planId: entry.plan.id,
@@ -243,6 +243,27 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
       `we asked for ${formatSentence(expected, slideCountFor(item))} and got ${verdict.got}`,
     )
     return failed === 'failed' ? 'format_mismatch' : failed
+  }
+
+  // ENG-552 item 5 — the right shape, a different length. Recorded and the piece goes out.
+  //
+  // Written BEFORE the approval and the `made` flip, so a crash between them leaves a divergence
+  // recorded for a piece that is redone rather than a piece that went out with no record of it.
+  // `recordEvent` swallows its own failures, so this cannot cost the settlement either way.
+  if (verdict.slideCountDivergence) {
+    await recordEvent(ctx.service, {
+      planId: entry.plan.id,
+      itemId: item.id,
+      workspaceId: entry.plan.client_workspace_id,
+      eventType: 'slide_count_divergence',
+      actorKind: 'system',
+      payload: {
+        requested: verdict.slideCountDivergence.requested,
+        delivered: verdict.slideCountDivergence.delivered,
+        content_output_id: output.id,
+        headline: item.headline,
+      },
+    })
   }
 
   // Approval BEFORE the `made` flip, deliberately. A crash between the two leaves the item still
@@ -341,6 +362,18 @@ export interface FormatVerdict {
   /** What we actually got, in plain words, for the failure message and the event payload. */
   got: string
   code: typeof FAILURE_REASONS.formatMismatch | typeof FAILURE_REASONS.carouselQa
+  /**
+   * ENG-552 item 5 — set when the piece is the right SHAPE but a different length.
+   *
+   * NEVER makes `ok` false. The slide count was unenforced entirely (a carousel passed on "two or
+   * more"), and the message already quoted the number the check ignored — but the only mechanism
+   * available was `format_mismatch`, which FAILS the item, and binning a rendered carousel one
+   * slide short destroys work that is basically fine.
+   *
+   * So it is recorded and the piece goes out. Absent when the count matched, so a caller can tell
+   * "as asked" from "close enough" without re-deriving it.
+   */
+  slideCountDivergence?: { requested: number; delivered: number }
 }
 
 /**
@@ -358,7 +391,17 @@ export interface FormatVerdict {
  * `carouselRequiresQaEvidence` / `carouselQaHasHardBlocker`, unchanged and shared with the two HTTP
  * publish surfaces — this unit does not get its own opinion about carousel quality.
  */
-export function checkFormat(output: OutputProbe, expected: ExecutableFormat): FormatVerdict {
+export function checkFormat(
+  output: OutputProbe,
+  expected: ExecutableFormat,
+  /**
+   * ENG-552 item 5 — the slide count the plan ASKED for.
+   *
+   * The verdict reports a shortfall in {@link FormatVerdict.slideCountDivergence}; it never turns
+   * one into `ok: false`. See that field for why.
+   */
+  requestedSlides?: number,
+): FormatVerdict {
   const images = Array.isArray(output.generated_image_urls)
     ? (output.generated_image_urls as unknown[]).filter(
         (url): url is string => typeof url === 'string' && url.trim().length > 0,
@@ -401,7 +444,21 @@ export function checkFormat(output: OutputProbe, expected: ExecutableFormat): Fo
     }
   }
 
-  return { ok: true, got: `${images.length} rendered slides`, code: FAILURE_REASONS.formatMismatch }
+  // ENG-552 item 5. Carousels only: a `single_card` is exactly two by definition and is already
+  // enforced above, so a "divergence" there would be the mismatch this block is not about.
+  const divergence =
+    expected !== 'single_card'
+      && typeof requestedSlides === 'number'
+      && images.length !== requestedSlides
+      ? { requested: requestedSlides, delivered: images.length }
+      : undefined
+
+  return {
+    ok: true,
+    got: `${images.length} rendered slides`,
+    code: FAILURE_REASONS.formatMismatch,
+    ...(divergence ? { slideCountDivergence: divergence } : {}),
+  }
 }
 
 function describeOutput(images: number, slides: number, videoUrl: string | null): string {

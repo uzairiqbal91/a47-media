@@ -381,3 +381,111 @@ describe('the settlement watch (ENG-534)', () => {
     })
   })
 })
+
+
+/**
+ * ENG-552 item 5 — the right shape, a different length.
+ *
+ * The slide count was unenforced entirely: a carousel passed on "two or more", so asking for six
+ * and getting three was accepted silently, while the failure MESSAGE already quoted the number the
+ * check ignored.
+ *
+ * It is recorded and NOT failed (Andre's call, 2026-09-07). The only mechanism available was
+ * `format_mismatch`, which fails the item, and binning a rendered carousel one slide short destroys
+ * work that is basically fine.
+ */
+/**
+ * ENG-552 item 5 — the WIRING, asserted end to end.
+ *
+ * `checkFormat` learning the requested count is worth nothing if settlement never passes it. This
+ * test failed against the call site before it was changed, which the unit tests above could not:
+ * they call the function directly, so removing the argument at the call site left them all green.
+ */
+describe('the settlement watch records a slide-count divergence', () => {
+  it('records the event and STILL marks the piece made', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      // The plan asked for six; the fixture renders seven.
+      items: [making({ slide_count: 6 })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [carousel()],
+    })
+
+    await runSettlementWatch(await buildContext(db))
+
+    const divergence = eventsOfType(db, 'slide_count_divergence')
+    expect(divergence).toHaveLength(1)
+    expect(divergence[0].payload).toMatchObject({ requested: 6, delivered: 7 })
+
+    // The whole point of option B: it is recorded, not punished.
+    expect(eventsOfType(db, 'made')).toHaveLength(1)
+    expect(eventsOfType(db, 'format_mismatch')).toHaveLength(0)
+  })
+
+  it('records nothing when the piece is the length that was asked for', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making({ slide_count: 7 })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [carousel()],
+    })
+
+    await runSettlementWatch(await buildContext(db))
+
+    expect(eventsOfType(db, 'slide_count_divergence')).toHaveLength(0)
+    expect(eventsOfType(db, 'made')).toHaveLength(1)
+  })
+})
+
+describe('checkFormat — the requested slide count', () => {
+  const carousel = (images: number) => ({
+    id: 'co-1',
+    generated_image_urls: Array.from({ length: images }, (_, i) => `https://img/${i}.png`),
+    carousel_copy: { slides: Array.from({ length: images }, () => ({ text: 'x' })) },
+    video_url: null,
+  }) as never
+
+  it('reports a shortfall WITHOUT failing the piece', () => {
+    const verdict = checkFormat(carousel(3), 'carousel', 6)
+
+    expect(verdict.ok).toBe(true)
+    expect(verdict.slideCountDivergence).toEqual({ requested: 6, delivered: 3 })
+  })
+
+  it('reports an OVERSHOOT too — the plan is the request either way', () => {
+    const verdict = checkFormat(carousel(8), 'carousel', 6)
+
+    expect(verdict.ok).toBe(true)
+    expect(verdict.slideCountDivergence).toEqual({ requested: 6, delivered: 8 })
+  })
+
+  it('says nothing when the count matched', () => {
+    const verdict = checkFormat(carousel(6), 'carousel', 6)
+
+    expect(verdict.ok).toBe(true)
+    expect(verdict.slideCountDivergence).toBeUndefined()
+  })
+
+  it('still FAILS a carousel that is not a carousel at all', () => {
+    // The divergence is additive. A one-image "carousel" is the wrong shape, and that stays fatal.
+    const verdict = checkFormat(carousel(1), 'carousel', 6)
+
+    expect(verdict.ok).toBe(false)
+    expect(verdict.slideCountDivergence).toBeUndefined()
+  })
+
+  it('does not report a divergence for a single_card', () => {
+    // Two by definition, and already enforced exactly. A "divergence" there would be the mismatch
+    // this is not about.
+    const verdict = checkFormat(carousel(2), 'single_card', 6)
+
+    expect(verdict.ok).toBe(true)
+    expect(verdict.slideCountDivergence).toBeUndefined()
+  })
+
+  it('is unchanged when no count is supplied', () => {
+    expect(checkFormat(carousel(3), 'carousel').slideCountDivergence).toBeUndefined()
+  })
+})

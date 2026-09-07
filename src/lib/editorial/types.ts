@@ -232,6 +232,19 @@ export const PLAN_EVENT_TYPES = [
    * could not use the footage; the payload carries the stage and the reason in plain words.
    */
   'format_fallback',
+  /**
+   * ENG-552 item 5: the piece is the RIGHT SHAPE but a different length from the one the plan asked
+   * for — a carousel of five where six was requested.
+   *
+   * Deliberately not a `format_mismatch`, which FAILS the item. A rendered carousel one slide short
+   * is work that is basically fine, and destroying it would be a worse answer than the divergence
+   * it punishes. Andre's call, 2026-09-07: record it, do not fail it.
+   *
+   * A separate event type rather than a payload flag on `format_fallback`, because that one means
+   * "we made a different KIND of thing" and its notification tells a client their reel became a
+   * carousel. This one changes nothing a client needs to act on.
+   */
+  'slide_count_divergence',
   'format_mismatch',
   /**
    * ENG-534: `content_outputs.review_status` was stamped `approved` from the decision ALREADY on
