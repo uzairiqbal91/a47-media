@@ -411,6 +411,7 @@ async function runJudgeTrials(
       model: args.model,
       // Omitted for every shipped configuration → judgeGrounded's 15s default, unchanged.
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
+      tag: 'judge.claim-check',
     })
 
   const results = await Promise.all(Array.from({ length: config.judgeTrials }, one))

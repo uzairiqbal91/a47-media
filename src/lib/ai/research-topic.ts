@@ -5,8 +5,8 @@ import {
   parseAIResponse,
   sanitizeForPrompt,
   GROK_SEARCH_MODEL,
-  HAIKU_MODEL,
 } from '@/lib/ai'
+import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
@@ -41,7 +41,11 @@ import {
 } from '@/lib/ai/research-ranking'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
-import { readOperatorUrls, type OperatorUrlRead } from '@/lib/ai/read-operator-url'
+import {
+  readOperatorUrls,
+  type OperatorUrlRead,
+  type OperatorVideoReader,
+} from '@/lib/ai/read-operator-url'
 // ENG-276 — the quality gate's primitives. Pure module plus one judge call; no cycle back to here.
 import {
   RELEVANCE_JUDGE_FAILED,
@@ -542,7 +546,7 @@ async function grokSearch(
     // Bounded per-caller: the research route passes a short timeout + a single retry so a Tavily
     // outage that falls through here fails FAST and graceful; brand deep-research passes nothing and
     // keeps callOpenRouter's generous 180s/3-retry defaults.
-    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, ...completionOptions },
+    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, tag: 'search.grok-fallback', ...completionOptions },
   )
   const parsed = parseAIResponse(raw)
   if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
@@ -822,7 +826,11 @@ export async function findVerifiedResearchSources(
     const result = await deps.verify({
       candidates,
       topic,
-      model: HAIKU_MODEL,
+      // ENG-571 — 1.16x faster, 0.28x the cost, agrees 87%, and the ONLY candidate no stricter than
+      // Haiku (+2/-1 on 30 real sources). Strictness is the axis that matters here: this check drops
+      // a source when it is unsure, so a harsher model quietly loses research nobody sees. ~$60/mo,
+      // the largest of the small-job wins.
+      model: SMALL_JOB_MODEL,
       budget,
       signal: AbortSignal.timeout(Math.max(1_000, remainingMs)),
       ...(remainingMs < PER_SOURCE_TIMEOUT_MS
@@ -1799,6 +1807,15 @@ export async function researchTopicToArticle(params: {
    * another client's research.
    */
   workspaceId?: string | null
+  /**
+   * ENG-568 — the video adapter for pasted TikTok / Instagram reel / YouTube links.
+   *
+   * OPTIONAL, and its absence is the pre-ENG-568 behaviour: those hosts are refused by the
+   * social-host rule with the honest "attach a screenshot" message. Only the agent chat path
+   * supplies one, because reading a video is METERED and needs an actor to bill — the automation
+   * pipeline and the Studio search route pass none and are unchanged.
+   */
+  videoReader?: OperatorVideoReader
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -1918,7 +1935,12 @@ export async function researchTopicToArticle(params: {
     // The shared `fetchBudget` matters MORE here than on the search path: a post plus the one link
     // it points at is two fetches per pasted URL, so the call-counting rate limit sees even less of
     // the real fan-out and the byte cap is what actually bounds it.
-    const reads = flattenReads(await readOperatorUrls(sourceUrls, { budget: fetchBudget }))
+    const reads = flattenReads(await readOperatorUrls(sourceUrls, {
+      budget: fetchBudget,
+      // ENG-568 — absent for every caller but agent chat, which is what keeps a pasted video a
+      // refusal everywhere it has always been one.
+      ...(params.videoReader ? { videoReader: params.videoReader } : {}),
+    }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
     // piece: with no excerpt for a source they named, there is nothing honest to cite.
@@ -2109,7 +2131,13 @@ export async function researchTopicToArticle(params: {
   // it at the gate. Two answers to one question, and the warning was the permissive one.
   const socialOnly =
     survivors.length > 0 &&
-    !hasNonSocialSource(survivors.map((sv) => ({ url: sv.finalUrl || sv.candidate.url })))
+    // ENG-568 — the class travels with the URL here, or this warning and the publish gate would
+    // answer the same question differently: the gate reads `content_outputs.sources`, which carries
+    // `source_class`, so a video-only set would be flagged at publish while the chat said nothing.
+    !hasNonSocialSource(survivors.map((sv) => ({
+      url: sv.finalUrl || sv.candidate.url,
+      source_class: sourceClassOfSurvivor(sv),
+    })))
   if (survivors.length === 0) {
     // Every survivor lacked a citable url/title, so nothing can be persisted for U8 to judge. Writing
     // an article from them would ship a factual piece with an empty `sources` array — unpublishable
@@ -2132,6 +2160,7 @@ export async function researchTopicToArticle(params: {
     // default 180s timeout + default retries could blow the route budget, so cap synthesis well
     // under it. Deeper deadline-threading into verifySources is a separate follow-up.
     timeout: 40_000,
+    tag: 'research.synthesis',
   })
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {
@@ -2491,6 +2520,19 @@ async function loadReusableArticle(
     },
     search_fill_target: Math.max(0, MAX_CITED_SOURCES - sourceUrls.length),
     pinned_urls: sourceUrls,
+    // ENG-176 U8 / ENG-568 — RECOMPUTED here, from the same persisted rows the publish gate reads.
+    //
+    // Reuse is not skipped for pinned URLs: a pasted-URL ask is matched on those URLs too. So the
+    // SECOND time anyone asks for a piece from the same video, this rebuild is what the caller gets
+    // — and without this line it came back with no `unverified_reason` at all, which reads as
+    // "corroborated". The first ask was correctly unverified and the identical second one published
+    // as verified fact. Everything needed is already in hand two statements above.
+    ...(sources.length > 0 && !hasNonSocialSource(sources.map((src) => ({
+      url: src.url,
+      ...(src.source_class ? { source_class: src.source_class } : {}),
+    })))
+      ? { unverified_reason: 'social_only' as const }
+      : {}),
   }
 }
 

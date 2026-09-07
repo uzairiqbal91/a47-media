@@ -59,6 +59,7 @@ vi.mock('@/lib/content/guideline-check-pass', async (importOriginal) => ({
 }))
 
 import { callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
+import { WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { generateContentForRun } from '@/lib/automation/pipeline'
 import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
@@ -119,6 +120,14 @@ function makeArticleClient(options: {
   writerOutput: unknown
   requirements?: ArticleRequirements | null
   insertErrors?: Array<{ code?: string; message?: string } | null>
+  /**
+   * ENG-571 — defaults to the article shape every other case here uses. Only the model-wiring
+   * cases below pass 'audio', to prove the writer swap did NOT follow the text branch's options
+   * object into the audio branch it shares.
+   */
+  modality?: 'text' | 'audio'
+  /** Pass `null` to drop `format_intent`, which routes a text run to the generic branch. */
+  formatIntent?: null
 } ) {
   const runUpdates: Array<Record<string, unknown>> = []
   const contentInserts: Array<Record<string, unknown>> = []
@@ -128,7 +137,11 @@ function makeArticleClient(options: {
   const run = {
     id: RUN_ID,
     metadata: {
-      format_intent: { modality: 'text' as const, description: 'a long-form article', textKind: 'article' as const },
+      format_intent: options.formatIntent === null
+        ? undefined
+        : options.modality === 'audio'
+          ? { modality: 'audio' as const, description: 'a short audio script' }
+          : { modality: 'text' as const, description: 'a long-form article', textKind: 'article' as const },
       generation_context: {
         protectedTopic: TOPIC,
         researchPosture: 'evergreen',
@@ -160,7 +173,12 @@ function makeArticleClient(options: {
       writer_constraints_confirmed_by_name: armed ? 'Andre' : null,
       lenses: { id: 'lens-1', name: 'House' },
     },
-    format_specs: { id: 'fs-1', spec_name: 'Custom Text', format: 'text', spec_details: {} },
+    format_specs: options.modality === 'audio'
+      // `audioPrompt` is looked up BY SPEC NAME (`getAudioFormatPrompt`), so an audio modality on a
+      // text spec falls through to the generic branch instead. Reaching the audio branch takes a
+      // real audio spec name.
+      ? { id: 'fs-1', spec_name: 'Audio Short', format: 'audio', spec_details: {} }
+      : { id: 'fs-1', spec_name: 'Custom Text', format: 'text', spec_details: {} },
     news: {
       id: 'news-1',
       title: TOPIC,
@@ -518,5 +536,69 @@ describe('article-requirements arm: save-and-flag (ENG-326)', () => {
     }
     walk(join(process.cwd(), 'src'))
     expect(offenders).toEqual([])
+  })
+})
+
+
+/**
+ * ENG-571 — which model the writer asks for, asserted on the CALL and not on the constant.
+ *
+ * The text writer got Sonnet 4.5 by omission: the options object at this call site names no model,
+ * so `callOpenRouter`'s default filled it in. A swap made by adding a key is a swap that reverts by
+ * deleting one, silently, with every other test in this suite still green.
+ *
+ * The audio case is the one that actually needed writing. All five writer branches share ONE
+ * options object — only the meter `tag` distinguished them — so the obvious way to move the writer
+ * moves the audio script generator with it, and audio was never measured.
+ */
+describe('ENG-571 writer model wiring', () => {
+  beforeEach(() => {
+    mockWriter.mockReset()
+    mockGuidelinePass.mockReset()
+    mockGuidelinePass.mockImplementation(async (args) => compliantPass(args.body))
+    mockWriter.mockResolvedValue(completion(JSON.stringify({
+      content: { title: TOPIC, body: 'A paragraph of article body text that is long enough to resolve.' },
+    })))
+  })
+
+  it('asks for gpt-5.6-terra with thinking OFF on a text run', async () => {
+    const { client } = makeArticleClient({ writerOutput: null })
+
+    await generateContentForRun(RUN_ID, client as never)
+
+    const opts = mockWriter.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(opts?.model).toBe(WRITER_TEXT_MODEL)
+    expect(opts?.reasoning).toEqual({ effort: 'none' })
+    // `maxTokens` comes from `getFreeformTextMaxTokens`, sized for a model that does no silent
+    // thinking. Leaving reasoning on spends that budget thinking and truncates the article.
+    expect(opts?.tag).toBe('writer.article')
+  })
+
+  it('leaves the AUDIO writer on the shared default, because audio was never measured', async () => {
+    const { client } = makeArticleClient({ writerOutput: null, modality: 'audio' })
+
+    await generateContentForRun(RUN_ID, client as never)
+
+    const opts = mockWriter.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    // The tag doubles as proof the AUDIO branch is the one that ran. The first version of this test
+    // asserted only `model === undefined` and passed while landing in the generic branch, which is
+    // the same false green the swap itself nearly shipped.
+    expect(opts?.tag).toBe('writer.audio')
+    expect(opts?.model).toBeUndefined()
+    expect(opts?.reasoning).toBeUndefined()
+  })
+
+  it('leaves the GENERIC video/other branch on the shared default too', async () => {
+    // A text run carrying no `format_intent` reaches the generic branch, whose system prompt and
+    // 8192-token budget the bake-off never measured. The first cut of the swap re-derived the model
+    // from `isTextFormat` at the shared options object and would have swapped this branch as well.
+    const { client } = makeArticleClient({ writerOutput: null, formatIntent: null })
+
+    await generateContentForRun(RUN_ID, client as never)
+
+    const opts = mockWriter.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(opts?.tag).toBe('writer.generic')
+    expect(opts?.model).toBeUndefined()
+    expect(opts?.reasoning).toBeUndefined()
   })
 })

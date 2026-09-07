@@ -515,7 +515,15 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
 // ─── Step 4 — Formats and footage ────────────────────────────────────────────────────────────────
 
 export function StepFormats({ draft, patch }: StepProps) {
-  const setFootage = (index: number, next: Partial<{ handle: string; permissionNote: string }>) => {
+  const setFootage = (
+    index: number,
+    next: Partial<{
+      handle: string
+      permissionNote: string
+      readForIdeas: boolean
+      clipsAllowed: boolean
+    }>,
+  ) => {
     patch({
       clearedFootage: draft.clearedFootage.map((account, i) =>
         i === index ? { ...account, ...next } : account,
@@ -559,10 +567,12 @@ export function StepFormats({ draft, patch }: StepProps) {
       />
 
       <div>
-        <p className="text-sm font-medium text-foreground">Accounts we are cleared to use footage from</p>
+        <p className="text-sm font-medium text-foreground">Instagram accounts we watch</p>
         <p className="mb-3 text-xs text-muted-foreground">
-          Instagram handles, plus how we have permission. Clips from accounts not on this list will
-          wait for a human, and those pieces are made as carousels instead.
+          Two separate permissions per account. Reading what an account posts needs no permission and
+          only steers what we write about. Using their video in a reel does, and that is what the
+          note records. Clips from accounts not ticked for it wait for a human, and those pieces are
+          made as carousels instead.
         </p>
 
         <div className="grid gap-3">
@@ -588,20 +598,60 @@ export function StepFormats({ draft, patch }: StepProps) {
                   <X className="h-4 w-4" aria-hidden="true" />
                 </Button>
               </div>
-              <Input
-                aria-label={`How do we have permission ${index + 1}`}
-                className="mt-2"
-                placeholder="How do we have permission? e.g. written agreement, 12 Aug"
-                value={account.permissionNote}
-                maxLength={2000}
-                onChange={(event) => setFootage(index, { permissionNote: event.target.value })}
-              />
-              {account.handle.trim() && !account.permissionNote.trim() && (
-                // Not saved without a note, and said here rather than at the last screen: the
-                // playbook's hard limit is never using a clip without a recorded permission, so an
-                // account with no note is the state that limit exists to prevent.
+              {/* ENG-557 — one list, two ticks. Forcing a licence note onto an account we only
+                  want to READ would make every note worthless, including the ones that matter. */}
+              <div className="mt-2 grid gap-1.5">
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    aria-label={`Read posts for ideas ${index + 1}`}
+                    checked={account.readForIdeas}
+                    onChange={(event) => setFootage(index, { readForIdeas: event.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Read their posts for ideas.</span>{' '}
+                    <span className="text-muted-foreground">
+                      Steers what we cover. We never republish their pictures or video.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    aria-label={`We may use their clips ${index + 1}`}
+                    checked={account.clipsAllowed}
+                    onChange={(event) => setFootage(index, { clipsAllowed: event.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">We may use their clips.</span>{' '}
+                    <span className="text-muted-foreground">Needs a note below.</span>
+                  </span>
+                </label>
+              </div>
+
+              {account.clipsAllowed && (
+                <Input
+                  aria-label={`How do we have permission ${index + 1}`}
+                  className="mt-2"
+                  placeholder="How do we have permission? e.g. written agreement, 12 Aug"
+                  value={account.permissionNote}
+                  maxLength={2000}
+                  onChange={(event) => setFootage(index, { permissionNote: event.target.value })}
+                />
+              )}
+              {account.handle.trim() && account.clipsAllowed && !account.permissionNote.trim() && (
+                // Said here rather than at the last screen: the playbook's hard limit is never using
+                // a clip without a recorded permission, so an account with no note is the state
+                // that limit exists to prevent.
                 <p className="mt-2 text-xs text-destructive">
-                  Say how we have permission, or this account will not be saved.
+                  Say how we have permission, or their clips will not be saved.
+                </p>
+              )}
+              {account.handle.trim() && !account.readForIdeas && !account.clipsAllowed && (
+                <p className="mt-2 text-xs text-destructive">
+                  Tick at least one, or remove the account.
                 </p>
               )}
             </div>
@@ -613,7 +663,14 @@ export function StepFormats({ draft, patch }: StepProps) {
           variant="outline"
           className="mt-3"
           onClick={() =>
-            patch({ clearedFootage: [...draft.clearedFootage, { handle: '', permissionNote: '' }] })
+            patch({
+              clearedFootage: [
+                ...draft.clearedFootage,
+                // A new row starts as READ-ONLY. The safer default is the one that claims nothing:
+                // a licence should be an act, not what happens when a client clicks Add.
+                { handle: '', permissionNote: '', readForIdeas: true, clipsAllowed: false },
+              ],
+            })
           }
         >
           <Plus className="mr-1 h-4 w-4" aria-hidden="true" />

@@ -1,7 +1,7 @@
 ---
 title: "Reel Flashes 'ready' Mid-Generation — Empty-Array DB Default Defeats the Null-Check Guard"
 category: logic-errors
-tags: [ugc-reels, status-resolution, postgres-default, null-check, race-condition, faceless]
+tags: [ugc-reels, status-resolution, postgres-default, null-check, race-condition, faceless, guard-never-fires, producer-contract, silent-failure, retired-subsystem]
 module: UGC Reel Generator
 symptom: "Faceless reel briefly shows 'ready' (with no b-roll) while b-roll is still generating"
 root_cause: "broll_generation_ids DEFAULTs to '{}' (empty array, non-null), so the `col !== null` guard was always true and never fired"
@@ -11,6 +11,13 @@ severity: medium
 ---
 
 # Reel Flashes 'ready' Mid-Generation — Empty-Array DB Default Defeats the Null-Check Guard
+
+> **The code cited below is no longer in the tree.** UGC Reels was retired (`AGENTS.md`) and
+> `src/lib/reel/**` and `src/app/api/reels/**` have since been removed; only the `ugc_reels` table
+> and one legacy read in `src/app/api/media-library/route.ts` remain. Read every path here as
+> history — recover it from `ccd2c816`, the fix commit. Do not confuse it with
+> `src/lib/clip-reel/**`, which is a different, live feature. The lesson in **Prevention** is what
+> survives the subsystem, and it has since recurred outside the database.
 
 ## Problem
 
@@ -77,7 +84,7 @@ await serviceClient.from('ugc_reels').update({
 
 ## Prevention
 
-- **When a guard means "column not written yet," check the column's DB `DEFAULT`.** A `DEFAULT '{}'` / `DEFAULT '[]'` makes `col !== null` useless — an empty array is not null. Use `col.length > 0`, a **lifecycle/status signal**, or a genuinely nullable column with no default.
+- **A guard against "nothing" must be written against how the PRODUCER spells nothing.** Here the producer is Postgres and the spelling is fixed by the column's DB `DEFAULT`: a `DEFAULT '{}'` / `DEFAULT '[]'` makes `col !== null` useless — an empty array is not null. Use `col.length > 0`, a **lifecycle/status signal**, or a genuinely nullable column with no default. The general shape is that the contract naming the spelling of absence lives in a *different artifact from the guard* — a DDL default, a schema or ORM default, or a prompt instructing a model to write a phrase — so the guard reads correctly and still never fires. Open that artifact before trusting an emptiness check.
 - **Prefer lifecycle STATE over asset-list presence to decide "done."** The `deriving → generating_assets` transition is set atomically with the work completing, so it's a trustworthy "submitted" signal; an array's emptiness is not.
 - **Test with the real mid-generation state, not the happy path.** The fix's regression test models `status: 'deriving'` + VO done + empty b-roll list and asserts `generating_assets` (not `ready`):
 
@@ -96,4 +103,5 @@ it('does NOT flash ready while still deriving (VO done, b-roll not yet submitted
 ## Related
 
 - The paper-explainer format (which reuses `ugc_reels`) deliberately resolves its status in a **separate** `paperStatusResponse` (returns early before `resolveReelStatus`) — its cutsheet has `cuts`, not `segments`, so the UGC resolver would both flash it ready and crash `applyBrollFallback`. Same lesson: don't reuse a resolver whose invariants your format doesn't hold.
-- See `CLAUDE.md` › "UGC Reels + Paper-Explainer" for the ready-gate rule.
+- [`an-empty-string-guard-never-fires-when-the-prompt-tells-the-model-to-say-it-in-words.md`](an-empty-string-guard-never-fires-when-the-prompt-tells-the-model-to-say-it-in-words.md) — the same mechanism with a model as the producer (ENG-568, PR #828): a prompt told the model to write `(no spoken words)`, so `if (!transcript)` could never fire and a silent clip became a cited source. Fixed with a predicate matching the producer's spelling, the same move as `col.length > 0` here.
+- The `CLAUDE.md` › "UGC Reels + Paper-Explainer" ready-gate rule this doc used to cite no longer exists; `AGENTS.md` now records the retirement instead.

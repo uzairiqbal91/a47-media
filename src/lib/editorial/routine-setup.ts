@@ -89,6 +89,11 @@ import {
 } from './off-limits'
 import { readStoredFootageAccounts, stampClearedFootageAccounts } from './footage-accounts'
 import { normalizePrimaryBeats } from './primary-beats'
+import {
+  listRoutineChanges,
+  recordRoutineChanges,
+  type RoutineChangeEntry,
+} from './routine-history'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
@@ -152,6 +157,12 @@ export interface RoutineSetupContext {
   instagramUsername: string | null
   /** The publisher's own timezone if they set one, else the routine default. */
   suggestedTimezone: string
+  /**
+   * ENG-560 — what changed in these settings, newest first. Empty for a routine that does not
+   * exist yet, and empty (never absent) when the read fails: the settings are what the client came
+   * for, and a history panel must not be able to take the screen down with it.
+   */
+  history: RoutineChangeEntry[]
 }
 
 /**
@@ -174,7 +185,14 @@ export async function loadRoutineSetupContext(
     getCurrentLiveVersion(client, { workspaceId }),
   ])
 
-  const instagram = await readInstagramConnection(client, workspaceId)
+  // The history's only dependency is `routine.id`, which the `Promise.all` above already resolved —
+  // it does not depend on the Instagram read, and running them in series added two serial hops to
+  // every settings load, including the reload `addFeed` performs while the client is on step 2 with
+  // no history on screen.
+  const [instagram, history] = await Promise.all([
+    readInstagramConnection(client, workspaceId),
+    routine ? listRoutineChanges(client, routine.id) : Promise.resolve([]),
+  ])
   const suggestionSlugs = new Map<string, WorkspaceFeedSource>()
   for (const feed of feeds) suggestionSlugs.set(feed.source_slug, feed)
 
@@ -212,6 +230,7 @@ export async function loadRoutineSetupContext(
     instagramConnected: instagram.connected,
     instagramUsername: instagram.username,
     suggestedTimezone: workspace.publisherTimezone ?? ROUTINE_DEFAULTS.timezone,
+    history,
   }
 }
 
@@ -315,6 +334,13 @@ export interface SaveRoutineSetupParams {
   suggestionFeedUrls: readonly string[]
   /** Ids of the workspace's non-suggestion feeds that should be ON. */
   customFeedIds: readonly string[]
+  /**
+   * ENG-560 — the client ran the interview from the top rather than editing one answer.
+   *
+   * Recorded as its own history row, because a reset produces a BURST of `setting_changed` rows and
+   * without a marker the history reads as a dozen unrelated edits made in the same second.
+   */
+  wasReset?: boolean
   now?: Date
 }
 
@@ -384,6 +410,26 @@ export async function saveRoutineSetup(
   const upserted = await upsertRoutine(client, params.workspaceId, patch, params.actorUserId)
   if (!upserted.ok) return { ok: false, reason: upserted.reason }
 
+  // ENG-560 — the marker row, AFTER the upsert so a refused save records no reset. `upsertRoutine`
+  // has already written one `setting_changed` row per answer the reset actually moved; this says
+  // why they arrived together. Best-effort like every other history write.
+  if (params.wasReset) {
+    await recordRoutineChanges(client, {
+      routineId: upserted.routine.id,
+      workspaceId: params.workspaceId,
+      eventType: 'routine_reset',
+      actorKind: 'human',
+      actorUserId: params.actorUserId,
+      // CLIENT-ASSERTED, and recorded as such. Nothing on the server observes that the interview
+      // was run from the top — the flag is a boolean in a request body, so `curl` can stamp "setup
+      // was run again" onto an ordinary one-field edit of a table whose purpose is to make an
+      // unattended agent auditable. Marking the claim is the honest floor; deriving it server-side
+      // (comparing the incoming answers against ROUTINE_DEFAULTS) is the real fix and is not this
+      // change.
+      payload: { source: 'client_asserted' },
+    })
+  }
+
   // The four booleans as they now stand ON THE ROW, not as they arrived in the patch: the patch is
   // partial and `off_limits` is shallow-merged, so the row is the only place that knows the answer
   // to "what is off limits now". Mirroring the patch would drop any class the client did not touch.
@@ -420,6 +466,34 @@ export async function saveRoutineSetup(
     actorUserId: params.actorUserId,
     actorDisplayName: params.actorDisplayName ?? null,
   })
+
+  // ENG-560 review finding — FEEDS ARE THE CHANGE ANDRE ASKED ABOUT.
+  //
+  // The history panel says "every setting you change is listed here", and `applyFeedDelta` wrote
+  // nothing to it. A client who added two publications and dropped one opened the history and read
+  // "No changes recorded yet" — about the exact action they had just taken, and the one the whole
+  // unit was built for ("if I want to add sources or take out sources").
+  //
+  // One row for the whole delta rather than one per feed: adding four publications in a single save
+  // is one decision a client made, and four lines would bury the deadline change beside it. The
+  // migration header already names `'feeds'` as an example field value; this is what writes it.
+  const effectiveFeedChanges = feedChanges.filter((change) => change.action !== 'failed')
+  if (effectiveFeedChanges.length > 0) {
+    await recordRoutineChanges(client, {
+      routineId: upserted.routine.id,
+      workspaceId: params.workspaceId,
+      eventType: 'setting_changed',
+      actorKind: 'human',
+      actorUserId: params.actorUserId,
+      changes: [
+        {
+          field: 'feeds',
+          before: null,
+          after: effectiveFeedChanges.map((change) => `${change.action}: ${change.name}`),
+        },
+      ],
+    })
+  }
 
   return { ok: true, routine: upserted.routine, feedChanges, guideline, primaryBeats }
 }

@@ -116,6 +116,7 @@ Now produce the operational question set per the system prompt. Probes target ON
         temperature: QUESTION_GEN_TEMPERATURE,
         timeout: QUESTION_GEN_TIMEOUT_MS,
         maxRetries: QUESTION_GEN_MAX_RETRIES,
+        tag: 'onboarding.guideline-questions',
       },
     )
   } catch (err) {

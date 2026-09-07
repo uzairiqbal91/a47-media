@@ -6,11 +6,17 @@ import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import {
+  isClearedFootageAccount,
+  listRecentReelsForAccount,
+  type InstagramReelCandidate,
+} from '@/lib/clip-reel/fetch-instagram-clip'
 import type { DailyPlanItemRow, EditorialRoutineRow } from '@/types/database'
 
 import {
   CANDIDATE_SUMMARY_CHARS,
   CANDIDATE_WINDOW_HOURS,
+  FOOTAGE_CAPTION_CHARS,
   FOOTAGE_REELS_PER_ACCOUNT,
   FOOTAGE_TOTAL_BUDGET_MS,
   MAX_CANDIDATES,
@@ -27,6 +33,7 @@ import {
   type MorningLead,
   type MorningPack,
 } from './morning-pack'
+import { normalizeFootageHandle } from './footage-accounts'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
 import type { ClearedFootageAccount, PlanScanSummary } from './types'
 
@@ -47,32 +54,77 @@ import type { ClearedFootageAccount, PlanScanSummary } from './types'
  */
 
 /**
- * Footage candidates for the day — the ENG-535 seam.
+ * Footage candidates for the day — the ENG-535 seam, WIRED by ENG-557.
  *
- * ⚠ RETURNS `[]` UNTIL THE CLIP-REEL COMPOSITOR LANDS. `src/lib/clip-reel/fetch-instagram-clip.ts`
- * (`listRecentReelsForAccount`, `isClearedFootageAccount`, `resolveFootageForPick`) is ENG-535 and
- * was not on main when this was written. The seam is named and called anyway, rather than left as a
- * `// TODO` beside a missing call, because a helper with no caller is not a feature: when ENG-535
- * merges, the ONLY change here is the body of this function, and `morning-validate.ts`'s
- * clip-reel rules — which are already written and already tested — start having something to act on.
+ * ── What this was ──
  *
- * Until then the effect is visible and correct rather than hidden: no footage candidates means the
- * validator downgrades every proposed `clip_reel` to a carousel with an explicit note, which is
- * exactly what a morning with no licensed clip is supposed to do.
+ * A stub returning `[]` with a `// TODO(ENG-535)`, written before the compositor landed. ENG-535
+ * then merged and nothing came back to finish the sentence, so `listRecentReelsForAccount` shipped
+ * working and was never called: every clip_reel the agent ever proposed was silently downgraded to
+ * a carousel, and the cleared-accounts list a client fills in had never once been read.
  *
- * The contract when it is wired: at most {@link MAX_FOOTAGE_ACCOUNTS} handles, fetched in parallel,
- * {@link FOOTAGE_TOTAL_BUDGET_MS} for the lot, per-account failures tolerated (a dead handle must
- * not cost the morning), and every returned candidate re-checked against the routine's cleared list.
+ * That is the shape a named seam is supposed to prevent and did not. The seam was right; nobody
+ * came back.
+ *
+ * ── The contract, now kept ──
+ *
+ * At most {@link MAX_FOOTAGE_ACCOUNTS} handles, fetched in parallel, {@link FOOTAGE_TOTAL_BUDGET_MS}
+ * for the lot, per-account failures tolerated (a dead handle must not cost the morning), and every
+ * returned candidate re-checked against the routine's cleared list — `cleared` is what
+ * `morning-validate.ts` reads to decide whether a proposed clip_reel may stand, so it has to answer
+ * the same question the compositor's own gate will ask later, not a cached version of it.
+ *
+ * ── Cost ──
+ *
+ * Each polled account is one Apify actor run, metered per event, with the caps that already live in
+ * `fetch-instagram-clip.ts`. Five accounts once a morning per client; the budget above is the
+ * ceiling on the whole step and it gives up rather than delaying the card.
  */
 export async function loadFootageCandidates(
   _client: SupabaseClient,
   params: { routine: EditorialRoutineRow; accounts: ClearedFootageAccount[] },
 ): Promise<MorningFootageCandidate[]> {
-  if (params.accounts.length === 0) return []
-  // TODO(ENG-535): call `listRecentReelsForAccount({ handle, limit: FOOTAGE_REELS_PER_ACCOUNT })`
-  // for the first MAX_FOOTAGE_ACCOUNTS handles under a FOOTAGE_TOTAL_BUDGET_MS deadline, keep the
-  // ones `isClearedFootageAccount` still vouches for, and map each to a MorningFootageCandidate.
-  return []
+  // ENG-557 — only the accounts whose clips we may actually USE. An account watched for story
+  // ideas is not a licence, and fetching its reels here would spend an Apify run producing
+  // candidates `resolveFootageForPick` will refuse at the clearance gate anyway.
+  const licensed = params.accounts.filter((account) => account.clips_allowed !== false)
+  if (licensed.length === 0) return []
+
+  const polled = licensed.slice(0, MAX_FOOTAGE_ACCOUNTS)
+  const deadline = Date.now() + FOOTAGE_TOTAL_BUDGET_MS
+
+  // In parallel and individually caught: §8's own rule is that a clip is never worth the morning,
+  // so one dead handle must cost its own candidates and nothing else.
+  const perAccount = await Promise.all(
+    polled.map(async (account) => {
+      if (Date.now() >= deadline) return []
+      try {
+        const reels = await listRecentReelsForAccount({
+          handle: account.handle,
+          limit: FOOTAGE_REELS_PER_ACCOUNT,
+        })
+        return reels.map((reel: InstagramReelCandidate) => ({
+          id: reel.postUrl,
+          account: normalizeFootageHandle(account.handle).replace(/^@/, ''),
+          caption: (reel.caption ?? '').trim().slice(0, FOOTAGE_CAPTION_CHARS),
+          postedAt: reel.postedAt ?? null,
+          postUrl: reel.postUrl,
+          // Re-checked against the routine's list rather than trusted from the loop above: this is
+          // the field `morning-validate.ts` reads to decide whether a clip_reel may stand, and it
+          // must answer the same question the compositor's gate will ask later.
+          cleared: isClearedFootageAccount(params.routine.cleared_footage_accounts as never, account.handle),
+        }))
+      } catch (error) {
+        console.error('[morning-pack] footage listing failed', {
+          handle: account.handle,
+          error: (error as Error).message,
+        })
+        return []
+      }
+    }),
+  )
+
+  return perAccount.flat()
 }
 
 export interface AssembleMorningPackInput {

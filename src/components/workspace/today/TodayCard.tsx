@@ -352,9 +352,22 @@ export function TodayCard({
   return (
     <Shell>
       <header className="mb-4">
-        <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-          {view.historical ? 'That day' : 'Today'}
-        </p>
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            {view.historical ? 'That day' : 'Today'}
+          </p>
+          {/* ENG-560 — the door. `todaySetupHref` had two callers before this, both inside empty
+              states: "no routine yet" and "every feed is broken". So a client whose newsroom was
+              working had no way back into its own settings, which is what every "I can't change
+              the feeds / times / off-limits topics" report turned out to be. Rendered whenever a
+              routine exists, including on a historical card — the settings are not that day's. */}
+          <Link
+            href={todaySetupHref(workspaceId)}
+            className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground"
+          >
+            Routine settings
+          </Link>
+        </div>
         <h1 className="font-display text-[24px] font-bold leading-tight text-foreground lg:text-[28px]">
           {heading}
         </h1>

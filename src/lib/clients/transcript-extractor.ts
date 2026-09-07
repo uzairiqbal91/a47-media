@@ -103,6 +103,7 @@ export async function extractFromTranscript(
       {
         maxTokens: EXTRACTION_MAX_TOKENS,
         temperature: EXTRACTION_TEMPERATURE,
+        tag: 'onboarding.transcript',
       }
     )
   } catch (err) {
