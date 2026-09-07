@@ -110,8 +110,8 @@ After deploying PR #150:
 - [Multi-account key rotation](../integration-issues/byteplus-key-rotation-multi-account-scaling.md)
 - [Queue system](../integration-issues/byteplus-queue-buffer-concurrent-limit-management.md)
 - [Per-user rate limiting](../security-issues/ai-video-api-concurrency-rate-limiting.md)
-- [CDN immediate serve](../performance-issues/cdn-immediate-serve-test-results.md)
-- [Stress test timing instrumentation](../performance-issues/stress-test-600-videos-timing-instrumentation.md)
+- [CDN immediate serve](../performance-issues/ai-video-immediate-cdn-serve-background-reupload.md)
+- [BytePlus stress tests: acceptance queue and the attempt clock](../performance-issues/byteplus-stress-test-gpu-scheduling-bottleneck.md)
 
 ## Key Files
 

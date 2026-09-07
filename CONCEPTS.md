@@ -430,8 +430,26 @@ The compare-and-swap by which exactly one of several concurrent handlers takes o
 
 The claim must move the generation to a state it was not already in; swapping a state onto itself always "succeeds" and so grants every racer ownership at once. What the intermediate state is named does not matter and has changed over time — that it is *distinct* is the whole mechanism. Winning the claim proves only ownership: it says nothing about whether the completion work then succeeded, so a claim is never sufficient licence for an irreversible follow-on action such as spending the generation's one Credit refund (see Cap-and-reconcile).
 
+### Attempt clock
+The timestamp a queued job's age is measured from, reset each time the job is attempted rather than
+fixed at the row's creation. Any pass that reclaims stalled work — a stale sweep, a recovery scan, a
+reaper — has to age the *current attempt* against this, never the row's birth.
+
+The distinction is not bookkeeping. A job that retries or re-routes to a fallback is, against its
+creation time, instantly older than any reasonable staleness bound — so a recovery pass measuring
+from birth would treat a render that just started as abandoned, and fail-and-refund live work. The
+same clock is what separates queue wait from execution time when either is being measured, which is
+why it is stamped at admission rather than at submission.
+
 ### Provider concurrency ceiling
 Each video provider's own bound on simultaneous in-flight work, which the Drain and submit-time admission count per provider — one provider's activity never consumes another's headroom, because the ceilings differ by orders of magnitude (hundreds for one provider, single digits for a prepaid package on another). A single global counter cannot express both: it either over-admits into the small ceiling or starves everyone behind the saturated one.
+
+A ceiling is an **acceptance** number, not a throughput promise, and reading it as the latter is the
+recurring mistake. A provider that admits fifty submissions may run them through far fewer workers, so
+completions trickle out a couple at a time while every slot is legitimately occupied — which looks
+exactly like a local queue that is failing to parallelise. Before concluding the platform is the
+bottleneck, establish which side is holding the work: our own in-flight count against the provider's,
+measured at the same moment.
 
 Crossing a ceiling is not necessarily a rejection at submit: a provider may ACCEPT the work (a success response) and kill it asynchronously as over-limit. That failure classifies as retryable infrastructure, never a generation failure — the work returns to pending with its Credit charge held and its provider task identity cleared so the Drain resubmits it, and the user never sees a refusal for work that was simply queued too eagerly.
 
@@ -647,6 +665,31 @@ The produced piece a Run yields — its copy, caption, and the metadata describi
 
 A run may accumulate several outputs across regenerations, of which exactly one is current; readers resolve the current one rather than the newest row, and writers that attach media or move approval state must target that same one. Where the media is constitutive rather than decorative, the output lands *before* the media does — so an output existing is not evidence that the piece is finished, and treating the two as equivalent is what lets a run report success with nothing to show.
 
+### Pre-pass
+A cheap call made *before* the main generation call, whose output is folded into that call's prompt — a
+classifier deciding whether research is worth doing, a vision read of an attached image, a web lookup
+for facts the model would not know. The inverse of **Best-effort**, which runs after the thing it
+decorates and may fail without cost: a pre-pass runs first, and several may run concurrently before
+the main call begins.
+
+Its contract is to degrade to *nothing* rather than to fail. A pre-pass that errors, times out or
+returns an unusable answer contributes empty context and the main call proceeds without it, so the
+visible result is a blander output rather than an error — which means a pre-pass that has silently
+stopped working looks exactly like one that correctly decided it had nothing to add. Anything gating
+a pre-pass therefore needs its own measurement, because a gate stuck closed and a gate working
+perfectly produce the same logs.
+
+### Prompt guide asset
+A block of prompt text kept as a file and read at run time rather than compiled into the code, so a
+model's instructions can be edited without a deployment. Each one belongs to a specific generation
+target, and the instructions a model actually receives are assembled from it.
+
+Two consequences follow, and both have caught people. Editing one changes model behaviour, not
+documentation — every byte is in the live system prompt, so it is code that happens to be prose. And
+because it is resolved by path at run time, moving or deleting one breaks generation in a way no type
+check or test import will catch, which is why the project treats their location as a standing
+invariant rather than a convention.
+
 ### Best-effort
 A decorative step that runs after the thing it decorates is already committed, and whose contract is that failing costs only itself. A best-effort step never blocks the write it follows, never fails the Run, and leaves the artifact exactly as it found it — so illustration, media linking, and archival cleanup are best-effort, while a step the piece is meaningless without is constitutive and is not.
 
@@ -701,6 +744,28 @@ a fresh measurement taken at display time, which would describe whatever the tex
 A length band derived from the target and offered to an operator who has none saved, rendered as visibly provisional. It is deliberately **tighter than the range the writer's prompt states**, because a prompt range is generous on purpose — nothing counts the result — while this seeds a rule that is counted. It enforces nothing and writes nothing until the operator applies and confirms it, at which point it becomes the real confirmation-attributed band. Confirming one arms a counted rule — a breaching piece is saved, is not refused, and carries a recorded flag for a human — which is why the confirm surface states that consequence rather than treating the click as bookkeeping. A workspace that has confirmed no band is not measured for length at all, so confirming is what brings the client's pieces into the count.
 
 A client's own stated limits outrank it: where the client wrote a cap in their own guideline, that prefills the fields and no suggestion is offered.
+
+### Measured job
+A text-generation job whose model was chosen by replaying its own real production inputs against
+candidate models and comparing the results, and which therefore names that model at its own call
+site. Most other jobs name none and take the platform's shared default — not as a decision, but as
+the absence of one. Some name a model with no measurement behind it, which is the weaker case this
+term exists to separate out: naming is not measuring.
+
+The distinction is what makes a model change safe to reason about. A measured job's choice is scoped
+to the job it was measured on, so it carries the evidence that selected it and the conditions that
+would reverse it; changing it affects that job alone. The shared default is therefore never the place
+to record a choice: editing it moves every unmeasured job at once, on evidence gathered from none of
+them. The same trap sits one level down, in any model constant several jobs read and in any options
+object several branches share — a measurement covering some readers of a symbol does not license
+editing the symbol.
+
+Being measured is not the same as being settled. A job can be measured, moved, and still rest on
+weaker evidence than it looks — a human check that failed to reproduce the automated one, for
+instance — so a measured job records what would justify reverting it, not merely what justified the
+move. Distinct from the **Video model registry** and **Image model registry**, which declare the
+models a publisher may *choose between*; a measured job's model is an internal routing decision no
+publisher sees.
 
 ## Carousel rendering & QA
 
