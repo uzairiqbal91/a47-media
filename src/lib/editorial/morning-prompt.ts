@@ -33,13 +33,25 @@ import { ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
  */
 
 /**
- * The model. `anthropic/claude-sonnet-4.5` is `callOpenRouter`'s default and the model already
- * carrying the repo's other structured editorial judgements (`article-selector.ts`,
- * `guided-questions.ts`), so this call is priced and behaved like work already in production.
- * Named here rather than left implicit because the choice is recorded on `plan.context.model` and
- * an unnamed default cannot be recorded honestly.
+ * The model — ENG-552 item 6, moved off Sonnet 4.5 on Andre's call (2026-09-07).
+ *
+ * Cheaper and newer: `anthropic/claude-sonnet-5` prices at 2 in / 10 out against 4.5's 3 / 15, per
+ * the table ENG-571 measured. Recorded on `plan.context.model` for every run, so a bad week is
+ * attributable rather than argued about.
+ *
+ * ⚠ IT IS A REASONING MODEL, AND THAT IS WHY THE TWO BUDGETS BELOW MOVED WITH IT.
+ *
+ * This repo has been caught by that twice, both recorded in `grounded-judge.ts`: a completion cap
+ * of 200 disqualified every reasoning model and read as "the judge is broken" in 386 of 411 trials,
+ * and raising it to 1500 reproduced the same trap one size up on Opus 5. The failure mode is the
+ * dangerous kind — `finish_reason: "length"` with EMPTY content, which arrives as unparseable JSON
+ * and is indistinguishable from a model that answered badly.
+ *
+ * Here the same shape would cost a whole morning: an unparseable answer fails the schema, the run
+ * is recorded `failed`, and the client gets no card at all. So the switch is deliberately NOT a
+ * one-line model swap — see {@link MORNING_MAX_TOKENS} and {@link MORNING_TIMEOUT_MS}.
  */
-export const MORNING_MODEL = 'anthropic/claude-sonnet-4.5'
+export const MORNING_MODEL = 'anthropic/claude-sonnet-5'
 
 /** Low, not zero: the pick is a judgement, and a deterministic one repeats yesterday's mistake. */
 export const MORNING_TEMPERATURE = 0.3
@@ -52,7 +64,20 @@ export const MORNING_TEMPERATURE = 0.3
  * carrying an angle, a reason and seven scores, does not fit. A truncated JSON answer is not a
  * smaller plan: it fails the schema and the whole morning is recorded as `failed`.
  */
-export const MORNING_MAX_TOKENS = 10_000
+export const MORNING_MAX_TOKENS = 16_000
+
+/*
+ * ENG-552 item 6 raised this again, from 10,000, with the move to Sonnet 5.
+ *
+ * A reasoning model spends tokens THINKING before it writes, and this cap covers both. The answer
+ * alone is already large here — three picks, five backups and eight rejections, each with an angle,
+ * a reason and seven scores — so the thinking has to fit on top of a payload that was the reason
+ * for the last raise.
+ *
+ * Raising it costs nothing on a run that does not use it: `max_tokens` is a ceiling, not a target,
+ * and only tokens actually generated are billed. The asymmetry is the whole argument — too high
+ * costs nothing, too low costs the card.
+ */
 
 /**
  * The model call's own budget, inside the route's 300 s ceiling.
@@ -72,7 +97,20 @@ export const MORNING_MAX_TOKENS = 10_000
  * footage step gives up at 90 s, the scans are two vendor calls), so pack + 180 s stays clear of
  * `maxDuration = 300`.
  */
-export const MORNING_TIMEOUT_MS = 180_000
+export const MORNING_TIMEOUT_MS = 240_000
+
+/*
+ * ENG-552 item 6 raised this again, from 180 s, with the move to Sonnet 5.
+ *
+ * A reasoning model is slower per answer, and the measured runs behind the last raise were on
+ * Sonnet 4.5: A47's whole morning already took 92.3 s and 108.7 s at 40 candidates and two backups.
+ * This unit doubled the candidates, the backup target went 2 → 5, and now the model thinks first.
+ *
+ * 240 s still clears the route: pack assembly is bounded by its own budgets (footage gives up at
+ * 90 s, the scans are two vendor calls) and `maxDuration` is 300 s. That is a real margin rather
+ * than a comfortable one, so the FIRST measured mornings on Sonnet 5 should be checked against
+ * `editorial_routine_runs.finished_at - started_at` before anything else is added to this path.
+ */
 
 /** Rejections shown on the card. The playbook shows the top six; eight leaves room to rank. */
 export const MAX_REJECTED = 8

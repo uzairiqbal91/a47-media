@@ -4,6 +4,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 
 import type { MorningPack } from '../morning-pack'
 import { runMorningPlan } from '../morning-run'
+import { MORNING_MODEL } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 /**
@@ -193,7 +194,11 @@ describe('runMorningPlan — the happy path', () => {
     await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
 
     const context = db.rows('daily_plans')[0].context as Record<string, unknown>
-    expect(context.model).toBe('anthropic/claude-sonnet-4.5')
+    // ENG-552 item 6 — asserted against the CONSTANT, not a literal. This read
+    // `toBe('anthropic/claude-sonnet-4.5')`, so it failed on a deliberate model change and would
+    // have gone green again at any new hardcoded name, including one that disagreed with what the
+    // run actually sends. What matters is that the plan records the model that ran.
+    expect(context.model).toBe(MORNING_MODEL)
     expect(context.candidate_count).toBe(2)
     expect(context.credits_charged).toBe(1)
     expect(context.weekday).toBe('Monday')
