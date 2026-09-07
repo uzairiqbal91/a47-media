@@ -1,24 +1,36 @@
 /**
- * watch_video (plan 2026-07-22-005, U3 — YouTube leg / R19, R20, R22) — the "watch this video"
- * half. Mirrors the read-image-url.ts split: pure validation + the vendor orchestration live here;
- * the metered executor (deduct → try → refund) lives in agent-tools.ts.
+ * watch_video (plan 2026-07-22-005 U3 — YouTube leg; extended 2026-09-07 by ENG-565 to video
+ * BYTES) — the "watch this video" half. Mirrors the read-image-url.ts split: pure validation + the
+ * vendor orchestration live here; the metered executor (deduct → try → refund) lives in
+ * agent-tools.ts.
  *
- * ─── Why host-validate BEFORE forwarding to Gemini (AE5) ───
+ * ─── Two ways in, one prompt out ───
  *
- * Unlike read_image_url, this tool NEVER fetches the URL itself — it hands the URL to Gemini
- * (through OpenRouter, pinned to google-ai-studio) and Gemini fetches it. That is exactly why the
- * host allowlist is the security boundary: without it, the tool would be an open redirect that
- * drives Gemini to fetch an arbitrary attacker-supplied URL. So a non-YouTube host is refused HERE,
- * before any spend and before the URL is ever forwarded. The provider pin is enforced at the
- * gateway too (a wrong pin 404s — proven in the U1 spike), but the host check is what makes the
- * tool's contract "YouTube only".
+ * `analyzeYouTubeVideo(url)` hands a PUBLIC URL to Gemini and Gemini fetches it — which is exactly
+ * why the host allowlist is the security boundary: without it, the tool would be an open redirect
+ * that drives Gemini to fetch an arbitrary attacker-supplied URL. So a non-YouTube host is refused
+ * HERE, before any spend and before the URL is ever forwarded (AE5).
  *
- * YouTube-only for now; the Instagram base64 leg (U2/worker) is deferred.
+ * `analyzeVideoBytes(bytes)` sends the video itself, base64-encoded, for everything that is NOT a
+ * YouTube URL: a TikTok or Instagram clip we fetched through Apify, or a file the operator dropped
+ * into the chat. It never fetches anything — acquisition is the caller's job and happens behind the
+ * caller's own host allowlists (downloadBoundedVideo). Measured 2026-09-07: a plain https URL to an
+ * MP4 is refused by both Google providers through OpenRouter ("Cannot fetch content from the
+ * provided URL"), so bytes are the only transport, and they are pinned to google-vertex because
+ * AI Studio's request-body cap is 20,000,000 bytes (~14 MB of video) while Vertex's is
+ * 100,000,000 (~74 MB). An unpinned request routed to AI Studio and 413'd at 22 MB.
+ *
+ * Both legs return the same two text sections (`## TRANSCRIPT` / `## BREAKDOWN`) that every reader
+ * already handles; the devil review of the plan cut a structured JSON shape as premature.
  */
 
 import {
   callOpenRouterVideo,
+  GEMINI_VIDEO_FALLBACK_MODEL,
+  GEMINI_VIDEO_MODEL,
   OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO,
+  OPENROUTER_PROVIDER_GOOGLE_VERTEX,
+  type OpenRouterProviderRouting,
 } from '@/lib/ai/openrouter'
 import { WATCH_VIDEO_CREDIT_COST } from './tool-costs'
 import { WATCH_VIDEO_SYSTEM } from '@/lib/ai/youtube-prompts'
@@ -27,6 +39,31 @@ import { WATCH_VIDEO_SYSTEM } from '@/lib/ai/youtube-prompts'
  *  single image read (10–50× the input tokens) but far cheaper than generation — see the plan's
  *  cost appendix. Flat: one Gemini call, no duration lookup. */
 export { WATCH_VIDEO_CREDIT_COST }
+
+/**
+ * The most video we will base64 into one request. 70 MiB (73.4 MB) encodes to ~97.9 MB, under
+ * Vertex's measured 100,000,000-byte body cap with room for the prompt. (The probe's 73.7 MB clip
+ * became a 103 MB body and 413'd — base64 adds a third.) Anything larger must be shrunk first
+ * (prepare-video.ts) or refused — never sent and 413'd after the credits were charged.
+ */
+export const MAX_INLINE_VIDEO_BYTES = 70 * 1024 * 1024
+
+/**
+ * Above this the caller shrinks the video before sending. Not the cap — a margin: a 70 MB body plus
+ * its base64 copy plus the JSON envelope is ~240 MB of function memory, and a 15-minute clip at
+ * 480p / 2 fps / mono lands near 25 MB anyway, so shrinking costs nothing the model would miss
+ * (Gemini samples one frame per second regardless).
+ */
+export const SHRINK_ABOVE_BYTES = 40 * 1024 * 1024
+
+/** Andre's agreed scope (2026-09-07 D2): uploads and social clips up to about fifteen minutes. */
+export const MAX_VIDEO_SECONDS = 15 * 60
+
+/** D11: 200 MB at source this pass; 500 MB needs resumable uploads and is a follow-up. */
+export const MAX_SOURCE_VIDEO_BYTES = 200 * 1024 * 1024
+
+/** Platform captions are a seed, not the answer; cap what we paste so they cannot crowd the prompt. */
+const MAX_SEED_TRANSCRIPT_CHARS = 20_000
 
 /** The literal heading the model must emit; the transcript/breakdown split keys on it. */
 const BREAKDOWN_SENTINEL = '## BREAKDOWN'
@@ -50,8 +87,11 @@ const YOUTUBE_HOSTS: ReadonlySet<string> = new Set([
 
 export type WatchVideoErrorCode =
   | 'invalid_url' // not a parseable http(s) URL
-  | 'bad_host' // parseable, but not a YouTube host (AE5 refusal)
-  | 'unavailable' // YouTube says private / removed / age- or region-restricted → upstream 404
+  | 'bad_host' // parseable, but not a host we can watch (AE5 refusal)
+  | 'unavailable' // the platform says private / removed / age- or region-restricted
+  | 'too_large' // more bytes than any transport we have will carry
+  | 'too_long' // longer than the agreed fifteen minutes
+  | 'unsupported_post' // a post shape we do not read (a TikTok photo slideshow, a carousel here)
   | 'vendor_error' // any other failure from the video call
 
 export class WatchVideoError extends Error {
@@ -104,6 +144,35 @@ export function validateYouTubeUrl(raw: string): YouTubeUrlCheck {
   return { ok: true, url: parsed.toString() }
 }
 
+export type VideoTransport =
+  | { kind: 'inline' }
+  | { kind: 'shrink' }
+  | { kind: 'refuse'; code: Extract<WatchVideoErrorCode, 'too_large' | 'too_long'>; message: string }
+
+/**
+ * Decide how a video of `bytes` and (when known) `durationSeconds` reaches Gemini. Pure, so the
+ * executor's spend decision is testable without a binary: refusals here cost nothing, `shrink`
+ * means run ffmpeg first, `inline` means base64 as-is.
+ */
+export function decideVideoTransport(bytes: number, durationSeconds?: number | null): VideoTransport {
+  if (typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > MAX_VIDEO_SECONDS) {
+    return {
+      kind: 'refuse',
+      code: 'too_long',
+      message: `That video is ${Math.round(durationSeconds / 60)} minutes long; the agent can watch up to ${MAX_VIDEO_SECONDS / 60} minutes.`,
+    }
+  }
+  if (bytes > MAX_SOURCE_VIDEO_BYTES) {
+    return {
+      kind: 'refuse',
+      code: 'too_large',
+      message: `That video is ${Math.round(bytes / 1024 / 1024)} MB; the agent can take up to ${MAX_SOURCE_VIDEO_BYTES / 1024 / 1024} MB.`,
+    }
+  }
+  if (bytes > SHRINK_ABOVE_BYTES) return { kind: 'shrink' }
+  return { kind: 'inline' }
+}
+
 export interface WatchVideoAnalysis {
   /** The spoken-word transcript (empty string if the model omitted the sentinel — see splitAnalysis). */
   transcript: string
@@ -111,6 +180,8 @@ export interface WatchVideoAnalysis {
   breakdown: string
   /** The raw model reply, before the sentinel split — kept for debugging, not surfaced to the model. */
   raw: string
+  /** Which model actually answered — the pin, or the fallback after a dead-pin error. */
+  model: string
 }
 
 /**
@@ -133,11 +204,61 @@ export function splitAnalysis(raw: string): { transcript: string; breakdown: str
   return { transcript, breakdown }
 }
 
+function watchInstruction(focus?: string): string {
+  const trimmedFocus = (focus ?? '').trim()
+  return trimmedFocus
+    ? `Watch this video. Pay special attention to: ${trimmedFocus}. Still return BOTH the "## TRANSCRIPT" and "## BREAKDOWN" sections in full.`
+    : 'Watch this video and return the "## TRANSCRIPT" and "## BREAKDOWN" sections exactly as instructed.'
+}
+
+/**
+ * The dead-pin failure class: OpenRouter has no provider for the requested MODEL. This is the only
+ * error the fallback model is for. A 404 that means the VIDEO is unavailable, a 413 body cap, or a
+ * timeout must NOT fall back — a second full attempt with the same input cannot help and doubles
+ * the wall clock inside a charged region.
+ */
+export function isDeadModelPinError(message: string): boolean {
+  return /No allowed providers|No endpoints found|is not a valid model|model .{0,80}not (?:found|available)/i.test(message)
+}
+
+async function runWatch(
+  video: { url: string } | { base64: string; mimeType?: string },
+  userText: string,
+  provider: OpenRouterProviderRouting,
+): Promise<{ raw: string; model: string }> {
+  const options = {
+    provider,
+    // A long transcript will silently truncate at the 4096 default (the carousel lesson).
+    maxTokens: 8192,
+    // Leave headroom under the chat route's 300s maxDuration for the model's follow-up turn.
+    timeout: 200_000,
+    // Single attempt: a 200s video-ingest timeout can't be usefully retried in a serverless window.
+    maxRetries: 1,
+  }
+  try {
+    const raw = await callOpenRouterVideo(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_MODEL })
+    return { raw, model: GEMINI_VIDEO_MODEL }
+  } catch (e) {
+    const msg = (e as Error).message || ''
+    if (!isDeadModelPinError(msg)) throw e
+    console.warn(`[watch_video] ${GEMINI_VIDEO_MODEL} has no provider on this route; falling back to ${GEMINI_VIDEO_FALLBACK_MODEL}`)
+    const raw = await callOpenRouterVideo(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_FALLBACK_MODEL })
+    return { raw, model: GEMINI_VIDEO_FALLBACK_MODEL }
+  }
+}
+
+function finishAnalysis(raw: string, model: string): WatchVideoAnalysis {
+  if (!raw.trim()) {
+    throw new WatchVideoError('vendor_error', 'The model returned an empty analysis.')
+  }
+  return { ...splitAnalysis(raw), raw, model }
+}
+
 /**
  * "Watch" a public YouTube video via Gemini native video through OpenRouter and return a transcript
  * plus a structural/style breakdown. Pins the request to google-ai-studio with fallbacks OFF (the
- * only provider that accepts a YouTube URL — proven in U1); a wrong/missing pin, or a private /
- * removed video, surfaces as an upstream 404 which we map to a handled {@link WatchVideoError}.
+ * only provider that accepts a YouTube URL — proven in U1); a private / removed video surfaces as
+ * an upstream 404 which we map to a handled {@link WatchVideoError}.
  *
  * The caller MUST pass an already-validated URL (see {@link validateYouTubeUrl}).
  */
@@ -145,29 +266,19 @@ export async function analyzeYouTubeVideo(
   url: string,
   focus?: string,
 ): Promise<WatchVideoAnalysis> {
-  const trimmedFocus = (focus ?? '').trim()
-  const userText = trimmedFocus
-    ? `Watch this video. Pay special attention to: ${trimmedFocus}. Still return BOTH the "## TRANSCRIPT" and "## BREAKDOWN" sections in full.`
-    : 'Watch this video and return the "## TRANSCRIPT" and "## BREAKDOWN" sections exactly as instructed.'
-
-  let raw: string
+  let result: { raw: string; model: string }
   try {
-    raw = await callOpenRouterVideo(WATCH_VIDEO_SYSTEM, { url }, userText, {
+    result = await runWatch({ url }, watchInstruction(focus), {
       // Pin to the one provider that accepts a YouTube URL; no silent reroute (U1/KTD1).
-      provider: { only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO], allow_fallbacks: false },
-      // A long transcript will silently truncate at the 4096 default (the carousel lesson).
-      maxTokens: 8192,
-      // Leave headroom under the chat route's 300s maxDuration for the model's follow-up turn.
-      timeout: 200_000,
-      // Single attempt: a 200s video-ingest timeout can't be usefully retried in a serverless window.
-      maxRetries: 1,
+      only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO],
+      allow_fallbacks: false,
     })
   } catch (e) {
     const msg = (e as Error).message || ''
-    // We always pin AI Studio here, so a 404 is NOT a wrong-pin reroute — it means YouTube itself
-    // refused the fetch (private / removed / age- or region-restricted). Surface it as a clean,
-    // refundable error rather than a raw stack.
-    if (/\b404\b/.test(msg) || /unavailable|private|not found|removed|no video/i.test(msg)) {
+    // With AI Studio pinned and the dead-pin class already handled by the fallback, a 404 here
+    // means YouTube itself refused the fetch (private / removed / age- or region-restricted).
+    // Surface it as a clean, refundable error rather than a raw stack.
+    if (/\b404\b/.test(msg) || /unavailable|private|not found|removed|no video|Cannot fetch content/i.test(msg)) {
       throw new WatchVideoError(
         'unavailable',
         'That video could not be read — it may be private, age-restricted, removed, or region-locked.',
@@ -175,10 +286,57 @@ export async function analyzeYouTubeVideo(
     }
     throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')
   }
+  return finishAnalysis(result.raw, result.model)
+}
 
-  if (!raw.trim()) {
-    throw new WatchVideoError('vendor_error', 'The model returned an empty analysis.')
+export interface VideoBytesInput {
+  bytes: Buffer
+  /** Defaults to video/mp4 — the only container our acquisition paths produce. */
+  mimeType?: string
+  /**
+   * Captions the platform itself published (TikTok's WebVTT, for instance). Passed to the model as
+   * a hint to verify against the audio, never as the answer — machine captions drop names and
+   * numbers, which are exactly what a newsroom quotes.
+   */
+  seedTranscript?: string
+}
+
+/**
+ * "Watch" a video we already hold the bytes of. Pinned to google-vertex with fallbacks OFF: the
+ * one provider whose request-body cap admits a real clip (measured 2026-09-07). Refuses above
+ * {@link MAX_INLINE_VIDEO_BYTES} before any call — a 413 after the charge landed is the failure
+ * this guard exists to make impossible.
+ */
+export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string): Promise<WatchVideoAnalysis> {
+  const { bytes } = input
+  if (!bytes || bytes.length === 0) {
+    throw new WatchVideoError('vendor_error', 'The video file was empty.')
+  }
+  if (bytes.length > MAX_INLINE_VIDEO_BYTES) {
+    throw new WatchVideoError(
+      'too_large',
+      `That video is ${Math.round(bytes.length / 1024 / 1024)} MB; the most that can be sent in one piece is ${Math.floor(MAX_INLINE_VIDEO_BYTES / 1024 / 1024)} MB.`,
+    )
   }
 
-  return { ...splitAnalysis(raw), raw }
+  const seed = (input.seedTranscript ?? '').trim().slice(0, MAX_SEED_TRANSCRIPT_CHARS)
+  const userText = seed
+    ? `${watchInstruction(focus)}\n\nCaptions supplied by the platform (machine-generated; verify them against the audio and correct them in the transcript):\n${seed}`
+    : watchInstruction(focus)
+
+  let result: { raw: string; model: string }
+  try {
+    result = await runWatch(
+      { base64: bytes.toString('base64'), mimeType: input.mimeType || 'video/mp4' },
+      userText,
+      { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+    )
+  } catch (e) {
+    const msg = (e as Error).message || ''
+    if (/\b413\b/.test(msg) || /exceeds the provider maximum size|Request Entity Too Large/i.test(msg)) {
+      throw new WatchVideoError('too_large', 'That video is too large to send to the model in one piece.')
+    }
+    throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')
+  }
+  return finishAnalysis(result.raw, result.model)
 }

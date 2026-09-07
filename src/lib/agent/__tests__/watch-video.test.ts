@@ -181,7 +181,9 @@ describe('metering', () => {
   })
 
   it('a private/unavailable video (upstream 404) is a clean error and refunds', async () => {
-    videoMock.mockRejectedValueOnce(new Error('Video API error 404: no allowed providers / not found'))
+    // A 404 about the VIDEO, not the dead-pin "No allowed providers" shape (that one falls back
+    // to the older model instead — see watch-video-bytes.test.ts).
+    videoMock.mockRejectedValueOnce(new Error('Video API error 404: video not found'))
     const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/private' }, WS, USER, currentClient)
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/private|removed|region-locked|could not be read/i)

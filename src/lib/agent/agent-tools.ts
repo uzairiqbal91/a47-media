@@ -123,7 +123,6 @@ import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import {
   callOpenRouterVision,
   GEMINI_FLASH_MODEL,
-  GEMINI_VIDEO_MODEL,
   OPENROUTER_PROVIDER_GOOGLE_VERTEX,
 } from '@/lib/ai/openrouter'
 import {
@@ -3827,7 +3826,8 @@ export async function executeWatchVideo(
         transcript: analysis.transcript,
         breakdown: analysis.breakdown,
         source_url: check.url,
-        model: GEMINI_VIDEO_MODEL,
+        // The model that ANSWERED — the pin, or the fallback after a dead-pin error — not the constant.
+        model: analysis.model,
         note: 'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this".',
       },
     }

@@ -51,6 +51,18 @@ describe('next.config.js — the clip compositor\'s deployment contract', () => 
     expect(includes['/api/**']).toContain(BINARY)
   })
 
+  it('traces the binary into the WORKFLOW step route, where the agent tool actually runs', async () => {
+    // ENG-565. The durable agent executes its tools inside `/.well-known/workflow/v1/step`, which
+    // `/api/**` does NOT match. Without this key `watch_video` shrinks nothing in production: the
+    // shim resolves a path to a binary that was never deployed, and every video over the shrink
+    // threshold fails after the operator has already been charged. Nothing else catches a missing
+    // tracing key — not tsc, not the suite, and the failure only appears once deployed.
+    const config = await buildConfig()
+    const includes = config.outputFileTracingIncludes ?? {}
+    expect(Object.keys(includes)).toContain('/.well-known/workflow/**')
+    expect(includes['/.well-known/workflow/**']).toContain(BINARY)
+  })
+
   it('excludes the binary from everything else, as a wildcard include requires', async () => {
     const config = await buildConfig()
     expect(config.outputFileTracingExcludes?.['*']).toContain(BINARY)
