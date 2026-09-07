@@ -151,6 +151,14 @@ describe('fetchTikTokPostVideo', () => {
     const [actor, input, opts] = runMock.mock.calls[0] as [string, Record<string, unknown>, Record<string, unknown>]
     expect(actor).toBe(TIKTOK_ACTOR)
     expect(input).toMatchObject({ postURLs: [POST], shouldDownloadVideos: true, shouldDownloadSubtitles: true })
+    // ENG-558 — the paired negatives. This is a THIRD vendor namespace (`clockworks/`), and the two
+    // Instagram actors this repo also drives take `directUrls` and `username` respectively. All three
+    // go through one `runActorBounded(actorId, Record<string, unknown>, …)`, so passing a neighbour's
+    // field typechecks, is accepted, is BILLED, and comes back with an empty dataset — which this
+    // suite's own next test reads as a legitimately unavailable post. Only the negatives can tell
+    // "we asked correctly and TikTok had nothing" from "we asked in a language it does not speak".
+    expect(input).not.toHaveProperty('directUrls')
+    expect(input).not.toHaveProperty('username')
     expect(opts.maxChargeUsd).toBe(TIKTOK_RUN_MAX_CHARGE_USD)
     expect(TIKTOK_RUN_MAX_CHARGE_USD).toBe(0.5) // the actor refuses less
   })
