@@ -309,9 +309,12 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
   }
   lines.push('')
 
-  lines.push(`## Trending chatter (${pack.leads.length}) — NEVER a source`)
+  lines.push(`## Chatter (${pack.leads.length}) — NEVER a source`)
   if (pack.leads.length === 0) {
-    lines.push('(nothing usable came back from the scans)')
+    // ENG-558 widened this block's producers from one to two, so the empty sentence had to stop
+    // naming only the scans: a workspace that watches accounts and runs no scan would have been
+    // told the scans were quiet, which is true and answers a question nobody asked.
+    lines.push('(nothing came back from the trending scans or the watched accounts)')
   } else {
     lines.push(
       wrapUserContent(
@@ -324,6 +327,15 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
     lines.push(
       'Use these only to judge how much people care about a candidate above. A pick must still be '
       + 'one of the numbered candidates.',
+    )
+    // ENG-558. Said explicitly because a watched account's post READS like a story — it has a
+    // headline's shape and a real publisher's name on it — in a way a trending topic does not, and
+    // the temptation to treat it as a candidate is correspondingly stronger.
+    lines.push(
+      'An `instagram_watch` line is a post by an account this client WATCHES. It tells you what a '
+      + 'competitor covered and how it landed. It is not a story you may pick: it has no publisher '
+      + 'we can check and no facts we can stand behind. If it points at something real, find that '
+      + 'story among the numbered candidates and pick THAT.',
     )
   }
   lines.push('')

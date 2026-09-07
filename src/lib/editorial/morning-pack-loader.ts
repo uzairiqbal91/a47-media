@@ -6,6 +6,7 @@ import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import { listRecentPostsForAccount } from '@/lib/ingest/instagram-account-posts'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -21,6 +22,9 @@ import {
   FOOTAGE_TOTAL_BUDGET_MS,
   MAX_CANDIDATES,
   MAX_FOOTAGE_ACCOUNTS,
+  MAX_WATCHED_ACCOUNTS,
+  WATCHED_POSTS_PER_ACCOUNT,
+  WATCHED_TOTAL_BUDGET_MS,
   RECENT_OUTPUT_DAYS,
   RECENT_PICK_DAYS,
   UAE_HOLIDAYS_2026,
@@ -191,10 +195,16 @@ export async function assembleMorningPack(
 
   const scans = await runScans(client, { routine, planId, attempt })
 
-  const [recentOutput, recentPicks, footage] = await Promise.all([
+  const clearedAccounts = clearedAccountsOf(routine)
+
+  // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
+  // filter the same list on different ticks and neither depends on the other's result, so running
+  // them in series would add a minute to every morning for no reason.
+  const [recentOutput, recentPicks, footage, watched] = await Promise.all([
     readRecentOutput(client, routine.client_workspace_id, now),
     readRecentPicks(client, routine.client_workspace_id, now),
-    loadFootageCandidates(client, { routine, accounts: clearedAccountsOf(routine) }),
+    loadFootageCandidates(client, { routine, accounts: clearedAccounts }),
+    loadWatchedAccountLeads(routine, clearedAccounts),
   ])
 
   const { timezone } = resolveRoutineTimezone(routine)
@@ -209,7 +219,10 @@ export async function assembleMorningPack(
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
     candidates,
-    leads: scans.leads,
+    // Trending topics first, then what the watched accounts posted. One list because they are the
+    // same KIND of thing — chatter that may steer a pick and may never be its source — and the
+    // prompt, the validator and `SOCIAL_HOST_SUFFIXES` already treat that kind correctly.
+    leads: [...scans.leads, ...watched.leads],
     footage,
     recentOutput,
     recentPicks,
@@ -220,7 +233,7 @@ export async function assembleMorningPack(
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
     },
-    scanSummaries: scans.summaries,
+    scanSummaries: [...scans.summaries, watched.summary],
     maxPieces: maxPiecesForDay(routine, now),
     videoAllowed: !regulated,
     feedHealth,
@@ -290,6 +303,81 @@ async function runScans(
   }
 
   return { leads, summaries, creditsCharged }
+}
+
+
+/**
+ * ENG-558 — what the accounts this client WATCHES posted, as leads.
+ *
+ * ── Why these are leads and not candidates ──
+ *
+ * A competitor's post is evidence about what an audience is engaging with. It is not a story we can
+ * stand behind: it carries no publisher, no byline and nothing the claim gate could check. It
+ * therefore arrives as a {@link MorningLead}, which by SHAPE has no id `morning-validate.ts` will
+ * accept as a source — the same structural guarantee the trending scan's topics already rely on,
+ * inherited rather than re-argued. `instagram.com` also sits on `SOCIAL_HOST_SUFFIXES`, so the
+ * validator refuses one as a source even if the model tries.
+ *
+ * ── Gated on `read_for_ideas`, not on membership ──
+ *
+ * ENG-557 split the list in two. An account we may cut clips from is not automatically one we read,
+ * and vice versa. Reading a handle ticked only for clips would spend a run the client never asked
+ * for; the filter is the tick, exactly as `loadFootageCandidates` filters on `clips_allowed`.
+ *
+ * ── Cost ──
+ *
+ * One Apify run per account, capped by `ACCOUNT_POSTS_MAX_CHARGE_USD`, at most
+ * {@link MAX_WATCHED_ACCOUNTS} of them, the lot abandoned after {@link WATCHED_TOTAL_BUDGET_MS}.
+ * Per-account failures are tolerated: `listRecentPostsForAccount` answers `[]` rather than throwing,
+ * so one private or renamed handle costs its own leads and nothing else.
+ */
+async function loadWatchedAccountLeads(
+  routine: EditorialRoutineRow,
+  accounts: ClearedFootageAccount[],
+): Promise<{ leads: MorningLead[]; summary: PlanScanSummary }> {
+  const watched = accounts.filter((account) => account.read_for_ideas !== false)
+  if (watched.length === 0) {
+    return { leads: [], summary: { platform: 'instagram_watch', status: 'no_accounts', topics_found: 0 } }
+  }
+
+  const polled = watched.slice(0, MAX_WATCHED_ACCOUNTS)
+  const deadline = Date.now() + WATCHED_TOTAL_BUDGET_MS
+
+  const perAccount = await Promise.all(
+    polled.map(async (account) => {
+      if (Date.now() >= deadline) return []
+      return listRecentPostsForAccount({
+        handle: account.handle,
+        limit: WATCHED_POSTS_PER_ACCOUNT,
+      })
+    }),
+  )
+
+  const posts = perAccount.flat()
+  const leads: MorningLead[] = posts.map((post, index) => ({
+    platform: 'instagram_watch',
+    // Position in the morning's own list, not a ranking anyone measured. The scan's `rank` means
+    // the same thing and the prompt reads them the same way.
+    rank: index + 1,
+    // The caption IS the topic here. It is client-adjacent text written by someone who is not us,
+    // and it reaches the prompt inside `wrapUserContent` with every other lead.
+    topic: post.caption,
+    whyTrending: `${post.account} posted this${post.postType ? ` (${post.postType.toLowerCase()})` : ''}`,
+    traction:
+      post.engagement === null
+        ? 'engagement not reported'
+        : `${post.engagement} likes and comments`,
+  }))
+
+  return {
+    leads,
+    summary: {
+      platform: 'instagram_watch',
+      status: posts.length > 0 ? 'found' : 'nothing_found',
+      topics_found: leads.length,
+      note: `read ${polled.length} watched account(s)`,
+    },
+  }
 }
 
 /** The last three days of published titles — the repeat gate's evidence, not a preference. */
