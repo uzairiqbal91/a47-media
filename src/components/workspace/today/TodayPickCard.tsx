@@ -18,6 +18,7 @@ import {
   footageIsAnswerable,
   footageSentence,
   shortTime,
+  SOURCE_LABELS,
   type FootageView,
 } from './today-copy'
 import { TodaySources } from './TodaySources'
@@ -40,10 +41,10 @@ import { TodaySources } from './TodaySources'
  * client's own decision to keep it is what overrides the hold. A chip that appears only in some
  * states would be missing from exactly the state where it decides the outcome.
  *
- * ─── Sources are publisher names, linked ───
+ * ─── Sources ───
  *
- * Never a bare URL and never a count. `sources` is what the client is being asked to trust, and
- * "Khaleej Times" is a thing they have an opinion about in a way "3 sources" is not.
+ * Rendered by `TodaySources`, which owns the contract and the reasoning behind it. Restating it
+ * here would leave two docblocks free to disagree about code that lives in only one of them.
  */
 
 export type PickDecision = 'keep' | 'swap' | 'drop'
@@ -168,7 +169,7 @@ export function TodayPickCard({
         <span className="font-semibold text-foreground">Because:</span> {item.reason}
       </p>
 
-      <TodaySources sources={item.sources} />
+      <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
 
       {/* ALWAYS visible when flagged — see the docblock. The second sentence changes with what the
           flag will actually do, so a client who has already kept it is not told it will be held. */}

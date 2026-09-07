@@ -6,7 +6,7 @@ import { Loader2 } from 'lucide-react'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import type { DailyPlanItemRow } from '@/types/database'
 
-import { bucketLabel, formatLine } from './today-copy'
+import { bucketLabel, formatLine, SOURCE_LABELS } from './today-copy'
 import { TodaySources } from './TodaySources'
 
 /**
@@ -159,10 +159,11 @@ export function TodaySwapSheet({
                     HTML and the button's own click would swallow it, so a client trying to read the
                     story before swapping it in would select it instead. This is the one list where
                     the link matters most: it is where the swap is actually chosen. */}
+                {/* `className` MERGES onto the base layout, so this states only what differs. */}
                 <TodaySources
                   sources={backup.sources}
-                  label="Read it"
-                  className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 text-[11.5px] text-muted-foreground"
+                  label={SOURCE_LABELS.notMaking}
+                  className="mt-1 px-3"
                 />
               </li>
             )

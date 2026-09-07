@@ -528,6 +528,92 @@ describe('every list links back to the story', () => {
     expect(screen.queryByRole('link', { name: 'Gulf News' })).toBeNull()
   })
 
+  it('drops a SCHEMELESS url instead of opening an in-app 404', async () => {
+    // Review finding: the first version's `hostOf` catch returned the raw URL, so `example.com/x`
+    // rendered as its own label with an href the browser resolved against the app — a new tab onto
+    // our own 404. `hostnameOf` returns '' for anything that is not valid http(s), so it is dropped.
+    const schemeless = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A schemeless source',
+            sources: [{ title: 'x', url: 'example.com/story', publisher: null }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(schemeless)
+    await renderCard(schemeless)
+
+    await screen.findByText('A schemeless source')
+    expect(screen.queryByText('example.com/story')).toBeNull()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('drops a WHITESPACE-only url rather than rendering an invisible clickable chip', async () => {
+    // `execution-directive.ts` reads the same column and rejects `!url.trim()`, so a chip rendered
+    // from whitespace would claim a source the dispatcher would refuse the piece for lacking.
+    const blank = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A blank source',
+            sources: [{ title: 'x', url: '   ', publisher: '  ' }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(blank)
+    await renderCard(blank)
+
+    await screen.findByText('A blank source')
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('refuses a javascript: url', async () => {
+    const nasty = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A nasty source',
+            sources: [{ title: 'x', url: 'javascript:alert(1)', publisher: 'Looks Real' }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(nasty)
+    await renderCard(nasty)
+
+    await screen.findByText('A nasty source')
+    expect(screen.queryByText('Looks Real')).toBeNull()
+  })
+
+  it('calls a BACKUP link "Read it" too — the same row says the same thing in both places', async () => {
+    // Review finding: the card's backup list took the default "Sources" while the swap sheet passed
+    // "Read it", so one story was described two ways on two surfaces.
+    serve(view())
+    await renderCard(view())
+
+    const backups = await screen.findByRole('region', { name: 'Backups' })
+    expect(within(backups).getByText('Read it')).toBeInTheDocument()
+    expect(within(backups).queryByText('Sources')).toBeNull()
+  })
+
   it('skips a malformed source entry instead of rendering a dead link', async () => {
     const malformed = view({
       today: {
@@ -540,7 +626,7 @@ describe('every list links back to the story', () => {
             sources: [
               { title: 'no url at all', publisher: 'Ghost Outlet' },
               { title: 'fine', url: 'https://example.com/ok', publisher: 'Real Outlet' },
-            ] as never,
+            ],
           }),
         ],
         events: [],
