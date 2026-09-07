@@ -5,8 +5,11 @@ import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
+  ACCOUNT_POSTS_MAX,
+  ACCOUNT_POSTS_WINDOW_HOURS,
   READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
+  READ_SOCIAL_ACCOUNT_CREDIT_COST,
   SCAN_TRENDING_CREDIT_COST,
   MAX_VIDEO_SOURCES_PER_RESEARCH,
   WATCH_VIDEO_CREDIT_COST,
@@ -301,7 +304,14 @@ export function createAgentToolRegistry(
             'Source URLs that research must read and preserve as sources. Two callers: a link the '
             + 'operator pasted, and the `source_urls` of a library article returned by '
             + 'search_articles. Either way these exact pages are fetched and cited, and no keyword '
-            + 'search is run — so never put a topic guess in here.',
+            + 'search is run — so never put a topic guess in here. '
+            // ENG-577 — ENG-568 made a pasted video citable THROUGH THIS FIELD, and this description
+            // never said so. A model holding a reel the operator pasted had no reason to believe the
+            // field would take it, so "make a carousel about this video" looked impossible.
+            + 'A pasted VIDEO link belongs here too — YouTube, TikTok, or an Instagram reel — and is '
+            + 'how a video the operator handed you becomes something content can be generated from: '
+            + 'it is watched as a source (3 credits each, at most '
+            + `${MAX_VIDEO_SOURCES_PER_RESEARCH} per call) and cited with a receipt.`,
           ),
         from_library_article_id: id(
           'When these `source_urls` came from a search_articles result, the `id` of that library '
@@ -416,6 +426,64 @@ export function createAgentToolRegistry(
       // lands before the vendor call, so a replay that cannot tell whether the search already ran
       // would bill the operator twice for one question.
       operationKeys: ['scan_social'],
+    }),
+    /**
+     * ENG-577 — read ONE named account's recent posts. The gap `scan_trending` was never meant to
+     * fill and that its Instagram refusal made look permanent.
+     *
+     * The reader has been live since ENG-558; only the morning card could reach it. An operator who
+     * asked the chat agent to read an account was told, from the model's own knowledge, that
+     * Instagram cannot be read programmatically — and asked to go and take screenshots.
+     *
+     * `headless: 'forbidden'` for the same reason as `scan_trending`: a listing of somebody else's
+     * posts is a proposal to a human, and an unattended run has nobody to show it to.
+     */
+    register({
+      name: 'read_social_account',
+      label: 'Reading the account',
+      description:
+        'DISCOVERY ONLY — list what ONE named Instagram account actually POSTED recently, ranked by '
+        + 'likes. Use it when the operator names an account or pastes a profile link and asks what '
+        + 'they posted, what their top posts are, or what a competitor is putting out. Pass the '
+        + 'profile link or the @handle in `account`. Instagram only: any other platform is refused by '
+        + 'name, and you must never decide from your own knowledge that an account cannot be read — '
+        + 'ask this tool and repeat what it says. It returns captions, permalinks, timestamps, likes '
+        + 'and comments; it returns NO article_id and NO sources, and nothing it returns may be cited '
+        + 'or published. To write ABOUT one of these posts, the operator must paste that post\'s own '
+        + 'link so research can read it as a source. '
+        + 'READ `status` BEFORE YOU ANSWER: `ok` has posts; `nothing_in_window` means nothing could be '
+        + 'read in the window and is NOT proof the account was quiet (a private or renamed account '
+        + 'reads identically) — offer a longer window; `unavailable` and `indeterminate` mean the READ '
+        + 'failed or is unresolved, and reporting either as the account being quiet is a false claim '
+        + 'about somebody\'s account. Report `window_hours` from the RESULT, never the one you asked '
+        + 'for — they differ when the request was clamped. A null `likes` means Instagram did not '
+        + 'report the number: say so, and never call it zero.',
+      inputSchema: z.object({
+        account: z.string().trim().min(1).max(300).describe(
+          'The Instagram profile link (e.g. https://www.instagram.com/lovindubai/) or the @handle. '
+          + 'A link to a SINGLE post is not an account — that goes to read_image_url, or watch_video '
+          + 'for a video.',
+        ),
+        // A DURATION, never a date. Same scar as research_topic's `topic` and scan_trending's
+        // `subject`: the model has never been told what day it is, so it must not write one. The
+        // server turns this into a timestamp from its own clock.
+        window_hours: numericCount(
+          `How many hours back to look, 1 to ${ACCOUNT_POSTS_WINDOW_HOURS}. Use the operator's own `
+          + 'window — 24 for "the last 24 hours". Omit for the default. NEVER put a date here.',
+        ).optional(),
+        limit: numericCount(
+          `How many posts to return, up to ${ACCOUNT_POSTS_MAX}. Ask for a few more than the `
+          + 'operator wants ranked, so the ranking has something to choose from.',
+        ).optional(),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      headless: 'forbidden',
+      // `proven_pre_submit_only`, like every other paid inspection here: the credit is taken before
+      // the Apify run, so a retry that cannot prove the first request never left would bill the
+      // operator twice for one question.
+      maxCredits: READ_SOCIAL_ACCOUNT_CREDIT_COST, timeoutMs: 120_000,
+      retry: 'proven_pre_submit_only',
+      operationKeys: ['read_account_posts'],
     }),
     register({
       name: 'search_articles',
@@ -777,7 +845,20 @@ export function createAgentToolRegistry(
       version: 3,
       label: 'Watching the video',
       description:
-        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. What it returns is context for the conversation, never a citable source.',
+        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        // ENG-577 — the dead end this sentence used to be. It said only what a watch is NOT, so a
+        // model asked to "watch this reel and make a carousel about it" read the whole job as
+        // impossible, called generate_full_pipeline with no article, and retried the refusal three
+        // times before telling the operator a backend was down. ENG-568 had already built the route
+        // out; nothing the model reads named it. Name it here, at the tool the model reaches first.
+        + 'What it returns is context for THIS CONVERSATION and is never a citable source, so a watch '
+        + 'alone cannot back generated content. TO MAKE CONTENT *ABOUT* A VIDEO THE OPERATOR PASTED — '
+        + 'a carousel, a post, a script describing it — call research_topic with that same video URL in '
+        + '`source_urls`: research reads the video as a citable source and returns the article_id that '
+        + 'generate_full_pipeline requires. Never call generate_full_pipeline straight off a watch '
+        + 'result; it has no article and will refuse. Note that research watches the video again at the '
+        + 'same 3 credits, so when the operator wants BOTH an analysis and a piece of content, one '
+        + 'research_topic call can serve both — you do not have to watch it here first.',
       // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition, and the
       // executor refuses "neither" and "both" with sentences the model can act on.
       inputSchema: z.object({

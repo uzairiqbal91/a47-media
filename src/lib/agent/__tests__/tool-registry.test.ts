@@ -42,6 +42,42 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     off_beat: false,
     note: 'Leads, not sources.',
   },
+  // ENG-577 — like the scan above, deliberately carries NO article_id and NO source_urls: a listing
+  // of somebody's posts is chatter. `likes: null` on one row is load-bearing — Instagram does not
+  // always report the count, and the contract must round-trip the absence rather than coerce a 0.
+  read_social_account: {
+    platform: 'instagram',
+    account: '@lovindubai',
+    window_hours: 24,
+    status: 'ok',
+    ranked_by: 'likes',
+    posts_returned: 2,
+    posts: [
+      {
+        rank: 1,
+        account: '@lovindubai',
+        owner_confirmed: true,
+        post_url: 'https://www.instagram.com/p/Dabc123/',
+        posted_at: '2026-09-08T04:00:00.000Z',
+        post_type: 'Sidecar',
+        likes: 4210,
+        comments: 118,
+        caption: 'Nine new openings in Dubai this week',
+      },
+      {
+        rank: 2,
+        account: '@lovindubai',
+        owner_confirmed: false,
+        post_url: 'https://www.instagram.com/p/Ddef456/',
+        posted_at: null,
+        post_type: null,
+        likes: null,
+        comments: null,
+        caption: 'A collab repost the row did not attribute',
+      },
+    ],
+    note: 'Leads, not sources.',
+  },
   research_topic: {
     article_id: 'a',
     title: 't',
@@ -295,6 +331,10 @@ describe('production agent tool registry', () => {
       // editorial routine, which superseded ENG-483) must revisit this deliberately rather than
       // inherit it by omission.
       'scan_trending',
+      // ENG-577 — an account listing is a proposal to a human for the same reason a scan is: it
+      // returns leads somebody has to choose from, and an unattended run has nobody to show them
+      // to. It would spend an Apify run to produce a list no one reads.
+      'read_social_account',
       'publish_content',
       'reframe_as_opinion',
       'remember_desk_habit',
@@ -656,6 +696,11 @@ describe('production agent tool registry', () => {
       // that the paid search ran, which is exactly what a replay must not repeat.
       scan_trending: {
         scan_social: { completed: true },
+      },
+      // ENG-577 — same reasoning: a listing persists nothing, so the checkpoint records only that
+      // the paid Apify run happened, which is exactly what a replay must not repeat.
+      read_social_account: {
+        read_account_posts: { completed: true },
       },
       read_attachment: {
         analyze_attachment: { completed: true },

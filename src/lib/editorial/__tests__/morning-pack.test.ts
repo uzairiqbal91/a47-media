@@ -465,6 +465,10 @@ describe('watched accounts become leads, never candidates', () => {
     postedAt: '2026-09-07T04:00:00.000Z',
     postType: 'Sidecar',
     engagement: 240,
+    // ENG-577 split the halves out of `engagement`; the morning card still reads only the sum, so
+    // these carry the split that produces it rather than a pair nobody added up.
+    likes: 200,
+    comments: 40,
     ...over,
   })
 

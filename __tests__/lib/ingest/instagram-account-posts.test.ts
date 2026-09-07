@@ -72,6 +72,24 @@ describe('parseAccountPost', () => {
       postedAt: '2026-09-07T04:00:00.000Z',
       postType: 'Sidecar',
       engagement: 128,
+      // ENG-577 — the halves are kept alongside the sum. `engagement` still answers "does this have
+      // traction" for the morning card; only `likes` can answer "the most LIKED".
+      likes: 120,
+      comments: 8,
+    })
+  })
+
+  /**
+   * ENG-577 — the null must survive to the caller. `engagement` collapses an unreported pair to
+   * null already; the halves have to do the same, because a 0 here would be ranked against posts
+   * whose likes were actually measured.
+   */
+  it('keeps an unreported like or comment count as null, never 0', () => {
+    const { likesCount: _likes, commentsCount: _comments, ...bare } = ROW as Record<string, unknown>
+    expect(parseAccountPost(bare, '@a47news')).toMatchObject({
+      engagement: null,
+      likes: null,
+      comments: null,
     })
   })
 
