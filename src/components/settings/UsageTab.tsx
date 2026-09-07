@@ -25,6 +25,13 @@ const internalParenthetical = /\s*\((?=[^)]*(?:\/|qwen|gpt|ilmu|voice[_-]|[0-9a-
 const creditAmountDetail = /^\d[\d,]* credits?$/i
 const generationIdDetail = /^gen\s+[0-9a-f]{8}-[0-9a-f-]{27,}$/i
 
+type RequestDetails = {
+  kind: string
+  prompt: string
+  negativePrompt: string | null
+  settings: Record<string, unknown>
+}
+
 function cleanActivityPart(value: string) {
   return value.replace(internalParenthetical, '').trim()
 }
@@ -52,10 +59,20 @@ function displayTransaction(transaction: CreditTransaction) {
   }
 }
 
+function formatRequestSettings(settings: Record<string, unknown>) {
+  return Object.entries(settings)
+    .filter(([, value]) => typeof value === 'string' || typeof value === 'number')
+    .map(([key, value]) => `${key.replace(/([A-Z])/g, ' $1').replace(/^./, char => char.toUpperCase())}: ${value}`)
+    .join(' · ')
+}
+
 export function UsageTab() {
   const [transactions, setTransactions] = useState<CreditTransaction[]>([])
   const [loadingTransactions, setLoadingTransactions] = useState(true)
   const [transactionError, setTransactionError] = useState<string | null>(null)
+  const [requestDetails, setRequestDetails] = useState<Record<string, RequestDetails | null>>({})
+  const [loadingRequestId, setLoadingRequestId] = useState<string | null>(null)
+  const [requestDetailErrors, setRequestDetailErrors] = useState<Record<string, string>>({})
 
   const fetchTransactions = useCallback(async () => {
     setLoadingTransactions(true)
@@ -74,6 +91,37 @@ export function UsageTab() {
       setLoadingTransactions(false)
     }
   }, [])
+
+  const loadRequestDetails = useCallback(async (transactionId: string) => {
+    if (transactionId in requestDetails) {
+      setRequestDetails(current => {
+        const next = { ...current }
+        delete next[transactionId]
+        return next
+      })
+      return
+    }
+
+    setLoadingRequestId(transactionId)
+    setRequestDetailErrors(current => {
+      const next = { ...current }
+      delete next[transactionId]
+      return next
+    })
+    try {
+      const response = await fetch(`/api/credits/transactions/${transactionId}`)
+      const data = await response.json().catch(() => ({})) as { request?: RequestDetails | null; error?: string }
+      if (!response.ok) {
+        setRequestDetailErrors(current => ({ ...current, [transactionId]: data.error ?? 'Request details could not be loaded.' }))
+        return
+      }
+      setRequestDetails(current => ({ ...current, [transactionId]: data.request ?? null }))
+    } catch {
+      setRequestDetailErrors(current => ({ ...current, [transactionId]: 'Request details could not be loaded.' }))
+    } finally {
+      setLoadingRequestId(null)
+    }
+  }, [requestDetails])
 
   useEffect(() => {
     void fetchTransactions()
@@ -113,6 +161,12 @@ export function UsageTab() {
           ) : (
             transactions.map((transaction) => {
               const display = displayTransaction(transaction)
+              const details = requestDetails[transaction.id]
+              const isLoadingDetails = loadingRequestId === transaction.id
+              const hasDetails = transaction.media_request_id != null
+              const isDetailsExpanded = details !== undefined
+              const detailsPanelId = `request-details-${transaction.id}`
+              const settingsText = details ? formatRequestSettings(details.settings) : ''
               return (
                 <div
                   role="listitem"
@@ -130,6 +184,37 @@ export function UsageTab() {
                       <p className="text-xs text-muted-foreground">
                         {display.detail ? `${display.detail} · ` : ''}{formatDate(transaction.created_at)}
                       </p>
+                      {hasDetails && (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            className="min-h-11 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            aria-controls={isDetailsExpanded ? detailsPanelId : undefined}
+                            aria-expanded={isDetailsExpanded}
+                            aria-busy={isLoadingDetails}
+                            disabled={loadingRequestId !== null}
+                            onClick={() => void loadRequestDetails(transaction.id)}
+                          >
+                            {isLoadingDetails ? 'Loading request details…' : isDetailsExpanded ? 'Hide request details' : 'View request details'}
+                          </button>
+                          {requestDetailErrors[transaction.id] && details === undefined && (
+                            <p role="alert" className="mt-1 text-xs text-destructive">{requestDetailErrors[transaction.id]}</p>
+                          )}
+                          {isDetailsExpanded && (
+                            <div id={detailsPanelId} className="mt-2 rounded-md bg-secondary p-3 text-xs text-muted-foreground">
+                              {details ? (
+                                <>
+                                  <p className="font-medium text-foreground">{details.prompt}</p>
+                                  {details.negativePrompt && <p className="mt-1">Negative prompt: {details.negativePrompt}</p>}
+                                  {settingsText && <p className="mt-1">{settingsText}</p>}
+                                </>
+                              ) : (
+                                <p>No request details are available for this activity.</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="shrink-0 text-right">

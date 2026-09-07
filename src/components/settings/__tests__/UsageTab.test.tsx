@@ -46,6 +46,48 @@ describe('UsageTab', () => {
     expect(screen.getByText('-4')).toHaveClass('text-destructive')
   })
 
+  it('fetches a linked request prompt only after the user expands its transaction', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ transactions: [
+        { id: 'credit-request-1', publisher_id: 'publisher-1', type: 'deduction', amount: -5, description: 'Seedance 2.0 video', related_run_id: null, stripe_payment_id: null, balance_after: 25, created_at: '2026-09-01T07:00:00.000Z', media_request_id: '11111111-1111-4111-8111-111111111111' },
+      ] }))
+      .mockResolvedValueOnce(response({
+        request: {
+          kind: 'video',
+          prompt: 'A quiet cinematic interview in a sunlit studio.',
+          negativePrompt: null,
+          settings: { model: 'seedance-2-0', duration: 5, resolution: '720p' },
+        },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<UsageTab />)
+
+    const detailsButton = await screen.findByRole('button', { name: 'View request details' })
+    expect(screen.queryByText('A quiet cinematic interview in a sunlit studio.')).not.toBeInTheDocument()
+
+    await user.click(detailsButton)
+
+    expect(await screen.findByText('A quiet cinematic interview in a sunlit studio.')).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/credits/transactions/credit-request-1')
+    expect(detailsButton).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('explains when a linked request has no retained details', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ transactions: [
+        { id: 'credit-request-missing', publisher_id: 'publisher-1', type: 'deduction', amount: -1, description: 'Image generation', related_run_id: null, stripe_payment_id: null, balance_after: 24, created_at: '2026-09-01T07:00:00.000Z', media_request_id: '22222222-2222-4222-8222-222222222222' },
+      ] }))
+      .mockResolvedValueOnce(response({ request: null }))
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<UsageTab />)
+
+    await user.click(await screen.findByRole('button', { name: 'View request details' }))
+
+    expect(await screen.findByText('No request details are available for this activity.')).toBeInTheDocument()
+  })
+
   it('groups activity as a list and removes internal model identifiers from visible copy', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ transactions: [
       { id: 'voice-1', publisher_id: 'publisher-1', type: 'deduction', amount: -1, description: 'AI Voice — 58 characters (qwen3-tts-vc-2026-01-22/3de4e2c7-e56c-486d-b029-3c2b45771748) — 1 credits', related_run_id: 'run-1', stripe_payment_id: null, balance_after: 29, created_at: '2026-09-01T07:00:00.000Z' },

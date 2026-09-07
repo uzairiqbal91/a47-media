@@ -57,12 +57,13 @@ const USER_ID = 'user-1'
 
 interface MockState {
   inserted: Array<Record<string, unknown>>
+  mediaRequests: Array<Record<string, unknown>>
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>
   insertError: { code?: string; message?: string } | null
 }
 
 function makeState(): MockState {
-  return { inserted: [], rpcCalls: [], insertError: null }
+  return { inserted: [], mediaRequests: [], rpcCalls: [], insertError: null }
 }
 
 function supabaseFor(state: MockState) {
@@ -102,8 +103,25 @@ function serviceFor(state: MockState) {
       state.rpcCalls.push({ fn, args })
       return Promise.resolve({ error: null })
     },
-    from(_table: string) {
+    from(table: string) {
       return {
+        insert(rows: Record<string, unknown> | Array<Record<string, unknown>>) {
+          if (table === 'media_generation_requests') {
+            const row = rows as Record<string, unknown>
+            const request = { ...row, id: 'media-request-1' }
+            state.mediaRequests.push(request)
+            return {
+              select: () => ({ single: () => Promise.resolve({ data: request, error: null }) }),
+            }
+          }
+          if (state.insertError) {
+            return { select: () => Promise.resolve({ data: null, error: state.insertError }) }
+          }
+          const generations = rows as Array<Record<string, unknown>>
+          const withIds = generations.map((row, index) => ({ ...row, id: `row-${index}` }))
+          state.inserted.push(...withIds)
+          return { select: () => Promise.resolve({ data: withIds, error: null }) }
+        },
         update: () => ({ eq: () => Promise.resolve({ error: null }) }),
       }
     },
@@ -195,6 +213,8 @@ describe('POST /api/ai-images — seedream-pro', () => {
     const deducts = state.rpcCalls.filter(c => c.fn === 'deduct_credits')
     expect(deducts).toHaveLength(1)
     expect(deducts[0].args.p_amount).toBe(3)
+    expect(deducts[0].args.p_media_request_id).toBe('media-request-1')
+    expect(state.inserted.every(row => row.media_request_id === 'media-request-1')).toBe(true)
   })
 
   it('refunds the failed count when part of a Pro batch fails (AE3)', async () => {

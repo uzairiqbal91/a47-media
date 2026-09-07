@@ -135,6 +135,7 @@ export async function GET(request: NextRequest) {
       // NULL legacy rows AND any future non-story-studio source — i.e. source
       // IS DISTINCT FROM 'story-studio', not NULL-only.
       .or('source.is.null,source.neq.story-studio')
+      .neq('status', 'failed')
       .order('created_at', { ascending: sort === 'oldest' })
       .range(offset, offset + PAGE_SIZE - 1),
     supabase
@@ -604,6 +605,28 @@ export async function POST(req: NextRequest) {
   // Upfront credit deduction
   const modelLabel = AI_VIDEO_MODELS[model].label
   const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} credits`
+  const { data: mediaRequest, error: mediaRequestError } = await serviceClient
+    .from('media_generation_requests')
+    .insert({
+      publisher_id: user.id,
+      kind: 'video',
+      prompt: prompt.trim(),
+      negative_prompt: negativePromptStr?.trim() || null,
+      settings: {
+        model,
+        modelLabel,
+        provider,
+        duration,
+        resolution,
+        quantity,
+      },
+    })
+    .select('id')
+    .single()
+  if (mediaRequestError || !mediaRequest) {
+    console.error('[ai-videos] Request record creation failed:', mediaRequestError)
+    return NextResponse.json({ error: 'Failed to prepare video generation' }, { status: 500 })
+  }
   // supabase-js .rpc() resolves with { error } on a Postgres RAISE EXCEPTION — it does NOT
   // throw — so a try/catch here would be dead code and let an insufficient-credits deduct
   // fall through to a free render. Inspect { error } explicitly.
@@ -611,6 +634,7 @@ export async function POST(req: NextRequest) {
     p_publisher_id: user.id,
     p_amount: totalCost,
     p_description: description,
+    p_media_request_id: mediaRequest.id,
   })
   if (deductErr) {
     if (deductErr.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
@@ -782,6 +806,7 @@ export async function POST(req: NextRequest) {
     options: providerOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    media_request_id: mediaRequest.id,
     ...(seedance25Tier && {
       billing_input_tier: seedance25Tier,
       billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
@@ -800,6 +825,7 @@ export async function POST(req: NextRequest) {
         p_publisher_id: user.id,
         p_amount: totalCost,
         p_description: `AI Video refund — batch insert failed — ${totalCost} credits`,
+        p_media_request_id: mediaRequest.id,
       })
       if (refundErrResult) {
         console.error('[ai-videos] batch refund failed:', refundErrResult)

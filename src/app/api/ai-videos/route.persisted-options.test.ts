@@ -20,7 +20,7 @@ const { state, mockCreateServiceClient } = vi.hoisted(() => {
   // set before the route's import graph is evaluated, not in beforeEach.
   process.env.ARK_API_KEYS = 'ark-key-1'
   return {
-    state: { inserted: [] as Array<Record<string, unknown>>, submitted: [] as unknown[] },
+    state: { inserted: [] as Array<Record<string, unknown>>, mediaRequests: [] as Array<Record<string, unknown>>, submitted: [] as unknown[] },
     mockCreateServiceClient: vi.fn(),
   }
 })
@@ -60,7 +60,7 @@ function serviceClient() {
     then: (resolve: (v: { count: number }) => unknown) => resolve({ count: 0 }),
   }
   return {
-    from() {
+    from(table: string) {
       return {
         select(_cols: string, opts?: { count?: string; head?: boolean }) {
           if (opts?.head) return countChain
@@ -75,8 +75,14 @@ function serviceClient() {
           }
           return chain
         },
-        insert(rows: Array<Record<string, unknown>>) {
-          const withIds = rows.map((r, i) => ({ ...r, id: `row-${i}` }))
+        insert(rows: Record<string, unknown> | Array<Record<string, unknown>>) {
+          if (table === 'media_generation_requests') {
+            const request = { ...(rows as Record<string, unknown>), id: 'media-request-1' }
+            state.mediaRequests.push(request)
+            return { select: () => ({ single: () => Promise.resolve({ data: request, error: null }) }) }
+          }
+          const generationRows = rows as Array<Record<string, unknown>>
+          const withIds = generationRows.map((r, i) => ({ ...r, id: `row-${i}` }))
           state.inserted.push(...withIds)
           return { select: () => Promise.resolve({ data: withIds.map(r => ({ id: r.id })), error: null }) }
         },
@@ -115,6 +121,7 @@ describe('POST /api/ai-videos persisted options', () => {
     // Above 0, or the provider queue admits nothing and the row 202s before any submit.
     process.env.MAX_GLOBAL_CONCURRENT_JOBS = '10'
     state.inserted.length = 0
+    state.mediaRequests.length = 0
     state.submitted.length = 0
     mockCreateServiceClient.mockReset()
     mockCreateServiceClient.mockImplementation(async () => serviceClient())

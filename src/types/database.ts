@@ -86,6 +86,7 @@ export interface CreditTransaction {
   stripe_payment_id: string | null
   balance_after: number
   created_at: string
+  media_request_id?: string | null
 }
 
 export interface Lens {
@@ -1635,6 +1636,7 @@ export type Database = {
           id: string
           image_url: string | null
           model: string
+          media_request_id: string | null
           negative_prompt: string | null
           prompt: string
           publisher_id: string
@@ -1653,6 +1655,7 @@ export type Database = {
           id?: string
           image_url?: string | null
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           prompt: string
           publisher_id: string
@@ -1671,6 +1674,7 @@ export type Database = {
           id?: string
           image_url?: string | null
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           prompt?: string
           publisher_id?: string
@@ -1716,6 +1720,36 @@ export type Database = {
         }
         Relationships: []
       }
+      media_generation_requests: {
+        Row: {
+          created_at: string
+          id: string
+          kind: string
+          negative_prompt: string | null
+          prompt: string
+          publisher_id: string
+          settings: Json
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: string
+          negative_prompt?: string | null
+          prompt: string
+          publisher_id: string
+          settings?: Json
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: string
+          negative_prompt?: string | null
+          prompt?: string
+          publisher_id?: string
+          settings?: Json
+        }
+        Relationships: []
+      }
       ai_video_generations: {
         Row: {
           account_index: number | null
@@ -1732,6 +1766,7 @@ export type Database = {
           gen_retry_count: number
           id: string
           model: string
+          media_request_id: string | null
           negative_prompt: string | null
           options: Json
           parent_video_id: string | null
@@ -1765,6 +1800,7 @@ export type Database = {
           gen_retry_count?: number
           id?: string
           model: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           options?: Json
           parent_video_id?: string | null
@@ -1798,6 +1834,7 @@ export type Database = {
           gen_retry_count?: number
           id?: string
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           options?: Json
           parent_video_id?: string | null
@@ -3330,6 +3367,7 @@ export type Database = {
           dedupe_id: string | null
           description: string | null
           id: string
+          media_request_id: string | null
           publisher_id: string
           related_run_id: string | null
           stripe_payment_id: string | null
@@ -3343,6 +3381,7 @@ export type Database = {
           dedupe_id?: string | null
           description?: string | null
           id?: string
+          media_request_id?: string | null
           publisher_id: string
           related_run_id?: string | null
           stripe_payment_id?: string | null
@@ -3356,6 +3395,7 @@ export type Database = {
           dedupe_id?: string | null
           description?: string | null
           id?: string
+          media_request_id?: string | null
           publisher_id?: string
           related_run_id?: string | null
           stripe_payment_id?: string | null
@@ -6161,6 +6201,7 @@ export type Database = {
           p_amount: number
           p_dedupe_id?: string
           p_description?: string
+          p_media_request_id?: string
           p_publisher_id: string
           p_related_id?: string
         }
@@ -6427,6 +6468,7 @@ export type Database = {
         Args: {
           p_amount: number
           p_description?: string
+          p_media_request_id?: string
           p_publisher_id: string
           p_related_id?: string
           p_video_gen_id?: string

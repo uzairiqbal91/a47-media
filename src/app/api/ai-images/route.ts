@@ -179,12 +179,39 @@ export async function POST(request: NextRequest) {
     // Deduct credits before generation (1 credit per image, atomic)
     const serviceClient = await createServiceClient()
     const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
+    const imageModel = isGpt
+      ? 'gpt-image-2'
+      : isGemini
+        ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
+        : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL
+    const { data: mediaRequest, error: mediaRequestError } = await serviceClient
+      .from('media_generation_requests')
+      .insert({
+        publisher_id: user.id,
+        kind: 'image',
+        prompt: prompt.trim(),
+        negative_prompt: negative_prompt?.trim() || null,
+        settings: {
+          model: imageModel,
+          size: effectiveSize,
+          quality: isGpt ? quality : null,
+          imageCount: batchCount,
+        },
+      })
+      .select('id')
+      .single()
+
+    if (mediaRequestError || !mediaRequest) {
+      console.error('[AI Images] Request record creation failed:', mediaRequestError)
+      return NextResponse.json({ error: 'Failed to prepare image generation' }, { status: 500 })
+    }
 
     const { error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: user.id,
       p_amount: creditCost,
       p_description: `AI Image generation: ${batchCount} image(s)`,
       p_related_id: null,
+      p_media_request_id: mediaRequest.id,
     })
 
     if (deductError) {
@@ -201,17 +228,14 @@ export async function POST(request: NextRequest) {
       prompt: prompt.trim(),
       negative_prompt: negative_prompt?.trim() || null,
       size: effectiveSize,
-      model: isGpt
-        ? 'gpt-image-2'
-        : isGemini
-          ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
-          : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL,
+      model: imageModel,
       quality: isGpt ? quality : null,
       status: 'pending' as const,
       reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
+      media_request_id: mediaRequest.id,
     }))
 
-    const { data: insertedRows, error: insertError } = await supabase
+    const { data: insertedRows, error: insertError } = await serviceClient
       .from('ai_image_generations')
       .insert(pendingRows)
       .select()
@@ -226,6 +250,7 @@ export async function POST(request: NextRequest) {
           p_description: `AI Image refund: failed to create records`,
           p_related_id: null,
           p_video_gen_id: null,
+          p_media_request_id: mediaRequest.id,
         })
         if (refundError) {
           console.error('[AI Images] Refund after insert failure failed:', refundError)
@@ -363,6 +388,7 @@ export async function POST(request: NextRequest) {
           p_description: `AI Image refund: ${failedCount} image(s) failed`,
           p_related_id: null,
           p_video_gen_id: null,
+          p_media_request_id: mediaRequest.id,
         })
         if (refundError) {
           console.error('[AI Images] Refund for failed images failed:', refundError)
