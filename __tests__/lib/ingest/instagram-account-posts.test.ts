@@ -1,19 +1,34 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 
-vi.mock('@/lib/ingest/apify', () => ({
-  isApifyConfigured: vi.fn(() => true),
-  runActorBounded: vi.fn(),
-  fetchDatasetItems: vi.fn(),
+vi.mock('@/lib/ingest/apify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ingest/apify')>()
+  return {
+    // NOT mocked: the profile-url builder is the thing under test in the `directUrls` assertions.
+    normalizeInstagramProfileUrl: actual.normalizeInstagramProfileUrl,
+    isApifyConfigured: vi.fn(() => true),
+    runActorBounded: vi.fn(),
+    fetchDatasetItems: vi.fn(),
+  }
+})
+
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => undefined) }))
+vi.mock('@/lib/clip-reel/fetch-instagram-clip', () => ({
+  recordApifyCost: vi.fn(async () => undefined),
 }))
 
 import { fetchDatasetItems, isApifyConfigured, runActorBounded } from '@/lib/ingest/apify'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { recordApifyCost } from '@/lib/clip-reel/fetch-instagram-clip'
 import {
   ACCOUNT_POSTS_ACTOR,
   ACCOUNT_POSTS_MAX,
+  ACCOUNT_POSTS_WINDOW_HOURS,
   ACCOUNT_POST_CAPTION_CHARS,
   listRecentPostsForAccount,
   parseAccountPost,
 } from '@/lib/ingest/instagram-account-posts'
+
+const SINK = { service: {} as never, workspaceId: 'w1', actorUserId: 'u1' }
 
 /**
  * ENG-558 — reading what a watched Instagram account posted.
@@ -24,6 +39,7 @@ import {
  */
 const ROW = {
   url: 'https://instagram.com/p/abc',
+  ownerUsername: 'a47news',
   caption: 'Fuel prices are up again this month',
   timestamp: '2026-09-07T04:00:00.000Z',
   type: 'Sidecar',
@@ -35,6 +51,8 @@ beforeEach(() => {
   vi.mocked(isApifyConfigured).mockReturnValue(true)
   vi.mocked(runActorBounded).mockReset()
   vi.mocked(fetchDatasetItems).mockReset()
+  vi.mocked(reportOpsAlert).mockClear()
+  vi.mocked(recordApifyCost).mockClear()
   vi.mocked(runActorBounded).mockResolvedValue({
     status: 'SUCCEEDED',
     datasetId: 'ds1',
@@ -48,6 +66,7 @@ describe('parseAccountPost', () => {
   it('reads the caption, the permalink and the engagement', () => {
     expect(parseAccountPost(ROW, '@a47news')).toEqual({
       account: '@a47news',
+      ownerConfirmed: true,
       caption: 'Fuel prices are up again this month',
       postUrl: 'https://instagram.com/p/abc',
       postedAt: '2026-09-07T04:00:00.000Z',
@@ -77,6 +96,32 @@ describe('parseAccountPost', () => {
     expect(long?.caption).toHaveLength(ACCOUNT_POST_CAPTION_CHARS)
   })
 
+  it('credits the account the ROW owns, not the one we queried', () => {
+    // Asking for @nasa's recent posts returns collabs and reposts owned by other accounts —
+    // `fetch-instagram-clip.ts` measured exactly this. Stamping the queried handle on all of them
+    // puts a claim on the morning card that is wrong for every repost.
+    const post = parseAccountPost({ ...ROW, ownerUsername: 'Collaborator' }, '@nasa')
+    expect(post?.account).toBe('@collaborator')
+    expect(post?.ownerConfirmed).toBe(true)
+  })
+
+  it('falls back to the queried handle and SAYS it is unconfirmed', () => {
+    const { ownerUsername, ...noOwner } = ROW
+    const post = parseAccountPost(noOwner, '@nasa')
+    expect(post?.account).toBe('@nasa')
+    // The loader renders "is where this surfaced" rather than "posted this" for exactly this case.
+    expect(post?.ownerConfirmed).toBe(false)
+  })
+
+  it('trims the fields it carries, so no newline reaches the middle of a prompt line', () => {
+    const post = parseAccountPost(
+      { ...ROW, type: 'Sidecar\n', url: '  https://instagram.com/p/abc  ' },
+      '@a',
+    )
+    expect(post?.postType).toBe('Sidecar')
+    expect(post?.postUrl).toBe('https://instagram.com/p/abc')
+  })
+
   it('survives junk rows', () => {
     for (const junk of [null, undefined, 42, 'string', []]) {
       expect(parseAccountPost(junk, '@a')).toBeNull()
@@ -85,17 +130,71 @@ describe('parseAccountPost', () => {
 })
 
 describe('listRecentPostsForAccount', () => {
-  it('asks the POSTS actor for a username, not the reel actor for footage', async () => {
+  it('drives the posts actor with directUrls — it has NO username input', async () => {
+    // The field this used to pass, `username`, belongs to the REEL scraper. Apify accepts the run,
+    // finds nothing to crawl, bills it, and returns an empty dataset: the whole feature dead in
+    // production while still spending. Both other call sites of this actor use `directUrls`.
     await listRecentPostsForAccount({ handle: '@a47news', limit: 8 })
 
     const [actor, input] = vi.mocked(runActorBounded).mock.calls[0]
     expect(actor).toBe(ACCOUNT_POSTS_ACTOR)
-    expect(input).toMatchObject({ username: ['a47news'], resultsType: 'posts', resultsLimit: 8 })
+    expect(input).toMatchObject({
+      directUrls: ['https://www.instagram.com/a47news/'],
+      resultsType: 'posts',
+      resultsLimit: 8,
+    })
+    expect(input).not.toHaveProperty('username')
   })
 
-  it('normalises the handle the actor is given', async () => {
+  it('normalises the handle into the profile url the actor is given', async () => {
     await listRecentPostsForAccount({ handle: '@A47News/', limit: 3 })
-    expect(vi.mocked(runActorBounded).mock.calls[0][1]).toMatchObject({ username: ['a47news'] })
+    expect(vi.mocked(runActorBounded).mock.calls[0][1]).toMatchObject({
+      directUrls: ['https://www.instagram.com/a47news/'],
+    })
+  })
+
+  it('asks only for today\'s posts, and skips the pinned one', async () => {
+    // Without a window, a rival whose pinned post is a two-year-old promo with 40,000 likes is the
+    // highest-traction lead on the card every single morning.
+    const now = new Date('2026-09-07T04:30:00.000Z')
+    await listRecentPostsForAccount({ handle: '@a', limit: 3, now })
+
+    const input = vi.mocked(runActorBounded).mock.calls[0][1] as Record<string, unknown>
+    expect(input.skipPinnedPosts).toBe(true)
+    expect(new Date(input.onlyPostsNewerThan as string).getTime()).toBe(
+      now.getTime() - ACCOUNT_POSTS_WINDOW_HOURS * 3_600_000,
+    )
+  })
+
+  it('records what Apify charged, even for a run that produced nothing usable', async () => {
+    vi.mocked(fetchDatasetItems).mockResolvedValue([] as never)
+    await listRecentPostsForAccount({ handle: '@a', limit: 3 }, SINK)
+
+    expect(recordApifyCost).toHaveBeenCalledWith(
+      SINK,
+      expect.objectContaining({ runId: 'run1', costUsd: 0.01 }),
+      'instagram_account_posts',
+    )
+  })
+
+  it('ESCALATES an indeterminate run rather than logging it as a failure', async () => {
+    // AGENTS.md: an unknown external effect is observed or escalated, never treated as failed. This
+    // run may have succeeded and been charged after we stopped listening.
+    vi.mocked(runActorBounded).mockResolvedValue({
+      status: 'UNKNOWN',
+      datasetId: null,
+      runId: 'r9',
+      costUsd: 0.04,
+      indeterminate: true,
+    } as never)
+
+    await expect(listRecentPostsForAccount({ handle: '@a', limit: 3 }, SINK)).resolves.toEqual([])
+    expect(reportOpsAlert).toHaveBeenCalledWith(
+      SINK.service,
+      expect.objectContaining({ kind: 'watched_account_posts_indeterminate', dedupeKey: 'r9' }),
+    )
+    // And it was still billed, so the ledger row exists too.
+    expect(recordApifyCost).toHaveBeenCalled()
   })
 
   it('clamps the limit to the hard ceiling', async () => {

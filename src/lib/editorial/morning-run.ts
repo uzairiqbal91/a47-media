@@ -238,7 +238,7 @@ async function planTheDay(
         feed_health: pack.feedHealth,
         scan_summaries: pack.scanSummaries,
       },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -263,7 +263,7 @@ async function planTheDay(
       status: 'failed',
       error: asked.reason,
       summary: { outcome: 'failed', attempts: asked.attempts, scan_summaries: pack.scanSummaries },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length + asked.attempts },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -322,7 +322,7 @@ async function planTheDay(
         validator_notes: validated.notes,
         scan_summaries: pack.scanSummaries,
       },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length + asked.attempts },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -377,7 +377,7 @@ async function planTheDay(
       validator_notes: validated.notes,
       scan_summaries: pack.scanSummaries,
     },
-    cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length + asked.attempts },
+    cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
   })
 
   await notifyRoutine(client, {

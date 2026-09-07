@@ -458,6 +458,7 @@ describe('loadFootageCandidates — the ENG-535 seam, wired by ENG-557', () => {
 describe('watched accounts become leads, never candidates', () => {
   const post = (over: Record<string, unknown> = {}) => ({
     account: '@rival',
+    ownerConfirmed: true,
     caption: 'Everyone is talking about the new fuel price',
     postUrl: 'https://instagram.com/p/abc',
     postedAt: '2026-09-07T04:00:00.000Z',
@@ -543,6 +544,8 @@ describe('watched accounts become leads, never candidates', () => {
 
     expect(listRecentPostsForAccount).toHaveBeenCalledWith(
       expect.objectContaining({ handle: '@legacy' }),
+      // Every run is billed to the routine's owner: there is no acting human in a cron.
+      expect.objectContaining({ workspaceId: 'ws-1' }),
     )
   })
 
@@ -589,5 +592,126 @@ describe('watched accounts become leads, never candidates', () => {
       expect.objectContaining({ platform: 'instagram_watch', status: 'no_accounts' }),
     )
     expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+  })
+
+  it('does NOT say no_accounts when the accounts exist but are ticked clips-only', async () => {
+    // `no_accounts` means "add some". Telling a client who added five accounts to add accounts
+    // sends them to fix a list that is already right — ENG-557 created this split deliberately.
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [
+          watchAccount('@clipsonly', { read_for_ideas: false, clips_allowed: true }),
+        ],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries).toContainEqual(
+      expect.objectContaining({ platform: 'instagram_watch', status: 'not_read_for_ideas' }),
+    )
+  })
+
+  it('does NOT report OUR unreadable column as the client\'s setup gap', async () => {
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: { not: 'a list' } } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries).toContainEqual(
+      expect.objectContaining({ platform: 'instagram_watch', status: 'accounts_unreadable' }),
+    )
+    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+  })
+
+  it('de-duplicates one collab that comes back from two watched accounts', async () => {
+    // Now that a post is credited to the account that OWNS it, a collab between two watched
+    // accounts is the same post returned twice. `postUrl` is what makes them one lead — which is
+    // what that hard parse requirement is FOR.
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post({ account: '@collab' })])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [watchAccount('@one'), watchAccount('@two')],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.leads.filter((l) => l.platform === 'instagram_watch')).toHaveLength(1)
+  })
+
+  it('counts vendor calls it MADE, not summaries it filed', async () => {
+    // `scanSummaries.length` was the count, and the watched step files a summary whether it made
+    // five Apify runs or none — so every run's recorded `vendor_calls` was wrong either way.
+    const none = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [], scan_platforms: [] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+    expect(none.scanSummaries.length).toBe(1)
+    expect(none.vendorCalls).toBe(0)
+
+    const two = await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [watchAccount('@one'), watchAccount('@two')],
+        scan_platforms: [],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+    expect(two.vendorCalls).toBe(2)
+  })
+
+  it('says "is where this surfaced" when the row never named an owner', async () => {
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([
+      post({ account: '@rival', ownerConfirmed: false }),
+    ])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    const lead = pack.leads.find((l) => l.platform === 'instagram_watch')!
+    expect(lead.whyTrending).not.toContain('posted this')
+    expect(lead.whyTrending).toContain('surfaced')
+  })
+
+  it('a watched lead does NOT make a broken-feeds morning look like a quiet one', async () => {
+    // A pick must BE a candidate, so a pack of leads and no candidates is one the model cannot
+    // answer. Counting leads here would have spent a completion and told the client their news was
+    // quiet on the exact mornings our own ingestion was down.
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+
+    const thin = assessPackThinness({
+      ...pack,
+      candidates: [],
+      leads: [
+        { platform: 'instagram_watch', rank: 1, topic: 'x', whyTrending: 'y', traction: 'z' },
+      ],
+      feedHealth: { enabled: 3, failing: 3 },
+    })
+    expect(thin.thin).toBe(true)
+    expect(thin.reason).toBe('feeds_unreadable')
   })
 })

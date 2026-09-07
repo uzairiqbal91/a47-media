@@ -191,6 +191,14 @@ export interface MorningPack {
   feedHealth: { enabled: number; failing: number }
   /** Credits actually spent assembling this pack (the scans). */
   creditsCharged: number
+  /**
+   * Vendor calls actually MADE assembling this pack.
+   *
+   * Counted, not derived from `scanSummaries.length`. ENG-558 broke that derivation: the watched
+   * step files one summary whether it made five Apify runs or none at all, so the run's recorded
+   * `vendor_calls` was wrong in one direction or the other every morning.
+   */
+  vendorCalls: number
 }
 
 /**
@@ -210,14 +218,19 @@ export interface ThinPackVerdict {
 /**
  * Is this pack too thin to ask a model about?
  *
- * A pack with NO candidates and no usable scan is not a thin editorial day — it is an input
- * failure, and calling a model about it would cost a completion to be told what we already know.
- * The three answers are separated because they need three different screens, and because collapsing
- * them is how "your feeds are broken" gets reported to a client as "there was nothing worth
- * posting today".
+ * A pack with NO candidates is not a thin editorial day — it is an input failure, and calling a
+ * model about it would cost a completion to be told what we already know. The three answers are
+ * separated because they need three different screens, and because collapsing them is how "your
+ * feeds are broken" gets reported to a client as "there was nothing worth posting today".
+ *
+ * ⚠ CANDIDATES only. Leads deliberately do not count, because a pick must BE a candidate —
+ * `morning-validate.ts` accepts no other id — so a pack with leads and no candidates is one the
+ * model cannot answer. ENG-558 is what made that bite: watched accounts post most mornings, so
+ * counting leads would have turned nearly every broken-feeds day into a paid completion and the
+ * `feeds_unreadable` screen would have stopped appearing.
  */
 export function assessPackThinness(pack: MorningPack): ThinPackVerdict {
-  if (pack.candidates.length > 0 || pack.leads.length > 0) {
+  if (pack.candidates.length > 0) {
     return { thin: false, reason: null, sentence: null }
   }
 
@@ -284,14 +297,21 @@ export function expandOffLimits(raw: unknown): string[] {
   return OFF_LIMITS_KEYS.filter((key) => flags[key]).map((key) => OFF_LIMITS_WORDING[key])
 }
 
-/** The routine's cleared accounts, defensively parsed. An unreadable list clears nothing. */
-export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageAccount[] {
+/**
+ * The routine's cleared accounts, defensively parsed. An unreadable list clears nothing.
+ *
+ * `null` means UNREADABLE, which is not the same fact as "empty". Callers that only need to know
+ * what is licensed can treat both as nothing; the ones that tell the CLIENT what happened must not,
+ * because reporting our own unreadable column as their setup gap sends them to fix a list that is
+ * already correct.
+ */
+export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageAccount[] | null {
   const parsed = clearedFootageAccountsSchema.safeParse(routine.cleared_footage_accounts ?? [])
   if (!parsed.success) {
     console.error('[morning-pack] cleared_footage_accounts is unreadable; treating as empty', {
       routineId: routine.id,
     })
-    return []
+    return null
   }
   return parsed.data
 }
