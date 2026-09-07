@@ -12,6 +12,10 @@ import {
   offeredAgentTools,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
+import {
+  MAX_CLARIFYING_OPTION_CHARS,
+  MAX_CLARIFYING_QUESTION_CHARS,
+} from '@/lib/agent/clarifying-questions'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 import {
@@ -313,6 +317,23 @@ describe('production agent tool registry', () => {
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
     expect(new Set(names).size).toBe(EXPECTED_AGENT_TOOLS.length)
+  })
+
+  /**
+   * ENG-577 — the caps have to be IN the description, not only in the schema.
+   *
+   * Observed twice in three production runs: the model wrote a 133-character question, ajv rejected
+   * it with `must NOT have more than 120 characters`, and the operator saw a red
+   * `AI_InvalidToolInputError` block. ajv names no limit the model can act on, so a bound it is not
+   * told about is one it discovers by failing in front of a human. Asserting the NUMBERS keeps the
+   * text and the schema from drifting apart — a description quoting a stale cap is worse than none.
+   */
+  it('tells the model ask_operator\u2019s length caps, with the numbers the schema enforces', () => {
+    const tool = getAgentToolRegistration('ask_operator')
+    expect(tool).toBeDefined()
+    const described = `${tool!.description} ${JSON.stringify(tool!.inputSchema)}`
+    expect(described).toContain(String(MAX_CLARIFYING_QUESTION_CHARS))
+    expect(described).toContain(String(MAX_CLARIFYING_OPTION_CHARS))
   })
 
   it('does not register retired avatar tools', () => {

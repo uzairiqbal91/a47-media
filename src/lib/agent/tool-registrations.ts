@@ -16,7 +16,11 @@ import {
 } from '@/lib/agent/tool-costs'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
-import { clarifyingQuestionSetSchema } from '@/lib/agent/clarifying-questions'
+import {
+  MAX_CLARIFYING_OPTION_CHARS,
+  MAX_CLARIFYING_QUESTION_CHARS,
+  clarifyingQuestionSetSchema,
+} from '@/lib/agent/clarifying-questions'
 import type {
   AgentToolRegistration,
   RegistrationInput,
@@ -904,6 +908,18 @@ export function createAgentToolRegistry(
         'Ask the operator up to three short questions and pause until they answer. Each question '
         + 'carries 2-4 distinct clickable answers; the interface always adds its own free-text '
         + 'escape, so never write an "other" or "something else" option yourself. '
+        // ENG-577 — the caps were enforced and never stated. Observed TWICE in three production
+        // runs: the model wrote a natural 133-character question, ajv rejected it as
+        // `data/questions/0/question must NOT have more than 120 characters`, and the operator got
+        // a red `AI_InvalidToolInputError` block in chat. This is the ENG-346 lesson on the tool
+        // next door — ajv errors name no limit the model can act on, so a bound it is not told
+        // here is one it has to discover by failing in front of a human.
+        + `HARD LIMITS, enforced: a question is at most ${MAX_CLARIFYING_QUESTION_CHARS} characters `
+        + `and an option at most ${MAX_CLARIFYING_OPTION_CHARS}, counting spaces. Keep the question `
+        + 'to a single short line — "What angle should this take?", not a sentence explaining why '
+        + 'you are asking. Put the context in your message before the call, never inside the '
+        + 'question text. A question over the limit is REJECTED outright and the operator sees the '
+        + 'error, so count before you send. '
         + 'ALWAYS call this once before you start a new piece of work, before any research or '
         + 'generation, and use their answers to shape it. After that, call it again only when '
         + 'something is genuinely ambiguous and guessing wrong would waste the work. '
@@ -913,7 +929,9 @@ export function createAgentToolRegistry(
         + 'changes the output, not for completeness.',
       inputSchema: z.object({
         questions: clarifyingQuestionSetSchema.describe(
-          'One to three questions, asked in order. The operator sees one at a time.',
+          'One to three questions, asked in order. The operator sees one at a time. '
+          + `Each \`question\` is at most ${MAX_CLARIFYING_QUESTION_CHARS} characters and each `
+          + `option at most ${MAX_CLARIFYING_OPTION_CHARS}; longer values are rejected, not truncated.`,
         ),
       }),
       executionClass: 'control', approval: 'never', availability: 'default',
