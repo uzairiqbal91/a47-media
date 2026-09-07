@@ -121,6 +121,17 @@ describe('MediaLibrary', () => {
     expect(video).toHaveAttribute('preload', 'auto')
   })
 
+  it('uses the creations loading animation for processing visual items', async () => {
+    const processing = { ...IMAGE, status: 'processing', mediaUrl: null }
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([processing])))
+    render(<MediaLibrary />)
+
+    const card = (await screen.findAllByText('processing'))[0].closest('article')
+
+    expect(card?.querySelector('button')).toHaveClass('generation-canvas')
+    expect(card?.querySelectorAll('.generation-wave')).toHaveLength(3)
+  })
+
   it('switches the library between grid and list layouts', async () => {
     const user = userEvent.setup()
     fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
