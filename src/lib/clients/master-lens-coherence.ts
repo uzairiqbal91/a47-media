@@ -98,6 +98,7 @@ export async function resolveMasterLensContradictions(
       // repaired a contradiction. Same convention as every other caller here; see the note at
       // `src/lib/content/slop/enforce-constraints.ts`.
       maxRetries: COHERENCE_ATTEMPTS,
+      tag: 'judge.master-lens-coherence',
     })
   } catch {
     // The provider failed or the budget lapsed. The lens is fine; it just was not checked.

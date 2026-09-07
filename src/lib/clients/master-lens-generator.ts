@@ -118,6 +118,7 @@ export async function generateMasterLensForClient(
         temperature: MASTER_LENS_TEMPERATURE,
         timeout: MASTER_LENS_TIMEOUT_MS,
         maxRetries: MASTER_LENS_MAX_RETRIES,
+        tag: 'onboarding.master-lens',
       }
     )
   } catch (err) {

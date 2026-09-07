@@ -5,8 +5,8 @@ import {
   parseAIResponse,
   sanitizeForPrompt,
   GROK_SEARCH_MODEL,
-  HAIKU_MODEL,
 } from '@/lib/ai'
+import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
@@ -546,7 +546,7 @@ async function grokSearch(
     // Bounded per-caller: the research route passes a short timeout + a single retry so a Tavily
     // outage that falls through here fails FAST and graceful; brand deep-research passes nothing and
     // keeps callOpenRouter's generous 180s/3-retry defaults.
-    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, ...completionOptions },
+    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, tag: 'search.grok-fallback', ...completionOptions },
   )
   const parsed = parseAIResponse(raw)
   if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
@@ -826,7 +826,11 @@ export async function findVerifiedResearchSources(
     const result = await deps.verify({
       candidates,
       topic,
-      model: HAIKU_MODEL,
+      // ENG-571 — 1.16x faster, 0.28x the cost, agrees 87%, and the ONLY candidate no stricter than
+      // Haiku (+2/-1 on 30 real sources). Strictness is the axis that matters here: this check drops
+      // a source when it is unsure, so a harsher model quietly loses research nobody sees. ~$60/mo,
+      // the largest of the small-job wins.
+      model: SMALL_JOB_MODEL,
       budget,
       signal: AbortSignal.timeout(Math.max(1_000, remainingMs)),
       ...(remainingMs < PER_SOURCE_TIMEOUT_MS
@@ -2156,6 +2160,7 @@ export async function researchTopicToArticle(params: {
     // default 180s timeout + default retries could blow the route budget, so cap synthesis well
     // under it. Deeper deadline-threading into verifySources is a separate follow-up.
     timeout: 40_000,
+    tag: 'research.synthesis',
   })
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {

@@ -42,6 +42,9 @@
  *       transcript
  *   - clients/first-topics.ts (ENG-477 U6, first-article topic suggestion):
  *       topics_covered
+ *   - editorial/morning-prompt.ts (the daily routine's planner):
+ *       candidates, chatter, footage, recent_output — feed titles and Instagram captions, feeding a
+ *       prompt whose picks auto-publish on silence.
  *   - ingest/visual-identity.ts:
  *       scraped_content
  *   - research-topic.ts (topic synthesis sink, source-verification U3):
@@ -214,6 +217,20 @@ export const STRIPPED_TAG_NAMES = [
   'pick_headline',
   'pick_angle',
   'pick_sources',
+  // The morning planner's four blocks (editorial/morning-prompt.ts). All four shipped unregistered,
+  // and the prompt they build decides what a client publishes that day — a pick auto-publishes on
+  // silence, so an escaped wrapper is not a wrong record, it is a story nobody chose.
+  //
+  // Every one carries text A47 did not write: `candidates` is titles and summaries off ingested
+  // feed pages, `footage` and `chatter` are Instagram captions (ENG-558 made `chatter` arbitrary
+  // captions from any account a client watches — text an attacker chooses, published for free), and
+  // `recent_output` is our own generated titles, which were themselves written from those pages.
+  //
+  // Registering these WIDENS THE GLOBAL STRIP, the same accepted R14 trade as every block above.
+  'candidates',
+  'chatter',
+  'footage',
+  'recent_output',
 ]
 
 /**

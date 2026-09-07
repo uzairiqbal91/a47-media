@@ -221,6 +221,7 @@ ${forceRefine ? '- You MUST output JSON now. Do not ask more questions.' : '- If
       maxTokens: 2048,
       timeout: 40_000,
       // No responseFormat — AI responds naturally (plain text for questions, JSON for refinements)
+      tag: 'utility.refine-video-prompt',
     })
 
     // Try to parse as JSON (REFINE mode) using 3-layer fallback

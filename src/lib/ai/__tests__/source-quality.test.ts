@@ -18,7 +18,7 @@ vi.mock('@/lib/ai/openrouter', async () => {
   return { ...actual, callOpenRouterWithFinishReason: vi.fn() }
 })
 
-import { callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
+import { callOpenRouterWithFinishReason, DEFAULT_TEXT_MODEL as SHARED_DEFAULT_MODEL } from '@/lib/ai/openrouter'
 import {
   PAID_SCAN_HEAD_CHARS,
   RELEVANCE_JUDGE_FAILED,
@@ -104,14 +104,17 @@ describe('judgeSourceRelevance — verdicts (R1, AE1)', () => {
 })
 
 describe('judgeSourceRelevance — KTD2 call shape', () => {
-  it('runs on Sonnet with its OWN timeout and maxTokens, never the shared defaults', async () => {
+  it('runs on its own model with its OWN timeout and maxTokens, never the shared defaults', async () => {
     mockCall.mockResolvedValue(completion('{"verdict":"on_topic","score":8}'))
     await judgeSourceRelevance({ excerpt: 'body', topic: 't', deadlineAt: FAR_DEADLINE() })
 
     // Argument 2 is the transport's options bag; `timeout` there is `judgeGrounded`'s `timeoutMs`.
     const opts = (mockCall.mock.calls[0]?.[2] ?? {}) as Record<string, unknown>
     expect(opts.model).toBe(RELEVANCE_JUDGE_MODEL)
-    expect(RELEVANCE_JUDGE_MODEL).toContain('sonnet')
+    // ENG-571 moved this off Sonnet 4.5 to gpt-5.6-terra. What the assertion is FOR is that this
+    // judge names a model at all rather than inheriting `callOpenRouter`'s default and silently
+    // following it wherever it goes next, so it pins "not the default", not a particular vendor.
+    expect(RELEVANCE_JUDGE_MODEL).not.toBe(SHARED_DEFAULT_MODEL)
     expect(opts.maxTokens).toBe(RELEVANCE_MAX_TOKENS)
     expect(opts.timeout).toBe(RELEVANCE_TIMEOUT_MS)
   })

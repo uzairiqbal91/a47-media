@@ -126,6 +126,96 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
     jurisdiction: FEED_JURISDICTION_GLOBAL,
     note: 'Second international wire, with more Middle East weight than the BBC feed. Useful when a global story has a regional angle.',
   },
+
+  // ─── ENG-559: GCC business and finance ───────────────────────────────────────────────────────
+  //
+  // Andre, 2026-09-07: "Other recommended sources that come up are directly from the gulf news and
+  // khaleej times only." A47 had three feeds on, all UAE general news, so every pick the agent had
+  // ever made came from the same three mastheads.
+  //
+  // ⚠ Khaleej Times' and The National's BUSINESS feeds both verify clean (40 and 12 items) and are
+  // deliberately NOT here. Both publications are already on this list with their general feed, and
+  // the one-feed-per-publication rule above exists precisely because the same story then arrives
+  // twice under two `source_slug`s and a three-pick day fills with one story.
+  //
+  // Regional feeds carry GLOBAL, not UAE. `buildFeedCardsForWorkspace` selects on
+  // `jurisdiction = 'UAE'` for every UAE workspace, so tagging a Gulf-wide business wire as UAE
+  // would push Saudi and Qatari stories into the idea-card pool of every workspace on the platform.
+  // The routine reaches these by `source_slug` regardless, so nothing it needs is lost.
+  {
+    // Named as the masthead brands itself. The full "Arabian Gulf Business Insight" contains the
+    // string "Gulf Business", which is a DIFFERENT publication sitting in the unavailable list
+    // below — a client reading both would think we had contradicted ourselves.
+    name: 'AGBI',
+    // HTTP 200, looksLikeFeed, 10 items, title "AGBI". Verified 2026-09-07 with the ingest UA.
+    feedUrl: 'https://www.agbi.com/feed/',
+    homepageUrl: 'https://www.agbi.com',
+    tier: 'tier1',
+    jurisdiction: FEED_JURISDICTION_GLOBAL,
+    note: 'Gulf business and economics daily — projects, funding, energy, aviation. The closest thing to a regional FT, and the strongest single addition for a business beat.',
+  },
+  {
+    name: 'Economy Middle East',
+    // HTTP 200, looksLikeFeed, 10 items. Verified 2026-09-07.
+    feedUrl: 'https://economymiddleeast.com/feed/',
+    homepageUrl: 'https://economymiddleeast.com',
+    tier: 'tier2',
+    jurisdiction: FEED_JURISDICTION_GLOBAL,
+    note: 'Regional business, markets and policy. Broader and lighter than AGBI — useful for the money stories a general audience actually reads.',
+  },
+  {
+    name: 'Wamda',
+    // HTTP 200, looksLikeFeed, 20 items, title "wamda". Verified 2026-09-07.
+    feedUrl: 'https://www.wamda.com/feed',
+    homepageUrl: 'https://www.wamda.com',
+    tier: 'tier2',
+    jurisdiction: FEED_JURISDICTION_GLOBAL,
+    note: 'MENA startups and venture capital — funding rounds, founders, the regional tech scene. The feed for a GCC-hustle beat.',
+  },
+  {
+    name: 'Fintech News Middle East',
+    // HTTP 200, looksLikeFeed, 10 items, title "Fintech News UAE". Verified 2026-09-07.
+    //
+    // UAE, deliberately, and it is the one entry on this list where that is a JUDGEMENT rather than
+    // a fact — review flagged the name against the block comment above. The `.ae` domain, the feed's
+    // own title ("Fintech News UAE") and its subject (Emirati licensing, Emirati banks) put it in
+    // the UAE pool; the "Middle East" in the masthead is the publisher's brand across a family of
+    // country sites, not this feed's scope. Recorded because the next reader will ask.
+    feedUrl: 'https://fintechnews.ae/feed/',
+    homepageUrl: 'https://fintechnews.ae',
+    tier: 'tier2',
+    jurisdiction: FEED_JURISDICTION_UAE,
+    note: 'UAE and Gulf fintech — payments, digital banks, crypto licensing, regulator moves. Narrow on purpose; it is the beat this platform was built around.',
+  },
+  {
+    name: 'Arab News',
+    // HTTP 200, looksLikeFeed, 50 items. Verified 2026-09-07.
+    feedUrl: 'https://www.arabnews.com/rss.xml',
+    homepageUrl: 'https://www.arabnews.com',
+    tier: 'tier1',
+    jurisdiction: FEED_JURISDICTION_GLOBAL,
+    note: 'Saudi-based regional English daily. The widest single feed here (50 items) and the one that catches a Gulf story the UAE papers have not run yet.',
+  },
+
+  // ─── ENG-559: UAE lifestyle and community ────────────────────────────────────────────────────
+  {
+    name: 'Emirates Woman',
+    // HTTP 200, looksLikeFeed, 10 items. Verified 2026-09-07.
+    feedUrl: 'https://emirateswoman.com/feed/',
+    homepageUrl: 'https://emirateswoman.com',
+    tier: 'tier2',
+    jurisdiction: FEED_JURISDICTION_UAE,
+    note: 'UAE lifestyle, culture and community — openings, people, what is on. Colour for the lighter slots, not a lead story.',
+  },
+  {
+    name: 'PropertyNews.ae',
+    // HTTP 200, looksLikeFeed, 10 items, title "PropertyNews.ae". Verified 2026-09-07.
+    feedUrl: 'https://propertynews.ae/feed/',
+    homepageUrl: 'https://propertynews.ae',
+    tier: 'tier2',
+    jurisdiction: FEED_JURISDICTION_UAE,
+    note: 'UAE property and rents. Narrow, but rent is the single most resident-impacting number in the country and the general feeds cover it thinly.',
+  },
 ]
 
 /**
@@ -139,6 +229,28 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
  * Re-probe before adding any of these: a publication that withdrew a feed can restore one.
  */
 export const ROUTINE_FEEDS_NOT_AVAILABLE: Array<{ name: string; reason: string }> = [
+  {
+    name: 'Zawya',
+    reason:
+      'ENG-559, probed 2026-09-07. The site answers HTTP 200 to the ingest User-Agent and serves no ' +
+      'feed anywhere: /en/rss, /en/feed, /en/rss.xml, /en/rss/news and /api/rss are HTTP 404 or an ' +
+      'HTML shell, and the homepage advertises no <link rel="alternate"> at all. Zawya syndication ' +
+      'is a Refinitiv/LSEG product, not a public endpoint.',
+  },
+  {
+    name: 'Arabian Business',
+    reason:
+      'ENG-559, probed 2026-09-07. Behind a bot wall: /rss, /feed and /rss.xml all answer HTTP 403 to ' +
+      'the ingest User-Agent, and so does the homepage, so the feed cannot be discovered either. A URL ' +
+      'that only a browser can read is one production can never ingest.',
+  },
+  {
+    name: 'Gulf Business',
+    reason:
+      'ENG-559, probed 2026-09-07. Same bot wall as Arabian Business — /feed/ answers HTTP 403 to the ' +
+      'ingest User-Agent (both are Motivate Media titles). Not shipped for the same reason: verified ' +
+      'in a browser is not verified.',
+  },
   {
     name: 'WAM (Emirates News Agency)',
     reason:

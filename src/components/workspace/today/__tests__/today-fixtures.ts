@@ -148,6 +148,12 @@ export function view(patch: Partial<TodayView> = {}): TodayView {
       position: 1,
       headline: 'A researched backup',
       reason: 'Solid, but it is not moving today.',
+      // ENG-554 — a backup carries sources exactly as a pick does (`morning-validate.ts` calls
+      // `sourcesForCandidate` for every kind). Empty here would let the swap-links test pass
+      // against a card that renders nothing.
+      sources: [
+        { title: 'The backup story', url: 'https://example.com/backup', publisher: 'Gulf News' },
+      ],
       slot_time: null,
       slot_at: null,
     }),
@@ -159,6 +165,23 @@ export function view(patch: Partial<TodayView> = {}): TodayView {
       reason: 'n/a',
       rejection_gate: 'G1',
       rejection_reason: 'Only one outlet has it and it names no source.',
+      sources: [
+        { title: 'The passed-over story', url: 'https://example.com/rejected', publisher: 'Khaleej Times' },
+      ],
+      slot_time: null,
+      slot_at: null,
+      format: null,
+      slide_count: null,
+    }),
+    item({
+      id: 'parked-1',
+      kind: 'parked',
+      position: 1,
+      headline: 'A story held for Thursday',
+      reason: 'Better on the day the rule starts.',
+      sources: [
+        { title: 'The parked story', url: 'https://example.com/parked', publisher: 'Zawya' },
+      ],
       slot_time: null,
       slot_at: null,
       format: null,

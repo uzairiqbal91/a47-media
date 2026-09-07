@@ -19,6 +19,42 @@
 export type FakeRow = Record<string, unknown>
 
 /** `(columns…)` that must be unique together, per table. Mirrors the migration's constraints. */
+
+/**
+ * `time` and `time[]` columns, as POSTGRES stores them.
+ *
+ * Postgres reads a `time` back WITH seconds whatever was written: `'08:30'` in becomes `'08:30:00'`
+ * out, and `time[]` the same. Verified against production — `10:00:00`,
+ * `{13:00:00,17:00:00,21:00:00}`.
+ *
+ * The fake used to keep the literal it was handed, which is the one difference that mattered for
+ * ENG-560: `upsertRoutine`'s create path writes `ROUTINE_DEFAULTS.morning_time` (`'08:30'`), so a
+ * test comparing a stored value against a re-submitted one compared `'08:30'` with `'08:30'` and
+ * agreed. Against a real row it would have been `'08:30:00'` against `'08:30'` — three bogus
+ * "changed" rows on every save, which is exactly what the no-op test claimed could not happen.
+ *
+ * A fake that is easier to satisfy than the database is a fake that certifies bugs.
+ */
+const TIME_COLUMNS: Record<string, string[]> = {
+  editorial_routines: ['morning_time', 'deadline_time', 'slot_times'],
+}
+
+function withSeconds(value: unknown): unknown {
+  if (typeof value === 'string') return /^\d{2}:\d{2}$/.test(value) ? `${value}:00` : value
+  if (Array.isArray(value)) return value.map(withSeconds)
+  return value
+}
+
+function normalizeTimeColumns(table: string, row: FakeRow): FakeRow {
+  const columns = TIME_COLUMNS[table]
+  if (!columns) return row
+  const out = { ...row }
+  for (const column of columns) {
+    if (column in out) out[column] = withSeconds(out[column]) as FakeRow[string]
+  }
+  return out
+}
+
 const UNIQUE_KEYS: Record<string, string[][]> = {
   editorial_routines: [['client_workspace_id']],
   daily_plans: [['routine_id', 'plan_date']],
@@ -27,6 +63,15 @@ const UNIQUE_KEYS: Record<string, string[][]> = {
 
 /** Column defaults the database would apply. Only the ones the store relies on reading back. */
 const DEFAULTS: Record<string, FakeRow> = {
+  // ENG-560. `payload` has a NOT NULL DEFAULT '{}' in the migration, so a store that omits it must
+  // read back `{}` here too — otherwise a test passes against a row the database would reject.
+  editorial_routine_events: {
+    field: null,
+    before: null,
+    after: null,
+    actor_user_id: null,
+    payload: {},
+  },
   editorial_routines: {
     status: 'active',
     timezone: 'Asia/Dubai',
@@ -177,13 +222,13 @@ export class FakeSupabase {
 
     for (const raw of incoming) {
       const now = new Date(Date.now() + staged.length).toISOString()
-      const row: FakeRow = {
+      const row: FakeRow = normalizeTimeColumns(table, {
         ...(DEFAULTS[table] ?? {}),
         id: this.nextId(table),
         created_at: now,
         updated_at: now,
         ...raw,
-      }
+      })
       for (const key of UNIQUE_KEYS[table] ?? []) {
         const clash = [...existing, ...staged].some((other) =>
           key.every((column) => other[column] === row[column]),

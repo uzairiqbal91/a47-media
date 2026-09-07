@@ -276,7 +276,14 @@ export interface StepReadingProps extends StepProps {
     tier: string
     /** Omitted for a local publication: the server derives it from the workspace's jurisdiction. */
     jurisdiction?: string
-  }) => Promise<{ ok: boolean; error?: string }>
+  }) => Promise<{
+    ok: boolean
+    error?: string
+    /** The PAGE the client pasted, when we followed the feed it advertised. */
+    discoveredFrom?: string | null
+    /** The feed we actually stored. */
+    feedUrl?: string | null
+  }>
 }
 
 /**
@@ -313,6 +320,16 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
+  /**
+   * ENG-559 review — "you gave us a page, we used this feed".
+   *
+   * `discoveredFrom` was returned by `addWorkspaceFeed` and dropped by the route, so a client who
+   * pasted a homepage got a feed stored under their own chosen name with nothing saying a
+   * substitution had happened. A page can advertise a feed that is not the one they meant —
+   * economymiddleeast.com advertises only its web-stories feed — and this is the only moment they
+   * can correct it. Null when nothing was followed.
+   */
+  const [addNote, setAddNote] = useState<string | null>(null)
 
   const toggleSuggestion = (feedUrl: string) => {
     const on = draft.suggestionFeedUrls.includes(feedUrl)
@@ -350,11 +367,17 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
     })
     setAdding(false)
     if (result.ok) {
+      setAddNote(
+        result.discoveredFrom && result.feedUrl
+          ? `That address is a web page, so we followed the feed it points at: ${result.feedUrl}`
+          : null,
+      )
       setName('')
       setUrl('')
       setFeedKind('tier1')
       return
     }
+    setAddNote(null)
     // The feeds route answers with a sentence a client can act on ("that address is a web page, not
     // a feed"), and it is shown verbatim. Replacing it with our own wording would lose the only part
     // that tells them whether to try a different link or a different site.
@@ -472,6 +495,7 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
           </div>
         </fieldset>
         {addError && <p className="mt-2 text-sm text-destructive">{addError}</p>}
+        {addNote && <p className="mt-2 text-sm text-muted-foreground">{addNote}</p>}
         <Button
           type="button"
           variant="outline"

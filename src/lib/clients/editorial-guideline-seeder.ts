@@ -187,6 +187,7 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
       temperature: SEEDER_TEMPERATURE,
       timeout: SEEDER_TIMEOUT_MS,
       maxRetries: SEEDER_MAX_RETRIES,
+      tag: 'onboarding.guideline-seeder',
     })
   } catch (err) {
     return { status: 'ai_error', message: (err as Error).message }

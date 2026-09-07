@@ -447,6 +447,7 @@ If this account is a well-known brand, be specific and factual. If it's a smalle
     maxTokens: 2000,
     temperature: 0.3,
     timeout: 45000,
+    tag: 'ingest.social-page-read',
   })
 
   if (!content || content.length < 50) {

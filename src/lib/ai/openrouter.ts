@@ -1,6 +1,24 @@
+// ENG-571 — the usage meter. Zero-import module, so this file stays workflow-safe.
+import {
+  OPENROUTER_USAGE_ACCOUNTING,
+  nowMs,
+  parseOpenRouterUsage,
+  recordAiUsage,
+  shortError,
+} from './usage-meter'
+
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const OPENROUTER_IMAGES_API_URL = 'https://openrouter.ai/api/v1/images'
-const MODEL = 'anthropic/claude-sonnet-4.5'
+/**
+ * The model a caller gets when it names none.
+ *
+ * ENG-571 left this on Sonnet 4.5 deliberately. Roughly thirty jobs inherit it, only ten of which
+ * were measured, so moving it would swap twenty jobs on no evidence — including the red-line judge's
+ * neighbours and the audio writer, both of which the measurement says to keep. A job that has been
+ * measured names its model in `text-models.ts` instead of changing this.
+ */
+export const DEFAULT_TEXT_MODEL = 'anthropic/claude-sonnet-4.5'
+const MODEL = DEFAULT_TEXT_MODEL
 // For document/image brand analysis — Llama 4 Maverick (high-res vision)
 export const VISION_MODEL = 'meta-llama/llama-4-maverick'
 // For YouTube frame analysis — Llama 3.2 90B Vision
@@ -79,7 +97,23 @@ interface OpenRouterRequest {
   temperature?: number
   max_tokens?: number
   stream?: boolean
+  reasoning?: OpenRouterReasoning
 }
+
+/**
+ * How much silent thinking the model does before it answers (ENG-571).
+ *
+ * Reasoning tokens are billed as output AND spend the `max_tokens` budget, so on any caller whose
+ * budget was sized for a non-reasoning model they arrive as truncation, not as thought. Measured on
+ * the caption shortener: `gemini-3.8-flash` spent ~575 tokens of a 600-token budget thinking and
+ * returned 12 of 12 captions cut off mid-word.
+ *
+ * ⚠ `effort: 'none'` is NOT universally honoured. `google/gemini-3.8-flash` rejects it outright with
+ * `HTTP 400 "Reasoning is mandatory for this endpoint and cannot be disabled"`. Anthropic models
+ * emit no reasoning tokens at all, so the option is inert for them. Only send it on a model where it
+ * has been measured — see `src/lib/ai/text-models.ts`.
+ */
+export type OpenRouterReasoning = { effort: 'none' | 'low' | 'medium' | 'high' }
 
 export interface OpenRouterUrlCitation {
   url: string
@@ -140,9 +174,10 @@ async function callOpenRouterBase(
   payload: object,
   timeout: number,
   label: string,
-  maxRetries: number = MAX_RETRIES
+  maxRetries: number = MAX_RETRIES,
+  tag?: string | null
 ): Promise<string> {
-  return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries)).content
+  return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries, tag)).content
 }
 
 /**
@@ -157,11 +192,32 @@ async function callOpenRouterBaseDetailed(
   payload: object,
   timeout: number,
   label: string,
-  maxRetries: number = MAX_RETRIES
+  maxRetries: number = MAX_RETRIES,
+  tag?: string | null
 ): Promise<OpenRouterCompletion> {
   let lastError: Error | null = null
+  const requestedModel = typeof (payload as { model?: unknown }).model === 'string'
+    ? (payload as { model: string }).model
+    : 'unknown'
+  const meterBase = { label: `chat:${label}`, tag: tag ?? null, requestedModel }
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
+    // ENG-571 — one meter row per ATTEMPT. `recorded` stops the catch block from writing a second
+    // row for a failure already recorded on the HTTP / wrapped-200 path.
+    const started = nowMs()
+    let recorded = false
+    const recordFailure = (httpStatus: number | null, error: unknown) => {
+      if (recorded) return
+      recorded = true
+      recordAiUsage({
+        ...meterBase,
+        status: 'error',
+        httpStatus,
+        errorMessage: shortError(error),
+        durationMs: nowMs() - started,
+        attempt: attempt + 1,
+      })
+    }
     try {
       const response = await fetch(OPENROUTER_API_URL, {
         method: 'POST',
@@ -171,13 +227,15 @@ async function callOpenRouterBaseDetailed(
           'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
           'X-Title': 'Publisher Lens',
         },
-        body: JSON.stringify(payload),
+        // `usage.include` asks the gateway to return its own cost figure with the token counts.
+        body: JSON.stringify({ ...OPENROUTER_USAGE_ACCOUNTING, ...payload }),
         signal: AbortSignal.timeout(timeout),
       })
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
         const err = new Error(`OpenRouter ${label} error: ${response.status} - ${JSON.stringify(errorData)}`)
+        recordFailure(response.status, err)
         // Don't retry 4xx client errors — they will never succeed
         if (isNonRetryable(response.status)) throw err
         throw err
@@ -201,6 +259,7 @@ async function callOpenRouterBaseDetailed(
             ? ' (upstream provider temporarily unavailable — try again)'
             : ''
         const error = new Error(`OpenRouter ${label} error ${errCode || ''}: ${errMsg}${userHint}`)
+        recordFailure(typeof errCode === 'number' ? errCode : null, error)
         if (isRetryable && attempt < maxRetries - 1) {
           lastError = error
           await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
@@ -239,14 +298,30 @@ async function callOpenRouterBaseDetailed(
         })
       }
 
-      const responseUsage = data.usage
-      const usage = responseUsage && typeof responseUsage === 'object'
+      const parsedUsage = parseOpenRouterUsage(data.usage)
+      const usage = parsedUsage
         ? {
-            promptTokens: typeof responseUsage.prompt_tokens === 'number' ? responseUsage.prompt_tokens : null,
-            completionTokens: typeof responseUsage.completion_tokens === 'number' ? responseUsage.completion_tokens : null,
-            totalTokens: typeof responseUsage.total_tokens === 'number' ? responseUsage.total_tokens : null,
+            promptTokens: parsedUsage.promptTokens,
+            completionTokens: parsedUsage.completionTokens,
+            totalTokens: parsedUsage.totalTokens,
           }
         : null
+      recorded = true
+      recordAiUsage({
+        ...meterBase,
+        status: 'ok',
+        httpStatus: response.status,
+        durationMs: nowMs() - started,
+        attempt: attempt + 1,
+        returnedModel: typeof data.model === 'string' ? data.model : null,
+        promptTokens: parsedUsage?.promptTokens,
+        completionTokens: parsedUsage?.completionTokens,
+        reasoningTokens: parsedUsage?.reasoningTokens,
+        cachedTokens: parsedUsage?.cachedTokens,
+        costUsd: parsedUsage?.costUsd,
+        finishReason: data.choices[0].finish_reason ?? null,
+        requestId: typeof data.id === 'string' ? data.id : null,
+      })
       // ENG-482 — the live-search citation envelope. Absent on every non-search call, so this is
       // an empty array for the existing callers rather than a shape change they can notice.
       const rawAnnotations = data.choices[0].message.annotations
@@ -271,6 +346,7 @@ async function callOpenRouterBaseDetailed(
       }
     } catch (error) {
       lastError = error as Error
+      recordFailure(null, error)
       console.error(`OpenRouter ${label} attempt ${attempt + 1} failed:`, error)
 
       // Skip retries on non-retryable errors or last attempt. Matches BOTH message shapes:
@@ -309,6 +385,8 @@ export async function callOpenRouterWithCitations(
     maxTokens?: number
     timeout?: number
     maxResults?: number
+    /** ENG-571 — the job name recorded on the usage meter. */
+    tag?: string | null
   } = {},
 ): Promise<OpenRouterResponseWithCitations> {
   const {
@@ -318,37 +396,65 @@ export async function callOpenRouterWithCitations(
     timeout = 45_000,
     maxResults = 10,
   } = options
-  const response = await fetch(OPENROUTER_API_URL, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
-      'X-Title': 'Publisher Lens',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature,
-      max_tokens: maxTokens,
-      stream: false,
-      plugins: [{ id: 'web', engine: 'perplexity', max_results: maxResults }],
-    }),
-    signal: AbortSignal.timeout(timeout),
-  })
+  const started = nowMs()
+  const meterBase = { label: 'citations', tag: options.tag ?? null, requestedModel: model }
+  let response: Response
+  try {
+    response = await fetch(OPENROUTER_API_URL, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
+        'X-Title': 'Publisher Lens',
+      },
+      body: JSON.stringify({
+        ...OPENROUTER_USAGE_ACCOUNTING,
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature,
+        max_tokens: maxTokens,
+        stream: false,
+        plugins: [{ id: 'web', engine: 'perplexity', max_results: maxResults }],
+      }),
+      signal: AbortSignal.timeout(timeout),
+    })
+  } catch (error) {
+    recordAiUsage({ ...meterBase, status: 'error', errorMessage: shortError(error), durationMs: nowMs() - started })
+    throw error
+  }
 
   const data = await response.json().catch(() => ({}))
   if (!response.ok || data.error) {
     const detail = data.error?.message || data.error || JSON.stringify(data)
-    throw new Error(`OpenRouter cited search error: ${response.status} - ${detail}`)
+    const error = new Error(`OpenRouter cited search error: ${response.status} - ${detail}`)
+    recordAiUsage({ ...meterBase, status: 'error', httpStatus: response.status, errorMessage: shortError(error), durationMs: nowMs() - started })
+    throw error
   }
   const message = data.choices?.[0]?.message
   if (!message || typeof message.content !== 'string') {
-    throw new Error('Invalid response format from OpenRouter cited search')
+    const error = new Error('Invalid response format from OpenRouter cited search')
+    recordAiUsage({ ...meterBase, status: 'error', httpStatus: response.status, errorMessage: shortError(error), durationMs: nowMs() - started })
+    throw error
   }
+  const parsedUsage = parseOpenRouterUsage(data.usage)
+  recordAiUsage({
+    ...meterBase,
+    status: 'ok',
+    httpStatus: response.status,
+    durationMs: nowMs() - started,
+    returnedModel: typeof data.model === 'string' ? data.model : null,
+    promptTokens: parsedUsage?.promptTokens,
+    completionTokens: parsedUsage?.completionTokens,
+    reasoningTokens: parsedUsage?.reasoningTokens,
+    cachedTokens: parsedUsage?.cachedTokens,
+    costUsd: parsedUsage?.costUsd,
+    finishReason: data.choices?.[0]?.finish_reason ?? null,
+    requestId: typeof data.id === 'string' ? data.id : null,
+  })
 
   const citations: OpenRouterUrlCitation[] = []
   const seen = new Set<string>()
@@ -385,9 +491,11 @@ export async function callOpenRouterWithMessages(
     timeout?: number
     responseFormat?: OpenRouterResponseFormat
     provider?: OpenRouterProviderRouting
+    /** ENG-571 — the job name recorded on the usage meter ('writer.article', 'judge.red-line', …). */
+    tag?: string | null
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider, tag } = options
 
   const payload = {
     model: model || MODEL,
@@ -399,7 +507,7 @@ export async function callOpenRouterWithMessages(
     ...(provider && { provider }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'Messages API')
+  return callOpenRouterBase(payload, timeout, 'Messages API', undefined, tag)
 }
 
 /**
@@ -416,9 +524,13 @@ export async function callOpenRouter(
     responseFormat?: OpenRouterResponseFormat
     maxRetries?: number
     provider?: OpenRouterProviderRouting
+    /** ENG-571 — the job name recorded on the usage meter ('writer.article', 'judge.red-line', …). */
+    tag?: string | null
+    /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
+    reasoning?: OpenRouterReasoning
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning } = options
 
   const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
@@ -431,9 +543,10 @@ export async function callOpenRouter(
     stream: false,
     ...(responseFormat && { response_format: responseFormat }),
     ...(provider && { provider }),
+    ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'API', maxRetries)
+  return callOpenRouterBase(payload, timeout, 'API', maxRetries, tag)
 }
 
 /**
@@ -454,9 +567,13 @@ export async function callOpenRouterWithFinishReason(
     responseFormat?: OpenRouterResponseFormat
     maxRetries?: number
     provider?: OpenRouterProviderRouting
+    /** ENG-571 — the job name recorded on the usage meter ('writer.article', 'judge.red-line', …). */
+    tag?: string | null
+    /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
+    reasoning?: OpenRouterReasoning
   } = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning } = options
   const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
@@ -468,8 +585,9 @@ export async function callOpenRouterWithFinishReason(
     stream: false,
     ...(responseFormat && { response_format: responseFormat }),
     ...(provider && { provider }),
+    ...(reasoning && { reasoning }),
   }
-  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries)
+  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries, tag)
 }
 
 /**
@@ -497,6 +615,8 @@ export interface OpenRouterLiveSearchOptions {
   responseFormat?: OpenRouterResponseFormat
   /** Server-derived ISO dates (YYYY-MM-DD). Applies to X search only; other hosts ignore it. */
   xSearchFilter?: { from_date?: string; to_date?: string }
+  /** ENG-571 — the job name recorded on the usage meter. */
+  tag?: string | null
 }
 
 export async function callOpenRouterLiveSearch(
@@ -512,6 +632,7 @@ export async function callOpenRouterLiveSearch(
     maxRetries,
     responseFormat,
     xSearchFilter,
+    tag,
   } = options
 
   const payload = {
@@ -528,7 +649,7 @@ export async function callOpenRouterLiveSearch(
     ...(xSearchFilter && { x_search_filter: xSearchFilter }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'live-search', maxRetries)
+  return callOpenRouterBaseDetailed(payload, timeout, 'live-search', maxRetries, tag)
 }
 
 /**
@@ -541,6 +662,8 @@ export async function callOpenRouterStream(
   options: {
     temperature?: number
     maxTokens?: number
+    /** ENG-571 — the job name recorded on the usage meter. */
+    tag?: string | null
   } = {}
 ): Promise<ReadableStream> {
   const { temperature = 0.7, maxTokens = 4096 } = options
@@ -559,8 +682,18 @@ export async function callOpenRouterStream(
 
   let fullText = ''
   let lastError: Error | null = null
+  const meterBase = { label: 'stream', tag: options.tag ?? null, requestedModel: payload.model, streamed: true }
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const started = nowMs()
+    /** Set by whichever site already wrote this attempt's meter row. Per-attempt, so a retry that
+     *  fails differently still records. */
+    let recorded = false
+    let ttft: number | null = null
+    let streamedUsage: ReturnType<typeof parseOpenRouterUsage> = null
+    let streamedModel: string | null = null
+    let streamedId: string | null = null
+    let streamedFinish: string | null = null
     try {
       const response = await fetch(OPENROUTER_API_URL, {
         method: 'POST',
@@ -570,22 +703,29 @@ export async function callOpenRouterStream(
           'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
           'X-Title': 'Publisher Lens',
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...OPENROUTER_USAGE_ACCOUNTING, ...payload }),
         signal: AbortSignal.timeout(180_000), // 180s timeout for streaming
       })
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
-        throw new Error(`OpenRouter API error: ${response.status} - ${JSON.stringify(errorData)}`)
+        const error = new Error(`OpenRouter API error: ${response.status} - ${JSON.stringify(errorData)}`)
+        recordAiUsage({ ...meterBase, status: 'error', httpStatus: response.status, errorMessage: shortError(error), durationMs: nowMs() - started, attempt: attempt + 1 })
+        recorded = true
+        throw error
       }
 
       if (!response.body) {
-        throw new Error('No response body from OpenRouter')
+        const error = new Error('No response body from OpenRouter')
+        recordAiUsage({ ...meterBase, status: 'error', httpStatus: response.status, errorMessage: shortError(error), durationMs: nowMs() - started, attempt: attempt + 1 })
+        recorded = true
+        throw error
       }
 
       // Create a transform stream to process chunks
       const transformStream = new TransformStream({
         async transform(chunk, controller) {
+          if (ttft === null) ttft = nowMs() - started
           const text = new TextDecoder().decode(chunk)
           const lines = text.split('\n').filter(line => line.trim() !== '')
 
@@ -594,6 +734,22 @@ export async function callOpenRouterStream(
               const data = line.slice(6)
 
               if (data === '[DONE]') {
+                recordAiUsage({
+                  ...meterBase,
+                  status: 'ok',
+                  httpStatus: response.status,
+                  durationMs: nowMs() - started,
+                  ttftMs: ttft,
+                  attempt: attempt + 1,
+                  returnedModel: streamedModel,
+                  promptTokens: streamedUsage?.promptTokens,
+                  completionTokens: streamedUsage?.completionTokens,
+                  reasoningTokens: streamedUsage?.reasoningTokens,
+                  cachedTokens: streamedUsage?.cachedTokens,
+                  costUsd: streamedUsage?.costUsd,
+                  finishReason: streamedFinish,
+                  requestId: streamedId,
+                })
                 if (onComplete) {
                   onComplete(fullText)
                 }
@@ -602,6 +758,10 @@ export async function callOpenRouterStream(
 
               try {
                 const parsed = JSON.parse(data)
+                if (parsed.usage) streamedUsage = parseOpenRouterUsage(parsed.usage)
+                if (typeof parsed.model === 'string') streamedModel = parsed.model
+                if (typeof parsed.id === 'string') streamedId = parsed.id
+                if (typeof parsed.choices?.[0]?.finish_reason === 'string') streamedFinish = parsed.choices[0].finish_reason
                 const content = parsed.choices?.[0]?.delta?.content
 
                 if (content) {
@@ -622,6 +782,18 @@ export async function callOpenRouterStream(
       return response.body.pipeThrough(transformStream)
     } catch (error) {
       lastError = error as Error
+      // A failure before the response arrived (timeout, network) has no row yet; the two HTTP-level
+      // throws above already recorded theirs and say so with `recorded`.
+      //
+      // This used to test the message text for the prefix those throws happen to use. Any upstream
+      // error whose message began the same way — one re-thrown by a wrapper, or a provider echoing
+      // our own string back — was then treated as already-recorded and never reached the meter, so
+      // the failure was invisible in the table that exists to make failures visible. A flag the
+      // recording site sets cannot be spoofed by an error's wording. Same form as
+      // `callOpenRouterBaseDetailed`.
+      if (!recorded) {
+        recordAiUsage({ ...meterBase, status: 'error', errorMessage: shortError(error), durationMs: nowMs() - started, attempt: attempt + 1 })
+      }
       console.error(`OpenRouter stream attempt ${attempt + 1} failed:`, error)
 
       if (onError) {
@@ -779,8 +951,27 @@ export async function callOpenRouterImageGen(
   const maxRetries = retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES)   // 2 retries for GPT (502s come back fast, worth retrying once)
 
   let lastError: Error | null = null
+  const meterBase = { label: 'image', requestedModel: model }
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const started = nowMs()
+    // ENG-571 — one row per attempt; success is recorded where the image is returned, failure in
+    // the catch below (every throw in this try lands there).
+    const recordImageSuccess = (data: { usage?: unknown; model?: unknown; id?: unknown }, httpStatus: number) => {
+      const parsedUsage = parseOpenRouterUsage(data.usage)
+      recordAiUsage({
+        ...meterBase,
+        status: 'ok',
+        httpStatus,
+        durationMs: nowMs() - started,
+        attempt: attempt + 1,
+        returnedModel: typeof data.model === 'string' ? data.model : null,
+        promptTokens: parsedUsage?.promptTokens,
+        completionTokens: parsedUsage?.completionTokens,
+        costUsd: parsedUsage?.costUsd,
+        requestId: typeof data.id === 'string' ? data.id : null,
+      })
+    }
     try {
       const response = await fetch(isGptImage ? OPENROUTER_IMAGES_API_URL : OPENROUTER_API_URL, {
         method: 'POST',
@@ -819,6 +1010,7 @@ export async function callOpenRouterImageGen(
           throw new Error('Invalid response format from OpenRouter Images API')
         }
 
+        recordImageSuccess(data, response.status)
         return {
           base64Data: image.b64_json,
           mimeType: image.media_type || 'image/png',
@@ -850,6 +1042,14 @@ export async function callOpenRouterImageGen(
         const error = new Error(`OpenRouter error ${errCode || ''}: ${errMsg}${userHint}`)
         if (isRetryable && attempt < maxRetries - 1) {
           lastError = error
+          recordAiUsage({
+            ...meterBase,
+            status: 'error',
+            httpStatus: typeof errCode === 'number' ? errCode : null,
+            errorMessage: shortError(error),
+            durationMs: nowMs() - started,
+            attempt: attempt + 1,
+          })
           console.log(`[OpenRouter Image] Retryable error (${errCode}), attempt ${attempt + 1}/${maxRetries}`)
           await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
           continue
@@ -898,9 +1098,25 @@ export async function callOpenRouterImageGen(
         throw new Error(`Image generation refused: ${reason.slice(0, 200)}`)
       }
 
+      recordImageSuccess(data, response.status)
       return { base64Data, mimeType, textResponse }
     } catch (error) {
       lastError = error as Error
+      const statusFromMessage = lastError.message.match(/OpenRouter API error:? (\d{3})/)
+      recordAiUsage({
+        ...meterBase,
+        status: 'error',
+        // Matched ONCE. This is a last-resort reading of the status out of an error's prose, so it
+        // is anchored to the message this file throws ("OpenRouter API error: 429 - …") rather than
+        // to `error` anywhere in the string: a provider saying "generation error: 512 px is not a
+        // supported size" would otherwise be recorded as HTTP 512, a status that never happened.
+        httpStatus: typeof statusFromMessage?.[1] === 'string'
+          ? parseInt(statusFromMessage[1], 10)
+          : null,
+        errorMessage: shortError(error),
+        durationMs: nowMs() - started,
+        attempt: attempt + 1,
+      })
       console.error(`OpenRouter Image attempt ${attempt + 1} failed:`, error)
 
       if (attempt < maxRetries - 1) {

@@ -56,8 +56,11 @@ describe('upsertRoutine', () => {
     const routine = created(await upsertRoutine(fakeClient(db), 'ws-fresh', {}, STAFF))
 
     expect(routine.timezone).toBe(ROUTINE_DEFAULTS.timezone)
-    expect(routine.morning_time).toBe(ROUTINE_DEFAULTS.morning_time)
-    expect(routine.deadline_time).toBe(ROUTINE_DEFAULTS.deadline_time)
+    // WITH seconds. Postgres reads a `time` column back as `HH:MM:SS` whatever was written, and the
+    // fake now does the same — the difference `ROUTINE_DEFAULTS` does not carry, and the one that
+    // made ENG-560's no-op-save guarantee testable in the first place.
+    expect(routine.morning_time).toBe(`${ROUTINE_DEFAULTS.morning_time}:00`)
+    expect(routine.deadline_time).toBe(`${ROUTINE_DEFAULTS.deadline_time}:00`)
     expect(routine.max_pieces).toBe(ROUTINE_DEFAULTS.max_pieces)
     expect(routine.silence_cap).toBe(ROUTINE_DEFAULTS.silence_cap)
     expect(routine.off_limits).toEqual(ROUTINE_DEFAULTS.off_limits)
@@ -149,6 +152,83 @@ describe('upsertRoutine', () => {
 
   it('refuses a workspace that does not exist', async () => {
     await expect(upsertRoutine(fakeClient(db), 'ws-nope', {}, STAFF)).rejects.toThrow(/not found/)
+  })
+})
+
+describe('the change history the settings screen reads (ENG-560)', () => {
+  /** The rows the store appended, oldest first. */
+  function history() {
+    return ((db as unknown as { tables: Record<string, Record<string, unknown>[]> }).tables
+      .editorial_routine_events ?? [])
+  }
+
+  it('records ONE creation event with no field, not one row per default', async () => {
+    await upsertRoutine(fakeClient(db), 'ws-fresh', {}, OWNER)
+
+    expect(history()).toHaveLength(1)
+    expect(history()[0]).toMatchObject({
+      event_type: 'routine_created',
+      field: null,
+      actor_kind: 'human',
+      actor_user_id: OWNER,
+    })
+  })
+
+  it('records the settings a later save actually moved, and nothing else', async () => {
+    const routine = created(await upsertRoutine(fakeClient(db), 'ws-live', {}, OWNER))
+    await upsertRoutine(fakeClient(db), 'ws-live', { deadline_time: '12:00' }, STAFF)
+
+    const changes = history().filter((row) => row.event_type === 'setting_changed')
+    expect(changes).toHaveLength(1)
+    expect(changes[0]).toMatchObject({
+      routine_id: routine.id,
+      field: 'deadline_time',
+      after: '12:00',
+      actor_user_id: STAFF,
+    })
+  })
+
+  it('RE-SAVING THE SAME ANSWERS RECORDS NOTHING — opening the settings is not a change', async () => {
+    const routine = created(await upsertRoutine(fakeClient(db), 'ws-live', {}, OWNER))
+    const before = history().length
+
+    // Exactly what the setup screen submits when a client presses save without editing anything.
+    await upsertRoutine(
+      fakeClient(db),
+      'ws-live',
+      {
+        timezone: routine.timezone,
+        morning_time: routine.morning_time.slice(0, 5),
+        deadline_time: routine.deadline_time.slice(0, 5),
+        max_pieces: routine.max_pieces,
+        silence_cap: routine.silence_cap,
+        weekend_max_pieces: routine.weekend_max_pieces,
+        publish_enabled: routine.publish_enabled,
+      },
+      OWNER,
+    )
+
+    expect(history().length).toBe(before)
+  })
+
+  it('names the ONE off-limits topic that was switched, not the whole column', async () => {
+    await upsertRoutine(fakeClient(db), 'ws-live', {}, OWNER)
+    await upsertRoutine(fakeClient(db), 'ws-live', { off_limits: { war_conflict: false } }, STAFF)
+
+    const changes = history().filter((row) => row.event_type === 'setting_changed')
+    expect(changes.map((row) => row.field)).toEqual(['off_limits.war_conflict'])
+    expect(changes[0]).toMatchObject({ before: true, after: false })
+  })
+
+  it('an archived routine is refused and leaves no history behind', async () => {
+    const routine = created(await upsertRoutine(fakeClient(db), 'ws-live', {}, OWNER))
+    await setRoutineStatus(fakeClient(db), routine.id, 'archived', { actorUserId: STAFF })
+    const before = history().length
+
+    const refused = await upsertRoutine(fakeClient(db), 'ws-live', { max_pieces: 1 }, STAFF)
+
+    expect(refused.ok).toBe(false)
+    expect(history().length).toBe(before)
   })
 })
 
