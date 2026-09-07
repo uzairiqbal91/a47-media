@@ -462,3 +462,94 @@ export function footageIsAnswerable(footage: FootageView | null | undefined): bo
  */
 export const PASSED_OVER_CAVEAT =
   'Passed over — the agent’s reasons, not verdicts. Disagree? Tell the chat.'
+
+
+/**
+ * ENG-556 — "what we looked at this morning", read back off the plan.
+ *
+ * ── Why the card reads the PLAN and not the routine ──
+ *
+ * This is a statement about one morning. A client who edits their feeds at lunchtime must not find
+ * that today's card has quietly started explaining today's picks with this afternoon's settings.
+ * `daily_plans.context` is what the run itself recorded, so it stays true after the settings move.
+ *
+ * ── Defensive to the point of dullness ──
+ *
+ * `context` is jsonb and arrives as `unknown`, and it holds rows written by every previous version
+ * of the run — a plan from before this shipped has none of these keys. Every reader below answers
+ * with an empty list rather than throwing, because a receipt that can break the card is worse than
+ * one that is sometimes short.
+ */
+
+export interface FeedReadLine {
+  name: string
+  articles: number
+  status: string | null
+}
+
+export interface UnsearchedLine {
+  label: string
+  reason: string
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function asArray(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object') : []
+}
+
+/** Every enabled feed and what it contributed, newest-first by volume. */
+export function readFeedsRead(context: unknown): FeedReadLine[] {
+  return asArray(asRecord(context).feeds_read)
+    .map((entry) => ({
+      name: typeof entry.name === 'string' ? entry.name : '',
+      articles: typeof entry.articles === 'number' ? entry.articles : 0,
+      status: typeof entry.status === 'string' ? entry.status : null,
+    }))
+    .filter((entry) => entry.name.length > 0)
+    // Biggest contributor first: the question behind this list is "where did today's stories come
+    // from", and a feed that gave nothing is the answer to a different one — kept, but last.
+    .sort((a, b) => b.articles - a.articles)
+}
+
+/** Where the run did not look, and why. */
+export function readUnsearched(context: unknown): UnsearchedLine[] {
+  return asArray(asRecord(context).unsearched_platforms)
+    .map((entry) => ({
+      label: typeof entry.label === 'string' ? entry.label : '',
+      reason: typeof entry.reason === 'string' ? entry.reason : '',
+    }))
+    .filter((entry) => entry.label.length > 0 && entry.reason.length > 0)
+}
+
+/** What each trending scan returned, as a sentence. */
+export function readScanLines(context: unknown): string[] {
+  return asArray(asRecord(context).scan_summaries).map((entry) => {
+    const platform = typeof entry.platform === 'string' ? entry.platform : 'a platform'
+    const status = typeof entry.status === 'string' ? entry.status : 'unknown'
+    const topics = typeof entry.topics_found === 'number' ? entry.topics_found : null
+    const label = platform === 'x' ? 'X' : platform.charAt(0).toUpperCase() + platform.slice(1)
+
+    if (status.startsWith('error:')) return `${label}: could not be read (${status.slice(6)}).`
+    if (topics === 0 || status === 'nothing_found') return `${label}: read, nothing trending.`
+    if (topics !== null) return `${label}: ${topics} topic${topics === 1 ? '' : 's'}.`
+    return `${label}: ${status}.`
+  })
+}
+
+/** How many stories reached the model, and whether the read hit its ceiling. */
+export function readCandidateLine(context: unknown): string | null {
+  const ctx = asRecord(context)
+  const count = typeof ctx.candidate_count === 'number' ? ctx.candidate_count : null
+  if (count === null) return null
+
+  const capped = ctx.candidates_capped === true
+  const stories = `${count} ${count === 1 ? 'story' : 'stories'}`
+  return capped
+    ? `${stories} from the last 48 hours reached the editor — its ceiling, so there may have been older ones.`
+    : `${stories} from the last 48 hours reached the editor.`
+}

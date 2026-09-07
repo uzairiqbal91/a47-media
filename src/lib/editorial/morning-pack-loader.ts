@@ -2,12 +2,14 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
 import { scanTrendingForWorkspace } from '@/lib/agent/scan-trending-service'
+import { SCAN_PLATFORMS, SCAN_PLATFORM_SPECS } from '@/lib/agent/scan-trending'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
 import type { DailyPlanItemRow, EditorialRoutineRow } from '@/types/database'
 
+import type { MorningFeedRead, MorningUnsearchedPlatform } from './morning-pack'
 import {
   CANDIDATE_SUMMARY_CHARS,
   CANDIDATE_WINDOW_HOURS,
@@ -137,7 +139,25 @@ export async function assembleMorningPack(
       .length,
   }
 
+  // ENG-556 — what each feed actually contributed. Counted from the articles already in hand, so
+  // this costs no extra read; built from the FEED list rather than the article list so a feed that
+  // returned nothing still appears as 0. A missing row explains nothing; a zero explains a lot.
+  const articlesPerSlug = new Map<string, number>()
+  for (const article of articles) {
+    // `source` is nullable on the row. A story with no source cannot be attributed to a feed, so it
+    // is left out of the per-feed counts rather than invented into one.
+    if (!article.source) continue
+    articlesPerSlug.set(article.source, (articlesPerSlug.get(article.source) ?? 0) + 1)
+  }
+  const feedsRead: MorningFeedRead[] = enabledFeeds.map((feed) => ({
+    name: feed.name,
+    slug: feed.source_slug,
+    articles: articlesPerSlug.get(feed.source_slug) ?? 0,
+    status: feed.last_fetch_status ?? null,
+  }))
+
   const scans = await runScans(client, { routine, planId, attempt })
+  const unsearchedPlatforms = describeUnsearchedPlatforms(routine.scan_platforms ?? [])
 
   const [recentOutput, recentPicks, footage] = await Promise.all([
     readRecentOutput(client, routine.client_workspace_id, now),
@@ -157,6 +177,9 @@ export async function assembleMorningPack(
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
     candidates,
+    feedsRead,
+    unsearchedPlatforms,
+    candidatesCapped: articles.length >= MAX_CANDIDATES,
     leads: scans.leads,
     footage,
     recentOutput,
@@ -238,6 +261,35 @@ async function runScans(
   }
 
   return { leads, summaries, creditsCharged }
+}
+
+
+/**
+ * The platforms this routine did NOT scan this morning, with the reason each one was skipped.
+ *
+ * ENG-556. Two different absences, and the difference is the whole point of the line:
+ *
+ *   * a platform the SPEC says cannot be read (Instagram, TikTok, LinkedIn) — our finding, measured,
+ *     and nothing a client can change;
+ *   * a readable platform the client simply has switched off — theirs to turn back on.
+ *
+ * Reported for every known platform the routine did not run, so "why is there no Instagram
+ * research" is answered on the card instead of in a code comment nobody can reach.
+ */
+function describeUnsearchedPlatforms(
+  scanned: readonly string[],
+): MorningUnsearchedPlatform[] {
+  const ran = new Set(scanned)
+  return SCAN_PLATFORMS.filter((platform) => !ran.has(platform)).map((platform) => {
+    const spec = SCAN_PLATFORM_SPECS[platform]
+    return {
+      platform,
+      label: spec.label,
+      reason:
+        spec.unreadable
+        ?? `${spec.label} can be scanned, but this newsroom has it switched off in its settings.`,
+    }
+  })
 }
 
 /** The last three days of published titles — the repeat gate's evidence, not a preference. */

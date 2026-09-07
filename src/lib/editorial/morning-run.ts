@@ -481,6 +481,13 @@ function buildPlanContext(
     scan_summaries: pack.scanSummaries,
     candidate_count: pack.candidates.length,
     feed_article_count: pack.candidates.length,
+    // ENG-556 — the research receipt. Recorded on the PLAN rather than re-derived by the card,
+    // because it is a statement about one morning: the feeds may be edited an hour later and the
+    // card would then explain today's picks with tomorrow's settings. `planContextSchema` is
+    // `.loose()`, so these ride along without a schema change.
+    feeds_read: pack.feedsRead,
+    unsearched_platforms: pack.unsearchedPlatforms,
+    candidates_capped: pack.candidatesCapped,
     model: MORNING_MODEL,
     credits_charged: pack.creditsCharged,
     // `.loose()` on `planContextSchema` keeps these: they are the run's own working, not columns.

@@ -492,6 +492,108 @@ describe('the three empties are three different screens', () => {
   })
 })
 
+/**
+ * ENG-556 — the card accounts for its own morning.
+ *
+ * Andre: "I noticed that there wasn't any research done on the social media Instagram posts.
+ * What's the reason for this?" He had to ask, and the answer existed — Instagram was measured on
+ * 2026-09-03 and marked unreadable — but it lived in a code comment.
+ */
+describe('what we looked at this morning', () => {
+  const CONTEXT = {
+    candidate_count: 71,
+    candidates_capped: false,
+    feeds_read: [
+      { name: 'Gulf News', slug: 'gulfnews', articles: 25, status: 'ok: 25 items' },
+      { name: 'Khaleej Times — UAE', slug: 'kt', articles: 25, status: 'ok: 25 items' },
+      { name: 'Al Jazeera English', slug: 'aj', articles: 0, status: 'ok: 25 items' },
+    ],
+    scan_summaries: [
+      { platform: 'x', status: 'found', topics_found: 4 },
+      { platform: 'reddit', status: 'nothing_found', topics_found: 0 },
+    ],
+    unsearched_platforms: [
+      {
+        platform: 'instagram',
+        label: 'Instagram',
+        reason: 'Instagram cannot be read for story discovery. Its posts are images and video behind a login.',
+      },
+    ],
+  }
+
+  const withReceipt = (context: unknown = CONTEXT) =>
+    view({ today: { plan: plan({ context } as never), items: [], events: [] }, preview: null })
+
+  async function openReceipt(payload: ReturnType<typeof view>) {
+    serve(payload)
+    await renderCard(payload)
+    fireEvent.click(await screen.findByRole('button', { name: /What we looked at this morning/ }))
+  }
+
+  it('is collapsed by default — it is the reasoning behind the card, not the card', async () => {
+    const v = withReceipt()
+    serve(v)
+    await renderCard(v)
+
+    expect(
+      await screen.findByRole('button', { name: /What we looked at this morning/ }),
+    ).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Gulf News')).toBeNull()
+  })
+
+  it('names every publication read and what each gave', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Gulf News')).toBeInTheDocument()
+    expect(screen.getAllByText('25 stories')).toHaveLength(2)
+  })
+
+  it('shows a feed that gave NOTHING — that is what tells a quiet day from a dead feed', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Al Jazeera English')).toBeInTheDocument()
+    expect(screen.getByText('nothing new')).toBeInTheDocument()
+  })
+
+  it('ANSWERS THE INSTAGRAM QUESTION on the card, in the reason we measured', async () => {
+    // The complaint this whole unit exists for.
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Instagram:')).toBeInTheDocument()
+    expect(screen.getByText(/images and video behind a login/)).toBeInTheDocument()
+  })
+
+  it('reports a scan that ran and found nothing differently from one that broke', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('X: 4 topics.')).toBeInTheDocument()
+    expect(screen.getByText('Reddit: read, nothing trending.')).toBeInTheDocument()
+  })
+
+  it('says when the read hit its ceiling, so a full pack is not mistaken for the whole world', async () => {
+    await openReceipt(withReceipt({ ...CONTEXT, candidate_count: 80, candidates_capped: true }))
+
+    expect(await screen.findByText(/80 stories .* its ceiling/)).toBeInTheDocument()
+  })
+
+  it('renders NOTHING for a plan written before this shipped', async () => {
+    // Every key absent. A card that predates the receipt is not an empty state worth a heading.
+    const old = withReceipt({})
+    serve(old)
+    await renderCard(old)
+
+    expect(screen.queryByRole('button', { name: /What we looked at this morning/ })).toBeNull()
+  })
+
+  it('survives a malformed context instead of taking the card down with it', async () => {
+    const junk = withReceipt({ feeds_read: 'not an array', scan_summaries: [null, 42] })
+    serve(junk)
+    await renderCard(junk)
+
+    expect(screen.queryByRole('button', { name: /What we looked at this morning/ })).toBeNull()
+  })
+})
+
 describe('a paused routine', () => {
   it('says nothing will publish, and offers to start it again instead of decisions', async () => {
     const paused = view({

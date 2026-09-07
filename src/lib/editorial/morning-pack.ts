@@ -125,6 +125,39 @@ export interface MorningFootageCandidate {
   cleared: boolean
 }
 
+/**
+ * One enabled feed, and what it actually contributed this morning — ENG-556.
+ *
+ * Built for every ENABLED feed, including the ones that returned nothing, because "Al Jazeera: 0"
+ * is the line that explains a thin day and a feed missing from a list explains nothing. `articles`
+ * counts what reached the pack, so a feed whose stories were all older than the 48-hour window
+ * reads 0 rather than being absent.
+ */
+export interface MorningFeedRead {
+  /** The publication as the client named it. */
+  name: string
+  /** `feed_articles.source` — the join, kept so a name change cannot orphan a count. */
+  slug: string
+  articles: number
+  /** `workspace_feed_sources.last_fetch_status`, verbatim. Null when it has never been fetched. */
+  status: string | null
+}
+
+/**
+ * A place we did NOT look this morning, and why — ENG-556.
+ *
+ * Andre had to ask why there was no Instagram research. The answer existed in a code comment
+ * (`scan-trending.ts`: images and video behind a login, a measured check returned nothing) and
+ * nowhere a human could see. A scan that never ran leaves no trace by definition, so the absence
+ * has to be recorded deliberately or the card can only ever show what DID happen.
+ */
+export interface MorningUnsearchedPlatform {
+  platform: string
+  label: string
+  /** The platform spec's own sentence, or a plain one when the client simply switched it off. */
+  reason: string
+}
+
 export interface MorningCalendar {
   planDate: string
   weekday: string
@@ -155,6 +188,12 @@ export interface MorningPack {
   calendar: MorningCalendar
   guardrails: MorningGuardrails
   scanSummaries: PlanScanSummary[]
+  /** Every enabled feed and how many of its stories reached this pack. ENG-556. */
+  feedsRead: MorningFeedRead[]
+  /** Where we did not look, and why. ENG-556. */
+  unsearchedPlatforms: MorningUnsearchedPlatform[]
+  /** True when the 48-hour read filled {@link MAX_CANDIDATES} and there may be older stories. */
+  candidatesCapped: boolean
   /** The day's cap: `max_pieces`, or `weekend_max_pieces` on a Saturday or Sunday. */
   maxPieces: number
   /**
