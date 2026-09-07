@@ -18,7 +18,11 @@ vi.mock('@/lib/agent/watch-video', async (orig) => {
   return { ...actual, analyzeVideoBytes: (...a: unknown[]) => bytesMock(...a) }
 })
 const prepareMock = vi.fn()
-vi.mock('@/lib/agent/prepare-video', () => ({ prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a) }))
+const durationMock = vi.fn()
+vi.mock('@/lib/agent/prepare-video', () => ({
+  prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a),
+  assertVideoWithinDuration: (...a: unknown[]) => durationMock(...a),
+}))
 const acquireMock = vi.fn()
 vi.mock('@/lib/ingest/social-post-media', async (orig) => {
   const actual = await orig<typeof import('@/lib/ingest/social-post-media')>()
@@ -112,6 +116,7 @@ beforeEach(() => {
   storageLog = []
   bytesMock.mockResolvedValue(ANALYSIS)
   prepareMock.mockResolvedValue({ bytes: Buffer.alloc(512, 2), durationSeconds: 61 })
+  durationMock.mockResolvedValue(42)
   useClient()
 })
 
@@ -127,14 +132,32 @@ describe('watching an attached video', () => {
     expect(JSON.stringify(res.data)).not.toMatch(/token=|\/object\/sign\//)
     expect(data.transcript).toContain('new studio')
 
-    // Under the shrink threshold: downloaded whole, no ffmpeg.
+    // Under the shrink threshold: downloaded whole, no transcode.
     expect(prepareMock).not.toHaveBeenCalled()
+    // ENG-566 — but the LENGTH is still checked. An upload carries no duration, so without this a
+    // small-but-long file skipped the 15-minute limit entirely.
+    expect(durationMock).toHaveBeenCalledTimes(1)
+    expect(String(durationMock.mock.calls[0][0])).toMatch(/\/object\/sign\//)
     const [input] = bytesMock.mock.calls[0] as [{ bytes: Buffer }]
     expect(input.bytes.length).toBe(2048)
     expect(storageLog.some((s) => s.startsWith(`download:${TRANSIENT_VIDEO_BUCKET}/`))).toBe(true)
     expect(callLog).toEqual(['rpc:deduct_credits'])
     // An upload is not a pasted URL, so nothing external is contacted.
     expect(acquireMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses a SMALL but over-long upload, and refunds', async () => {
+    // The bug this pins: an upload carries no duration, so `decideVideoTransport` could not refuse
+    // `too_long`, and only the shrink path (over 40 MB) probed. An hour of low-bitrate screen
+    // recording is well under that threshold and used to be sent to the vendor whole.
+    const { WatchVideoError } = await import('@/lib/agent/watch-video')
+    durationMock.mockRejectedValueOnce(new WatchVideoError('too_long', 'That video is 60 minutes long.'))
+    const res = await executeAgentTool('watch_video', { path: VIDEO_PATH }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(String(res.error)).toMatch(/60 minutes/)
+    // Nothing was sent to the vendor, and the credits went back.
+    expect(bytesMock).not.toHaveBeenCalled()
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
   })
 
   it('shrinks a large upload with ffmpeg, reading the SIGNED url rather than a second download', async () => {

@@ -83,6 +83,44 @@ export interface PreparedVideo {
 }
 
 /**
+ * Strip any URL out of a line of ffmpeg stderr before it becomes an operator-visible message.
+ *
+ * ffmpeg echoes its `-i` argument back on the failing line, and that argument can be a Supabase
+ * SIGNED url — `...?token=<jwt>`. This error string does not stay in the log: it becomes a
+ * `WatchVideoError` message, which the tool returns as its result, which reaches the model, the
+ * chat transcript AND the durable effect ledger. A short-lived credential must not be written to
+ * any of those. The rest of the line is the useful half ("Invalid data found...", "moov atom not
+ * found") and is kept.
+ */
+export function redactUrls(line: string): string {
+  return line.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
+}
+
+/**
+ * Refuse anything over the agreed length, reading the duration from the container.
+ *
+ * Split out of {@link prepareVideoForAnalysis} because the length limit must not depend on whether
+ * a clip happens to be big enough to shrink. `decideVideoTransport` can only refuse `too_long` when
+ * a duration is supplied, and an UPLOAD never carries one — the route knows the byte count and
+ * nothing else. So a small-but-long file (an hour of low-bitrate screen recording is well under the
+ * shrink threshold) went to the vendor whole, at several times the token budget the 15-minute limit
+ * was chosen to buy, on a flat 3-credit price.
+ *
+ * A container with no readable duration is allowed through: an unreadable header is the vendor's
+ * problem to report, and refusing on absence would reject valid files.
+ */
+export async function assertVideoWithinDuration(input: string): Promise<number | null> {
+  const probed = await probeMedia(input)
+  if (probed.durationSeconds != null && probed.durationSeconds > MAX_VIDEO_SECONDS) {
+    throw new WatchVideoError(
+      'too_long',
+      `That video is ${Math.round(probed.durationSeconds / 60)} minutes long; the agent can watch up to ${MAX_VIDEO_SECONDS / 60} minutes.`,
+    )
+  }
+  return probed.durationSeconds
+}
+
+/**
  * Probe, refuse anything over the agreed length BEFORE spending compute, then transcode to the
  * analysis shape. Throws {@link WatchVideoError} so the executor maps every failure to a refund
  * and a sentence the operator can act on.
@@ -91,13 +129,8 @@ export async function prepareVideoForAnalysis(input: string): Promise<PreparedVi
   const binary = ffmpegBinaryPath()
   if (!binary) throw new WatchVideoError('vendor_error', 'The video converter is not available on this server.')
 
-  const probed = await probeMedia(input)
-  if (probed.durationSeconds != null && probed.durationSeconds > MAX_VIDEO_SECONDS) {
-    throw new WatchVideoError(
-      'too_long',
-      `That video is ${Math.round(probed.durationSeconds / 60)} minutes long; the agent can watch up to ${MAX_VIDEO_SECONDS / 60} minutes.`,
-    )
-  }
+  const durationSeconds = await assertVideoWithinDuration(input)
+  const probed = { durationSeconds }
 
   const dir = await mkdtemp(join(tmpdir(), 'a47-watch-'))
   const outPath = join(dir, 'prepared.mp4')
@@ -117,7 +150,7 @@ export async function prepareVideoForAnalysis(input: string): Promise<PreparedVi
       'vendor_error',
       killed
         ? 'Preparing the video took too long. Try a shorter clip.'
-        : `The video could not be prepared${stderr ? ` (${stderr.trim().split('\n').pop()})` : ''}.`,
+        : `The video could not be prepared${stderr ? ` (${redactUrls(stderr.trim().split('\n').pop() ?? '')})` : ''}.`,
     )
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {})

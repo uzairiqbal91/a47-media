@@ -1417,10 +1417,12 @@ export function ChatPanel() {
       }
       // ENG-566 — a video takes a different route entirely (direct to storage, then a server-side
       // sniff), so the kind is decided here, once, before anything is uploaded.
-      const isVideo = /^video\/(mp4|quicktime|webm)$/i.test(file.type)
+      // Must match the upload route's ALLOWED_UPLOAD_TYPES, which must match the bucket. Offering a
+      // type the bucket refuses turns into a raw storage error at the PUT.
+      const isVideo = /^video\/(mp4|webm)$/i.test(file.type)
       const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
       if (!isVideo && !isImage) {
-        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video`)
+        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video`)
         continue
       }
       const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : MAX_CHAT_ATTACHMENT_BYTES
@@ -2043,7 +2045,7 @@ export function ChatPanel() {
           <input
             ref={attachInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm"
+            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
             multiple
             hidden
             onChange={(event) => {

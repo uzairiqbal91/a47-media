@@ -802,6 +802,12 @@ export async function executeAgentEffectCommand(
       && args.modality === 'carousel'
       ? { leaseSeconds: 330 }
       : {}),
+    // ENG-83 — the same shape, for the same reason. `watch_video` used to be one Gemini call on a
+    // YouTube URL and fitted the default 120-second lease comfortably. It now runs an Apify actor,
+    // downloads the bytes and may shrink them with ffmpeg BEFORE that call. A lease that expires
+    // mid-watch lets the step be re-claimed and the whole paid sequence run a second time, while
+    // the first invocation is still holding the charge it can no longer refund.
+    ...(command.toolName === 'watch_video' ? { leaseSeconds: 330 } : {}),
   }
   let claim
   try {

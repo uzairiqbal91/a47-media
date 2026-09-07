@@ -363,7 +363,11 @@ export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Pr
       await reportOpsAlert(sink.service, {
         kind: 'tiktok_fetch_indeterminate',
         dedupeKey: run.runId,
-        message: `TikTok lookup ended in an unknown state (${run.status}) — it may have been charged.`,
+        // Say what already happened to the OPERATOR'S credits. The watch path refunds them on this
+        // branch (the operator demonstrably got no analysis), so a reviewer acting on this alert
+        // must not issue a second refund. Only the VENDOR side is unknown and needs a human.
+        message: `TikTok lookup ended in an unknown state (${run.status}) — Apify may have been charged.`
+          + ' The operator\'s credits were already refunded automatically; check the Apify run, not the credit ledger.',
         context: { runId: run.runId, postUrl, status: run.status, workspaceId: sink.workspaceId },
       }).catch(() => undefined)
     }
@@ -444,6 +448,24 @@ export type AcquiredSocialVideo =
       reason: string
     }
 
+/**
+ * Which URL is allowed to become the CITED source URL for a watched video.
+ *
+ * `postUrl` is whatever the scraper put in `webVideoUrl` / `url` — an attacker-influenced string
+ * from a third-party actor, and the house rule for scraper output is that it is untrusted. It does
+ * not stay internal: it becomes the survivor's `finalUrl`, and persistence prefers `finalUrl` over
+ * the candidate, so it is what lands in `content_outputs.sources[].url` and what a reader sees in
+ * the published footnote. So it has to clear the same gate the operator's own paste cleared, on the
+ * same platform. Anything else falls back to the URL we actually asked for, which was validated
+ * before a single request went out.
+ */
+function canonicalPostUrl(reported: string | undefined, requested: string, platform: WatchPlatform): string {
+  if (!reported) return requested
+  const checked = classifyWatchUrl(reported)
+  if (checked.ok && checked.platform === platform) return checked.url
+  return requested
+}
+
 export interface AcquireSocialVideoOptions {
   /** An existing directory the file is written into. */
   destDir: string
@@ -489,7 +511,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       platform: 'tiktok',
       path: download.path,
       bytes: download.bytes,
-      sourceUrl: fetched.video.postUrl,
+      sourceUrl: canonicalPostUrl(fetched.video.postUrl, postUrl, 'tiktok'),
       authorHandle: fetched.video.authorHandle,
       caption: fetched.video.caption,
       durationSeconds: fetched.video.durationSeconds,
@@ -520,7 +542,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     platform: 'instagram',
     path: download.path,
     bytes: download.bytes,
-    sourceUrl: fetched.clip.postUrl,
+    sourceUrl: canonicalPostUrl(fetched.clip.postUrl, target.url, 'instagram'),
     authorHandle: `@${fetched.clip.ownerHandle}`,
     caption: fetched.clip.caption,
     durationSeconds: fetched.clip.durationSeconds,

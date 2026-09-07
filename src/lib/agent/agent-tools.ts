@@ -3848,6 +3848,13 @@ export async function executeWatchVideo(
         bytes = prepared.bytes
         if (prepared.durationSeconds) platformMeta = { duration_seconds: Math.round(prepared.durationSeconds) }
       } else {
+        // The length limit must not depend on the file being big enough to shrink. An upload
+        // carries no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT
+        // refuse `too_long` — so an hour of low-bitrate screen recording sits under the shrink
+        // threshold and would otherwise go to the vendor whole on a flat 3-credit price.
+        const { assertVideoWithinDuration } = await import('./prepare-video')
+        const seconds = await assertVideoWithinDuration(uploaded.signedUrl)
+        if (seconds) platformMeta = { duration_seconds: Math.round(seconds) }
         bytes = await downloadUploadedVideo(serviceClient, uploaded.path)
       }
       analysis = await analyzeVideoBytes({ bytes }, focus)
