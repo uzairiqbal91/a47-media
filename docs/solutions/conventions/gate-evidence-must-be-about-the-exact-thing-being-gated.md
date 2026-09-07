@@ -196,7 +196,7 @@ logic in PR #460 derived the other half — the slug case — from first princip
 
 Fixed with `operatorProse()` (`src/lib/agent/agent-tools.ts:343-345`), which strips every
 URL before matching, and a Unicode-aware whole-word `hasCue` (`:354-359`), consumed at
-`:288-299`:
+`:399-400`:
 
 ```ts
 function operatorProse(message: string): string {
@@ -214,10 +214,15 @@ every test stayed green. The measured defect and the whole-word rule are pinned 
 
 ENG-176 B taught `read_image_url` to resolve a social post page to its underlying image via
 Apify, which makes `fetchUrl` diverge from the pasted `url`
-(`src/lib/agent/agent-tools.ts:2947-2955`). The magic-byte gate in `rehostExternalImage`
+(`src/lib/agent/agent-tools.ts:3524-3533`). The magic-byte gate in `rehostExternalImage`
 still proved raster bytes — but for the *resolved image*, while the code marked the *pasted
 page* `reference_routed`. A post the operator meant as a source would leave the gate with
 nothing read and nothing cited.
+
+Apify appears here only as the reason `fetchUrl` can differ from `url` — this doc makes no claim
+about the integration itself. For that (the two actor ids, their non-interchangeable input fields,
+and the run that is billed while crawling nothing) see
+[a sibling actor's input field is accepted, billed, and returns nothing](../integration-issues/a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md).
 
 ```ts
 // src/lib/agent/agent-tools.ts:3703
@@ -287,7 +292,7 @@ marker is load-bearing, not decorative).
 Worth a line because it is the same mistake in a different dimension. U8's rule — a cited
 set of only social posts is `factual_unverified`, never publishable as verified fact —
 landed in `derivePipelineContentClass`
-(`src/lib/content/content-class.ts:57-83`, the `hasNonSocialSource === false` arm at `:68`),
+(`src/lib/content/content-class.ts:57-83`, the `hasNonSocialSource === false` arm at `:79`),
 which recomputes from the persisted sources. The agent media path doesn't read sources; it
 reads the per-turn research outcome, and `executeResearchTopic` recorded `'factual'`
 unconditionally. So "paste a post, then make a video about it" wrote `content_class:
