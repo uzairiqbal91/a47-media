@@ -318,6 +318,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   watch_video: outputSchema(z.object({
     transcript: z.string(),
     breakdown: z.string(),
+    // ENG-577 — optional for the same reason the ENG-83 fields below are: a durable replay of a
+    // result recorded before this section existed carries none.
+    on_screen_text: z.string().optional(),
     source_url: z.string(),
     // ENG-83 — declared HERE and in the safe half below, or the model sees neither. Optional because
     // a durable replay of a version-1 result carries none of them.
@@ -894,6 +897,8 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram', 'upload']))),
     author: safeOptional(safeStatus),
     caption: safeOptional(safeText),
+    /** ENG-577 — declared in BOTH layers or the model never sees it. */
+    on_screen_text: safeOptional(safeText),
     duration_seconds: safeOptional(safeValue(z.number().int().nonnegative().max(24 * 3600))),
     model: safeStatus,
     note: safeText,

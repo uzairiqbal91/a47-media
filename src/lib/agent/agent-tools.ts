@@ -4060,6 +4060,10 @@ export async function executeWatchVideo(
       data: {
         transcript: analysis.transcript,
         breakdown: analysis.breakdown,
+        // ENG-577 — the words on screen, verbatim and apart from the breakdown's description of how
+        // they look. For a silent video this is most of what the video actually says, and the model
+        // could previously only reach it mixed into a paragraph about typography.
+        ...(analysis.onScreenText ? { on_screen_text: analysis.onScreenText } : {}),
         source_url: sourceUrl,
         platform,
         ...platformMeta,

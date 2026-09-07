@@ -16,6 +16,7 @@
  * value; the grandfather lives in the gate.
  */
 import { isSocialHost } from '@/lib/net/social-hosts'
+import { isVideoSourceClass } from '@/lib/content/sources'
 
 export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
 
@@ -107,8 +108,13 @@ export function hasNonSocialSource(
     //
     // Andre's D10 (2026-09-07) is that a video-only piece is NOT corroborated. The label is the
     // honest thing to key on: it is set only by the operator-pinned video adapter, so it says "this
-    // text is somebody talking on camera" rather than guessing from a hostname.
-    s.source_class !== 'video' && isCorroboratingUrl(s.url)
+    // text came out of a video" rather than guessing from a hostname.
+    //
+    // ENG-577 — `isVideoSourceClass`, NEVER a bare `!== 'video'`. A silent reel now cites as
+    // `video_captions`, and the old comparison would have called that string "not a video" and let
+    // a piece sourced to one silent clip publish as corroborated. The set is the guard: a new video
+    // class joins it in one place instead of having to be remembered at every comparison.
+    !isVideoSourceClass(s.source_class) && isCorroboratingUrl(s.url)
   ))
 }
 

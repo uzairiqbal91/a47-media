@@ -9,7 +9,8 @@
  *     automation pipeline and the Studio search route untouched;
  *   - the transcript is collapsed to one line, because `buildSynthesisInput` needs byte parity with
  *     the persisted excerpt and `scrubStructural` collapses whitespace on the way in;
- *   - a video with no speech is a refusal, not an empty source.
+ *   - a video with no speech cites its caption and on-screen words as `video_captions` (ENG-577),
+ *     and is refused only when it has no words at all.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -54,23 +55,72 @@ beforeEach(() => {
   })
 })
 
-describe('a video with nothing said in it is a refusal, not an empty source', () => {
+describe('a SILENT video cites its written words, and never its own report of silence', () => {
   // The prompt tells the model to write "(no spoken words)" for a silent clip, and the repo's own
   // recorded probe fixture proves it complies. A falsy check alone therefore never fires: the
   // sentinel is a non-empty string, so the clip would clear the survivor shape and be CITED, with
   // the model's report of an absence as the entire evidence. Three credits, one bogus citation.
+  //
+  // ENG-577 changed the REMEDY, not that guarantee. A silent clip is no longer refused outright —
+  // its caption and on-screen words are the poster's own writing and are cited as `video_captions` —
+  // but the sentinel itself must never reach the excerpt, under any spelling.
   it.each([
     '(no spoken words)',
     'No spoken words.',
     '(No speech)',
     'There is no audible speech in this video',
-  ])('refuses %j as empty_body rather than citing it', async (spelling) => {
+  ])('never puts %j in the excerpt', async (spelling) => {
     const read = await readOperatorUrl(TIKTOK, {
-      videoReader: reader({ read: vi.fn(async () => ({ ok: true as const, video: { ...VIDEO, transcript: spelling } })) }),
+      videoReader: reader({
+        read: vi.fn(async () => ({
+          ok: true as const,
+          video: { ...VIDEO, transcript: spelling, onScreenText: 'The fee drops in October' },
+        })),
+      }),
+    })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.excerpt).not.toContain(spelling)
+    expect(read.source.excerpt.toLowerCase()).not.toMatch(/no (spoken words|speech|audible speech)/)
+    // The words the video actually shows are what gets cited instead.
+    expect(read.source.excerpt).toContain('The fee drops in October')
+    expect(read.source.sourceClass).toBe('video_captions')
+  })
+
+  /**
+   * The guard that keeps this from becoming "any video is a source". Speech, caption and on-screen
+   * text all absent means there is nothing the poster wrote or said, and an excerpt of nothing would
+   * clear the survivor shape and hand the claim gate a citation with no content behind it.
+   */
+  it('still refuses a video with no speech, no caption and no on-screen text', async () => {
+    const read = await readOperatorUrl(TIKTOK, {
+      videoReader: reader({
+        read: vi.fn(async () => ({
+          ok: true as const,
+          video: { ...VIDEO, transcript: '(no spoken words)', caption: '', onScreenText: '' },
+        })),
+      }),
     })
     expect(read.ok).toBe(false)
     if (read.ok) return
-    expect(read.reason).toBe('empty_body')
+    // `empty_video`, NOT `empty_body`: we watched it successfully, so telling the operator the page
+    // "may need JavaScript or a login" describes a fetch that never happened.
+    expect(read.reason).toBe('empty_video')
+  })
+
+  it('cites a silent video from its caption alone when it shows no on-screen text', async () => {
+    const read = await readOperatorUrl(TIKTOK, {
+      videoReader: reader({
+        read: vi.fn(async () => ({
+          ok: true as const,
+          video: { ...VIDEO, transcript: '(no spoken words)', onScreenText: '' },
+        })),
+      }),
+    })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.excerpt).toBe('Everything changing next month')
+    expect(read.source.sourceClass).toBe('video_captions')
   })
 
   it('still accepts a real transcript that merely MENTIONS silence', async () => {
@@ -118,11 +168,23 @@ describe('a pasted video becomes a pinned survivor', () => {
     if (read.ok) expect(read.source.candidate.title).toBe('A video on TikTok')
   })
 
-  it('a video with NO speech is refused, never cited as an empty source', async () => {
-    const r = reader({ read: vi.fn(async () => ({ ok: true as const, video: { ...VIDEO, transcript: '   ' } })) })
+  /**
+   * ENG-577 — a spoken video keeps the `video` label, and a silent one must NOT get it. The label is
+   * what picks the attribution note: told `video`, a writer would report the poster's typed caption
+   * as something a speaker said on camera, and the claim judge would enforce that same invention.
+   */
+  it('labels a silent video `video_captions`, never `video`', async () => {
+    const r = reader({
+      read: vi.fn(async () => ({
+        ok: true as const,
+        video: { ...VIDEO, transcript: '   ', onScreenText: 'Fee drops October 1' },
+      })),
+    })
     const read = await readOperatorUrl(TIKTOK, { videoReader: r })
-    expect(read.ok).toBe(false)
-    if (!read.ok) expect(read.reason).toBe('empty_body')
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.sourceClass).toBe('video_captions')
+    expect(read.source.excerpt).toContain('Fee drops October 1')
   })
 
   it('a refusal from the watch path is passed through as the read’s reason', async () => {
