@@ -11,14 +11,23 @@ export const GEMINI_FLASH_MODEL = 'google/gemini-3.6-flash'
 // OpenRouter's moving alias for the newest model in the Gemini Flash family. Use only where
 // automatic upgrades are intentional; measurement-sensitive paths remain pinned above.
 export const GEMINI_FLASH_LATEST_MODEL = '~google/gemini-flash-latest'
-// For native video analysis ("watch this video"). Kept on the provider-routing-probed 2.5 model
-// until the AI Studio/Vertex compatibility matrix is revalidated for the newer Gemini generation.
-// Flash is served by BOTH google-ai-studio and google-vertex with video input. See
-// scripts/test-gemini-video-openrouter.mjs (U1 spike, plan 2026-07-22-005).
-export const GEMINI_VIDEO_MODEL = 'google/gemini-2.5-flash'
-// Provider slugs for the `provider` routing field. The video split (probe-verified):
-// YouTube URLs → AI Studio ONLY (Vertex 404s); base64 data URLs → BOTH (docs claim AI Studio
-// is YouTube-only — empirically wrong at small sizes).
+// For native video analysis ("watch this video"). A CONSTANT, never the `~latest` alias: this is
+// a measurement-sensitive path. Re-pinned 2026-09-07 (ENG-565, docs/probes/2026-09-07-multimodal-
+// watch): 2.5-flash spends ~295 tokens per second of video, so a 53-minute YouTube video took 199 s
+// against the tool's 200 s timeout and 80 minutes overflowed the 1M context; 3.8-flash spends
+// ~88 tokens/s (Gemini 3.x samples 70 tokens per frame, not 258), reading two hours in 90 s for the
+// same money per minute, with the correct closing line and timestamp on every probe video.
+export const GEMINI_VIDEO_MODEL = 'google/gemini-3.8-flash'
+// Used ONLY when OpenRouter reports the pinned model has no provider ("No allowed providers" /
+// "No endpoints found") — the dead-pin failure class that took `gemini-2.0-flash-001` down
+// silently. Never on a 404 that means the VIDEO is unavailable. Same 45-minute YouTube ceiling as
+// before the re-pin, so a fallback watch is degraded, not broken.
+export const GEMINI_VIDEO_FALLBACK_MODEL = 'google/gemini-2.5-flash'
+// Provider slugs for the `provider` routing field. The video split (probe-verified 2026-07-22 and
+// re-measured 2026-09-07): YouTube URLs → AI Studio ONLY (Vertex 404s). Base64 data URLs → BOTH,
+// but with different REQUEST-BODY caps: AI Studio 20,000,000 bytes (~14 MB of video), Vertex
+// 100,000,000 bytes (~74 MB of video). A plain https URL to an MP4 is refused by both. So bytes
+// are pinned to Vertex; see MAX_INLINE_VIDEO_BYTES in src/lib/agent/watch-video.ts.
 export const OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO = 'google-ai-studio'
 export const OPENROUTER_PROVIDER_GOOGLE_VERTEX = 'google-vertex'
 
@@ -967,7 +976,12 @@ export function parseAIResponse<T = any>(response: string): T | null {
  */
 export async function callOpenRouterVision(
   systemPrompt: string,
-  images: Array<{ base64: string; mimeType?: string } | { url: string }>,
+  /**
+   * `label`, when given, is emitted as a text part immediately BEFORE the image ("Slide 3 of 8:").
+   * Anthropic's and Google's own guidance for multi-image prompts: name each image before the model
+   * sees it, or "the third image" is a guess about ordering. ENG-567.
+   */
+  images: Array<({ base64: string; mimeType?: string } | { url: string }) & { label?: string }>,
   userText: string,
   options: {
     temperature?: number
@@ -987,13 +1001,16 @@ export async function callOpenRouterVision(
     responseFormat,
   } = options
 
-  const contentParts: VisionContentPart[] = images.map((img) => {
+  const contentParts: VisionContentPart[] = []
+  for (const img of images) {
+    if (img.label) contentParts.push({ type: 'text' as const, text: img.label })
     if ('url' in img) {
-      return { type: 'image_url' as const, image_url: { url: img.url } }
+      contentParts.push({ type: 'image_url' as const, image_url: { url: img.url } })
+    } else {
+      const mime = img.mimeType || 'image/jpeg'
+      contentParts.push({ type: 'image_url' as const, image_url: { url: `data:${mime};base64,${img.base64}` } })
     }
-    const mime = img.mimeType || 'image/jpeg'
-    return { type: 'image_url' as const, image_url: { url: `data:${mime};base64,${img.base64}` } }
-  })
+  }
 
   contentParts.push({ type: 'text' as const, text: userText })
 

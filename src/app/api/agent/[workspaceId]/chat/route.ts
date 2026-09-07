@@ -11,7 +11,7 @@ import {
 } from '@/lib/agent/chat-attachments'
 import { stampFinishReason } from '@/lib/agent/durable/ui-stream-finish'
 import { createClient } from '@/lib/supabase/server'
-import { resolveWorkspaceReference } from '@/lib/workspace/workspace-references'
+import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -117,7 +117,7 @@ export async function POST(
 
   const attachments: ChatAttachmentRef[] = []
   for (const attachment of parsed.attachments) {
-    const checked = resolveWorkspaceReference(attachment.path, workspaceId)
+    const checked = resolveChatAttachmentReference(attachment.path, workspaceId)
     if (!checked.ok) {
       return Response.json(
         { error: 'An attachment is not one of this workspace’s uploads — re-attach it and try again.' },

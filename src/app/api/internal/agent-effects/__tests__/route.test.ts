@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/tool-costs'
 
 const defaultExecutorMocks = vi.hoisted(() => ({
   executeDefaultAgentEffectCommand: vi.fn(),
@@ -136,7 +137,7 @@ function claimed(
       reconcileAttempts: 0,
       providerIdempotencyKey: 'provider-key',
       providerExternalId: null,
-      quotedCredits: 1,
+      quotedCredits: 1 + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
       deductedCredits: 0,
       refundedCredits: 0,
       settledCredits: 0,
@@ -456,7 +457,11 @@ describe('executeAgentEffectCommand', () => {
       toolName: 'research_topic',
       toolVersion: 1,
       args: { topic: 'Malaysia energy policy' },
-      quotedCredits: 1,
+      // ENG-568 — derived, not a literal. The research itself is 1 credit, but a pasted video in
+      // `source_urls` is watched through this same call and charged per video, so the quote the
+      // ledger records has to include that ceiling. A literal here pinned the under-reported number
+      // and would have kept reporting it after the tool learned to spend nine more.
+      quotedCredits: 1 + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
       operationPlan: ['research', 'persist_article'],
     }))
     expect(effectLedger.claimEffectOperationCommand).toHaveBeenCalledWith(
@@ -469,7 +474,7 @@ describe('executeAgentEffectCommand', () => {
       task,
       workspaceId: WORKSPACE_ID,
       actorUserId: ACTOR_ID,
-      maxCredits: 1,
+      maxCredits: 1 + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
       operationKey: 'research',
       privateArgAllowedFields: [],
       canonicalArgsHash: hashEffectArgs(researchCommand.args, 1),
