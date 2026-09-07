@@ -32,6 +32,7 @@ import {
   type ActiveAgentTaskSnapshot,
   type PendingClarifyingQuestions,
 } from '@/lib/agent/client/a47-workflow-chat-transport'
+import { chatSendErrorNotice } from '@/lib/agent/client/chat-send-errors'
 import {
   formatAnswersForModel,
   type ClarifyingAnswer,
@@ -697,6 +698,8 @@ export function ChatPanel() {
    */
   const turnAttachmentsRef = useRef<ChatAttachmentRef[] | null>(null)
   const clientRequestIdRef = useRef<string | null>(null)
+  /** ENG-540 — the text of the send in flight, so a refusal can put it back in the composer. */
+  const refusableTextRef = useRef('')
   const chatKeyRef = useRef(chatKey)
   chatKeyRef.current = chatKey
   const refreshConversationsRef = useRef<(() => void) | null>(null)
@@ -895,6 +898,9 @@ export function ChatPanel() {
   const handleTurnFinish = useCallback(async (
     { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
   ) => {
+    // ENG-540 — the send landed, so its words are in the history and must never be handed back to
+    // the composer by a later failure that has nothing to do with them.
+    refusableTextRef.current = ''
     if (isAbort) return
     if (!finishReason) {
       // THE STREAM CLOSED BUT THE TURN DID NOT END.
@@ -980,7 +986,22 @@ export function ChatPanel() {
     id: chatKey,
     transport,
     onFinish: handleTurnFinish,
-    onError: () => appendNote('Connection to agent lost. Please try again.'),
+    // ENG-540 — the error was DISCARDED here (note the empty parameter list this replaces), so a
+    // send the server refused with 429 was reported as a dropped connection. The two need opposite
+    // actions from the operator: wait for the running turn, versus retry now.
+    onError: (error) => {
+      const { notice, agentBusy } = chatSendErrorNotice(error)
+      appendNote(notice)
+      // Read into a local BEFORE clearing: a state updater runs when React gets to it, by which
+      // point the reset below (and `handleTurnFinish`, which the SDK calls in its `finally`) have
+      // already emptied the ref, and the restore would put back an empty string.
+      const refused = refusableTextRef.current
+      refusableTextRef.current = ''
+      // Only on a refusal. A send that failed some other way may already have started a turn, and
+      // re-arming the composer with the same words invites a duplicate. Never clobber something the
+      // operator has typed since.
+      if (agentBusy && refused) setInput((current) => current || refused)
+    },
   })
   chatRef.current = chat
 
@@ -1726,6 +1747,10 @@ export function ChatPanel() {
       return
     }
 
+    // ENG-540 — kept so a refused send can hand the words back. The composer is cleared optimistically
+    // one line below, and a 429 never reaches the database, so without this the operator's message is
+    // gone from both the box and the history with nothing to retype from.
+    refusableTextRef.current = text
     setInput('')
     setAttachments([])
     setActiveTask(null)
