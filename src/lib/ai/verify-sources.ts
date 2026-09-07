@@ -734,6 +734,7 @@ async function verifyOne(
       question,
       verdictSchema: VERIFY_VERDICT_SCHEMA,
       model,
+      tag: 'judge.source-verify',
     })
   } catch {
     verdict = { verdict: VERIFY_VERDICT_SCHEMA.closedVerdict, score: VERIFY_VERDICT_SCHEMA.closedScore, failed: true }

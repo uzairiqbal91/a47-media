@@ -276,7 +276,7 @@ export async function runCompanyFactsResearch(params: {
       callOpenRouter(
         COMPANY_FACTS_SYNTH_PROMPT,
         `Company: ${name}${site ? `\nWebsite: ${site}` : ''}\n\n${wrapUserContent('search_results', input)}`,
-        { temperature: 0, maxTokens: 4096, responseFormat: { type: 'json_object' } },
+        { temperature: 0, maxTokens: 4096, responseFormat: { type: 'json_object' }, tag: 'onboarding.company-facts' },
       ))
   let parsed: unknown = []
   try {

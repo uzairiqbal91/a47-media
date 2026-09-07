@@ -1,136 +1,133 @@
 ---
-title: "BytePlus GPU Scheduling Bottleneck vs Local Queue: Stress Test Analysis"
+title: "BytePlus GPU Scheduling Bottleneck vs Local Queue"
 category: performance-issues
-tags: [byteplus, concurrent-limit, gpu-scheduling, queue-system, stress-test, mock-provider, serverless-state, verification]
+tags: [byteplus, concurrent-limit, gpu-scheduling, queue-system, provider-concurrency, attempt-clock, serverless-state]
 module: AI Video Generation
-symptom: "60-video BytePlus stress test showed completions spread over 11 minutes (1-2 at a time) instead of expected 50 concurrent completions"
-root_cause: "BytePlus 50-concurrent limit is an acceptance queue, not 50 parallel GPUs. Jobs complete 1-2 at a time as GPU slots free up. Our system responds within 3-5s per callback."
+symptom: "A 60-video BytePlus run completed 1-2 videos at a time over 11 minutes instead of ~50 at once, and the local queue looked like the culprit"
+root_cause: "A provider's advertised concurrent limit is an acceptance queue, not parallel capacity. BytePlus accepts 50 submissions but runs them through far fewer GPU workers, so completions trickle as slots free up."
 date_solved: 2026-03-18
 severity: medium
+supersedes:
+  - byteplus-stress-test-gpu-scheduling-bottleneck.md
+  - stress-test-600-videos-timing-instrumentation.md
 ---
 
 # BytePlus GPU Scheduling Bottleneck vs Local Queue
 
 ## Problem
 
-Ran a 60-video BytePlus stress test (all from 1 API account, 720p 10s videos). BytePlus has a 50-concurrent task limit per account. Expected 50 videos to complete roughly simultaneously, but observed completions spread over 11 minutes, arriving 1-2 at a time. User suspected our queue system was the bottleneck.
+A 60-video BytePlus run (one API account, 720p 10s clips) was expected to finish roughly 50 videos
+at once, because the account's documented limit is 50 concurrent tasks. Instead completions arrived
+1-2 at a time and spread over about 11 minutes. The obvious suspect was our own queue.
 
-## Investigation
+## Root cause
 
-### 1. Database Timing Analysis
+**The 50-concurrent limit is an acceptance queue, not 50 parallel GPUs.** BytePlus will *accept* up
+to 50 tasks at once, then feed them through a much smaller pool of GPU workers, returning
+`succeeded` callbacks as slots free. The completion spread was provider scheduling, not our queue.
 
-All 60 videos submitted to our API within 18 seconds. Completions spread across 670 seconds. Max 4 completions per 15-second window.
+Our queue's real contribution was small and separate: a race between concurrent serverless functions
+counting active jobs briefly pushed the count over the limit, delaying the last handful of
+submissions by a minute or two.
 
-### 2. BytePlus Task ID Forensics
+## How to tell "us" from "them"
 
-Task IDs follow format `cgt-YYYYMMDDHHMMSS-xxxxx` (contains submission timestamp). Analysis showed:
-- First 50 tasks submitted to BytePlus in 8 seconds (fast path)
-- Last 10 tasks delayed 1-2 minutes by our queue (race between concurrent Vercel functions pushed active count over limit)
+The four-step diagnosis that settled it, in order. It generalises to any async external provider.
 
-### 3. Download Parallelism Check
+1. **DB timing** — compare submission timestamps against completion timestamps. All 60 rows were
+   submitted within 18 seconds; completions spread over ~670 seconds, never more than 4 in any
+   15-second window.
+2. **Task ID forensics** — BytePlus task IDs embed their submission time (`cgt-YYYYMMDDHHMMSS-xxxxx`),
+   which shows when the *provider* received the job, not when we sent it. The first 50 landed within
+   8 seconds; only the last 10 carried our queue delay.
+3. **Callback cadence** — read the provider's own callback timing. `succeeded` callbacks arrived 1-2
+   at a time, and the run's logs put our handler's turnaround at 3-5 seconds each. The handler is
+   `src/app/api/webhook/byteplus-video/route.ts:117`.
+4. **Parallelism spot-check** — find two completions that start at the same second and confirm both
+   finish promptly. If they do, our side is parallel.
 
-Reviewed `upload-video.ts` — no concurrency limit on downloads. Each download runs as an independent Vercel serverless function with 120s timeout. Found two downloads starting at identical timestamp (17:54:14), both completed by 17:54:16 — parallel downloads confirmed working.
+**The rule: if submissions are parallel but completions are serial, the bottleneck is external.**
 
-### 4. Webhook Log Analysis
+## What still holds in the code
 
-BytePlus sends `succeeded` callbacks 1-2 at a time, `running` callbacks staggered ~10 seconds apart. Our webhook handler processes each within 3-5 seconds (CAS claim `processing -> downloading` -> download -> upload -> complete -> drain).
+### The completion path claims a row once, then completes immediately
 
-### 5. CAS Idempotency Verification
+Webhook and poll share one compare-and-swap claim, `processing → downloading`, so only one handler
+can act on a completion; the loser's `WHERE` clause misses and `.maybeSingle()` returns null
+(`src/app/api/webhook/byteplus-video/route.ts:119-128`). The row is then marked complete against the
+provider's CDN URL straight away, with reupload to storage deferred to a background cron
+(`src/app/api/webhook/byteplus-video/route.ts:6`). The claim is the idempotency guard; the download
+is no longer on the completion path.
 
-Both webhook and poll routes use the same CAS guard: `UPDATE ... SET status='downloading' WHERE status='processing'` with `.maybeSingle()`. Only one wins — no duplicate processing.
+### `processing_started_at` is the attempt clock, not the row clock
 
-## Root Cause
+Every submit path stamps `processing_started_at` when it moves a row into `processing`: the drain
+(`src/lib/ai/drain-pending-jobs.ts:173`), the direct submit paths
+(`src/app/api/ai-videos/route.ts:888`, `src/app/api/ai-videos/route.ts:940`), and the Google fallback
+(`src/lib/ai/submit-google-fallback.ts:42`).
 
-**BytePlus's 50-concurrent limit is an acceptance queue, not 50 parallel GPUs.** They accept up to 50 jobs simultaneously but process them through limited GPU workers, completing 1-2 at a time as slots free up. Our system correctly responds within 3-5s per callback — the entire completion spread is BytePlus GPU scheduling.
+Recovery passes must age work from that stamp, never from `created_at`:
 
-Our queue's impact was minor: delayed last 10 jobs by 1-2 minutes due to a race condition where concurrent Vercel functions counting active jobs briefly saw counts > 50.
+- `src/app/api/ai-videos/route.ts:88` — "age THIS ATTEMPT from `processing_started_at`, never the
+  row's `created_at`", with the filter itself at `src/app/api/ai-videos/route.ts:95-98`.
+- `src/lib/ai/drain-pending-jobs.ts:56-65` — the stuck-job recovery predicate ages from
+  `processing_started_at` and only falls back to `created_at` for rows that never had an attempt.
+- `src/app/api/cron/poll-dashscope/route.ts:150-160` — the same rule in the DashScope stale sweep.
 
-## Solution
+**Why it matters:** a job that re-routes to another provider or retries keeps the `created_at` of its
+first attempt, so it is *born stale*. A recovery pass measuring from `created_at` would fail and
+refund a render that started thirty seconds ago and is still running — destroying a clip we paid
+for. The stamp is the only honest measure of how long the current attempt has been in flight, and it
+is load-bearing in three separate recovery paths.
 
-Built mock provider and verification test infrastructure to definitively prove our system handles parallelism correctly.
+### `MAX_GLOBAL_CONCURRENT_JOBS` now bounds specific providers, not everything
 
-### Mock Provider (`ai-video-providers.ts`)
+The drain used to count active rows across all providers against one ceiling. Each provider now
+counts only its own active rows against its own cap
+(`src/lib/ai/provider-concurrency.ts:49-56`): BytePlus and DashScope each get the
+`MAX_GLOBAL_CONCURRENT_JOBS` ceiling, Kling gets its package limit, and Google returns `null`
+because it is synchronous and never queues. The drain computes remaining slots per provider
+(`src/lib/ai/drain-pending-jobs.ts:106-111`) and the submit route gates admission on the same cap
+(`src/app/api/ai-videos/route.ts:576-579`). The env var's name still says "global"; its scope no
+longer is (`src/lib/ai/provider-concurrency.ts:13`).
 
-```typescript
-const USE_MOCK = process.env.USE_MOCK_PROVIDER === 'true'
-const MOCK_DELAY_SEC = parseInt(process.env.MOCK_DELAY_SEC || '5', 10)
-const MOCK_VIDEO_URL = 'https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4'
+### The Serverless State Rule
 
-// Production guard
-if (USE_MOCK && process.env.VERCEL_ENV === 'production') {
-  throw new Error('[MOCK MODE] Cannot use mock provider in production!')
-}
+**Never hold cross-request state in memory (`Map`, `Set`, module globals) in a serverless runtime.**
+Each invocation is a fresh process; two functions counting the same thing will disagree. Options, in
+order of preference:
 
-// submitSeedanceJob — encode timestamp in ID (serverless = no shared memory)
-if (USE_MOCK) {
-  const mockId = `mock-${Date.now()}-${crypto.randomUUID()}`
-  return mockId
-}
+- Encode the state in the identifier itself.
+- Use the database as the source of truth — as the active-job count does, querying rows rather than
+  maintaining a counter (`src/lib/ai/provider-concurrency.ts:62-80`).
+- Use Redis as a cache, never as the sole source.
 
-// pollSeedanceJob — extract timestamp, return succeeded after delay
-if (USE_MOCK && taskId.startsWith('mock-')) {
-  const submitTime = parseInt(taskId.split('-')[1], 10)
-  const elapsed = (Date.now() - submitTime) / 1000
-  if (elapsed < MOCK_DELAY_SEC) return { status: 'processing' }
-  return { status: 'succeeded', videoUrl: MOCK_VIDEO_URL }
-}
-```
+The count query fails closed: a null return means callers refuse admission rather than admit into an
+unknown state (`src/lib/ai/provider-concurrency.ts:58-61`, honoured at
+`src/app/api/ai-videos/route.ts:570-579`).
 
-Key design: **stateless mock**. Originally used `Map` for tracking submit times — fails in serverless (no shared memory across function invocations). Fixed by encoding timestamp directly in the mock task ID.
+## Prevention
 
-### k6 Verification Scenarios (`video-generation.js`)
+- Read an advertised concurrency number as "how many we will accept", never "how many run at once".
+  Before sizing anything against it, measure completions per unit time.
+- Run the four-step diagnosis before changing our queue. Three of the four steps use data the
+  provider already gives you.
+- Any new recovery, reaper, or timeout sweep over `ai_video_generations` ages the current attempt
+  from `processing_started_at`. Treat a `created_at` cutoff on an in-flight row as a bug.
+- New providers add a case to `getProviderConcurrencyCap`; do not reintroduce a shared counter.
 
-- **`mockparallel`**: 10 VUs, 1 iteration each — verifies parallel download throughput
-- **`mockqueue`**: 30 VUs with `MAX_GLOBAL_CONCURRENT_JOBS=10` — verifies queue drain speed
+## Historical note
 
-### Credit Verification (`verify-credits.js`)
+The completion figures above come from a March 2026 run made while preparing for a 600-video
+hackathon load. That event has passed. The numbers are kept only as the evidence behind the
+acceptance-queue finding — they are not capacity targets, and the test harness that produced them
+has been removed from the repository.
 
-Post-test script comparing video completions/failures against credit deductions/refunds for all test users.
+## Related documentation
 
-## Prevention & Best Practices
-
-### 1. Mock Provider Pattern
-
-Always test system parallelism independently of external providers. Mock providers should:
-- Accept same request format as real provider
-- Complete independently (not provider-limited)
-- Return real URLs for end-to-end download testing
-- Have production safety guards
-
-### 2. Serverless State Rule
-
-**Never use in-memory state (Map, Set, global variables) for cross-request data in serverless.** Options:
-- Encode state in identifiers (timestamp-in-ID pattern)
-- Use database as source of truth
-- Use Redis for caching (never as sole source)
-
-### 3. Proving Internal vs External Bottleneck
-
-Systematic approach:
-1. **DB timing** — When were jobs submitted vs completed?
-2. **Task ID forensics** — When did provider actually receive the job?
-3. **Webhook logs** — How fast does provider send callbacks?
-4. **Download timing** — Do parallel downloads at same timestamp both complete quickly?
-
-If completions are serial but submissions are parallel, bottleneck is external.
-
-### 4. Stress Test Checklist
-
-| Step | Action |
-|------|--------|
-| Pre-test | Set `USE_MOCK_PROVIDER`, `MOCK_DELAY_SEC`, `MAX_GLOBAL_CONCURRENT_JOBS` |
-| Seed | Run `seed-test-users.ts` (50 users, 240 credits each) |
-| Clean | Run `cleanup-test-videos.js` between test runs |
-| Test | Run k6 scenario (`mockparallel`, `mockqueue`, etc.) |
-| Verify | Run `verify-credits.js` for credit accuracy |
-| Cleanup | Run `cleanup-safe.ts`, remove mock env vars, redeploy |
-
-## Related Documentation
-
-- [BytePlus Queue Buffer & Concurrent Limit Management](../integration-issues/byteplus-queue-buffer-concurrent-limit-management.md) — Queue system design
-- [BytePlus Key Rotation & Multi-Account Scaling](../integration-issues/byteplus-key-rotation-multi-account-scaling.md) — Scaling to 120 concurrent slots
-- [BytePlus OmniHuman 429 Client Timeout Mismatch](../integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md) — Timeout orphaning
-- [AI Video API Concurrency & Rate Limiting](../security-issues/ai-video-api-concurrency-rate-limiting.md) — Per-user limits
-- [BytePlus Webhook/Polling CAS Idempotency](../integration-issues/byteplus-webhook-polling-race-condition-cas-idempotency.md) — Race condition handling
-- [Hackathon Documentation](../../hackathon.md) — Scale targets and joint test results
-- [Stress Test README](../../../scripts/stress-test/README.md) — Test commands and scenarios
+- [BytePlus Queue Buffer & Concurrent Limit Management](../integration-issues/byteplus-queue-buffer-concurrent-limit-management.md) — queue system design
+- [BytePlus Key Rotation & Multi-Account Scaling](../integration-issues/byteplus-key-rotation-multi-account-scaling.md) — per-account slot splitting
+- [BytePlus Webhook/Polling CAS Idempotency](../integration-issues/byteplus-webhook-polling-race-condition-cas-idempotency.md) — the claim guard in detail
+- [Immediate CDN Video Serve with Background Reupload](./ai-video-immediate-cdn-serve-background-reupload.md) — why completion no longer waits on the download
+- [BytePlus OmniHuman 429 Client Timeout Mismatch](../integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md) — timeout orphaning
+- [AI Video API Concurrency & Rate Limiting](../security-issues/ai-video-api-concurrency-rate-limiting.md) — per-user limits

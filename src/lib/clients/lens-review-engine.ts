@@ -518,6 +518,7 @@ export async function runLensReview(
       timeout: LENS_REVIEW_TIMEOUT_MS,
       maxRetries: LENS_REVIEW_MAX_RETRIES,
       responseFormat: { type: 'json_object' },
+      tag: 'onboarding.lens-review',
       },
     )
 

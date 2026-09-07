@@ -25,6 +25,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { normalizeFeedUrl, sourceSlugForFeedUrl } from './source-slug'
+import { discoverFeedUrls } from './feed-discovery'
 import {
   baselineSourceForFeedUrl,
   feedTierRank,
@@ -44,6 +45,15 @@ const PROBE_TIMEOUT_MS = 10_000
  * pasted URL pointing at a multi-gigabyte file cannot be used to exhaust a function's memory.
  */
 const MAX_PROBE_BYTES = 2 * 1024 * 1024
+
+/**
+ * Advertised feeds we will try before giving up.
+ *
+ * A page may list a dozen — Khaleej Times advertises eleven section feeds. Trying them all turns one
+ * rate-limited POST into a dozen outbound requests, which is the amplifier the route's header warns
+ * about. Two covers the case this exists for: a stale first entry ahead of the live one.
+ */
+const MAX_DISCOVERY_CANDIDATES = 2
 
 /** Default and hard ceiling for {@link listFeedArticlesForWorkspace}. */
 const DEFAULT_ARTICLE_LIMIT = 200
@@ -118,7 +128,19 @@ export type AddWorkspaceFeedFailure =
   | 'store_failed'
 
 export type AddWorkspaceFeedResult =
-  | { ok: true; feed: WorkspaceFeedSource }
+  | {
+      ok: true
+      feed: WorkspaceFeedSource
+      /**
+       * ENG-559 — set when the pasted address was a PAGE and we followed the feed it advertised.
+       *
+       * The caller must say so. A publication can advertise a feed that is not the one a client
+       * meant — economymiddleeast.com's only `rel="alternate"` is its web-stories feed, not its
+       * news feed — and adding that silently under the client's own chosen name would look like it
+       * worked. This is the field that makes the hop visible enough to correct.
+       */
+      discoveredFrom: string | null
+    }
   | { ok: false; code: AddWorkspaceFeedFailure; reason: string }
 
 export interface AddWorkspaceFeedInput {
@@ -211,15 +233,27 @@ export async function addWorkspaceFeed(
     }
   }
 
-  return { ok: true, feed: data as unknown as WorkspaceFeedSource }
+  return {
+    ok: true,
+    feed: data as unknown as WorkspaceFeedSource,
+    discoveredFrom: probe.discoveredFrom ?? null,
+  }
 }
 
 type ProbeResult =
-  | { ok: true; finalUrl: string; sourceSlug: string; itemCount: number }
+  | { ok: true; finalUrl: string; sourceSlug: string; itemCount: number; discoveredFrom?: string }
   | { ok: false; code: AddWorkspaceFeedFailure; reason: string }
 
-/** Fetch a candidate URL and decide whether it is a feed we can ingest. Never throws. */
-async function probeFeedUrl(feedUrl: string): Promise<ProbeResult> {
+/**
+ * Fetch a candidate URL and decide whether it is a feed we can ingest. Never throws.
+ *
+ * ENG-559 — `allowDiscovery` follows a page's advertised feed ONCE. The recursive call passes
+ * `false`, so a page whose `<link rel="alternate">` points at another page ends the attempt rather
+ * than walking the site. The discovered URL goes back through THIS function, which means it gets
+ * the same `safeFetch`, the same private-address refusal, the same `looksLikeFeed` gate and the
+ * same non-empty check — discovery changes which URL is probed, never how hard it is probed.
+ */
+async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<ProbeResult> {
   let finalUrl = feedUrl
   let res: Response
   try {
@@ -258,11 +292,45 @@ async function probeFeedUrl(feedUrl: string): Promise<ProbeResult> {
 
   const body = await readFeedBody(res, MAX_PROBE_BYTES)
   if (!looksLikeFeed(body)) {
+    // A page, not a feed. Before refusing, read the page's own claim about where its feed is —
+    // nobody knows that Khaleej Times' lives at `/api/v1/collections/uae.rss`, and telling a client
+    // to go and find a <link> tag is a research task handed to the person least able to do it.
+    if (allowDiscovery) {
+      // EVERY advertised feed, in the page's own order, not just the first. A site listing a stale
+      // category feed ahead of its live one used to fail outright: the first candidate 404'd and the
+      // attempt fell through without trying the second. `discoverFeedUrls` already existed and its
+      // docblock said "the caller takes the first that actually probes as a feed" — the caller just
+      // called the singular helper.
+      const advertised = discoverFeedUrls(body, finalUrl)
+      let lastFailure: ProbeResult | null = null
+
+      for (const candidate of advertised.slice(0, MAX_DISCOVERY_CANDIDATES)) {
+        // A page that advertises ITSELF would otherwise cost an identical fetch to reach the same
+        // refusal.
+        if (normalizeFeedUrl(candidate.url) === normalizeFeedUrl(finalUrl)) continue
+
+        const viaDiscovery = await probeFeedUrl(candidate.url, false)
+        // `discoveredFrom` is the PAGE, not the feed: it is what the client typed, and the sentence
+        // they need is "you gave us this, we used that".
+        if (viaDiscovery.ok) return { ...viaDiscovery, discoveredFrom: finalUrl }
+        lastFailure = viaDiscovery
+      }
+
+      // We DID find a feed link and it was dead or empty. "The page does not say where its feed is"
+      // would be false, and would hand back the research task we had just done for them.
+      if (lastFailure && !lastFailure.ok) {
+        return {
+          ok: false,
+          code: lastFailure.code,
+          reason: `That address is a web page. The feed it points at could not be used — ${lastFailure.reason}`,
+        }
+      }
+    }
     return {
       ok: false,
       code: 'not_a_feed',
       reason:
-        'That address is a web page, not a feed. Look for an RSS or feed link on the site and paste that instead.',
+        'That address is a web page, not a feed, and the page does not say where its feed is. Look for an RSS or feed link on the site and paste that instead.',
     }
   }
 

@@ -326,7 +326,7 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
     const response = await callOpenRouter(
       GENERATE_NEWS_ROUNDUP_PODCAST,
       userPrompt,
-      { maxTokens: 8192, temperature: 0.7, responseFormat: { type: 'json_object' } }
+      { maxTokens: 8192, temperature: 0.7, responseFormat: { type: 'json_object' }, tag: 'podcast.script' }
     )
 
     const parsed = parseAIResponse(response)

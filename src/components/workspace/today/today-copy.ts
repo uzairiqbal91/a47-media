@@ -624,3 +624,83 @@ export function readCandidateLine(context: unknown): string | null {
       + 'so there may have been older ones — and a busy publication can crowd out a quieter one.'
     : `${stories} from ${window} reached the editor.`
 }
+
+
+/**
+ * ENG-559 — consecutive thin days, ending at the most recent one.
+ *
+ * ── Why it lives HERE and not in `today-view.ts` ──
+ *
+ * It was written there, beside the `TodayHistoryEntry` it reads, and that broke the build. This is
+ * the split `morning-pack.ts` / `morning-pack-loader.ts` exists to make: `today-view.ts` reaches
+ * `listWorkspaceFeeds` → `safeFetch` → `node:dns`, so a CLIENT component importing one value from
+ * it drags the whole Node graph into a browser bundle. `tsc --noEmit` and the entire test suite
+ * were green; only `npm run build` said "the chunking context does not support external modules
+ * (request: node:dns)".
+ *
+ * So the rule this module already followed silently is now stated: pure, `types.ts` (zod only) and
+ * type-only imports. Anything the card computes belongs here, not next to the read that loads it.
+ *
+ * ── Why it counts from the newest end only ──
+ *
+ * A run that ended last Tuesday is not a problem anyone still has. `history` is newest-first, so
+ * the count stops at the first day that produced something — the moment the feeds last worked.
+ */
+export function countThinRun(
+  history: readonly { thinDay: boolean; planDate: string }[],
+  today: string,
+): number {
+  let run = 0
+  let expected = today
+
+  for (const entry of history) {
+    // CONSECUTIVE DAYS, not consecutive rows. The first version counted rows and ignored
+    // `planDate` entirely, so a workspace with three thin days that was then PAUSED a month ago
+    // read "3 days running with nothing to post" forever — about a run the docblock says should not
+    // warn. A paused or archived routine stops producing plans, and a cron outage or a weekend
+    // splits two thin days that the row count would have joined.
+    if (entry.planDate !== expected) break
+    if (!entry.thinDay) break
+    run += 1
+    expected = previousDay(expected)
+  }
+
+  return run
+}
+
+/** `2026-09-07` → `2026-09-06`. UTC arithmetic on a calendar date, never a local one. */
+function previousDay(date: string): string {
+  const parsed = new Date(`${date}T00:00:00.000Z`)
+  if (Number.isNaN(parsed.getTime())) return ''
+  parsed.setUTCDate(parsed.getUTCDate() - 1)
+  return parsed.toISOString().slice(0, 10)
+}
+
+
+/**
+ * Thin days in a row before the card stops calling it a quiet news day.
+ *
+ * Two is a coincidence; three is a pattern. Below this the existing message is right as it stands —
+ * a day with nothing worth posting is a real editorial outcome and the playbook defends it.
+ */
+export const THIN_RUN_BEFORE_WARNING = 3
+
+
+/**
+ * ENG-554 — the word above a story's links, and the editorial decision it carries.
+ *
+ * A story we ARE making has SOURCES: the client is being asked to trust them. A story we are not
+ * making — a backup, a passed-over story, a parked one — gets READ IT: the passed-over list is
+ * explicitly a judgement the client may disagree with, and calling those links the sources of
+ * something we are not producing names the wrong act.
+ *
+ * Here rather than at each call site because the literal was in three files and asserted in a
+ * fourth. Rewording the invitation to disagree — the point of having a second word at all — was a
+ * four-file edit, and a partial one leaves two lists disagreeing about one story.
+ */
+export const SOURCE_LABELS = {
+  /** Picks: this is going out, and these are what back it. */
+  making: 'Sources',
+  /** Backups, passed over, parked: not being made, so read it and disagree. */
+  notMaking: 'Read it',
+} as const

@@ -104,6 +104,7 @@ export async function generateSampleLensForClient(
       temperature: SAMPLE_LENS_TEMPERATURE,
       timeout: SAMPLE_LENS_TIMEOUT_MS,
       maxRetries: SAMPLE_LENS_MAX_RETRIES,
+      tag: 'onboarding.sample-lens',
     })
   } catch (err) {
     return {
