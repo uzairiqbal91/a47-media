@@ -120,7 +120,12 @@ import {
 // the workflow-safe registry, which imports `agent-tools.ts` only through a dynamic `await import`.
 import { scanTrendingForWorkspace } from './scan-trending-service'
 import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
-import { callOpenRouterVision, GEMINI_FLASH_MODEL, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
+import {
+  callOpenRouterVision,
+  GEMINI_FLASH_MODEL,
+  GEMINI_VIDEO_MODEL,
+  OPENROUTER_PROVIDER_GOOGLE_VERTEX,
+} from '@/lib/ai/openrouter'
 import {
   assertExecutedRouteMatches,
   persistRouteDecision,
@@ -3295,6 +3300,16 @@ const READ_IMAGE_SYSTEM = `You are a meticulous visual analyst for a newsroom de
  * the reply is JSON so the per-slide text survives into the tool result instead of being re-split
  * out of prose. `on_screen_text` is verbatim: a carousel IS its text, and a newsroom quotes it.
  */
+/**
+ * Total base64 budget for ONE carousel read, comfortably inside Vertex's measured 100 MB body cap.
+ *
+ * The slide COUNT is not a size bound: twenty slides at the 5 MB per-image ceiling is 100 MB raw and
+ * about 133 MB base64, so the count alone permits a request no provider will accept. Exceeding it
+ * costs the whole read after the operator has been charged, which is strictly worse than reading
+ * the slides that fit and naming the rest as unread.
+ */
+const MAX_CAROUSEL_BASE64_BYTES = 60 * 1024 * 1024
+
 const READ_CAROUSEL_SYSTEM = `You are a meticulous visual analyst for a newsroom design desk. You are given every slide of a social-media carousel, in order, each introduced by a label "Slide k of N:". Read them all.
 
 Reply with ONE JSON object and nothing else:
@@ -3498,6 +3513,7 @@ export async function executeReadImageUrl(
       const parts: Array<({ url: string } | { base64: string; mimeType?: string }) & { label: string }> = [
         { url: signedUrl, label: `Slide 1 of ${total}:` },
       ]
+      let base64Bytes = 0
       const videoSlides: number[] = []
       const unreadSlides: number[] = []
       for (const slide of carouselSlides.slice(1)) {
@@ -3510,6 +3526,16 @@ export async function executeReadImageUrl(
           unreadSlides.push(slide.index)
           continue
         }
+        // ENG-567 — a BODY budget, not just a slide count. `MAX_CAROUSEL_SLIDES` is 20 and each
+        // slide may be up to 5 MB, so the count alone permits a body several times larger than any
+        // provider accepts and the whole read 413s after the operator has been charged. Stop adding
+        // once the budget is spent and report the rest honestly as unread; a partial carousel with
+        // named gaps is worth far more than a refunded failure.
+        if (base64Bytes + img.base64.length > MAX_CAROUSEL_BASE64_BYTES) {
+          unreadSlides.push(slide.index)
+          continue
+        }
+        base64Bytes += img.base64.length
         parts.push({ base64: img.base64, mimeType: img.mime, label: `Slide ${slide.index} of ${total}:` })
       }
       const raw = await callOpenRouterVision(
@@ -3518,7 +3544,17 @@ export async function executeReadImageUrl(
         question
           ? `${question}\n\nStill return the full JSON for every slide shown.`
           : `Read all ${parts.length} slides shown (of ${total} in the carousel${videoSlides.length ? `; slides ${videoSlides.join(', ')} are videos and were not shown` : ''}) and return the JSON.`,
-        { model: GEMINI_FLASH_MODEL, maxTokens: 4096, responseFormat: { type: 'json_object' } },
+        {
+          model: GEMINI_FLASH_MODEL,
+          // Twenty slides of verbatim on-screen text does not fit 4096 tokens. A truncated body is
+          // not valid JSON, `parseCarouselRead` degrades the WHOLE carousel to one blob at index 1,
+          // and the operator is charged for a read that lost every slide boundary.
+          maxTokens: 16_384,
+          responseFormat: { type: 'json_object' },
+          // The pin U0 learned the hard way: an unpinned multi-image request can route to AI Studio,
+          // whose measured body cap is 20 MB, and 413 with no useful error. Vertex carries 100 MB.
+          provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+        },
       )
       const read = parseCarouselRead(raw, total)
       carousel = { ...read, slide_count: total, video_slides: videoSlides, unread_slides: unreadSlides }
