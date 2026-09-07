@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   buildPrepareArgs,
+  redactUrls,
   PREPARED_AUDIO_BITRATE,
   PREPARED_FPS,
   PREPARED_MAX_EDGE,
@@ -58,5 +59,31 @@ describe('buildPrepareArgs', () => {
     // The input is ONE argv element; a shell never sees it.
     expect(hostile[hostile.indexOf('-i') + 1]).toBe('clip.mp4; rm -rf /')
     expect(hostile.every((a) => typeof a === 'string')).toBe(true)
+  })
+})
+
+describe('redactUrls — the ffmpeg failure line reaches the model, the chat and the effect ledger', () => {
+  it('removes a signed storage URL, token and all, from the line ffmpeg echoes back', () => {
+    // ffmpeg prints its own `-i` argument on the failing line. For an uploaded video that argument
+    // is the SIGNED url, so without this the operator, the model and the durable ledger all get a
+    // live credential in an error message.
+    const line = `${INPUT}: Invalid data found when processing input`
+    const safe = redactUrls(line)
+    expect(safe).not.toContain('token=')
+    expect(safe).not.toContain('abc')
+    expect(safe).not.toContain('supabase.co')
+    // The half that actually helps is kept.
+    expect(safe).toContain('Invalid data found when processing input')
+  })
+
+  it('leaves a line with no URL untouched, so the useful diagnosis survives', () => {
+    expect(redactUrls('moov atom not found')).toBe('moov atom not found')
+  })
+
+  it('redacts every URL on the line, not only the first', () => {
+    const safe = redactUrls(`${INPUT} and http://other.example/x?token=zzz failed`)
+    expect(safe).not.toContain('token=')
+    expect(safe).not.toContain('zzz')
+    expect(safe.match(/\[url\]/g)?.length).toBe(2)
   })
 })
