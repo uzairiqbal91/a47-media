@@ -407,12 +407,22 @@ export function classifyPastedUrl(url: string, message: string): UrlResolutionSt
   //
   // Vimeo and anything else with no reader keep the old short-circuit: promising to cite a video we
   // cannot watch is worse than declining to.
-  if (isVideoHost(url)) {
-    if (!isWatchableVideoHost(url)) return 'reference_routed'
+  //
+  // Keyed on WATCHABILITY, not on the host list. `VIDEO_HOST_SUFFIXES` does not contain
+  // instagram.com — correctly, because most Instagram URLs are photos, carousels or profiles — so
+  // keying the branch on that list left a bare reel paste falling through to the generic tail,
+  // where no cue means `unresolved`. That BLOCKS drafting and tells the model to pass the reel to
+  // research_topic, which is a 3-credit read plus an Apify run for a paste the operator only meant
+  // as a reference: precisely the outcome D9 exists to prevent, arriving on one platform only.
+  // Asking `classifyWatchUrl` instead means a reel takes this branch and a carousel, a profile or a
+  // photo post does not — each keeps the routing it has today.
+  if (isWatchableVideoHost(url)) {
     if (reference && source) return 'asked'
     if (source && !reference) return 'unresolved'
     return 'reference_routed'
   }
+  // Recognised as video but no adapter can read it (Vimeo). Never a source, whatever was said.
+  if (isVideoHost(url)) return 'reference_routed'
 
   if (reference && source) return 'asked'
   if (reference) return 'reference_routed'
@@ -1204,6 +1214,10 @@ async function executeResearchTopic(
       idempotencyKey: context?.agentTaskId && context?.toolCallId
         ? `research:${context.agentTaskId}:${context.toolCallId}`
         : randomUUID(),
+      // The SAME object `watch_video` increments, so one turn has one video budget however the
+      // watches were reached. Without this the reader's cap is per research CALL and the agent loop
+      // can make many of them in one message.
+      ...(context?.urls ? { turnUrls: context.urls } : {}),
     }),
   })
   if (!result.ok) {

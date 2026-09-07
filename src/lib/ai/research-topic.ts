@@ -2515,6 +2515,19 @@ async function loadReusableArticle(
     },
     search_fill_target: Math.max(0, MAX_CITED_SOURCES - sourceUrls.length),
     pinned_urls: sourceUrls,
+    // ENG-176 U8 / ENG-568 — RECOMPUTED here, from the same persisted rows the publish gate reads.
+    //
+    // Reuse is not skipped for pinned URLs: a pasted-URL ask is matched on those URLs too. So the
+    // SECOND time anyone asks for a piece from the same video, this rebuild is what the caller gets
+    // — and without this line it came back with no `unverified_reason` at all, which reads as
+    // "corroborated". The first ask was correctly unverified and the identical second one published
+    // as verified fact. Everything needed is already in hand two statements above.
+    ...(sources.length > 0 && !hasNonSocialSource(sources.map((src) => ({
+      url: src.url,
+      ...(src.source_class ? { source_class: src.source_class } : {}),
+    })))
+      ? { unverified_reason: 'social_only' as const }
+      : {}),
   }
 }
 

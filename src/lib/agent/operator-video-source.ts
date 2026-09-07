@@ -32,7 +32,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { classifyWatchUrl } from '@/lib/ingest/social-post-media'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
-import { WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
+import { MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
 import { watchVideoTarget } from './watch-video-run'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
 
@@ -48,10 +49,23 @@ export interface OperatorVideoReaderDeps {
   idempotencyKey: string
   /** How many videos ONE research call may watch. A pasted list is not a budget to spend. */
   maxVideos?: number
+  /**
+   * The TURN's shared watch counter, the same object `watch_video` increments.
+   *
+   * Without it the only ceiling is `maxVideos`, which lives in a closure built fresh for every
+   * `research_topic` call — so it resets on each call and bounds nothing across a turn. The agent
+   * loop allows many tool calls per message, and three videos each is a per-message bill of well
+   * over a hundred credits and dozens of Apify runs, against a declared per-turn ceiling of three
+   * watches. Passing the turn state in makes the two paths share one budget, which is what the
+   * declared ceiling always claimed.
+   */
+  turnUrls?: { watchVideoCalls?: number }
+  /** The per-TURN ceiling, shared with `watch_video`. */
+  maxPerTurn?: number
 }
 
 /** A pasted list is not a licence to spend: three watches is nine credits, and that is the ceiling. */
-export const MAX_VIDEO_SOURCES_PER_RESEARCH = 3
+export { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
 
 /**
  * Map a watch failure onto the vocabulary `readOperatorUrl` already speaks, so the operator gets one
@@ -91,9 +105,17 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       if (watched >= cap) {
         return { ok: false, reason: 'fan_out_exceeded' }
       }
+      // The TURN ceiling, shared with `watch_video`. Checked before any spend.
+      const turnCap = deps.maxPerTurn ?? MAX_WATCH_VIDEO_PER_TURN
+      if (deps.turnUrls && (deps.turnUrls.watchVideoCalls ?? 0) >= turnCap) {
+        return { ok: false, reason: 'fan_out_exceeded' }
+      }
       const target = classifyWatchUrl(url)
       if (!target.ok) return { ok: false, reason: 'unsupported_target' }
       watched += 1
+      // Count it against the TURN before the charge, so a failure cannot buy a retry loop a free
+      // slot. `watch_video` increments the same field on the same object.
+      if (deps.turnUrls) deps.turnUrls.watchVideoCalls = (deps.turnUrls.watchVideoCalls ?? 0) + 1
 
       // Meter BEFORE the vendor call, as every other paid agent read does. `deduct_credits` is
       // atomic: an error means NO charge landed, so there is nothing to refund on this branch.

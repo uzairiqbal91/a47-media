@@ -230,6 +230,15 @@ export interface ContentEffectCapabilities {
     sourceQuality: SourceQualityReport
     /** ENG-276 — the run's searched-slot target, so the rebuilt note can size "thin" correctly. */
     searchFillTarget: number
+    /**
+     * ENG-176 U8 / ENG-568 — why this cited set cannot be called verified, when it cannot.
+     *
+     * Carried through the checkpoint rather than re-derived, for the same reason as the window
+     * report: `persistArticle` is a separate durable operation, and on a replay the verification
+     * that produced this judgement ran long ago. The model must relay it before it describes the
+     * piece, and the two prompt rules that say so were unreachable on this runtime without it.
+     */
+    unverifiedReason?: string
   }>
   persistArticle: (
     input: {
@@ -249,6 +258,8 @@ export interface ContentEffectCapabilities {
       sourceQuality?: SourceQualityReport
       /** ENG-276 — the run's searched-slot target, so a replayed note sizes "thin" correctly. */
       searchFillTarget?: number
+      /** ENG-176 U8 / ENG-568 — threaded from the `research` checkpoint; see its declaration. */
+      unverifiedReason?: string
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
@@ -259,6 +270,7 @@ export interface ContentEffectCapabilities {
       recency?: RecencyWindowReport
       sourceQuality?: SourceQualityReport
       searchFillTarget?: number
+      unverifiedReason?: string
     }
     result: unknown
   }>
@@ -1431,6 +1443,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           workspaceId: input.context.workspaceId,
           actorUserId: input.context.actorUserId,
           idempotencyKey: input.context.effect.providerIdempotencyKey,
+          // The turn's shared video budget, the same field `watch_video` increments. `turnState` is
+          // saved after this handler returns, so the increment persists for the rest of the turn.
+          turnUrls: turnState.urls,
         }),
       })
       if (!result.ok) {
@@ -1451,7 +1466,20 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         )
         throw new Error(result.error)
       }
-      turnState.research.outcome = result.article.sources.length > 0 ? 'factual' : 'unverified'
+      // ENG-176 U8 / ENG-568 — the DURABLE twin of the inline producer's rule, which this half was
+      // missing entirely. A social-only or video-only cited set is `factual_unverified`, and the
+      // agent MEDIA path (`generate_video`) reads this per-turn outcome rather than recomputing
+      // from the persisted sources the way the text pipeline does. An unconditional 'factual' here
+      // published "paste a video, now make me a reel about it" as VERIFIED FACT — exactly the gate
+      // D10 exists to hold, bypassed on the surface where the operator is least likely to re-read
+      // the sources, and this handler is the one that runs in live chat.
+      //
+      // 'factual' is sticky in reverse for the same reason it is sticky forward: an earlier,
+      // properly corroborated research this turn must not be downgraded by a later social-only one,
+      // because a media write may reuse the earlier `article_id`.
+      const socialOnly = result.article.unverified_reason === 'social_only'
+      if (result.article.sources.length > 0 && !socialOnly) turnState.research.outcome = 'factual'
+      else if (turnState.research.outcome !== 'factual') turnState.research.outcome = 'unverified'
       // ENG-334 — the production half of the identity record (the local executor in `agent-tools.ts`
       // does the same beside its own outcome write). Only the ok path reaches here; every failure
       // branch above returns without a `news` row, so there is nothing to record and no rescue to
@@ -1489,6 +1517,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         recency: result.article.recency,
         sourceQuality: result.article.source_quality,
         searchFillTarget: result.article.search_fill_target,
+        ...(result.article.unverified_reason ? { unverifiedReason: result.article.unverified_reason } : {}),
       }
     },
     async persistArticle(input) {
@@ -1510,6 +1539,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...(input.recency ? { recency: input.recency } : {}),
           ...(input.sourceQuality ? { sourceQuality: input.sourceQuality } : {}),
           ...(input.searchFillTarget === undefined ? {} : { searchFillTarget: input.searchFillTarget }),
+          ...(input.unverifiedReason ? { unverifiedReason: input.unverifiedReason } : {}),
         },
         result: {
           success: true,
@@ -1533,6 +1563,12 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             ...(input.sourceQuality
               ? sourceQualityFields(input.sourceQuality, input.searchFillTarget ?? MAX_CITED_SOURCES)
               : {}),
+            // ENG-176 U8 / ENG-568 — DURABLE/INLINE PARITY. The inline producer has emitted this
+            // since U8; this half never did, so on the runtime that actually serves live chat the
+            // operator was never told a piece cannot be published, and the prompt rules that depend
+            // on the field could not fire. Named exactly as the inline path names it, because both
+            // contract layers already admit it and the UI already reads it.
+            ...(input.unverifiedReason ? { unverified_reason: input.unverifiedReason } : {}),
           },
         },
       }

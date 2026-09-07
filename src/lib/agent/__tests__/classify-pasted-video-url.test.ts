@@ -32,14 +32,29 @@ describe('a bare paste keeps today’s behaviour (D9)', () => {
 
   /**
    * Instagram is the asymmetry, and it is PRE-EXISTING rather than something ENG-568 introduced:
-   * `VIDEO_HOST_SUFFIXES` lists youtube/youtu.be/nocookie/vimeo/tiktok and has never listed
-   * instagram.com, because a pasted Instagram link went to the image resolver. So a bare reel paste
-   * has always been ordinary source intent — and, before the video adapter, that meant the read
-   * failed on the social-host rule and the whole turn produced nothing. Keeping this at `unresolved`
-   * IS keeping today's behaviour; what changes is that the read can now succeed.
+   * `VIDEO_HOST_SUFFIXES` has never listed instagram.com — correctly, since most Instagram URLs are
+   * photos, carousels or profiles. Routing on that list alone left a bare REEL paste falling to the
+   * generic tail, where no cue means `unresolved`: drafting blocked, and the model told to pass the
+   * reel to research_topic, which is a 3-credit read plus an Apify run for something the operator
+   * only meant as a reference. That is exactly what D9 exists to prevent, and it happened on one
+   * platform only. Routing on WATCHABILITY instead makes every readable video behave the same.
    */
-  it('a bare Instagram reel stays source intent, as it always has — and can now actually be read', () => {
-    expect(classifyPastedUrl(REEL, REEL)).toBe('unresolved')
+  it('a bare Instagram reel is a reference, exactly like a bare TikTok or YouTube paste', () => {
+    expect(classifyPastedUrl(REEL, REEL)).toBe('reference_routed')
+  })
+
+  it('a bare Instagram post link is a reference too — /p/ and /reel/ agree', () => {
+    // `classifyWatchUrl` accepts any single Instagram POST (/p/, /reel/, /tv/), because a /p/ link
+    // can be either a video or a photo and only the fetch can tell. So both take this branch and
+    // both default to a reference. That is the right default for a carousel as well: it is a
+    // visual reference, and U3 reads it as one.
+    expect(classifyPastedUrl('https://www.instagram.com/p/DAbc123/', 'https://www.instagram.com/p/DAbc123/'))
+      .toBe('reference_routed')
+  })
+
+  it('an Instagram PROFILE is not a post and keeps the generic routing', () => {
+    const profile = 'https://www.instagram.com/natgeo/'
+    expect(classifyPastedUrl(profile, profile)).toBe('unresolved')
   })
 
   it('a bare NEWS paste is still source intent — that default is untouched', () => {

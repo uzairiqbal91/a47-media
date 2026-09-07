@@ -234,6 +234,24 @@ function collapseTranscript(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+/**
+ * Did the model tell us, in words, that there was nothing to transcribe?
+ *
+ * The falsy check alone never fires on the case it was written for. The watch prompt says: "If
+ * there is no speech, write (no spoken words)." So a silent clip comes back as a NON-EMPTY string,
+ * clears the survivor shape, and becomes a cited source whose entire evidentiary content is the
+ * model reporting an absence. The recorded probe fixture in this repo holds exactly that spelling,
+ * which is how this was caught.
+ *
+ * Matched loosely because the sentinel is prose the model may punctuate differently. A false
+ * positive costs a refusal the operator can act on; a false negative costs a published piece citing
+ * a clip that says nothing.
+ */
+function isSilentTranscript(transcript: string): boolean {
+  const bare = transcript.toLowerCase().replace(/[()\[\].,!?"'*_-]/g, ' ').replace(/\s+/g, ' ').trim()
+  return /^(there (is|are) )?no (spoken words|speech|audible speech|dialogue|spoken audio)( in (this|the) (video|clip))?$/.test(bare)
+}
+
 /** "@handle on TikTok" — a video's closest thing to a headline, and what the excerpt scores against. */
 function videoHeadline(video: OperatorVideoRead): string {
   const platformLabel = video.platform === 'youtube' ? 'YouTube' : video.platform === 'tiktok' ? 'TikTok' : 'Instagram'
@@ -358,7 +376,7 @@ export async function readOperatorUrl(
       return { ok: false, url, finalUrl: url, reason: watched.reason, httpStatus: null }
     }
     const transcript = collapseTranscript(watched.video.transcript)
-    if (!transcript) {
+    if (!transcript || isSilentTranscript(transcript)) {
       // A video with no speech has no text to cite. That is an honest refusal, not an empty source:
       // an excerpt of nothing would pass the survivor shape and give the claim gate nothing to
       // check, which is how a piece gets "sourced" to a clip that says nothing.

@@ -54,6 +54,38 @@ beforeEach(() => {
   })
 })
 
+describe('a video with nothing said in it is a refusal, not an empty source', () => {
+  // The prompt tells the model to write "(no spoken words)" for a silent clip, and the repo's own
+  // recorded probe fixture proves it complies. A falsy check alone therefore never fires: the
+  // sentinel is a non-empty string, so the clip would clear the survivor shape and be CITED, with
+  // the model's report of an absence as the entire evidence. Three credits, one bogus citation.
+  it.each([
+    '(no spoken words)',
+    'No spoken words.',
+    '(No speech)',
+    'There is no audible speech in this video',
+  ])('refuses %j as empty_body rather than citing it', async (spelling) => {
+    const read = await readOperatorUrl(TIKTOK, {
+      videoReader: reader({ read: vi.fn(async () => ({ ok: true as const, video: { ...VIDEO, transcript: spelling } })) }),
+    })
+    expect(read.ok).toBe(false)
+    if (read.ok) return
+    expect(read.reason).toBe('empty_body')
+  })
+
+  it('still accepts a real transcript that merely MENTIONS silence', async () => {
+    const read = await readOperatorUrl(TIKTOK, {
+      videoReader: reader({
+        read: vi.fn(async () => ({
+          ok: true as const,
+          video: { ...VIDEO, transcript: 'There was no speech for the first ten seconds, then she says the fee is dropping.' },
+        })),
+      }),
+    })
+    expect(read.ok).toBe(true)
+  })
+})
+
 describe('a pasted video becomes a pinned survivor', () => {
   it('uses the transcript as the source text, labels it `video`, and marks it operator-pinned', async () => {
     const read = await readOperatorUrl(TIKTOK, { videoReader: reader() })

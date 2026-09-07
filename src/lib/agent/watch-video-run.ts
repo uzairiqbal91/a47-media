@@ -82,8 +82,11 @@ export async function watchVideoTarget(
       sink: { service: opts.serviceClient, workspaceId: opts.workspaceId, actorUserId: opts.actorUserId },
     })
     if (!acquired.ok) {
-      // `indeterminate` is the Apify RUN's state, already flagged for review by the acquisition
-      // module. To the caller it is still "the read did not happen", so it refunds like any failure.
+      // `indeterminate` is the APIFY RUN's state, not ours. The acquisition module has already
+      // escalated it, and its alert now says the operator's credits were returned automatically —
+      // because to the operator this is simply "the read did not happen", and charging 3 credits
+      // for nothing while a human investigates a vendor bill would be the wrong half to hold. The
+      // unknown that needs a person is the Apify charge, and only that.
       throw new WatchVideoError(acquired.code === 'indeterminate' ? 'vendor_error' : acquired.code, acquired.reason)
     }
     const transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
