@@ -775,7 +775,13 @@ export function createAgentToolRegistry(
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
-      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 210_000,
+      // ENG-83/565 put an Apify run (up to 100s), a bounded download (up to 90s) and an ffmpeg
+      // shrink (up to 120s) IN FRONT of a Gemini call that alone budgets 200s. The old 210s was
+      // sized for the YouTube-only path, where the model call was the whole job. Left at 210s a
+      // TikTok watch aborts mid-flight AFTER the 3 credits are deducted, and the abort kills the
+      // very catch block that refunds them — the stranded-charge shape this repo has been bitten
+      // by before. 300s is the executor's own ceiling (`effects/client.ts`).
+      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
     }),
     register({
