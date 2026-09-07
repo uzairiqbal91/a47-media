@@ -49,7 +49,15 @@ import { ROUTINE_FEED_SUGGESTIONS } from '@/lib/feed/routine-feed-suggestions'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 // One outbound probe, capped at a 10 s timeout, plus the insert.
-export const maxDuration = 30
+// ENG-559 — TWO probes, not one. `probeFeedUrl` follows a page's advertised feed with a fresh
+// `AbortSignal.timeout(PROBE_TIMEOUT_MS)`, and may try a second candidate, so a slow page followed
+// by two slow feeds is 30 s of network plus up to three 2 MB body reads.
+//
+// The header's amplifier note also needs reading with this in mind: the second fetch's target is
+// chosen by the FETCHED PAGE, not by the request body, so one rate-limited POST now yields up to
+// three outbound requests. `safeFetch`'s private-address check applies to every one of them, and
+// MAX_DISCOVERY_CANDIDATES bounds the fan-out.
+export const maxDuration = 60
 
 type Params = { params: Promise<{ workspaceId: string }> }
 
@@ -150,5 +158,12 @@ export async function POST(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: result.reason, code: result.code }, { status })
   }
 
-  return NextResponse.json({ feed: result.feed }, { status: 201 })
+  // ENG-559 review — the hop must be VISIBLE. `discoveredFrom` was returned by
+  // `addWorkspaceFeed` and dropped here, so a client who pasted a homepage got a feed stored under
+  // their own chosen name with nothing anywhere saying a substitution happened. That was the whole
+  // stated safety property of following an advertised link.
+  return NextResponse.json(
+    { feed: result.feed, discoveredFrom: result.discoveredFrom },
+    { status: 201 },
+  )
 }

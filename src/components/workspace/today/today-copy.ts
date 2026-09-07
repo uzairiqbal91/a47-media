@@ -484,14 +484,36 @@ export const PASSED_OVER_CAVEAT =
  * A run that ended last Tuesday is not a problem anyone still has. `history` is newest-first, so
  * the count stops at the first day that produced something — the moment the feeds last worked.
  */
-export function countThinRun(history: readonly { thinDay: boolean }[]): number {
+export function countThinRun(
+  history: readonly { thinDay: boolean; planDate: string }[],
+  today: string,
+): number {
   let run = 0
+  let expected = today
+
   for (const entry of history) {
+    // CONSECUTIVE DAYS, not consecutive rows. The first version counted rows and ignored
+    // `planDate` entirely, so a workspace with three thin days that was then PAUSED a month ago
+    // read "3 days running with nothing to post" forever — about a run the docblock says should not
+    // warn. A paused or archived routine stops producing plans, and a cron outage or a weekend
+    // splits two thin days that the row count would have joined.
+    if (entry.planDate !== expected) break
     if (!entry.thinDay) break
     run += 1
+    expected = previousDay(expected)
   }
+
   return run
 }
+
+/** `2026-09-07` → `2026-09-06`. UTC arithmetic on a calendar date, never a local one. */
+function previousDay(date: string): string {
+  const parsed = new Date(`${date}T00:00:00.000Z`)
+  if (Number.isNaN(parsed.getTime())) return ''
+  parsed.setUTCDate(parsed.getUTCDate() - 1)
+  return parsed.toISOString().slice(0, 10)
+}
+
 
 /**
  * Thin days in a row before the card stops calling it a quiet news day.

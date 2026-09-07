@@ -25,7 +25,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { normalizeFeedUrl, sourceSlugForFeedUrl } from './source-slug'
-import { discoverFeedUrl } from './feed-discovery'
+import { discoverFeedUrls } from './feed-discovery'
 import {
   baselineSourceForFeedUrl,
   feedTierRank,
@@ -45,6 +45,15 @@ const PROBE_TIMEOUT_MS = 10_000
  * pasted URL pointing at a multi-gigabyte file cannot be used to exhaust a function's memory.
  */
 const MAX_PROBE_BYTES = 2 * 1024 * 1024
+
+/**
+ * Advertised feeds we will try before giving up.
+ *
+ * A page may list a dozen — Khaleej Times advertises eleven section feeds. Trying them all turns one
+ * rate-limited POST into a dozen outbound requests, which is the amplifier the route's header warns
+ * about. Two covers the case this exists for: a stale first entry ahead of the live one.
+ */
+const MAX_DISCOVERY_CANDIDATES = 2
 
 /** Default and hard ceiling for {@link listFeedArticlesForWorkspace}. */
 const DEFAULT_ARTICLE_LIMIT = 200
@@ -287,14 +296,34 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
     // nobody knows that Khaleej Times' lives at `/api/v1/collections/uae.rss`, and telling a client
     // to go and find a <link> tag is a research task handed to the person least able to do it.
     if (allowDiscovery) {
-      const advertised = discoverFeedUrl(body, finalUrl)
-      // Guard the no-op: a page that advertises ITSELF would otherwise cost a second identical
-      // fetch to reach the same refusal.
-      if (advertised && normalizeFeedUrl(advertised) !== normalizeFeedUrl(finalUrl)) {
-        const viaDiscovery = await probeFeedUrl(advertised, false)
+      // EVERY advertised feed, in the page's own order, not just the first. A site listing a stale
+      // category feed ahead of its live one used to fail outright: the first candidate 404'd and the
+      // attempt fell through without trying the second. `discoverFeedUrls` already existed and its
+      // docblock said "the caller takes the first that actually probes as a feed" — the caller just
+      // called the singular helper.
+      const advertised = discoverFeedUrls(body, finalUrl)
+      let lastFailure: ProbeResult | null = null
+
+      for (const candidate of advertised.slice(0, MAX_DISCOVERY_CANDIDATES)) {
+        // A page that advertises ITSELF would otherwise cost an identical fetch to reach the same
+        // refusal.
+        if (normalizeFeedUrl(candidate.url) === normalizeFeedUrl(finalUrl)) continue
+
+        const viaDiscovery = await probeFeedUrl(candidate.url, false)
         // `discoveredFrom` is the PAGE, not the feed: it is what the client typed, and the sentence
         // they need is "you gave us this, we used that".
         if (viaDiscovery.ok) return { ...viaDiscovery, discoveredFrom: finalUrl }
+        lastFailure = viaDiscovery
+      }
+
+      // We DID find a feed link and it was dead or empty. "The page does not say where its feed is"
+      // would be false, and would hand back the research task we had just done for them.
+      if (lastFailure && !lastFailure.ok) {
+        return {
+          ok: false,
+          code: lastFailure.code,
+          reason: `That address is a web page. The feed it points at could not be used — ${lastFailure.reason}`,
+        }
       }
     }
     return {

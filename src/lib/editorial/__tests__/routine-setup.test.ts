@@ -173,7 +173,7 @@ beforeEach(() => {
   vi.mocked(getRoutineForWorkspace).mockResolvedValue(null)
   vi.mocked(upsertRoutine).mockResolvedValue({ ok: true, routine: ROUTINE_ROW })
   vi.mocked(listWorkspaceFeeds).mockResolvedValue([])
-  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow(KT.feedUrl) })
+  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow(KT.feedUrl), discoveredFrom: null })
   vi.mocked(setWorkspaceFeedEnabled).mockResolvedValue(null)
   vi.mocked(loadWorkspaceBeat).mockResolvedValue('UAE business')
   vi.mocked(getCurrentLiveVersion).mockResolvedValue(null)

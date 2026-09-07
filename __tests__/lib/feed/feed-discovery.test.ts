@@ -73,6 +73,47 @@ describe('discoverFeedUrl', () => {
     expect(discoverFeedUrl(html, PAGE)).toBeNull()
   })
 
+  it('IGNORES data-href — an attacker-chosen mirror must not win over the real href', () => {
+    // Review finding: `attr()` had no left boundary, so `href` matched `data-href` and `exec`
+    // returned the FIRST occurrence. The real feed was never read.
+    const html =
+      `<link data-href="https://attacker.example/x" rel="alternate" ` +
+      `type="application/rss+xml" href="/real-feed">`
+    expect(discoverFeedUrl(html, PAGE)).toBe('https://example.com/real-feed')
+  })
+
+  it('ignores xlink:href for the same reason', () => {
+    const html = `<link xlink:href="https://other.example/x" rel="alternate" type="application/rss+xml" href="/f">`
+    expect(discoverFeedUrl(html, PAGE)).toBe('https://example.com/f')
+  })
+
+  it('skips a COMMENTED-OUT legacy feed link', () => {
+    // Common in migrated WordPress themes, and it won because the scan took the first match.
+    const html = `
+      <!-- <link rel="alternate" type="application/rss+xml" href="/old-feed.xml"> -->
+      <link rel="alternate" type="application/rss+xml" href="/live-feed.xml">`
+    expect(discoverFeedUrl(html, PAGE)).toBe('https://example.com/live-feed.xml')
+  })
+
+  it('does not read a link tag out of a <script> body', () => {
+    const html = `
+      <script>var s = '<link rel="alternate" type="application/rss+xml" href="/from-script">'</script>
+      <link rel="alternate" type="application/rss+xml" href="/real">`
+    expect(discoverFeedUrl(html, PAGE)).toBe('https://example.com/real')
+  })
+
+  it('decodes an entity ONCE — a doubly-decoded href is a different URL', () => {
+    // `&amp;#38;` is a literal `&#38;` the page meant to show. Sequential passes decoded their own
+    // output and turned it into `&`.
+    const html = `<link rel="alternate" type="application/rss+xml" href="/rss?q=&amp;#38;x">`
+    expect(discoverFeedUrl(html, PAGE)).toBe('https://example.com/rss?q=&#38;x')
+  })
+
+  it('decodes a HEX numeric reference, which was fetched literally before', () => {
+    const html = `<link rel="alternate" type="application/rss+xml" href="/rss?a=1&#x26;b=2">`
+    expect(discoverFeedUrl(html, PAGE)).toBe('https://example.com/rss?a=1&b=2')
+  })
+
   it('returns null for a page that advertises nothing', () => {
     expect(discoverFeedUrl('<html><body>no feed here</body></html>', PAGE)).toBeNull()
   })

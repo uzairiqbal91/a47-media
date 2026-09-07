@@ -350,7 +350,22 @@ export function TodayCard({
   const feedsUnreadable = Boolean(view.feedHealth?.unreadable)
 
   // ENG-559 — derived from the history the page already loaded, not a new read.
-  const thinRun = countThinRun(view.history)
+  // Passed today's own date so the count is CONSECUTIVE DAYS ending now, not a row walk.
+  const thinRun = view.planDate ? countThinRun(view.history, view.planDate) : 0
+
+  /**
+   * Is this run actually about what the feeds COVER?
+   *
+   * `thin_reason` is the machine-readable field the run records "so the card can pick its screen
+   * without matching on English". The warning ignored it and diagnosed "your publications do not
+   * cover your beat" from `thin_day` alone — so a workspace with NO feeds enabled (`no_feeds`) was
+   * told its publications were wrong, and three days of a feed outage that recovered this morning
+   * sent the client to change publications when the feeds had simply been down.
+   *
+   * Only `nothing_worth_posting` means "we read them and none of it fit".
+   */
+  const thinRunIsAboutCoverage =
+    (plan?.context as { thin_reason?: string } | null)?.thin_reason === 'nothing_worth_posting'
 
   return (
     <Shell>
@@ -467,7 +482,14 @@ export function TodayCard({
           yesterday and the day before: each morning is judged alone, so a workspace whose feeds do
           not serve its beat is told "a quiet day" every day, forever, and each one is true.
           Three in a row is the point at which the honest sentence stops being the useful one. */}
-      {!feedsUnreadable && thinRun >= THIN_RUN_BEFORE_WARNING && (
+      {/* Gated on the card actually SHOWING a thin day. `view.history` is always the newest seven
+          plans regardless of the date being viewed, so on a past date after three thin days the
+          banner rendered above that day's picks. The sibling empty state directly above is gated on
+          `plan?.status === 'empty'`; this was not. */}
+      {!feedsUnreadable
+        && plan?.status === 'empty'
+        && thinRunIsAboutCoverage
+        && thinRun >= THIN_RUN_BEFORE_WARNING && (
         <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
           <p className="text-[13px] font-semibold leading-snug text-amber-800">
             {thinRun} days running with nothing to post.

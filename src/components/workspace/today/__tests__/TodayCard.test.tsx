@@ -501,20 +501,31 @@ describe('the three empties are three different screens', () => {
  * thing happened yesterday, so without this the client is told "a quiet day" every day forever.
  */
 describe('a run of thin days', () => {
+  // Dates must be CONSECUTIVE and must start at the card's own `planDate`, because the count walks
+  // days now rather than rows. `view()`'s planDate is 2026-09-05.
   const thinHistory = (count: number) =>
-    Array.from({ length: 7 }, (_, i) => ({
-      planDate: `2026-09-0${7 - i}`,
-      status: (i < count ? 'empty' : 'completed') as 'empty' | 'completed',
-      confirmationKind: null,
-      confirmedByName: null,
-      pieces: i < count ? 0 : 3,
-      thinDay: i < count,
-    }))
+    Array.from({ length: 7 }, (_, i) => {
+      const date = new Date('2026-09-05T00:00:00.000Z')
+      date.setUTCDate(date.getUTCDate() - i)
+      return {
+        planDate: date.toISOString().slice(0, 10),
+        status: (i < count ? 'empty' : 'completed') as 'empty' | 'completed',
+        confirmationKind: null,
+        confirmedByName: null,
+        pieces: i < count ? 0 : 3,
+        thinDay: i < count,
+      }
+    })
 
-  const thinDayView = (runLength: number) =>
+  const thinDayView = (runLength: number, thinReason = 'nothing_worth_posting') =>
     view({
       today: {
-        plan: plan({ status: 'empty', thin_day: true, thin_day_reason: 'Nothing matched the beat.' }),
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'Nothing matched the beat.',
+          context: { thin_reason: thinReason },
+        } as never),
         items: [],
         events: [],
       },
@@ -560,6 +571,29 @@ describe('a run of thin days', () => {
     await renderCard(three)
 
     expect(await screen.findByText('Nothing matched the beat.')).toBeInTheDocument()
+  })
+
+  it('stays silent when the workspace has NO FEEDS — that is a setup step, not a coverage problem', async () => {
+    // Review finding: the warning read `thin_day` alone, so a workspace with nothing switched on
+    // was told its publications do not cover its beat.
+    const noFeeds = thinDayView(5, 'no_feeds')
+    serve(noFeeds)
+    await renderCard(noFeeds)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('stays silent after a feed OUTAGE that has recovered', async () => {
+    // Three days of `feeds_unreadable` is not evidence about coverage, and `feedsUnreadable` reads
+    // CURRENT status — so a recovered outage suppressed nothing and sent the client to change
+    // publications that had simply been down.
+    const outage = thinDayView(5, 'feeds_unreadable')
+    serve(outage)
+    await renderCard(outage)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
   })
 
   it('stays silent when the feeds are simply unreadable — that has its own screen', async () => {

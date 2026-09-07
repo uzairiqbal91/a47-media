@@ -90,6 +90,33 @@ describe('ROUTINE_FEED_SUGGESTIONS', () => {
     }
   })
 
+  it('keeps every UAE outlet IN the UAE pool — the silent direction', () => {
+    // Review finding: relaxing the old implication dropped this half entirely. Tag Emirates Woman
+    // or PropertyNews.ae GLOBAL by mistake and every test still passed, while feed-build's
+    // `.eq('jurisdiction','UAE')` excluded them from every workspace's idea-card pool forever — a
+    // feed the client ticked, sees listed as enabled, and never gets a story from. That failure is
+    // SILENT; the regional-in-the-UAE-pool one is loud.
+    const uaeOutlets = [
+      'Khaleej Times — UAE',
+      'Gulf News',
+      'The National — UAE',
+      "What's On Dubai",
+      'Fintech News Middle East',
+      'Emirates Woman',
+      'PropertyNews.ae',
+    ]
+    for (const name of uaeOutlets) {
+      const feed = ROUTINE_FEED_SUGGESTIONS.find((s) => s.name === name)
+      expect(feed, `${name} is missing from the suggestions`).toBeDefined()
+      expect(feed!.jurisdiction, name).toBe('UAE')
+    }
+  })
+
+  it('pins every suggestion to one side or the other', () => {
+    // Neither list may quietly grow a member nobody decided about.
+    expect(ROUTINE_FEED_SUGGESTIONS).toHaveLength(13)
+  })
+
   it('keeps every regional feed OUT of the UAE pool', () => {
     // The explicit list is the point: a feed added here is a decision someone made about which
     // workspaces should see its stories, not a default that drifted.

@@ -37,11 +37,25 @@ const FEED_TYPES = [
   'application/xml',
 ]
 
-/** Read one attribute out of a single tag's source. Quoted or bare, any order, any case. */
+/**
+ * Read one attribute out of a single tag's source. Quoted or bare, any order, any case.
+ *
+ * ⚠ THE LEFT BOUNDARY IS LOad-BEARING. Without it `href` also matches `data-href` and
+ * `xlink:href`, and `exec` returns the FIRST occurrence in the tag — so
+ * `<link data-href="https://attacker.example/x" rel="alternate" type="application/rss+xml"
+ * href="/real-feed">` yields the attacker's URL and the real `href` is never read. A CMS emitting a
+ * `data-href` mirror does it by accident; a page that wants to steer our probe does it on purpose.
+ *
+ * `(?:^|[\s"'/])` requires the name to start an attribute rather than end one. The discovered URL
+ * still goes through `safeFetch` with its private-address check, so this is not the only thing
+ * standing between a hostile page and an outbound request — it is the thing standing between a
+ * hostile page and CHOOSING that request's target.
+ */
 function attr(tag: string, name: string): string | null {
-  const quoted = new RegExp(`${name}\\s*=\\s*(["'])([\\s\\S]*?)\\1`, 'i').exec(tag)
+  const boundary = `(?:^|[\\s"'/])${name}`
+  const quoted = new RegExp(`${boundary}\\s*=\\s*(["'])([\\s\\S]*?)\\1`, 'i').exec(tag)
   if (quoted) return quoted[2].trim()
-  const bare = new RegExp(`${name}\\s*=\\s*([^\\s"'>]+)`, 'i').exec(tag)
+  const bare = new RegExp(`${boundary}\\s*=\\s*([^\\s"'>]+)`, 'i').exec(tag)
   return bare ? bare[1].trim() : null
 }
 
@@ -49,14 +63,36 @@ function attr(tag: string, name: string): string | null {
  * Decode the entities an href can carry. `&amp;` is the one that matters and it is common —
  * `?outputType=xml&amp;section=uae` fetched literally is a different URL.
  */
+/**
+ * Decode the entities an href can carry — in ONE pass.
+ *
+ * Sequential `.replace` calls decode their own output: `&amp;#38;` (a literal `&#38;` the page
+ * meant to show) became `&#38;` after the first pass and then `&` after the second, producing a
+ * different URL than the page advertised. Hex references (`&#x26;`, which some CMSes emit) were not
+ * handled at all and were fetched literally.
+ *
+ * One regex, one callback, no re-entry.
+ */
+const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+})
+
 function decodeEntities(value: string): string {
-  return value
-    .replace(/&amp;/gi, '&')
-    .replace(/&#38;/g, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
+  return value.replace(/&(?:#(x[0-9a-f]+|[0-9]+)|([a-z]+));/gi, (whole, numeric, named) => {
+    if (numeric) {
+      const code = numeric[0].toLowerCase() === 'x'
+        ? Number.parseInt(numeric.slice(1), 16)
+        : Number.parseInt(numeric, 10)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : whole
+    }
+    return NAMED_ENTITIES[String(named).toLowerCase()] ?? whole
+  })
 }
 
 export interface DiscoveredFeed {
@@ -82,7 +118,14 @@ export function discoverFeedUrls(html: string, pageUrl: string): DiscoveredFeed[
 
   // `<link ...>` only — not `<a href>`. A link a page renders is a page; `rel="alternate"` in the
   // head is the machine-readable claim, and it is the one the browsers and readers use.
-  for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
+  // Comments and scripts stripped FIRST. A migrated WordPress theme commonly carries a commented-out
+  // legacy `<link rel="alternate">` above its live one, and `discoverFeedUrl` takes the first
+  // match — so the dead feed won. `<script>` can carry the same markup as a string.
+  const scannable = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+
+  for (const match of scannable.matchAll(/<link\b[^>]*>/gi)) {
     const tag = match[0]
 
     const rel = attr(tag, 'rel')?.toLowerCase()

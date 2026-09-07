@@ -175,6 +175,12 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
   {
     name: 'Fintech News Middle East',
     // HTTP 200, looksLikeFeed, 10 items, title "Fintech News UAE". Verified 2026-09-07.
+    //
+    // UAE, deliberately, and it is the one entry on this list where that is a JUDGEMENT rather than
+    // a fact — review flagged the name against the block comment above. The `.ae` domain, the feed's
+    // own title ("Fintech News UAE") and its subject (Emirati licensing, Emirati banks) put it in
+    // the UAE pool; the "Middle East" in the masthead is the publisher's brand across a family of
+    // country sites, not this feed's scope. Recorded because the next reader will ask.
     feedUrl: 'https://fintechnews.ae/feed/',
     homepageUrl: 'https://fintechnews.ae',
     tier: 'tier2',

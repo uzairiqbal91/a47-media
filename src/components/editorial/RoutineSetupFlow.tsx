@@ -131,7 +131,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         body: JSON.stringify({ name: input.name, feedUrl: input.feedUrl, tier: 'tier1' }),
       })
       const body = (await res.json().catch(() => null)) as
-        | { feed?: { id: string }; error?: string }
+        | { feed?: { id: string; feed_url?: string }; error?: string; discoveredFrom?: string | null }
         | null
       if (!res.ok || !body?.feed) {
         return { ok: false as const, error: body?.error }
@@ -155,7 +155,14 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         // would be the false half of that, and they would add it again and get "already on
         // your list".
       }
-      return { ok: true as const }
+      // ENG-559 review — carried back so the step can SAY the substitution happened. A feed stored
+      // under the client's own chosen name, reached by following a link they never typed, must not
+      // be silent: economymiddleeast.com advertises only its web-stories feed.
+      return {
+        ok: true as const,
+        discoveredFrom: body.discoveredFrom ?? null,
+        feedUrl: body.feed.feed_url ?? null,
+      }
     },
     [loadContext, workspaceId],
   )
