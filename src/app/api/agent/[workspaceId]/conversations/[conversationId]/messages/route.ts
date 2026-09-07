@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { resolveWorkspaceReference } from '@/lib/workspace/workspace-references'
+import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
 
 /**
  * GET /api/agent/[workspaceId]/conversations/[conversationId]/messages
@@ -88,7 +88,7 @@ export async function GET(
     if (!Array.isArray(atts)) continue
     for (const a of atts) {
       if (typeof a?.path !== 'string') continue
-      const checked = resolveWorkspaceReference(a.path, workspaceId)
+      const checked = resolveChatAttachmentReference(a.path, workspaceId)
       if (checked.ok) attachmentPaths.push(checked.ref)
     }
   }
@@ -111,7 +111,7 @@ export async function GET(
       if (!Array.isArray(meta?.attachments)) continue
       for (const a of meta.attachments) {
         if (typeof a?.path !== 'string') continue
-        const checked = resolveWorkspaceReference(a.path, workspaceId)
+        const checked = resolveChatAttachmentReference(a.path, workspaceId)
         const url = checked.ok ? urlByKey.get(`${checked.ref.bucket}/${checked.ref.path}`) : undefined
         if (url) a.url = url
       }

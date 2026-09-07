@@ -7,6 +7,7 @@ import {
   AlertCircle,
   ExternalLink,
   Globe,
+  Film,
   BookmarkPlus,
 } from 'lucide-react'
 import { memo, useState, type ReactNode } from 'react'
@@ -26,6 +27,12 @@ interface Source {
   /** Publish date (ISO/RFC 2822) when the research backend supplied one — rendered as a freshness
    *  label on the chip (#360.1). Absent for undated sources → no suffix. */
   published_date?: string
+  /**
+   * ENG-276 / ENG-568 — the server-derived structured label, when the row carries one. Read here for
+   * `video` only, to say a citation is a transcript rather than a page. A value this component does
+   * not recognise renders exactly as before, so a future member cannot break the receipt.
+   */
+  source_class?: string
 }
 
 /** Freshness label ("· 2h ago") for a dated source, or null when the date is missing/unparseable. */
@@ -497,8 +504,17 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
                   title={s.title}
                   className="flex items-center gap-2 px-2.5 py-1.5 transition-colors hover:bg-black/[0.03]"
                 >
-                  <Globe className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate text-[11px] text-foreground">{s.title}</span>
+                  {/* ENG-568 — a transcript is not a page, and the receipt says which it was.
+                      "Where did this come from" is the question this list answers, and a video
+                      answered by a film icon is read at a glance. */}
+                  {s.source_class === 'video' ? (
+                    <Film className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
+                  ) : (
+                    <Globe className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
+                  )}
+                  <span className="truncate text-[11px] text-foreground">
+                    {s.source_class === 'video' ? `Watched: ${s.title}` : s.title}
+                  </span>
                   <span className="ml-auto flex-shrink-0 text-[10px] text-muted-foreground">
                     {s.source_name || hostOf(s.url)}
                     {fresh ? ` · ${fresh}` : ''}
