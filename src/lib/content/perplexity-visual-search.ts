@@ -124,6 +124,7 @@ export async function discoverPerplexityVisualSources(params: {
       {
         model: PERPLEXITY_SONAR_MODEL,
         maxResults: Math.min(MAX_VISUAL_SEARCH_RESULTS, Math.max(requestedImages * 3, requestedImages)),
+        tag: 'search.perplexity-visual',
       },
     )
     const candidatePages = await Promise.all(

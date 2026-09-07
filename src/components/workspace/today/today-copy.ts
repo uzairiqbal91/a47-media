@@ -522,3 +522,23 @@ function previousDay(date: string): string {
  * a day with nothing worth posting is a real editorial outcome and the playbook defends it.
  */
 export const THIN_RUN_BEFORE_WARNING = 3
+
+
+/**
+ * ENG-554 — the word above a story's links, and the editorial decision it carries.
+ *
+ * A story we ARE making has SOURCES: the client is being asked to trust them. A story we are not
+ * making — a backup, a passed-over story, a parked one — gets READ IT: the passed-over list is
+ * explicitly a judgement the client may disagree with, and calling those links the sources of
+ * something we are not producing names the wrong act.
+ *
+ * Here rather than at each call site because the literal was in three files and asserted in a
+ * fourth. Rewording the invitation to disagree — the point of having a second word at all — was a
+ * four-file edit, and a partial one leaves two lists disagreeing about one story.
+ */
+export const SOURCE_LABELS = {
+  /** Picks: this is going out, and these are what back it. */
+  making: 'Sources',
+  /** Backups, passed over, parked: not being made, so read it and disagree. */
+  notMaking: 'Read it',
+} as const

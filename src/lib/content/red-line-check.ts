@@ -568,6 +568,7 @@ Which of the rules above, if any, does this article breach or fail to satisfy?`
       maxTokens: JUDGE_MAX_TOKENS,
       timeout: JUDGE_TIMEOUT_MS,
       responseFormat: { type: 'json_object' },
+      tag: 'judge.red-line',
     })
   } catch (error) {
     return {

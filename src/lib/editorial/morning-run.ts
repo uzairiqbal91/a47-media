@@ -422,6 +422,7 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
         maxTokens: MORNING_MAX_TOKENS,
         timeout: MORNING_TIMEOUT_MS,
         responseFormat: { type: 'json_object' },
+        tag: 'editorial.morning-card',
       }))
 
   let retryErrors: string[] | undefined

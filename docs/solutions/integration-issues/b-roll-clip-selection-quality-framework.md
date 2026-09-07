@@ -34,6 +34,14 @@ files_modified:
 
 # B-Roll Clip Selection Quality Framework
 
+> **Repo scope.** Every `worker/**` path below lives in the separate VPS video worker
+> (`/opt/a47-video-worker`), not in this repository — its history is not here at all.
+> This repo reaches it over `VIDEO_WORKER_URL` (`src/lib/agent/agent-tools.ts`). B-roll
+> acquisition is a supported platform surface (`README.md:165`) and is **not** part of the
+> retired Story Studio / Reels / AI Avatars set. Which model the worker runs today cannot be
+> verified from here; the id in the snippet below is corrected to the form this repo's own
+> format rule requires.
+
 ## Problem
 
 B-roll video clips in AI-generated news videos were often generic or irrelevant because:
@@ -72,7 +80,7 @@ New module `worker/pipeline/clip-scorer.ts` (222 lines):
 1. Download candidate from specific query (YouTube -> Pexels cascade)
 2. Download candidate from broad query (YouTube -> Pexels cascade)
 3. Extract JPEG thumbnails via FFmpeg (`-ss 2 -vframes 1`)
-4. Send thumbnails + scene dialogue to Claude Haiku via OpenRouter
+4. Send thumbnails + scene dialogue to Claude Haiku via OpenRouter (`anthropic/claude-haiku-4.5` — dot-versioned; see [`openrouter-model-format-mismatch.md`](./openrouter-model-format-mismatch.md))
 5. Apply dedup + continuity penalties to scores
 6. Select highest-scoring clip, discard others
 
@@ -86,7 +94,7 @@ const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     'Content-Type': 'application/json',
   },
   body: JSON.stringify({
-    model: 'anthropic/claude-haiku-4-5-20251001',
+    model: 'anthropic/claude-haiku-4.5', // OpenRouter form. NEVER the date-suffixed Anthropic-native id — it 502s. See openrouter-model-format-mismatch.md
     messages: [systemMsg, { role: 'user', content: [textPrompt, ...thumbnailImages] }],
     temperature: 0,
     max_tokens: 300,
@@ -225,7 +233,7 @@ const category = VALID_CATEGORIES.has(clip.category) ? clip.category as VisualCa
 - [`docs/solutions/integration-issues/clip-acquisition-youtube-bot-pexels-schema-fixes.md`](clip-acquisition-youtube-bot-pexels-schema-fixes.md) -- YouTube cookie auth, Pexels schema nullability, fast-fail pattern
 - [`docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`](av-sync-drift-ffmpeg-whisper-timing.md) -- Timing orchestrator is single source of truth for offsets
 - [`docs/solutions/runtime-errors/ffmpeg-shortest-flag-unreliable-video-duration.md`](../runtime-errors/ffmpeg-shortest-flag-unreliable-video-duration.md) -- Never use `-shortest` with `-c:v copy`
-- [`docs/plans/2026-02-25-feat-broll-relevance-improvement-plan.md`](../../plans/2026-02-25-feat-broll-relevance-improvement-plan.md) -- Original implementation plan
+- [`docs/solutions/integration-issues/openrouter-model-format-mismatch.md`](./openrouter-model-format-mismatch.md) -- OpenRouter model-id format: dot-versioned, never date-suffixed
 
 ## Deployment
 

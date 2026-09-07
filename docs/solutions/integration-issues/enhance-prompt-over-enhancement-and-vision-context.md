@@ -83,7 +83,9 @@ if (imageInputs.length > 0) {
     'Describe images concisely: subject appearance, clothing, hairstyle, setting, lighting, composition.',
     visionImages,
     `Describe these images briefly:\n${labelList}`,
-    { model: 'google/gemini-2.0-flash-001', timeout: 10_000 }
+    { temperature: 0.2, maxTokens: 1024, timeout: 10_000, model: GEMINI_FLASH_MODEL }
+    // ⚠ Never hardcode a Gemini pin here. The 2.0 Flash id above was withdrawn from OpenRouter and
+    // hardcoded callers silently drifted onto a model with zero endpoints — see openrouter.ts:26-28.
   )
   imageContext = `What's in the images:\n${visionDescription}\nFocus on MOTION and ACTION — don't re-describe the subject.`
 }
@@ -95,7 +97,7 @@ if (imageInputs.length > 0) {
 
 ### Fix 4: Seedance Guide Alignment
 
-Updated `docs/seedance-1.5-pro-prompt-guide.md` with missing sections from official BytePlus docs:
+Updated the Seedance prompt guide with missing sections from official BytePlus docs. ⚠ It has since moved to `src/lib/ai/prompt-assets/seedance-1.5-pro-prompt-guide.md`, loaded at runtime by `loadSeedanceGuide()`; AGENTS.md forbids relocating or deleting it:
 - **Prompt Complexity vs Duration** table (NEW)
 - **Anti-patterns** section (NEW): stacking actions, multiple camera movements, physics-defying
 - **Subject angles**: front, profile, half-profile, back
@@ -126,7 +128,7 @@ Bumped `maxDuration` from 30s → 45s to accommodate the full pipeline:
 | `src/app/api/ai-videos/enhance-prompt/route.ts` | Vision pre-pass, duration, condensing, maxTokens 600, timeout 45s, new rules |
 | `src/app/api/ai-videos/refine-prompt/route.ts` | Aligned rules, condensing fallback, `callOpenRouter` import |
 | `src/components/ai-videos/VideoGeneratorForm.tsx` | Passes `duration` + image URLs to enhance API |
-| `docs/seedance-1.5-pro-prompt-guide.md` | Expanded with official BytePlus guide sections |
+| `src/lib/ai/prompt-assets/seedance-1.5-pro-prompt-guide.md` | Expanded with official BytePlus guide sections |
 
 ## Prevention Strategies
 
@@ -139,7 +141,7 @@ Never rely solely on "keep it under X chars" in system prompts. Always pair with
 Pass ALL relevant constraints to the AI: duration, image content, audio on/off. Generic enhancement without context produces generic (often wrong) results.
 
 ### 3. Keep reference docs in sync
-When the upstream provider (BytePlus) updates their docs, update the local guide. Set a reminder to check quarterly. The `docs/seedance-1.5-pro-prompt-guide.md` is the single source of truth for all prompt-related system prompts.
+When the upstream provider (BytePlus) updates their docs, update the local guide. Set a reminder to check quarterly. `src/lib/ai/prompt-assets/seedance-1.5-pro-prompt-guide.md` is the source of truth for **Seedance 1.5**; four sibling guides in the same directory now cover Seedance 2.0, Kling, Wan 2.7 and HappyHorse.
 
 ### 4. Shared rule registry
 Enhance-prompt and refine-prompt must share the same rules. When updating one, update the other. Both read from the same Seedance guide via `loadSeedanceGuide()`.
@@ -157,9 +159,9 @@ try {
 
 ## Related Documentation
 
-- `docs/seedance-1.5-pro-prompt-guide.md` — Single source of truth for Seedance prompt rules
+- `src/lib/ai/prompt-assets/seedance-1.5-pro-prompt-guide.md` — source of truth for Seedance 1.5 prompt rules (runtime asset; do not relocate)
 - `docs/solutions/integration-issues/seedance-reference-image-undocumented-api-behavior.md` — How reference images work in Seedance API
 - `docs/solutions/integration-issues/openrouter-model-format-mismatch.md` — OpenRouter model ID format
 - `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md` — Gemini vision limitations
-- `docs/plans/2026-03-17-feat-refinement-chat-planning-mode-plan.md` — Related refinement chat feature
-- `docs/brainstorms/2026-03-17-video-refinement-planning-mode-brainstorm.md` — Brainstorm for planning mode
+- `docs/solutions/integration-issues/openrouter-model-format-mismatch.md` — the model-id format any pin here must obey
+- ⚠ **Live drift worth knowing:** `refine-prompt/route.ts` still hardcodes `maxTokens: 2048` and a 1500-character limit and names no model, so it inherits `DEFAULT_TEXT_MODEL` while `enhance-prompt` moved to `VIDEO_PROMPT_MODEL`. The shared-rule registry this doc argues for is only half built.

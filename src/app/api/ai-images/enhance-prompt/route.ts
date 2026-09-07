@@ -129,6 +129,7 @@ export async function POST(request: NextRequest) {
       temperature: 0.7,
       maxTokens: 400,
       timeout: 25_000,
+      tag: 'utility.enhance-image-prompt',
     })
 
     // Trim to 1000 chars (MAX_PROMPT_LENGTH) if needed

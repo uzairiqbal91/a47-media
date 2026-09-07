@@ -17,13 +17,13 @@ After BytePlus video generation completed, users waited **20-60 seconds** while 
 2. Uploaded it to Supabase storage (~15-45s)
 3. Only then marked `status = 'completed'`
 
-Worse, the `downloading` status **held a global queue slot** during this entire transfer. In `drain-pending-jobs.ts` line 33:
+Worse, the `downloading` status **held a global queue slot** during this entire transfer. Slot counting has since moved out of that file; it now lives in `src/lib/ai/provider-concurrency.ts:69-71` (`countActiveByProvider`). At the time it read:
 
 ```typescript
 .in('status', ['processing', 'downloading'])  // downloading counted as active slot
 ```
 
-With `MAX_GLOBAL_CONCURRENT_JOBS=10`, 1-2 slots were permanently consumed by file transfers under normal load. Under hackathon stress (600 videos), up to 4-5 slots wasted at peak — directly reducing generation throughput by 10-40%.
+With the BytePlus cap then at 10 (`MAX_GLOBAL_CONCURRENT_JOBS`, since applied **per provider** via `getProviderConcurrencyCap`, `src/lib/ai/provider-concurrency.ts:50-57` — it is no longer one global limit), 1-2 slots were permanently consumed by file transfers under normal load. Under hackathon stress (600 videos), up to 4-5 slots wasted at peak — directly reducing generation throughput by 10-40%.
 
 ## Root Cause
 
@@ -84,11 +84,11 @@ export async function handleVideoCompletion(
 
 ### Phase 2 — Background reupload (cron, deferred)
 
-**`src/app/api/cron/ai-video-reupload/route.ts`** runs every 60s via Vercel Cron. Processes one video per invocation (memory-safe on 512MB Vercel).
+**`src/app/api/cron/ai-video-reupload/route.ts`** runs every 60s via Vercel Cron. It processed one video per invocation when this was written; it now drains a batch under a 90s time budget (`maxDuration = 120`) plus a second pass that retries `failed` rows.
 
 - CAS claim: `pending → uploading` (prevents double-processing)
 - Downloads from CDN, uploads to Supabase
-- Swaps `video_url` to permanent Supabase URL
+- Swaps `video_url` to the permanent storage URL and records `storage_provider` — Supabase or TOS, per `VIDEO_STORAGE_PROVIDER` (`src/lib/storage/upload-video.ts:11-13`); it is no longer always Supabase
 - Stale cleanup: rows stuck in `uploading` >10min reset to `pending`
 
 ### URL Pinning in React
@@ -101,7 +101,7 @@ const [pinnedUrl] = useState(() => video.video_url)
 
 ### Database Migration
 
-**`supabase/migrations/20260324_add_reupload_columns.sql`**:
+**`supabase/migrations-archive/20260324_add_reupload_columns.sql`** (since graduated into `supabase/baseline/0001_public_schema.sql`):
 
 ```sql
 ALTER TABLE ai_video_generations
@@ -169,6 +169,34 @@ Independent from main `status` column. A video can be `status=completed, reuploa
 **Old code**: User would have waited 119s + 20-60s = **139-179s**.
 **New code**: User waits **119s** (generation time only).
 
+### Database State Transitions
+
+The two columns move independently, which is the whole point of the design: `status` is the queue's
+business and `reupload_status` is storage's, so a slot is released while the file is still in flight.
+
+| Stage | `status` | `video_url` | `reupload_status` |
+|-------|----------|------------|-------------------|
+| Submitted | `pending` → `processing` | null | null |
+| Provider done (OLD code) | `downloading` for 20-60s → `completed` | permanent URL | N/A |
+| Provider done (NEW code) | `completed` instantly | **CDN URL** | `pending` |
+| After cron reupload (NEW) | `completed` | **permanent URL** | `completed` |
+
+### Where the slot time actually went
+
+The measurement that justified the change. "Holds slot?" is the column that matters — the download
+and upload were never the slow part in absolute terms, they were the part that occupied a queue slot
+while doing no generation work.
+
+| Phase | OLD duration | Holds slot? | NEW duration | Holds slot? |
+|---|---|---|---|---|
+| Queue wait (varies) | 0-600s | No | 0-??? | No |
+| Provider generation | ~60-90s | Yes (`processing`) | ~60-90s | Yes (`processing`) |
+| Download from CDN | ~5-15s | Yes (`downloading`) | — | — |
+| Upload to storage | ~15-45s | Yes (`downloading`) | — | — |
+| CDN URL served | — | — | <1s | Yes (`downloading` → `completed`) |
+| **Total slot hold** | **~80-150s** | — | **~60-91s** | — |
+| Background reupload | — | — | ~20-60s | **No** (separate cron) |
+
 ## Queue Throughput Improvement
 
 | Metric | Old | New | Improvement |
@@ -184,7 +212,7 @@ Independent from main `status` column. A video can be `status=completed, reuploa
 - **New (100 slots)**: ~10-15 min projected (**17-22 min saved**) — BytePlus increased Andre's single-account concurrency to 100 (Mar 25), potentially 200. Single ARK key, no key rotation needed. `MAX_GLOBAL_CONCURRENT_JOBS=100` on Vercel.
 - **Cumulative user wait saved**: ~3.3-10 hours across 600 videos
 
-Full test results: [cdn-immediate-serve-test-results.md](cdn-immediate-serve-test-results.md)
+Full results are inline above — the separate results doc was folded into this one.
 
 ## Rollback Plan
 
@@ -210,7 +238,7 @@ Full test results: [cdn-immediate-serve-test-results.md](cdn-immediate-serve-tes
 ### Monitoring Checklist
 - Track `reupload_status='pending'` count — should stay near 0 (if growing, cron falling behind)
 - Alert on `reupload_status='failed'` count increasing
-- Monitor CDN URL TTL (currently 24h) — if BytePlus reduces this, reupload must be faster
+- CDN URL TTL is treated as **12h** in code (`MAX_REUPLOAD_AGE_MS`, `src/app/api/cron/ai-video-reupload/route.ts:22`); past that a pending reupload is expired to `failed` rather than retried, because the CDN URL is gone by then
 - Track `provider_video_url IS NOT NULL AND reupload_status='pending' AND completed_at < now() - '1 hour'` as stuck indicator
 
 ### Key Invariant
@@ -228,7 +256,7 @@ The `reupload_status` lifecycle is **completely independent** of the queue syste
 | `src/components/ai-videos/VideoLightbox.tsx` | URL pinning with useState |
 | `vercel.json` | Add cron: `* * * * *` for reupload |
 | `scripts/emergency-reupload.ts` | New — rollback script |
-| `supabase/migrations/20260324_add_reupload_columns.sql` | New — 3 columns + constraints + index |
+| `supabase/migrations-archive/20260324_add_reupload_columns.sql` | New — 3 columns + constraints + index (now in the schema baseline) |
 
 ## Related Documentation
 
@@ -236,5 +264,3 @@ The `reupload_status` lifecycle is **completely independent** of the queue syste
 - [BytePlus Webhook/Polling Race Condition & CAS Idempotency](../integration-issues/byteplus-webhook-polling-race-condition-cas-idempotency.md)
 - [BytePlus Key Rotation & Multi-Account Scaling](../integration-issues/byteplus-key-rotation-multi-account-scaling.md)
 - [AI Video API Concurrency & Rate Limiting](../security-issues/ai-video-api-concurrency-rate-limiting.md)
-- [CDN Immediate Serve Test Results](cdn-immediate-serve-test-results.md)
-- [AI Videos Architecture](../../AI-VIDEOS.md)

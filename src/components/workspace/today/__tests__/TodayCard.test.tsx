@@ -228,6 +228,40 @@ describe('the swap sheet', () => {
     expect(within(sheet).queryByText('A story only one outlet carries')).toBeNull()
   })
 
+  it('links each backup, so a story can be READ before it is swapped in', async () => {
+    // The whole request. This is the screen where the swap is actually chosen.
+    serve(view())
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', {
+      name: /UAE banks told to publish fee tables in full/,
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+
+    const sheet = await screen.findByRole('dialog')
+    expect(within(sheet).getByRole('link', { name: 'Gulf News' })).toHaveAttribute(
+      'href',
+      'https://example.com/backup',
+    )
+  })
+
+  it('puts that link OUTSIDE the selection button', async () => {
+    // An <a> inside a <button> is invalid HTML and the button's click would swallow it: a client
+    // trying to read the story would select it instead. This asserts the containment, because the
+    // rendered output looks identical either way.
+    serve(view())
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', {
+      name: /UAE banks told to publish fee tables in full/,
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+
+    const sheet = await screen.findByRole('dialog')
+    const link = within(sheet).getByRole('link', { name: 'Gulf News' })
+    expect(link.closest('button')).toBeNull()
+  })
+
   it('states the consequence — the pick being replaced will not be made', async () => {
     serve(view())
     await renderCard(view())
@@ -423,6 +457,205 @@ describe('the passed-over list', () => {
   })
 })
 
+/**
+ * ENG-554 — every list that shows a story links back to where it came from.
+ *
+ * The data was never missing. `morning-validate.ts` calls `sourcesForCandidate` for picks,
+ * rejections AND parked stories, and a backup is built by the same pick path — so all four lists
+ * carried `sources` from the day the card shipped, and three of them simply never read it. Andre
+ * asked for the swap and passed-over links after two days of live cards.
+ */
+describe('every list links back to the story', () => {
+  /**
+   * The card's OUTBOUND links — the source chips — and nothing else.
+   *
+   * ENG-560 added a "Routine settings" link to the same card, so `queryByRole('link')` no longer
+   * distinguishes "no source chip was rendered" from "the card has navigation on it". An `http`
+   * href is the property every one of these tests is actually about.
+   */
+  const outboundLinks = () =>
+    screen
+      .queryAllByRole('link')
+      .filter((el) => (el.getAttribute('href') ?? '').startsWith('http'))
+
+  it('a backup is clickable — it is a story that may go out instead of a pick', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A researched backup')
+    const link = screen.getByRole('link', { name: 'Gulf News' })
+    expect(link).toHaveAttribute('href', 'https://example.com/backup')
+    expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+  })
+
+  it('a passed-over story is clickable, because the client is invited to disagree with it', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A story only one outlet carries')
+    expect(screen.getByRole('link', { name: 'Khaleej Times' })).toHaveAttribute(
+      'href',
+      'https://example.com/rejected',
+    )
+  })
+
+  it('a parked story is clickable', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A story held for Thursday')
+    expect(screen.getByRole('link', { name: 'Zawya' })).toHaveAttribute(
+      'href',
+      'https://example.com/parked',
+    )
+  })
+
+  it('calls a passed-over link "Read it", not "Sources"', async () => {
+    // The caveat above that list says it is a judgement the client may disagree with. Calling the
+    // link a source of something we are not making would name the wrong act.
+    serve(view())
+    await renderCard(view())
+
+    const passedOver = await screen.findByRole('region', { name: 'Passed over' })
+    expect(within(passedOver).getByText('Read it')).toBeInTheDocument()
+    expect(within(passedOver).queryByText('Sources')).toBeNull()
+  })
+
+  it('renders no chip at all for a story with no usable source, rather than an empty link', async () => {
+    // A link a client cannot click looks like something already checked.
+    const bare = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({ id: 'backup-1', kind: 'backup', headline: 'No sources here', sources: [] }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(bare)
+    await renderCard(bare)
+
+    await screen.findByText('No sources here')
+    expect(screen.queryByRole('link', { name: 'Gulf News' })).toBeNull()
+  })
+
+  it('drops a SCHEMELESS url instead of opening an in-app 404', async () => {
+    // Review finding: the first version's `hostOf` catch returned the raw URL, so `example.com/x`
+    // rendered as its own label with an href the browser resolved against the app — a new tab onto
+    // our own 404. `hostnameOf` returns '' for anything that is not valid http(s), so it is dropped.
+    const schemeless = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A schemeless source',
+            sources: [{ title: 'x', url: 'example.com/story', publisher: null }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(schemeless)
+    await renderCard(schemeless)
+
+    await screen.findByText('A schemeless source')
+    expect(screen.queryByText('example.com/story')).toBeNull()
+    // Scoped to OUTBOUND links: ENG-560 put a "Routine settings" link on this card, so a bare
+    // `queryByRole('link')` now finds the card's own navigation and asserts nothing about sources.
+    expect(outboundLinks()).toHaveLength(0)
+  })
+
+  it('drops a WHITESPACE-only url rather than rendering an invisible clickable chip', async () => {
+    // `execution-directive.ts` reads the same column and rejects `!url.trim()`, so a chip rendered
+    // from whitespace would claim a source the dispatcher would refuse the piece for lacking.
+    const blank = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A blank source',
+            sources: [{ title: 'x', url: '   ', publisher: '  ' }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(blank)
+    await renderCard(blank)
+
+    await screen.findByText('A blank source')
+    expect(outboundLinks()).toHaveLength(0)
+  })
+
+  it('refuses a javascript: url', async () => {
+    const nasty = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'A nasty source',
+            sources: [{ title: 'x', url: 'javascript:alert(1)', publisher: 'Looks Real' }],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(nasty)
+    await renderCard(nasty)
+
+    await screen.findByText('A nasty source')
+    expect(screen.queryByText('Looks Real')).toBeNull()
+  })
+
+  it('calls a BACKUP link "Read it" too — the same row says the same thing in both places', async () => {
+    // Review finding: the card's backup list took the default "Sources" while the swap sheet passed
+    // "Read it", so one story was described two ways on two surfaces.
+    serve(view())
+    await renderCard(view())
+
+    const backups = await screen.findByRole('region', { name: 'Backups' })
+    expect(within(backups).getByText('Read it')).toBeInTheDocument()
+    expect(within(backups).queryByText('Sources')).toBeNull()
+  })
+
+  it('skips a malformed source entry instead of rendering a dead link', async () => {
+    const malformed = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'One good, one broken',
+            sources: [
+              { title: 'no url at all', publisher: 'Ghost Outlet' },
+              { title: 'fine', url: 'https://example.com/ok', publisher: 'Real Outlet' },
+            ],
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(malformed)
+    await renderCard(malformed)
+
+    await screen.findByText('One good, one broken')
+    expect(screen.getByRole('link', { name: 'Real Outlet' })).toBeInTheDocument()
+    expect(screen.queryByText('Ghost Outlet')).toBeNull()
+  })
+})
+
 describe('the three empties are three different screens', () => {
   it('no routine → the setup interview, and no card at all', async () => {
     const none = view({ routine: null, today: null, preview: null, planDate: null })
@@ -608,6 +841,60 @@ describe('a run of thin days', () => {
 
     await screen.findByText('Your news feeds could not be read')
     expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+})
+
+/**
+ * ENG-560 — the settings had no door.
+ *
+ * `todaySetupHref` shipped with two callers, both inside empty states: "no routine yet" and "every
+ * feed is broken". A client whose newsroom was WORKING could not reach its own settings, and every
+ * "I can't change the feeds / the times / the off-limits topics" report was this one omission.
+ *
+ * `today-date-param-has-a-reader.test.ts` was green throughout, because it only asserts the helper
+ * is referenced SOMEWHERE in the card — the two empty-state links satisfy that. So the assertion
+ * that matters is this one: the link is reachable from the state a client is actually in.
+ */
+describe('the routine settings door', () => {
+  it('is on the ordinary working card, not only in an empty state', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('UAE banks told to publish fee tables in full')
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toHaveAttribute(
+      'href',
+      `/w/${WORKSPACE_ID}/today/setup`,
+    )
+  })
+
+  it('is there on a thin day, which is exactly when the feeds need changing', async () => {
+    const thin = view({
+      today: { plan: plan({ status: 'empty', thin_day: true, thin_day_reason: 'quiet.' }), items: [], events: [] },
+      preview: null,
+    })
+    serve(thin)
+    await renderCard(thin)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toBeInTheDocument()
+  })
+
+  it('is there on a paused routine, so a client can adjust before restarting', async () => {
+    const paused = view({ routine: routine({ status: 'paused', pause_reason: 'Away' }) })
+    serve(paused)
+    await renderCard(paused)
+
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toBeInTheDocument()
+  })
+
+  it('is absent when there is no routine — "Set up my newsroom" is that state’s one action', async () => {
+    const none = view({ routine: null, today: null, preview: null, planDate: null })
+    serve(none)
+    await renderCard(none)
+
+    await screen.findByText('No newsroom set up yet')
+    expect(screen.queryByRole('link', { name: 'Routine settings' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Set up my newsroom' })).toBeInTheDocument()
   })
 })
 

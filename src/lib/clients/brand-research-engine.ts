@@ -159,6 +159,7 @@ async function defaultSynth(input: string): Promise<string> {
     temperature: 0.3,
     maxTokens: 2048,
     responseFormat: { type: 'json_object' },
+    tag: 'onboarding.brand-research',
   })
 }
 

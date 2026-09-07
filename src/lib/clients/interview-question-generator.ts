@@ -107,6 +107,7 @@ export async function generateInterviewQuestions(
       {
         maxTokens: QUESTION_GEN_MAX_TOKENS,
         temperature: QUESTION_GEN_TEMPERATURE,
+        tag: 'onboarding.interview-questions',
       }
     )
   } catch (err) {

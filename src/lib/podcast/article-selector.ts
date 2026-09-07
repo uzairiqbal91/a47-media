@@ -78,6 +78,7 @@ ${candidateList}`
       temperature: 0.3,
       maxTokens: 2048,
       responseFormat: { type: 'json_object' },
+      tag: 'podcast.article-select',
     })
 
     const parsed = parseAIResponse(response)

@@ -43,8 +43,48 @@ export const EDITORIAL_TABLES = [
   'daily_plan_events',
   'editorial_routine_runs',
   'editorial_weekly_reviews',
+  'editorial_routine_events',
 ] as const
 export type EditorialTable = (typeof EDITORIAL_TABLES)[number]
+
+/**
+ * ENG-560 — what can appear in `editorial_routine_events.event_type`.
+ *
+ * The column has no CHECK, deliberately (see the migration header), so THIS is the vocabulary. A
+ * value written that is not in this list will store fine and render as nothing, which is the cost
+ * of the choice and the reason the list is here rather than in a comment.
+ *
+ * `routine_created` carries no `field`: the whole row is new, and one event per column would be
+ * twenty lines of "was nothing, now is 08:30" the first time a client ever saves.
+ */
+export const ROUTINE_EVENT_TYPES = [
+  'routine_created',
+  'setting_changed',
+  'routine_reset',
+] as const
+export type RoutineEventType = (typeof ROUTINE_EVENT_TYPES)[number]
+
+/**
+ * Who changed a setting.
+ *
+ * No `silence` member, unlike `EVENT_ACTOR_KINDS`. The 11:00 sweep confirms plans; it never edits a
+ * routine's settings. Offering the value would invite a write that claims something impossible.
+ */
+export const ROUTINE_EVENT_ACTOR_KINDS = ['human', 'system'] as const
+export type RoutineEventActorKind = (typeof ROUTINE_EVENT_ACTOR_KINDS)[number]
+
+/**
+ * The routine's jsonb columns that are MERGED on write rather than replaced.
+ *
+ * ⚠ Every other jsonb/array column is REPLACED WHOLESALE — `cleared_footage_accounts` above all,
+ * which is the §8 licence record. That asymmetry is deliberate (removing a lapsed permission has to
+ * be expressible) and it is why `routine-history.ts` diffs these two per key and the rest whole.
+ *
+ * Lives here rather than in `routine-store.ts` because two modules now depend on the same fact, and
+ * a second copy would let the writer and the history disagree about what a merge is.
+ */
+export const MERGED_JSONB_COLUMNS = ['format_preferences', 'off_limits'] as const
+export type MergedJsonbColumn = (typeof MERGED_JSONB_COLUMNS)[number]
 
 // ─── Status enums ────────────────────────────────────────────────────────────────────────────────
 
@@ -493,6 +533,29 @@ export const clearedFootageAccountSchema = z.object({
   platform: z.literal('instagram'),
   handle: z.string().min(1).max(200),
   permission_note: z.string().max(2000).optional(),
+  /**
+   * ENG-557 — we may READ this account's posts to steer the day's picks.
+   *
+   * No permission is needed for this and none is claimed: reading what a public account published
+   * is not republishing it, and a post read this way reaches the model as a LEAD, which
+   * `morning-pack.ts` keeps structurally incapable of becoming a source.
+   *
+   * Defaults TRUE so that every entry written before this existed keeps working. Those entries were
+   * added as footage accounts, which means somebody already decided this account is worth watching.
+   */
+  read_for_ideas: z.boolean().default(true),
+  /**
+   * ENG-557 — we may CUT this account's video into a reel. The §8 licence claim.
+   *
+   * Defaults TRUE for the same backward-compatibility reason, and the direction is safe only
+   * because of what the list used to mean: before this change, being on it WAS clip clearance, and
+   * every stored entry carries a `permission_note` because the route has always required one.
+   * Defaulting to false would revoke licences nobody revoked.
+   *
+   * ⚠ `isClearedFootageAccount` now requires this. An account ticked for reading only is NOT clip
+   * clearance, and treating the list as undifferentiated is the whole hazard of merging the two.
+   */
+  clips_allowed: z.boolean().default(true),
   added_by: z.string().uuid().nullish(),
   added_at: z.string().optional(),
 })

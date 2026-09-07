@@ -1,25 +1,76 @@
 /**
- * Chat image attachments (plan 2026-07-22-004, U4) — the shared validation half.
+ * Chat attachments (plan 2026-07-22-004, U4; video added by ENG-566) — the shared validation half.
  *
- * An attachment is a TRANSIENT, workspace-scoped upload (`agent-chat-attachments/{workspaceId}/
- * {uuid}.{ext}`) that conditions the CURRENT generation (R12) and expires via the
- * `chat-attachments-cleanup` cron. This module holds the intake rules both the upload Server
- * Action and the chat route enforce, so they cannot drift:
+ * An attachment is a TRANSIENT, workspace-scoped upload (`{bucket}/{workspaceId}/{uuid}.{ext}`)
+ * that conditions the CURRENT generation (R12) and expires via the `chat-attachments-cleanup` cron.
+ * This module holds the intake rules every writer enforces, so they cannot drift:
  *
- *   - raster only — SVG is REJECTED (scriptable markup is not a reference image; neither is a
- *     polyglot that sniffs as one format while declaring another). Content-Type is
+ *   - IMAGES: raster only — SVG is REJECTED (scriptable markup is not a reference image; neither is
+ *     a polyglot that sniffs as one format while declaring another). Content-Type is
  *     attacker-controlled, so the SNIFFED magic bytes decide, never the declared type.
- *   - a per-file size cap (the same `MAX_REFERENCE_IMAGE_SIZE` the studio reference path uses)
+ *   - VIDEO: the same posture, one bucket over. MP4/MOV (ISO base media) and WebM, sniffed from the
+ *     first bytes, never from the declared type.
+ *   - a per-file size cap (images: the studio reference ceiling; video: {@link MAX_CHAT_VIDEO_BYTES})
  *   - a per-turn count cap (each reference is fetch + conditioning time at render)
  */
 
 import { MAX_REFERENCE_IMAGE_SIZE } from '@/lib/ai/ai-image-models'
+// The LEAF bucket module, never `workspace-references` — that one reaches `node:crypto` through
+// `mirror-images`, and this file is imported by the `'use client'` composer.
+import { isVideoAttachmentPath } from '@/lib/workspace/storage-buckets'
 
 /** Per-turn cap on chat attachments. Matches the Seedream reference ceiling. */
 export const MAX_CHAT_ATTACHMENTS_PER_TURN = 4
 
 /** Per-file size cap — reused from the studio reference path (R14). */
 export const MAX_CHAT_ATTACHMENT_BYTES = MAX_REFERENCE_IMAGE_SIZE
+
+/**
+ * Per-file cap for an uploaded VIDEO (ENG-566 / plan D11).
+ *
+ * 200 MB is about fifteen minutes at a normal social export bitrate, which is the length the agent
+ * will watch. It is a deliberate stop short of the 500 MB Andre asked about: a single-shot
+ * `uploadToSignedUrl` PUT has no resume, and half a gigabyte over hotel wifi fails at minute nine
+ * with nothing to show. Raising it means adding resumable uploads, which is its own change.
+ *
+ * The bucket's own `file_size_limit` is the cap that BINDS — this constant is what the client and
+ * the route refuse against so the operator gets a sentence instead of a bare 413.
+ */
+export const MAX_CHAT_VIDEO_BYTES = 200 * 1024 * 1024
+
+export interface SniffedVideo {
+  ext: 'mp4' | 'webm'
+  mime: 'video/mp4' | 'video/webm'
+}
+
+/**
+ * What a phone or a desktop editor actually produces. Sniffed, never taken from the header.
+ *
+ * Moved here from the ENG-534 footage route (it was the only copy, and this is now the second
+ * caller). MOV and M4V are ISO base media too, so they sniff as `ftyp` and are stored as `video/mp4`
+ * — the container is what ffmpeg and Gemini read, not the extension the operator's file had.
+ */
+const VIDEO_SIGNATURES: { ext: SniffedVideo['ext']; mime: SniffedVideo['mime']; test: (b: Buffer) => boolean }[] = [
+  {
+    // ISO base media (MP4 / MOV / M4V): `....ftyp` at offset 4.
+    ext: 'mp4',
+    mime: 'video/mp4',
+    test: (b) => b.length > 12 && b.subarray(4, 8).toString('latin1') === 'ftyp',
+  },
+  {
+    ext: 'webm',
+    mime: 'video/webm',
+    test: (b) => b.length > 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3,
+  },
+]
+
+/** Identify a video container by its magic bytes. Null for anything else, including every image. */
+export function sniffVideo(buffer: Buffer): SniffedVideo | null {
+  for (const signature of VIDEO_SIGNATURES) {
+    if (signature.test(buffer)) return { ext: signature.ext, mime: signature.mime }
+  }
+  return null
+}
 
 export interface SniffedRaster {
   ext: 'png' | 'jpg' | 'gif' | 'webp'
@@ -66,7 +117,7 @@ export function uploadFailureMessage(raw: string | undefined): string {
   // are created BY HAND in the dashboard (`supabase/migrations/` is public-schema-only), so one can
   // be missing on a preview or a rebuilt environment while production is perfectly fine.
   if (m.includes('bucket not found') || m.includes('bucket_not_found')) {
-    return 'Image attachments aren’t set up on this deployment — the storage bucket is missing. Retrying won’t help; this needs a fix from the team.'
+    return 'Attachments aren’t set up on this deployment — the storage bucket is missing. Retrying won’t help; this needs a fix from the team.'
   }
   // A wrong or expired service key. Also not retryable, and also not the operator's fault.
   if (m.includes('invalid compact jws') || m.includes('jwt') || m.includes('unauthorized')) {
@@ -116,17 +167,38 @@ export function attachmentManifestFor(
   carried = false,
 ): string {
   if (!attachments?.length) return userMessage
-  const count = attachments.length
-  const noun = `image${count === 1 ? '' : 's'}`
-  const lead = carried
-    ? `[Still in play from earlier in this conversation: ${count} reference ${noun} the operator attached before. They did NOT attach anything to this message — do not say they did.`
-    : `[The operator attached ${count} reference ${noun} to this message.`
-  const manifest = `${lead} These are the workspace paths:\n${attachments
-    .map((a) => `- ${a.path}`)
-    .join('\n')}
+  // ENG-566 — a video is named as a video and routed to `watch_video`. Kept as a SPLIT rather than a
+  // widened wording because the two affordances differ: an image can style a generation, a video
+  // cannot, and a manifest that calls an MP4 a "reference image" is how one ends up in
+  // `reference_images` and fails at the image model with nothing saying why.
+  const videos = attachments.filter((a) => isVideoAttachmentPath(a.path))
+  const images = attachments.filter((a) => !isVideoAttachmentPath(a.path))
+  const pathList = (list: ChatAttachmentRef[]) => list.map((a) => `- ${a.path}`).join('\n')
+
+  const blocks: string[] = []
+  if (images.length > 0) {
+    const count = images.length
+    const noun = `image${count === 1 ? '' : 's'}`
+    const lead = carried
+      ? `[Still in play from earlier in this conversation: ${count} reference ${noun} the operator attached before. They did NOT attach anything to this message — do not say they did.`
+      : `[The operator attached ${count} reference ${noun} to this message.`
+    blocks.push(`${lead} These are the workspace paths:\n${pathList(images)}
 To LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition a visual generation on them, pass these paths as reference_images to generate_full_pipeline.
 USE THESE EXACT PATHS. Never invent, guess, shorten or reconstruct a path, and never pass a filename, a URL or a description in their place — a path that is not on this list is refused and the generation fails. If you need a reference and none is listed, ask the operator to attach one.
-What you read from an image is context only: it is never a citable source.]`
+What you read from an image is context only: it is never a citable source.]`)
+  }
+  if (videos.length > 0) {
+    const count = videos.length
+    const noun = `video${count === 1 ? '' : 's'}`
+    const lead = carried
+      ? `[Still in play from earlier in this conversation: ${count} ${noun} the operator attached before. They did NOT attach anything to this message — do not say they did.`
+      : `[The operator attached ${count} ${noun} to this message.`
+    blocks.push(`${lead} These are the workspace paths:\n${pathList(videos)}
+To WATCH one — transcript, what is on screen, how it is cut — call watch_video with its path (not its url). A video is NEVER passed as reference_images and cannot be read with read_attachment.
+USE THESE EXACT PATHS. Never invent, guess, shorten or reconstruct a path. What you watch is context only: it is never a citable source.]`)
+  }
+
+  const manifest = blocks.join('\n\n')
   const combined = userMessage ? `${userMessage}\n\n${manifest}` : manifest
   return combined || ' '
 }

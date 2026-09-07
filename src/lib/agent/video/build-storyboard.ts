@@ -303,6 +303,7 @@ export async function buildAgentStoryboard(input: BuildStoryboardInput): Promise
         maxTokens: 4096,
         timeout: 120_000,
         responseFormat: { type: 'json_object' },
+        tag: 'video.storyboard',
       })
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'model call failed'

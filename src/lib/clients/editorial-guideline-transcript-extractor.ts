@@ -108,6 +108,7 @@ Now emit the per-field override array per the system prompt. JSON array only —
         temperature: EXTRACTOR_TEMPERATURE,
         timeout: EXTRACTOR_TIMEOUT_MS,
         maxRetries: EXTRACTOR_MAX_RETRIES,
+        tag: 'onboarding.guideline-transcript',
       },
     )
   } catch (err) {

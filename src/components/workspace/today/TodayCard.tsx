@@ -12,12 +12,14 @@ import { TodayPickCard, type PickDecision } from './TodayPickCard'
 import { TodaySwapSheet } from './TodaySwapSheet'
 import { TodayWeeklyReview } from './TodayWeeklyReview'
 import { todayHref, todaySetupHref } from './today-date-param'
+import { TodaySources } from './TodaySources'
 import {
   PASSED_OVER_CAVEAT,
   planDateHeading,
   planDateShort,
   rejectionGateLabel,
   countThinRun,
+  SOURCE_LABELS,
   shortTime,
   THIN_RUN_BEFORE_WARNING,
   statusLine,
@@ -370,9 +372,22 @@ export function TodayCard({
   return (
     <Shell>
       <header className="mb-4">
-        <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-          {view.historical ? 'That day' : 'Today'}
-        </p>
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            {view.historical ? 'That day' : 'Today'}
+          </p>
+          {/* ENG-560 — the door. `todaySetupHref` had two callers before this, both inside empty
+              states: "no routine yet" and "every feed is broken". So a client whose newsroom was
+              working had no way back into its own settings, which is what every "I can't change
+              the feeds / times / off-limits topics" report turned out to be. Rendered whenever a
+              routine exists, including on a historical card — the settings are not that day's. */}
+          <Link
+            href={todaySetupHref(workspaceId)}
+            className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground"
+          >
+            Routine settings
+          </Link>
+        </div>
         <h1 className="font-display text-[24px] font-bold leading-tight text-foreground lg:text-[28px]">
           {heading}
         </h1>
@@ -546,6 +561,14 @@ export function TodayCard({
                 <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
                   Because: {backup.reason}
                 </p>
+                {/* ENG-554 — a backup is a story a client may put out INSTEAD of a pick, so the
+                    one thing they need before swapping is where it came from. The data was always
+                    here; only the picks rendered it. */}
+                {/* ENG-554 — "Read it", matching the swap sheet. A backup is not being made, so
+                    calling its link a source of something we are not producing describes the wrong
+                    act — and the same row appears in both places, so one story was being described
+                    two ways. */}
+                <TodaySources sources={backup.sources} label={SOURCE_LABELS.notMaking} />
                 {backup.swapped_from_item_id && (
                   <p className="mt-1 text-[11.5px] font-medium text-foreground">
                     Standing in for “{byId.get(backup.swapped_from_item_id)?.headline ?? 'a pick'}”.
@@ -584,6 +607,11 @@ export function TodayCard({
                   <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
                     {item.rejection_reason?.trim() || item.reason}
                   </p>
+                  {/* "Read it", not "Sources": the caveat above says this list is a judgement the
+                      client is entitled to disagree with, and they cannot disagree with a headline
+                      alone. Calling the link a source of something we are not making would name the
+                      wrong act. */}
+                  <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
                 </li>
               )
             })}
@@ -605,6 +633,7 @@ export function TodayCard({
                 <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
                   {item.reason}
                 </p>
+                <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
               </li>
             ))}
           </ul>

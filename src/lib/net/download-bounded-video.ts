@@ -44,6 +44,11 @@ export interface DownloadBoundedVideoOptions {
   timeoutMs?: number
   /** Guard the resolved IP at connect time. On for attacker-influenced URLs. */
   connectTimeIpCheck?: boolean
+  /**
+   * Request headers, for a media host that wants a bearer token (an Apify key-value store record)
+   * or a browser `User-Agent`. Never a substitute for the allowlist above.
+   */
+  headers?: Record<string, string>
 }
 
 export type DownloadBoundedVideoResult =
@@ -75,7 +80,7 @@ export async function downloadBoundedVideo(
     try {
       response = await safeFetch(
         url,
-        { signal: controller.signal },
+        { signal: controller.signal, ...(options.headers ? { headers: options.headers } : {}) },
         {
           connectTimeIpCheck: options.connectTimeIpCheck ?? true,
           // A direct media URL does not redirect. See the module docblock: this is what makes the
