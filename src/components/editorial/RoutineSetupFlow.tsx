@@ -49,6 +49,7 @@ import type {
 } from '@/lib/editorial/routine-setup'
 
 import { StepBeat, StepFormats, StepOffLimits, StepReading, StepWhen } from './RoutineSetupSteps'
+import { RoutineChangeHistory } from './RoutineChangeHistory'
 
 const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5]
 
@@ -356,6 +357,9 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
               </li>
             ))}
           </ul>
+
+          {/* ENG-560 — on the review step, where the decision to save is actually made. */}
+          {context.routine && <RoutineChangeHistory entries={context.history ?? []} />}
 
           {saveError && (
             <div className="mt-5 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-destructive">

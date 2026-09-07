@@ -25,17 +25,29 @@ import { EDITORIAL_NOTIFICATION_TYPES, EDITORIAL_TABLES } from '../types'
  * inverted or re-scoped policy contains all the same words. Identifiers are matched with an
  * optional-quote group and a word boundary, so `daily_plans` cannot satisfy an assertion about
  * `daily_plans_items` and a later `"quoted"` rename does not silently stop being checked.
+ *
+ * ── Why this reads SEVERAL files (ENG-560) ──
+ * It read one. That was true while every editorial table was created in one migration, and it
+ * stopped being true the moment a seventh arrived in its own file: the table would be added to
+ * `EDITORIAL_TABLES`, the walker would look for it in `20260905_01` alone, and the failure would
+ * read as "your policy is missing" when the policy was fine and the file list was wrong. Worse is
+ * the tempting fix — dropping the table from `EDITORIAL_TABLES` to make the red go away, which
+ * silently removes it from every security assertion below.
+ *
+ * So the SQL under test is every editorial migration, concatenated. A new editorial table adds its
+ * file here and stays covered.
  */
-const MIGRATION_PATH = path.resolve(
-  __dirname,
-  '../../../../supabase/migrations/20260905_01_editorial_routines.sql',
-)
-const SQL = fs.readFileSync(MIGRATION_PATH, 'utf8')
+const MIGRATION_PATHS = [
+  '20260905_01_editorial_routines.sql',
+  '20260907_01_editorial_routine_events.sql',
+].map((file) => path.resolve(__dirname, '../../../../supabase/migrations/', file))
+
+const SQL = MIGRATION_PATHS.map((file) => fs.readFileSync(file, 'utf8')).join('\n')
 
 /** `foo` or `"foo"`, and nothing that merely starts with it. */
 const ident = (name: string) => String.raw`"?${name}"?\b`
 
-describe('20260905_01_editorial_routines.sql', () => {
+describe('the editorial migrations', () => {
   it('creates every table this unit owns, re-runnably', () => {
     for (const table of EDITORIAL_TABLES) {
       expect(SQL).toMatch(new RegExp(String.raw`CREATE TABLE IF NOT EXISTS public\.${ident(table)} \(`))

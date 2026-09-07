@@ -89,6 +89,7 @@ import {
 } from './off-limits'
 import { readStoredFootageAccounts, stampClearedFootageAccounts } from './footage-accounts'
 import { normalizePrimaryBeats } from './primary-beats'
+import { listRoutineChanges, type RoutineChangeEntry } from './routine-history'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
@@ -152,6 +153,12 @@ export interface RoutineSetupContext {
   instagramUsername: string | null
   /** The publisher's own timezone if they set one, else the routine default. */
   suggestedTimezone: string
+  /**
+   * ENG-560 — what changed in these settings, newest first. Empty for a routine that does not
+   * exist yet, and empty (never absent) when the read fails: the settings are what the client came
+   * for, and a history panel must not be able to take the screen down with it.
+   */
+  history: RoutineChangeEntry[]
 }
 
 /**
@@ -175,6 +182,9 @@ export async function loadRoutineSetupContext(
   ])
 
   const instagram = await readInstagramConnection(client, workspaceId)
+  // Sequential and only when there is a routine: the id comes from the read above, and a workspace
+  // with no routine has no history by definition.
+  const history = routine ? await listRoutineChanges(client, routine.id) : []
   const suggestionSlugs = new Map<string, WorkspaceFeedSource>()
   for (const feed of feeds) suggestionSlugs.set(feed.source_slug, feed)
 
@@ -212,6 +222,7 @@ export async function loadRoutineSetupContext(
     instagramConnected: instagram.connected,
     instagramUsername: instagram.username,
     suggestedTimezone: workspace.publisherTimezone ?? ROUTINE_DEFAULTS.timezone,
+    history,
   }
 }
 

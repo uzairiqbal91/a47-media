@@ -1071,6 +1071,15 @@ export type DailyPlanItemBucketValue =
   | 'local_flavor'
 export type DailyPlanItemFormatValue = 'carousel' | 'single_card' | 'clip_reel' | 'video_brief'
 export type DailyPlanEventActorKindValue = 'human' | 'system' | 'silence'
+
+/**
+ * ENG-560 — deliberately NOT `DailyPlanEventActorKindValue`.
+ *
+ * A routine's settings are never changed by the 11:00 silence sweep, so `silence` is not a value
+ * this column can honestly hold. Reusing the plan-event union would make the impossible value
+ * type-check.
+ */
+export type EditorialRoutineEventActorKindValue = 'human' | 'system'
 export type DailyPlanConfirmationKindValue = 'human' | 'silence'
 export type EditorialRoutineRunKindValue =
   | 'morning'
@@ -1369,6 +1378,46 @@ export interface EditorialWeeklyReviewInsert {
 }
 
 export type EditorialWeeklyReviewUpdate = Partial<EditorialWeeklyReviewInsert>
+
+/**
+ * `editorial_routine_events` — ENG-560. One row per SETTING changed, not per save.
+ *
+ * `before`/`after` are `Json` because the settings they hold are a number (`max_pieces`), a string
+ * (`deadline_time`), an array (`slot_times`) and a boolean (one `off_limits` key). Parsed at the
+ * boundary by zod in `src/lib/editorial/types.ts`, per this block's rule: do not annotate jsonb.
+ */
+export interface EditorialRoutineEventRow {
+  id: string
+  routine_id: string
+  client_workspace_id: string
+  /** No CHECK on this column, deliberately. The vocabulary is ROUTINE_EVENT_TYPES. */
+  event_type: string
+  /** The setting's name, dotted for a key inside a merged jsonb column. Null for a whole-row event. */
+  field: string | null
+  before: Json | null
+  after: Json | null
+  /** No `silence`: the 11:00 sweep confirms plans, it never edits a routine. */
+  actor_kind: EditorialRoutineEventActorKindValue
+  actor_user_id: string | null
+  payload: Json
+  created_at: string
+}
+
+export interface EditorialRoutineEventInsert {
+  id?: string
+  routine_id: string
+  client_workspace_id: string
+  event_type: string
+  field?: string | null
+  before?: Json | null
+  after?: Json | null
+  actor_kind: EditorialRoutineEventActorKindValue
+  actor_user_id?: string | null
+  payload?: Json
+  created_at?: string
+}
+
+export type EditorialRoutineEventUpdate = Partial<EditorialRoutineEventInsert>
 
 
 // Generated from the migrated a47_integration_test public schema via postgres-meta.

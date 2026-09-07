@@ -27,6 +27,15 @@ const UNIQUE_KEYS: Record<string, string[][]> = {
 
 /** Column defaults the database would apply. Only the ones the store relies on reading back. */
 const DEFAULTS: Record<string, FakeRow> = {
+  // ENG-560. `payload` has a NOT NULL DEFAULT '{}' in the migration, so a store that omits it must
+  // read back `{}` here too — otherwise a test passes against a row the database would reject.
+  editorial_routine_events: {
+    field: null,
+    before: null,
+    after: null,
+    actor_user_id: null,
+    payload: {},
+  },
   editorial_routines: {
     status: 'active',
     timezone: 'Asia/Dubai',

@@ -492,6 +492,60 @@ describe('the three empties are three different screens', () => {
   })
 })
 
+/**
+ * ENG-560 — the settings had no door.
+ *
+ * `todaySetupHref` shipped with two callers, both inside empty states: "no routine yet" and "every
+ * feed is broken". A client whose newsroom was WORKING could not reach its own settings, and every
+ * "I can't change the feeds / the times / the off-limits topics" report was this one omission.
+ *
+ * `today-date-param-has-a-reader.test.ts` was green throughout, because it only asserts the helper
+ * is referenced SOMEWHERE in the card — the two empty-state links satisfy that. So the assertion
+ * that matters is this one: the link is reachable from the state a client is actually in.
+ */
+describe('the routine settings door', () => {
+  it('is on the ordinary working card, not only in an empty state', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('UAE banks told to publish fee tables in full')
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toHaveAttribute(
+      'href',
+      `/w/${WORKSPACE_ID}/today/setup`,
+    )
+  })
+
+  it('is there on a thin day, which is exactly when the feeds need changing', async () => {
+    const thin = view({
+      today: { plan: plan({ status: 'empty', thin_day: true, thin_day_reason: 'quiet.' }), items: [], events: [] },
+      preview: null,
+    })
+    serve(thin)
+    await renderCard(thin)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toBeInTheDocument()
+  })
+
+  it('is there on a paused routine, so a client can adjust before restarting', async () => {
+    const paused = view({ routine: routine({ status: 'paused', pause_reason: 'Away' }) })
+    serve(paused)
+    await renderCard(paused)
+
+    expect(screen.getByRole('link', { name: 'Routine settings' })).toBeInTheDocument()
+  })
+
+  it('is absent when there is no routine — "Set up my newsroom" is that state’s one action', async () => {
+    const none = view({ routine: null, today: null, preview: null, planDate: null })
+    serve(none)
+    await renderCard(none)
+
+    await screen.findByText('No newsroom set up yet')
+    expect(screen.queryByRole('link', { name: 'Routine settings' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Set up my newsroom' })).toBeInTheDocument()
+  })
+})
+
 describe('a paused routine', () => {
   it('says nothing will publish, and offers to start it again instead of decisions', async () => {
     const paused = view({
