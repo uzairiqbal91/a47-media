@@ -18,8 +18,10 @@ import {
   planDateHeading,
   planDateShort,
   rejectionGateLabel,
+  countThinRun,
   SOURCE_LABELS,
   shortTime,
+  THIN_RUN_BEFORE_WARNING,
   statusLine,
 } from './today-copy'
 import { useTodayPlan } from './useTodayPlan'
@@ -349,6 +351,24 @@ export function TodayCard({
   // ─── State 2 of 3: the feeds could not be read. NOT "nothing worth posting". ───
   const feedsUnreadable = Boolean(view.feedHealth?.unreadable)
 
+  // ENG-559 — derived from the history the page already loaded, not a new read.
+  // Passed today's own date so the count is CONSECUTIVE DAYS ending now, not a row walk.
+  const thinRun = view.planDate ? countThinRun(view.history, view.planDate) : 0
+
+  /**
+   * Is this run actually about what the feeds COVER?
+   *
+   * `thin_reason` is the machine-readable field the run records "so the card can pick its screen
+   * without matching on English". The warning ignored it and diagnosed "your publications do not
+   * cover your beat" from `thin_day` alone — so a workspace with NO feeds enabled (`no_feeds`) was
+   * told its publications were wrong, and three days of a feed outage that recovered this morning
+   * sent the client to change publications when the feeds had simply been down.
+   *
+   * Only `nothing_worth_posting` means "we read them and none of it fit".
+   */
+  const thinRunIsAboutCoverage =
+    (plan?.context as { thin_reason?: string } | null)?.thin_reason === 'nothing_worth_posting'
+
   return (
     <Shell>
       <header className="mb-4">
@@ -459,7 +479,42 @@ export function TodayCard({
             plan.thin_day_reason?.trim() ||
             'The morning run read the feeds and the trending scan and found nothing that clears this client’s own tests. A day off is a real result.'
           }
+          action={
+            thinRun >= THIN_RUN_BEFORE_WARNING ? (
+              <Link
+                href={todaySetupHref(workspaceId)}
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold"
+              >
+                Check which publications you read
+              </Link>
+            ) : undefined
+          }
         />
+      )}
+
+      {/* ENG-559 — the run itself already says WHY a day was thin, in the model's own words, and
+          that sentence is the body above. What it cannot see is that the same thing happened
+          yesterday and the day before: each morning is judged alone, so a workspace whose feeds do
+          not serve its beat is told "a quiet day" every day, forever, and each one is true.
+          Three in a row is the point at which the honest sentence stops being the useful one. */}
+      {/* Gated on the card actually SHOWING a thin day. `view.history` is always the newest seven
+          plans regardless of the date being viewed, so on a past date after three thin days the
+          banner rendered above that day's picks. The sibling empty state directly above is gated on
+          `plan?.status === 'empty'`; this was not. */}
+      {!feedsUnreadable
+        && plan?.status === 'empty'
+        && thinRunIsAboutCoverage
+        && thinRun >= THIN_RUN_BEFORE_WARNING && (
+        <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+          <p className="text-[13px] font-semibold leading-snug text-amber-800">
+            {thinRun} days running with nothing to post.
+          </p>
+          <p className="mt-1 text-[12px] leading-relaxed text-amber-700">
+            That is usually a sign the publications this newsroom reads do not cover what it writes
+            about — not that the news has been quiet for {thinRun} days. Opening the settings shows
+            which feeds are switched on, and lets you add one that covers this beat.
+          </p>
+        </div>
       )}
 
       {picks.length > 0 && (
