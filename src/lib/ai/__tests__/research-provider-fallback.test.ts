@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import { createHash } from 'node:crypto'
 
 import {
@@ -155,6 +156,33 @@ describe('research provider verification-aware fallback', () => {
     )
 
     expect(result).toMatchObject({ verified: [], hadDefinitiveVerdict: true })
+  })
+
+  it('asks the source-verify judge for the small-job model, not Haiku (ENG-571)', async () => {
+    // The model is chosen by `verifyProvider` and handed to `deps.verify`, so a spy on that dep sees
+    // the same value the judge would receive. Pinned on the CALL because the swap was made by
+    // editing one `model:` line: `HAIKU_MODEL` has seven other readers and stays where it is, so
+    // nothing else in the suite would notice this line reverting.
+    //
+    // Worth ~$60/mo, the largest of the small-job wins, and chosen on strictness rather than price:
+    // it is the only candidate that did not drop MORE sources than Haiku (+2/-1 on 30 real pages).
+    const tavilyCandidate = candidate('tavily')
+    const verify = vi.fn().mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    await findVerifiedResearchSources(
+      'query', 'topic', createByteBudget(), 'current_news', noWindow(), DEADLINE, FILL_TARGET,
+      {
+        tavily: vi.fn().mockResolvedValue(found([tavilyCandidate])),
+        grok: vi.fn().mockResolvedValue(null),
+        verify,
+        judgeRelevance,
+      },
+    )
+
+    expect(verify).toHaveBeenCalled()
+    const args = verify.mock.calls[0]?.[0] as { model?: string }
+    expect(args.model).toBe(SMALL_JOB_MODEL)
+    expect(args.model).not.toBe('anthropic/claude-haiku-4.5')
   })
 
   it('preserves Tavily zero-survivor evidence when the Grok call itself fails', async () => {

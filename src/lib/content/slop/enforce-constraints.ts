@@ -1206,6 +1206,7 @@ export async function enforceConstraints(
         // No `responseFormat` (ENG-270 U0): the contract is a delimited block, and asking for a
         // JSON object would put the piece back inside the string escaping that broke it.
         maxRetries: 1,
+        tag: 'writer.enforce',
       }))
 
   const passes: EnforcementPassRecord[] = []

@@ -155,6 +155,7 @@ async function callRewriter(request: RewriteRequest): Promise<string> {
     // Pinned. `timeout` is PER ATTEMPT, so the default 3 attempts plus backoff turns an 8s budget
     // into ~27s and silently multiplies R26's sum by three.
     maxRetries: REWRITE_MAX_ATTEMPTS,
+    tag: 'writer.rewrite-span',
   })
   return raw.trim()
 }

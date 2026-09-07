@@ -116,7 +116,11 @@ cat-dog-seedream.png
 
 # ENG-391 — A/B result files hold generated CLIENT article bodies; measurements belong in the
 # ticket, the prose does not belong in the repo.
-scripts/test-output/*.json
+# ENG-571 widened this to the whole tree: the model bake-off writes per-job results under
+# `scripts/test-output/bakeoff/`, and those carry real Daman article bodies (the writer and
+# red-line jobs replay them) plus scraped third-party source excerpts. The single-level glob missed
+# every one of them because they sit in a subdirectory.
+scripts/test-output/**
 
 # HyperFrames video renders — generated .mp4/.jpg output plus a local Python venv.
 # Render artifacts, not source; keep them out of the repo.

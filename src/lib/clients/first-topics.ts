@@ -137,6 +137,7 @@ async function proposeCandidates(
         temperature: TOPIC_TEMPERATURE,
         maxTokens: TOPIC_MAX_TOKENS,
         responseFormat: { type: 'json_object' },
+        tag: 'onboarding.first-topics',
       },
     )
 
