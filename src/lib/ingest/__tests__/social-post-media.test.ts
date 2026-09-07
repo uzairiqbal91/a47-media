@@ -84,6 +84,31 @@ describe('resolving', () => {
     expect(media?.imageUrl).toBe('https://scontent.cdninstagram.com/v/cover.jpg')
   })
 
+  it('drives the POSTS actor with directUrls — the call site ENG-558 should have copied', async () => {
+    // ENG-558 — this suite covers the CORRECT `apify/instagram-scraper` call site and, until now,
+    // asserted nothing whatsoever about the input it sends: the test below reads only
+    // `mock.calls[0][2]`, the options bag. So the one shape a later caller would reasonably copy
+    // was the one nothing pinned, and `instagram-account-posts.ts` copied a sibling actor's field
+    // instead — `username`, which belongs to `apify/instagram-reel-scraper`.
+    //
+    // `runActorBounded` takes `Record<string, unknown>`, so the swap typechecks. Apify accepts it,
+    // finds nothing to crawl, BILLS the run, and returns an empty dataset — no error, no alert, and
+    // an empty result indistinguishable from a post that genuinely has no media.
+    await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
+
+    const [actor, input] = runMock.mock.calls[0] as [string, Record<string, unknown>]
+    expect(actor).toBe('apify/instagram-scraper')
+    expect(input).toMatchObject({
+      directUrls: ['https://www.instagram.com/p/Da2NuNXD4iD/'],
+      resultsType: 'posts',
+      resultsLimit: 1,
+    })
+    // The paired negative, and the only assertion here that could have failed on the day the
+    // confusion was made: a positive matcher tracks whatever the code does, while this one is a
+    // standing statement about the vendor that the code has to keep satisfying.
+    expect(input).not.toHaveProperty('username')
+  })
+
   it('the run is BOUNDED and cost-capped — a chat turn cannot wait minutes', async () => {
     await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
     const opts = runMock.mock.calls[0][2] as {

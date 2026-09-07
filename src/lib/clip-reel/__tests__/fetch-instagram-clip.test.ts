@@ -205,6 +205,13 @@ describe('fetchInstagramPostClip', () => {
     expect(actor).toBe('apify/instagram-reel-scraper')
     // The actor takes usernames OR permalinks in one field — verified against its live schema.
     expect(input.username).toEqual(['https://www.instagram.com/p/Dcwk7e1yHaY/'])
+    // ENG-558 — the paired negative. `username` is CORRECT for the reel scraper and WRONG for
+    // `apify/instagram-scraper`, which takes `directUrls`; the two actors share a provider, a
+    // client, a runner and a cost model, so nothing but this line distinguishes them. `runActorBounded`
+    // takes `Record<string, unknown>`, so a swap typechecks; the vendor accepts it, bills the run and
+    // returns an empty dataset. A positive assertion tracks whatever the code does — only this one
+    // could have failed on the day the confusion was made.
+    expect(input).not.toHaveProperty('directUrls')
     expect(options.timeoutSecs).toBe(CLIP_RUN_TIMEOUT_SECS)
     expect(options.maxChargeUsd).toBeGreaterThan(0)
   })
