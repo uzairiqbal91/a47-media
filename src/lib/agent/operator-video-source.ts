@@ -146,6 +146,9 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           ok: true,
           video: {
             transcript: result.analysis.transcript,
+            // ENG-577 — carried so a SILENT video still has the poster's own words to cite. Verbatim
+            // on-screen text only; the breakdown's style description is ours and is never a source.
+            onScreenText: result.analysis.onScreenText,
             platform: result.platform,
             canonicalUrl: result.sourceUrl,
             ...(result.author ? { author: result.author } : {}),

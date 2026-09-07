@@ -109,6 +109,26 @@ describe('the publish gate did NOT move (D10)', () => {
    * verified while the same piece sourced to one TikTok stayed unverified. The `video` label closes
    * it, on the honest signal rather than on a hostname.
    */
+  /**
+   * ENG-577 — the SAME hole, one class later. A silent video now cites as `video_captions`, and the
+   * gate used to test `source_class !== 'video'`: that comparison calls the new string "not a
+   * video", so a piece sourced only to one silent YouTube clip would have published as corroborated.
+   * `isVideoSourceClass` is what keeps D10 true for every video class rather than for one spelling.
+   */
+  it('a SILENT video does not corroborate either, on any host', () => {
+    expect(hasNonSocialSource([{ url: YT, source_class: 'video_captions' }])).toBe(false)
+    expect(hasNonSocialSource([{ url: REEL, source_class: 'video_captions' }])).toBe(false)
+    expect(hasNonSocialSource([
+      { url: YT, source_class: 'video_captions' },
+      { url: TIKTOK, source_class: 'video' },
+    ])).toBe(false)
+    // ...and a real page alongside one still does, which is what makes the piece publishable.
+    expect(hasNonSocialSource([
+      { url: YT, source_class: 'video_captions' },
+      { url: NEWS },
+    ])).toBe(true)
+  })
+
   it('a YouTube TRANSCRIPT does not corroborate, even though youtube.com is not a social host', () => {
     expect(hasNonSocialSource([{ url: YT }])).toBe(true) // the host alone still reads as ordinary
     expect(hasNonSocialSource([{ url: YT, source_class: 'video' }])).toBe(false)

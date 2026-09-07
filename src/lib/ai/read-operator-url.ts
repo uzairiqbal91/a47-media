@@ -89,6 +89,17 @@ export type OperatorReadFailureReason =
   | 'fan_out_exceeded'
   /** A recognised host whose content is not publicly reachable at all (ENG-176 U2 — X Articles). */
   | 'unsupported_target'
+  /**
+   * ENG-577 — we WATCHED the video and it carries no words at all: no speech, no caption, no text
+   * on screen.
+   *
+   * Its own reason rather than `empty_body`, because the two are not the same event and the operator
+   * cannot act on them the same way. `empty_body` says a page was fetched and had no article text,
+   * so it renders as "it may need JavaScript or a login" — advice about an HTTP request that never
+   * happened here. Reported that way, a successful watch of a wordless clip looked like an outage,
+   * and the agent relayed it as "the research tool encountered an issue" and retried.
+   */
+  | 'empty_video'
 
 /**
  * The trust class a read runs under (ENG-176 KTD9 / KTD27). ONE input decides both the social-host
@@ -199,8 +210,16 @@ export interface ReadOperatorUrlOptions {
 
 /** What the watch path gives back for a pasted video, in the shape a source needs. */
 export interface OperatorVideoRead {
-  /** The spoken words. This is the source text; a video with no speech is not a source. */
+  /** The spoken words. The source text whenever the video has any. */
   transcript: string
+  /**
+   * ENG-577 — the words shown ON SCREEN, verbatim. The fallback source text for a SILENT video.
+   *
+   * The poster's own writing, exactly like {@link caption}, which is what makes it citable at all.
+   * Never our description of that text: an "on-screen text" blob that also said "bold white sans,
+   * centred" would put our reading of a font into a cited excerpt.
+   */
+  onScreenText?: string
   platform: 'youtube' | 'tiktok' | 'instagram'
   /** `@handle` or the channel/author name, used as the outlet label. */
   author?: string
@@ -375,20 +394,45 @@ export async function readOperatorUrl(
     if (!watched.ok) {
       return { ok: false, url, finalUrl: url, reason: watched.reason, httpStatus: null }
     }
-    const transcript = collapseTranscript(watched.video.transcript)
-    if (!transcript || isSilentTranscript(transcript)) {
-      // A video with no speech has no text to cite. That is an honest refusal, not an empty source:
-      // an excerpt of nothing would pass the survivor shape and give the claim gate nothing to
-      // check, which is how a piece gets "sourced" to a clip that says nothing.
-      return { ok: false, url, finalUrl: watched.video.canonicalUrl, reason: 'empty_body', httpStatus: 200 }
-    }
+    const spoken = collapseTranscript(watched.video.transcript)
+    const transcript = isSilentTranscript(spoken) ? '' : spoken
     const caption = collapseTranscript(watched.video.caption ?? '')
+    const onScreenText = collapseTranscript(watched.video.onScreenText ?? '')
+
+    // ── ENG-577: a SILENT video is still the poster's words, just typed rather than spoken ──
+    //
+    // This used to refuse outright, on the reasoning that "a video with no speech has no text to
+    // cite". That is true of the TRANSCRIPT and false of the video: an animation, a text-on-screen
+    // explainer or a music-only edit carries its whole message in the caption and the words on
+    // screen, both written by the poster. Refusing them made a large class of Instagram content
+    // watchable but never usable, and the operator was told the page "may need JavaScript or a
+    // login" about a video we had just successfully watched.
+    //
+    // What has NOT changed, and must not:
+    //  - the words must be the POSTER'S. `onScreenText` is verbatim by prompt construction; our
+    //    reading of the typography stays in the breakdown and never reaches a source.
+    //  - a video with no speech, no caption AND no on-screen text is still refused. An excerpt of
+    //    nothing would pass the survivor shape and give the claim gate nothing to check.
+    //  - the piece is still uncorroborated. `video_captions` is in VIDEO_SOURCE_CLASSES, so
+    //    `hasNonSocialSource` excludes it exactly as it excludes `video` (D10 stands).
+    const silent = !transcript
+    if (silent && !caption && !onScreenText) {
+      return {
+        ok: false,
+        url,
+        finalUrl: watched.video.canonicalUrl,
+        reason: 'empty_video',
+        httpStatus: 200,
+      }
+    }
     const page: FetchedSourcePage = {
       finalUrl: watched.video.canonicalUrl,
       httpStatus: 200,
-      // Caption first, then the spoken words: the caption is what the poster SAYS the video is, and
-      // it is the closest thing to a standfirst. Both are the platform's, neither is ours.
-      text: caption ? `${caption} ${transcript}` : transcript,
+      // Caption first, then the words: the caption is what the poster SAYS the video is, and it is
+      // the closest thing to a standfirst. When there is speech the words are the transcript; when
+      // there is none they are what the video puts on screen. Every part is the platform's, none
+      // is ours.
+      text: [caption, transcript || onScreenText].filter(Boolean).join(' '),
       headline: videoHeadline(watched.video),
       docTitle: '',
     }
@@ -401,7 +445,11 @@ export async function readOperatorUrl(
     // Stated by the producer, never derived from the URL: nothing about a tiktok.com link says the
     // text behind it is a transcript. This is what puts the "quote only what was said" note in front
     // of the writer and the claim judge.
-    source.sourceClass = 'video'
+    //
+    // ENG-577 — and which of the two notes they get is decided HERE, by whether the video actually
+    // had speech. Labelling a silent video `video` would tell the writer to attribute the poster's
+    // typed caption to "the speaker on camera", and tell the judge to enforce that same invention.
+    source.sourceClass = silent ? 'video_captions' : 'video'
     // No outbound links: a transcript is speech, and a URL "heard" in speech is not a link anyone
     // clicked. Following one would be inventing a citation the operator never pointed at.
     return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }

@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   SOURCE_CLASSES,
+  isVideoSourceClass,
   formatSourceFootnote,
   isSourceClass,
   normalizeSources,
@@ -28,13 +29,30 @@ const VIDEO = {
 const PAGE = { url: 'https://www.reuters.com/world/story', title: 'Fees change', source_name: 'reuters.com' }
 
 describe('the enum', () => {
-  it('carries both members, and narrows an untrusted jsonb value to them', () => {
-    expect([...SOURCE_CLASSES]).toEqual(['press_release', 'video'])
+  it('carries all three members, and narrows an untrusted jsonb value to them', () => {
+    expect([...SOURCE_CLASSES]).toEqual(['press_release', 'video', 'video_captions'])
     expect(isSourceClass('video')).toBe(true)
+    expect(isSourceClass('video_captions')).toBe(true)
     expect(isSourceClass('press_release')).toBe(true)
     expect(isSourceClass('VIDEO')).toBe(false)
     expect(isSourceClass('transcript')).toBe(false)
     expect(isSourceClass(null)).toBe(false)
+  })
+
+  /**
+   * ENG-577 — the guard that stops the corroboration gate silently narrowing. `content-class.ts`
+   * used to compare against the single string `'video'`; every video-bearing class has to be in
+   * this set or a piece sourced only to that class publishes as corroborated.
+   */
+  it('counts every video-bearing class as a video source', () => {
+    expect(isVideoSourceClass('video')).toBe(true)
+    expect(isVideoSourceClass('video_captions')).toBe(true)
+    expect(isVideoSourceClass('press_release')).toBe(false)
+    expect(isVideoSourceClass(null)).toBe(false)
+    // The real invariant: no member may be a video class without being listed as one.
+    for (const member of SOURCE_CLASSES) {
+      if (member.startsWith('video')) expect(isVideoSourceClass(member)).toBe(true)
+    }
   })
 
   it('every member renders a note — an unhandled case would reach a writer prompt as undefined', () => {

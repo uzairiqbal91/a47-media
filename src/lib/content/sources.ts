@@ -37,8 +37,24 @@ import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
  * adapter can produce it, which is what makes it a reliable "this came from a video" signal
  * downstream rather than a guess from the URL.
  */
-export const SOURCE_CLASSES = ['press_release', 'video'] as const
+export const SOURCE_CLASSES = ['press_release', 'video', 'video_captions'] as const
 export type SourceClass = (typeof SOURCE_CLASSES)[number]
+
+/**
+ * ENG-577 — every class whose text came out of a WATCHED VIDEO rather than a fetched page.
+ *
+ * A set rather than a comparison, and that is the whole point. `content-class.ts` excluded video
+ * from corroboration with a bare `source_class !== 'video'`; the moment a second video class exists,
+ * that test silently stops covering it and a piece sourced only to one silent reel would publish as
+ * corroborated — re-opening exactly the hole ENG-568's D10 closed. A caller that asks "is this a
+ * video source" cannot forget a member; a caller comparing to one string already did.
+ */
+export const VIDEO_SOURCE_CLASSES: readonly SourceClass[] = ['video', 'video_captions'] as const
+
+/** True for any source whose text came from a watched video. See {@link VIDEO_SOURCE_CLASSES}. */
+export function isVideoSourceClass(value: unknown): boolean {
+  return typeof value === 'string' && (VIDEO_SOURCE_CLASSES as readonly string[]).includes(value)
+}
 
 /** Narrow an untrusted jsonb value to the closed enum. Anything else is treated as unlabelled. */
 export function isSourceClass(value: unknown): value is SourceClass {
@@ -63,6 +79,15 @@ export function sourceClassNote(sourceClass: SourceClass): string {
       return 'transcript of a video the operator supplied — attribute as what the speaker said on '
         + 'camera, quote only words the transcript actually contains, and never describe it as a '
         + 'published report'
+    // ENG-577 — the SILENT twin, and the distinction is the entire reason it is a separate class.
+    // Handed the `video` note, a writer working from a caption would attribute the poster's typed
+    // words to a speaker, and the claim judge would enforce that same wrong rule: both would agree,
+    // and both would be describing something nobody said out loud.
+    case 'video_captions':
+      return 'a video the operator supplied that has NO SPEECH — this text is its caption and the '
+        + 'words shown on screen. Attribute it as what the post says in writing, never as anything '
+        + 'anyone said, and never write that a speaker, narrator or voice claimed it. Quote only '
+        + 'words this text actually contains, and never describe it as a published report'
   }
 }
 
