@@ -7,6 +7,7 @@ import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import type { DailyPlanItemRow } from '@/types/database'
 
 import { bucketLabel, formatLine } from './today-copy'
+import { TodaySources } from './TodaySources'
 
 /**
  * ENG-533 (ENG-529 U3) — choosing which researched backup stands in for a pick.
@@ -154,6 +155,15 @@ export function TodaySwapSheet({
                     </span>
                   )}
                 </button>
+                {/* ENG-554 — OUTSIDE the button, deliberately. An <a> inside a <button> is invalid
+                    HTML and the button's own click would swallow it, so a client trying to read the
+                    story before swapping it in would select it instead. This is the one list where
+                    the link matters most: it is where the swap is actually chosen. */}
+                <TodaySources
+                  sources={backup.sources}
+                  label="Read it"
+                  className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 text-[11.5px] text-muted-foreground"
+                />
               </li>
             )
           })}

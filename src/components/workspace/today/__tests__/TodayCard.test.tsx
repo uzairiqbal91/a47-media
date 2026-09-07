@@ -228,6 +228,40 @@ describe('the swap sheet', () => {
     expect(within(sheet).queryByText('A story only one outlet carries')).toBeNull()
   })
 
+  it('links each backup, so a story can be READ before it is swapped in', async () => {
+    // The whole request. This is the screen where the swap is actually chosen.
+    serve(view())
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', {
+      name: /UAE banks told to publish fee tables in full/,
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+
+    const sheet = await screen.findByRole('dialog')
+    expect(within(sheet).getByRole('link', { name: 'Gulf News' })).toHaveAttribute(
+      'href',
+      'https://example.com/backup',
+    )
+  })
+
+  it('puts that link OUTSIDE the selection button', async () => {
+    // An <a> inside a <button> is invalid HTML and the button's click would swallow it: a client
+    // trying to read the story would select it instead. This asserts the containment, because the
+    // rendered output looks identical either way.
+    serve(view())
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', {
+      name: /UAE banks told to publish fee tables in full/,
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+
+    const sheet = await screen.findByRole('dialog')
+    const link = within(sheet).getByRole('link', { name: 'Gulf News' })
+    expect(link.closest('button')).toBeNull()
+  })
+
   it('states the consequence — the pick being replaced will not be made', async () => {
     serve(view())
     await renderCard(view())
@@ -420,6 +454,105 @@ describe('the passed-over list', () => {
 
     expect(await screen.findByText('G9')).toBeInTheDocument()
     expect(screen.getByText(/A gate that did not exist when the card was written\./)).toBeInTheDocument()
+  })
+})
+
+/**
+ * ENG-554 — every list that shows a story links back to where it came from.
+ *
+ * The data was never missing. `morning-validate.ts` calls `sourcesForCandidate` for picks,
+ * rejections AND parked stories, and a backup is built by the same pick path — so all four lists
+ * carried `sources` from the day the card shipped, and three of them simply never read it. Andre
+ * asked for the swap and passed-over links after two days of live cards.
+ */
+describe('every list links back to the story', () => {
+  it('a backup is clickable — it is a story that may go out instead of a pick', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A researched backup')
+    const link = screen.getByRole('link', { name: 'Gulf News' })
+    expect(link).toHaveAttribute('href', 'https://example.com/backup')
+    expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+  })
+
+  it('a passed-over story is clickable, because the client is invited to disagree with it', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A story only one outlet carries')
+    expect(screen.getByRole('link', { name: 'Khaleej Times' })).toHaveAttribute(
+      'href',
+      'https://example.com/rejected',
+    )
+  })
+
+  it('a parked story is clickable', async () => {
+    serve(view())
+    await renderCard(view())
+
+    await screen.findByText('A story held for Thursday')
+    expect(screen.getByRole('link', { name: 'Zawya' })).toHaveAttribute(
+      'href',
+      'https://example.com/parked',
+    )
+  })
+
+  it('calls a passed-over link "Read it", not "Sources"', async () => {
+    // The caveat above that list says it is a judgement the client may disagree with. Calling the
+    // link a source of something we are not making would name the wrong act.
+    serve(view())
+    await renderCard(view())
+
+    const passedOver = await screen.findByRole('region', { name: 'Passed over' })
+    expect(within(passedOver).getByText('Read it')).toBeInTheDocument()
+    expect(within(passedOver).queryByText('Sources')).toBeNull()
+  })
+
+  it('renders no chip at all for a story with no usable source, rather than an empty link', async () => {
+    // A link a client cannot click looks like something already checked.
+    const bare = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({ id: 'backup-1', kind: 'backup', headline: 'No sources here', sources: [] }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(bare)
+    await renderCard(bare)
+
+    await screen.findByText('No sources here')
+    expect(screen.queryByRole('link', { name: 'Gulf News' })).toBeNull()
+  })
+
+  it('skips a malformed source entry instead of rendering a dead link', async () => {
+    const malformed = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'backup-1',
+            kind: 'backup',
+            headline: 'One good, one broken',
+            sources: [
+              { title: 'no url at all', publisher: 'Ghost Outlet' },
+              { title: 'fine', url: 'https://example.com/ok', publisher: 'Real Outlet' },
+            ] as never,
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(malformed)
+    await renderCard(malformed)
+
+    await screen.findByText('One good, one broken')
+    expect(screen.getByRole('link', { name: 'Real Outlet' })).toBeInTheDocument()
+    expect(screen.queryByText('Ghost Outlet')).toBeNull()
   })
 })
 
