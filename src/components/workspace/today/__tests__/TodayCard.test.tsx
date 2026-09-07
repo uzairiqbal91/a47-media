@@ -466,6 +466,18 @@ describe('the passed-over list', () => {
  * asked for the swap and passed-over links after two days of live cards.
  */
 describe('every list links back to the story', () => {
+  /**
+   * The card's OUTBOUND links — the source chips — and nothing else.
+   *
+   * ENG-560 added a "Routine settings" link to the same card, so `queryByRole('link')` no longer
+   * distinguishes "no source chip was rendered" from "the card has navigation on it". An `http`
+   * href is the property every one of these tests is actually about.
+   */
+  const outboundLinks = () =>
+    screen
+      .queryAllByRole('link')
+      .filter((el) => (el.getAttribute('href') ?? '').startsWith('http'))
+
   it('a backup is clickable — it is a story that may go out instead of a pick', async () => {
     serve(view())
     await renderCard(view())
@@ -552,7 +564,9 @@ describe('every list links back to the story', () => {
 
     await screen.findByText('A schemeless source')
     expect(screen.queryByText('example.com/story')).toBeNull()
-    expect(screen.queryByRole('link')).toBeNull()
+    // Scoped to OUTBOUND links: ENG-560 put a "Routine settings" link on this card, so a bare
+    // `queryByRole('link')` now finds the card's own navigation and asserts nothing about sources.
+    expect(outboundLinks()).toHaveLength(0)
   })
 
   it('drops a WHITESPACE-only url rather than rendering an invisible clickable chip', async () => {
@@ -577,7 +591,7 @@ describe('every list links back to the story', () => {
     await renderCard(blank)
 
     await screen.findByText('A blank source')
-    expect(screen.queryByRole('link')).toBeNull()
+    expect(outboundLinks()).toHaveLength(0)
   })
 
   it('refuses a javascript: url', async () => {
