@@ -12,11 +12,13 @@ import { TodayPickCard, type PickDecision } from './TodayPickCard'
 import { TodaySwapSheet } from './TodaySwapSheet'
 import { TodayWeeklyReview } from './TodayWeeklyReview'
 import { todayHref, todaySetupHref } from './today-date-param'
+import { TodaySources } from './TodaySources'
 import {
   PASSED_OVER_CAVEAT,
   planDateHeading,
   planDateShort,
   rejectionGateLabel,
+  SOURCE_LABELS,
   shortTime,
   statusLine,
 } from './today-copy'
@@ -504,6 +506,14 @@ export function TodayCard({
                 <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
                   Because: {backup.reason}
                 </p>
+                {/* ENG-554 — a backup is a story a client may put out INSTEAD of a pick, so the
+                    one thing they need before swapping is where it came from. The data was always
+                    here; only the picks rendered it. */}
+                {/* ENG-554 — "Read it", matching the swap sheet. A backup is not being made, so
+                    calling its link a source of something we are not producing describes the wrong
+                    act — and the same row appears in both places, so one story was being described
+                    two ways. */}
+                <TodaySources sources={backup.sources} label={SOURCE_LABELS.notMaking} />
                 {backup.swapped_from_item_id && (
                   <p className="mt-1 text-[11.5px] font-medium text-foreground">
                     Standing in for “{byId.get(backup.swapped_from_item_id)?.headline ?? 'a pick'}”.
@@ -542,6 +552,11 @@ export function TodayCard({
                   <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
                     {item.rejection_reason?.trim() || item.reason}
                   </p>
+                  {/* "Read it", not "Sources": the caveat above says this list is a judgement the
+                      client is entitled to disagree with, and they cannot disagree with a headline
+                      alone. Calling the link a source of something we are not making would name the
+                      wrong act. */}
+                  <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
                 </li>
               )
             })}
@@ -563,6 +578,7 @@ export function TodayCard({
                 <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
                   {item.reason}
                 </p>
+                <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
               </li>
             ))}
           </ul>
