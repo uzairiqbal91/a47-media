@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * ENG-540 — a send the server refuses with 429 told the operator "Connection to agent lost. Please
@@ -8,6 +8,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * Both halves were wrong. The connection was fine; the conversation already had a turn running, so
  * retrying was the one action that could not succeed — and the refused message never reaches the
  * database, so once the composer cleared it existed nowhere at all.
+ *
+ * Layer 1 said the right words and handed the text back. This file covers Layer 2: holding the send
+ * and re-issuing it, under the SAME `clientRequestId`, until the conversation frees up.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -44,6 +47,12 @@ vi.mock('next/navigation', () => ({
 
 import { ChatPanel } from '@/components/workspace/ChatPanel'
 import { AGENT_BUSY_CODE } from '@/lib/agent/client/chat-send-errors'
+import { QUEUE_MAX_WAIT_MS, QUEUE_RETRY_BASE_MS } from '@/lib/agent/client/chat-send-queue'
+
+interface TransportOptions {
+  clientRequestId: () => string
+  onTaskId: (taskId: string) => void
+}
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
@@ -60,11 +69,19 @@ function refusedSend(): Error {
   })}`)
 }
 
+/** The options the panel handed the transport on its most recent build. */
+function transportOptions(): TransportOptions {
+  const calls = mocks.createTransport.mock.calls
+  return calls[calls.length - 1][0] as TransportOptions
+}
+
 const TYPED = 'Summarise the fintech roundup'
 
 describe('ChatPanel — a send the server refused', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Pinned so a delay under test is the backoff itself, not the backoff plus a random spread.
+    vi.spyOn(Math, 'random').mockReturnValue(0)
     URL.createObjectURL = vi.fn(() => 'blob:local-preview')
     URL.revokeObjectURL = vi.fn()
     mocks.createTransport.mockReturnValue({
@@ -78,6 +95,32 @@ describe('ChatPanel — a send the server refused', () => {
     }) as never
   })
 
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  /**
+   * Fake timers only AFTER the panel has mounted and settled: Testing Library's `findBy*` waits on
+   * timers itself, so switching earlier hangs the query rather than the code under test.
+   */
+  async function sendAndHold(): Promise<HTMLTextAreaElement> {
+    mocks.sendMessages.mockRejectedValue(refusedSend())
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/) as HTMLTextAreaElement
+    vi.useFakeTimers()
+    fireEvent.change(input, { target: { value: TYPED } })
+    fireEvent.click(screen.getByTitle('Send'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    return input
+  }
+
+  /** `queryByText` also matches the composer, whose value is its text content. */
+  function bubblesSaying(text: string): HTMLElement[] {
+    return screen.queryAllByText(text).filter((el) => el.tagName !== 'TEXTAREA')
+  }
+
   async function sendAndFail(error: Error) {
     mocks.sendMessages.mockRejectedValue(error)
     render(<ChatPanel />)
@@ -89,44 +132,103 @@ describe('ChatPanel — a send the server refused', () => {
     return input
   }
 
-  it('says the agent is busy, and does not blame the connection', async () => {
+  it('queues the send instead of reporting a lost connection', async () => {
     await sendAndFail(refusedSend())
 
-    expect(await screen.findByText(/still finishing your previous message/i)).toBeInTheDocument()
+    expect(await screen.findByText(/waiting for the current message to finish/i))
+      .toBeInTheDocument()
     // The specific regression: one generic notice stood in for every failure.
     expect(screen.queryByText(/connection to agent lost/i)).not.toBeInTheDocument()
+    // Layer 1's wording is a FALLBACK now. While the queue is holding, "send it again once that one
+    // lands" is an instruction to do by hand what the panel is already doing.
+    expect(screen.queryByText(/send it again once that one lands/i)).not.toBeInTheDocument()
   })
 
-  it('hands the refused text back to the composer', async () => {
+  it('locks the composer while the send is held', async () => {
     const input = await sendAndFail(refusedSend())
 
-    // Without this the operator's words are gone from the box AND from the history — the send never
-    // reached the database — leaving nothing to retype from.
+    // The words are already held. A composer that still accepts typing invites the operator to
+    // retype and re-send the message the queue is about to deliver.
+    await waitFor(() => expect(input).toBeDisabled())
+    expect(screen.getByTitle('Send')).toBeDisabled()
+  })
+
+  it('re-issues the held send under the SAME client request id', async () => {
+    await sendAndHold()
+
+    const firstId = transportOptions().clientRequestId()
+    expect(mocks.sendMessages).toHaveBeenCalledTimes(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(QUEUE_RETRY_BASE_MS + 100) })
+
+    expect(mocks.sendMessages).toHaveBeenCalledTimes(2)
+    // THE invariant. `create_agent_turn` resolves a repeat of this id to the task it already made,
+    // before it checks whether the conversation is busy — so a retry cannot open a second turn. A
+    // fresh uuid per attempt would send the same instruction once per attempt instead.
+    expect(transportOptions().clientRequestId()).toBe(firstId)
+  })
+
+  it('adds no second bubble for the retry', async () => {
+    await sendAndHold()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(QUEUE_RETRY_BASE_MS * 4) })
+
+    expect(mocks.sendMessages.mock.calls.length).toBeGreaterThan(1)
+    // `regenerate()` repeats the request and keeps the existing message; `sendMessage()` would push
+    // another one, so the transcript would grow a copy of the instruction on every attempt.
+    expect(bubblesSaying(TYPED)).toHaveLength(1)
+  })
+
+  it('clears the wait as soon as the server accepts the send', async () => {
+    await sendAndFail(refusedSend())
+    expect(await screen.findByText(/waiting for the current message to finish/i))
+      .toBeInTheDocument()
+
+    // A task id is the server saying it took the turn — the 429 carries no such header. Releasing
+    // here rather than when the reply finishes is what keeps the banner off the whole turn.
+    act(() => { transportOptions().onTaskId('task-1') })
+
+    await waitFor(() => {
+      expect(screen.queryByText(/waiting for the current message to finish/i))
+        .not.toBeInTheDocument()
+    })
+  })
+
+  it('gives the text back, once, when the operator cancels', async () => {
+    const input = await sendAndFail(refusedSend())
+    await screen.findByText(/waiting for the current message to finish/i)
+
+    fireEvent.click(screen.getByText('Cancel'))
+
     await waitFor(() => expect(input.value).toBe(TYPED))
+    expect(screen.queryByText(/waiting for the current message to finish/i)).not.toBeInTheDocument()
+    // The refused bubble goes with it. Left in place, the operator sees their message twice: once
+    // as something they apparently said, once as something they have not sent yet.
+    expect(bubblesSaying(TYPED)).toHaveLength(0)
+  })
+
+  it('stops waiting after the deadline and falls back to Layer 1', async () => {
+    const input = await sendAndHold()
+
+    // The turn being waited on may itself be stuck. Holding in silence forever would leave the
+    // message recoverable from nowhere.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(QUEUE_MAX_WAIT_MS + QUEUE_RETRY_BASE_MS * 2)
+    })
+
+    expect(screen.getByText(/still running after two minutes/i)).toBeInTheDocument()
+    expect(input.value).toBe(TYPED)
+    expect(input).not.toBeDisabled()
   })
 
   it('keeps the connection wording, and the empty composer, for a genuine transport failure', async () => {
     // A failure we cannot identify may already have started a turn. Refilling the composer there
-    // invites the operator to send the same instruction twice.
+    // invites the operator to send the same instruction twice, and queueing it would re-send it
+    // automatically — worse.
     const input = await sendAndFail(new Error('NetworkError when attempting to fetch resource'))
 
     expect(await screen.findByText(/connection to agent lost/i)).toBeInTheDocument()
-    expect(screen.queryByText(/still finishing your previous message/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/waiting for the current message to finish/i)).not.toBeInTheDocument()
     expect(input.value).toBe('')
-  })
-
-  it('does not clobber something typed while the refusal was in flight', async () => {
-    mocks.sendMessages.mockImplementation(() => new Promise((_resolve, reject) => {
-      setTimeout(() => reject(refusedSend()), 10)
-    }))
-    render(<ChatPanel />)
-    fireEvent.click(await screen.findByTitle('New Chat'))
-    const input = await screen.findByPlaceholderText(/Message Acme agent/) as HTMLTextAreaElement
-    fireEvent.change(input, { target: { value: TYPED } })
-    fireEvent.click(screen.getByTitle('Send'))
-    fireEvent.change(input, { target: { value: 'Actually, something else' } })
-
-    expect(await screen.findByText(/still finishing your previous message/i)).toBeInTheDocument()
-    expect(input.value).toBe('Actually, something else')
   })
 })

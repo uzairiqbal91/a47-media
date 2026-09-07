@@ -34,6 +34,13 @@ import {
 } from '@/lib/agent/client/a47-workflow-chat-transport'
 import { chatSendErrorNotice } from '@/lib/agent/client/chat-send-errors'
 import {
+  QUEUE_GAVE_UP_NOTICE,
+  QUEUE_WAITING_NOTICE,
+  queueExpired,
+  retryDelayMs,
+  type QueuedSend,
+} from '@/lib/agent/client/chat-send-queue'
+import {
   formatAnswersForModel,
   type ClarifyingAnswer,
   type ClarifyingQuestion,
@@ -700,6 +707,21 @@ export function ChatPanel() {
   const clientRequestIdRef = useRef<string | null>(null)
   /** ENG-540 — the text of the send in flight, so a refusal can put it back in the composer. */
   const refusableTextRef = useRef('')
+  /**
+   * ENG-540 — a send the server refused, waiting for the conversation to free up.
+   *
+   * State AND ref: the banner renders from the state, while the retry loop and the transport's
+   * `clientRequestId` getter read the ref, because both run outside the render that set it.
+   */
+  const [queuedSend, setQueuedSend] = useState<QueuedSend | null>(null)
+  const queuedSendRef = useRef<QueuedSend | null>(null)
+  queuedSendRef.current = queuedSend
+  /**
+   * Set by `onError` when the failure was a 429, read by the retry loop and by `handleTurnFinish`.
+   * Cleared before every attempt rather than by its readers, so one attempt's verdict cannot be
+   * consumed by whichever of them happens to run first.
+   */
+  const busyRefusalRef = useRef(false)
   const chatKeyRef = useRef(chatKey)
   chatKeyRef.current = chatKey
   const refreshConversationsRef = useRef<(() => void) | null>(null)
@@ -728,9 +750,23 @@ export function ChatPanel() {
       taskId: () => resumeTaskIdRef.current,
       reconnectSignal: () => resumeAbortRef.current?.signal,
       attachments: () => turnAttachmentsRef.current ?? undefined,
-      clientRequestId: () => clientRequestIdRef.current ?? crypto.randomUUID(),
+      // ENG-540 — the queued id wins. A retry MUST carry the id its first attempt was refused
+      // under: that is what makes `create_agent_turn` resolve it to the same task instead of
+      // opening a second one. The `??` fallback below is a real hazard for a retry — a fresh uuid
+      // per attempt would be a fresh turn per attempt — so the queue never relies on it.
+      clientRequestId: () => queuedSendRef.current?.clientRequestId
+        ?? clientRequestIdRef.current
+        ?? crypto.randomUUID(),
       onTaskId: (taskId) => {
         if (!isCurrent()) return
+        // ENG-540 — a task id means the server accepted the send, so a queued one is no longer
+        // queued. This is the release point rather than the end of `regenerate()`, which does not
+        // resolve until the whole reply has streamed — the banner would sit there for the entire
+        // turn. A refusal never reaches here: the 429 carries no task header.
+        if (queuedSendRef.current) {
+          queuedSendRef.current = null
+          setQueuedSend(null)
+        }
         setActiveTask((current) => current
           ? { ...current, taskId }
           : {
@@ -902,6 +938,12 @@ export function ChatPanel() {
     // the composer by a later failure that has nothing to do with them.
     refusableTextRef.current = ''
     if (isAbort) return
+    // ENG-540 — a refused send never opened a turn, so there is nothing of ours to re-attach to.
+    // The branch below would run anyway (a 429 leaves no `finishReason`) and `loadActiveTask` would
+    // adopt the OTHER tab's task: a spinner and a Stop button for work this tab does not own, and a
+    // `refreshPersistedMessages` that empties `chat.messages` — the exact array `regenerate()` needs
+    // the refused message to still be in.
+    if (busyRefusalRef.current) return
     if (!finishReason) {
       // THE STREAM CLOSED BUT THE TURN DID NOT END.
       //
@@ -991,19 +1033,131 @@ export function ChatPanel() {
     // actions from the operator: wait for the running turn, versus retry now.
     onError: (error) => {
       const { notice, agentBusy } = chatSendErrorNotice(error)
-      appendNote(notice)
       // Read into a local BEFORE clearing: a state updater runs when React gets to it, by which
       // point the reset below (and `handleTurnFinish`, which the SDK calls in its `finally`) have
       // already emptied the ref, and the restore would put back an empty string.
       const refused = refusableTextRef.current
       refusableTextRef.current = ''
-      // Only on a refusal. A send that failed some other way may already have started a turn, and
-      // re-arming the composer with the same words invites a duplicate. Never clobber something the
-      // operator has typed since.
+      busyRefusalRef.current = agentBusy
+      // A retry was refused again. The loop that fired it owns what happens next; saying anything
+      // here would stack one notice per attempt.
+      if (agentBusy && queuedSendRef.current) return
+      const clientRequestId = clientRequestIdRef.current
+      if (agentBusy && refused && clientRequestId) {
+        setQueuedSend({
+          clientRequestId,
+          chatKey: chatKeyRef.current,
+          text: refused,
+          startedAt: Date.now(),
+        })
+        return
+      }
+      // Layer 1, unchanged, for everything the queue cannot take: a failure we cannot identify (it
+      // may already have started a turn, so re-arming the composer invites a duplicate), and a
+      // refusal with nothing to re-send. Never clobber something the operator has typed since.
+      appendNote(notice)
       if (agentBusy && refused) setInput((current) => current || refused)
     },
   })
   chatRef.current = chat
+
+  /**
+   * ENG-540 — take the queued send back out and return it to the operator.
+   *
+   * The refused bubble is dropped as part of this. `sendMessage` pushed it before the request went
+   * out and the failure left it there, so putting the same words back in the composer WITHOUT
+   * removing it shows the operator their message twice — once as something they apparently said,
+   * once as something they have not sent yet.
+   */
+  const releaseQueuedSend = useCallback((notice?: string) => {
+    const queued = queuedSendRef.current
+    queuedSendRef.current = null
+    setQueuedSend(null)
+    if (!queued) return
+    const active = chatRef.current
+    if (active) {
+      const messages = active.messages
+      if (messages[messages.length - 1]?.role === 'user') {
+        active.setMessages(messages.slice(0, -1))
+      }
+      active.clearError()
+    }
+    if (notice) appendNote(notice)
+    setInput((current) => current || queued.text)
+  }, [appendNote])
+
+  const cancelQueuedSend = useCallback(() => {
+    // No note: the operator asked for this, and their text reappearing in the box says it happened.
+    releaseQueuedSend()
+  }, [releaseQueuedSend])
+
+  /**
+   * ENG-540 — the queue itself.
+   *
+   * Re-sends the refused turn on a backoff until the conversation frees up. `regenerate()` rather
+   * than `sendMessage()` because the refused message is still in `chat.messages`: regenerate keeps
+   * it and repeats the request (ai@7 slices to `messageIndex + 1` for a user message), where a
+   * second `sendMessage` would push a duplicate bubble for every attempt.
+   *
+   * Safety does not rest on this loop being careful. `create_agent_turn` resolves a repeat of the
+   * same `client_request_id` to the same task before it ever checks whether the conversation is
+   * busy, so even a loop that fired ten times a second could not open a second turn.
+   */
+  useEffect(() => {
+    if (!queuedSend) return
+    let cancelled = false
+    let attempt = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const attemptSend = async () => {
+      if (cancelled) return
+      if (queueExpired(queuedSend, Date.now())) {
+        releaseQueuedSend(QUEUE_GAVE_UP_NOTICE)
+        return
+      }
+      const active = chatRef.current
+      const messages = active?.messages ?? []
+      // Both guards are about re-sending into the wrong place. A conversation switch re-keys the
+      // chat; a transcript reconciliation can empty the array `regenerate()` reads from, and it
+      // throws on an empty one.
+      if (
+        !active
+        || chatKeyRef.current !== queuedSend.chatKey
+        || messages[messages.length - 1]?.role !== 'user'
+      ) {
+        releaseQueuedSend(QUEUE_GAVE_UP_NOTICE)
+        return
+      }
+      busyRefusalRef.current = false
+      attempt += 1
+      try {
+        await active.regenerate()
+      } catch {
+        if (!cancelled) releaseQueuedSend(QUEUE_GAVE_UP_NOTICE)
+        return
+      }
+      if (cancelled) return
+      // Refused again — wait longer and try once more. Anything else, including success this loop
+      // did not observe, is not ours to keep holding.
+      if (!busyRefusalRef.current) {
+        queuedSendRef.current = null
+        setQueuedSend(null)
+        return
+      }
+      timer = setTimeout(() => { void attemptSend() }, retryDelayMs(attempt))
+    }
+
+    timer = setTimeout(() => { void attemptSend() }, retryDelayMs(0))
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [queuedSend, releaseQueuedSend])
+
+  /** ENG-540 — a queue belongs to one conversation; switching away abandons it. */
+  useEffect(() => {
+    setQueuedSend(null)
+  }, [chatKey])
 
   /**
    * ENG-491 — listen again after a wait. Answering (or a finish that lands on an already-answered
@@ -1720,6 +1874,8 @@ export function ChatPanel() {
       || !canReply
       || loadedArchived
       || loadingMessages
+      // ENG-540 — a queued send is still trying. A second one would take the id the retry needs.
+      || queuedSendRef.current
     ) return
     if (attachments.some((attachment) => attachment.uploading)) return
 
@@ -1786,6 +1942,8 @@ export function ChatPanel() {
     // A new turn gets its own re-attach allowance; the previous turn's spend must not shorten it.
     reattachCountRef.current = 0
     deadTurnHandledRef.current = false
+    // ENG-540 — a previous turn's refusal must not suppress this one's re-attach.
+    busyRefusalRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
   }, [activeTask?.pendingQuestions, attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
 
@@ -2245,6 +2403,25 @@ export function ChatPanel() {
           visible={sentFirstPiece && !streaming && dbMessages.length > 0}
         />
 
+        {/*
+          ENG-540 — a refused send is waiting, not lost. The composer is locked underneath while
+          this shows: the words are already held, and typing over them is the confusion this
+          replaces.
+        */}
+        {queuedSend && (
+          <div className="px-4 pt-3 flex items-center gap-2 text-[12px] text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin flex-shrink-0" />
+            <span className="flex-1 min-w-0 truncate">{QUEUE_WAITING_NOTICE}</span>
+            <button
+              type="button"
+              onClick={cancelQueuedSend}
+              className="flex-shrink-0 underline underline-offset-2 hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
         <div className="px-4 py-3 flex items-end gap-2">
           <input
             ref={attachInputRef}
@@ -2262,6 +2439,7 @@ export function ChatPanel() {
             onClick={() => attachInputRef.current?.click()}
             disabled={
               streaming
+              || queuedSend !== null
               || !canReply
               || loadedArchived
               || loadingMessages
@@ -2286,9 +2464,11 @@ export function ChatPanel() {
             placeholder={
               loadedArchived
                 ? 'Archived — restore this chat to reply'
-                : canReply
-                  ? `Message ${workspace.name} agent...`
-                  : 'Read-only — start a new chat to reply'
+                : queuedSend
+                  ? QUEUE_WAITING_NOTICE
+                  : canReply
+                    ? `Message ${workspace.name} agent...`
+                    : 'Read-only — start a new chat to reply'
             }
             minRows={1}
             // ~12 lines is about 40% of the panel: a pasted brief is readable
@@ -2300,7 +2480,9 @@ export function ChatPanel() {
             // `transition-colors`, not `transition-all` — the height is set in
             // JS on every keystroke and animating it lags behind the caret.
             className="w-full border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
-            disabled={streaming || !canReply || loadedArchived || loadingMessages}
+            disabled={
+              streaming || queuedSend !== null || !canReply || loadedArchived || loadingMessages
+            }
           />
           {streaming || activeTask ? (
             <button
@@ -2320,6 +2502,7 @@ export function ChatPanel() {
                 (!input.trim() && !attachments.some((attachment) => (
                   attachment.path && !attachment.uploading
                 )))
+                || queuedSend !== null
                 || !canReply
                 || loadedArchived
                 || loadingMessages
