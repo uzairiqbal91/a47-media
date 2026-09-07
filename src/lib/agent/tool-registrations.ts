@@ -8,6 +8,7 @@ import {
   READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
   SCAN_TRENDING_CREDIT_COST,
+  MAX_VIDEO_SOURCES_PER_RESEARCH,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
@@ -329,7 +330,13 @@ export function createAgentToolRegistry(
           .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
-      maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
+      // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched
+      // through this call at WATCH_VIDEO_CREDIT_COST each, capped at MAX_VIDEO_SOURCES_PER_RESEARCH.
+      // `maxCredits` is the QUOTE every spend figure is derived from — the effect-ledger record, the
+      // approval quote, the capability view's cost class — so leaving it at 1 under-reported this
+      // tool by nine credits wherever those are read.
+      maxCredits: 1 + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      timeoutMs: 180_000, retry: 'proven_pre_submit_only',
       operationKeys: ['research', 'persist_article'],
     }),
     /**

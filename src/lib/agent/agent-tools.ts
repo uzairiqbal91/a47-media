@@ -103,23 +103,19 @@ import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effe
 import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
-  acquireSocialVideo,
   classifyWatchUrl,
   type WatchTarget,
 } from '@/lib/ingest/social-post-media'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join as joinPath } from 'node:path'
+import { watchVideoTarget } from './watch-video-run'
+import { createOperatorVideoReader } from './operator-video-source'
 import {
   rehostExternalImage,
   RehostError,
   READ_IMAGE_URL_CREDIT_COST,
 } from './read-image-url'
 import {
-  analyzeYouTubeVideo,
   analyzeVideoBytes,
   decideVideoTransport,
-  MAX_SOURCE_VIDEO_BYTES,
   MAX_WATCH_VIDEO_PER_TURN,
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
@@ -366,6 +362,18 @@ function isVideoHost(url: string): boolean {
 }
 
 /**
+ * ENG-568 — a video host the WATCH PATH can actually read, as opposed to one merely recognised.
+ *
+ * The distinction is what keeps the promise honest. `VIDEO_HOST_SUFFIXES` also lists Vimeo, which no
+ * adapter reads: treating a Vimeo paste as source intent would block drafting on a read that can
+ * never succeed. `classifyWatchUrl` is the single answer to "can we watch this", shared with
+ * `watch_video` itself, so the gate and the tool cannot disagree about what is readable.
+ */
+function isWatchableVideoHost(url: string): boolean {
+  return classifyWatchUrl(url).ok
+}
+
+/**
  * Classify ONE detected URL at turn start.
  *
  * The default is SOURCE INTENT, and that is the measured default rather than a guess: of the 25
@@ -374,13 +382,48 @@ function isVideoHost(url: string): boolean {
  * that cannot be text at all short-circuits both (R27/KTD20).
  */
 export function classifyPastedUrl(url: string, message: string): UrlResolutionState {
-  // The raster/video short-circuit reads the PATH, not the whole URL: a `?share=card.png` query
-  // parameter used to answer for the page and clear the gate with no read at all.
-  if (hasNonTextPath(url) || isVideoHost(url)) return 'reference_routed'
+  // The raster short-circuit reads the PATH, not the whole URL: a `?share=card.png` query parameter
+  // used to answer for the page and clear the gate with no read at all. A file that cannot be text
+  // is never a source, whatever the operator said.
+  if (hasNonTextPath(url)) return 'reference_routed'
+
   // Cues are read from the operator's PROSE only — never from inside a URL (see `operatorProse`).
   const prose = operatorProse(message)
   const reference = hasCue(prose, REFERENCE_CUES)
   const source = hasCue(prose, SOURCE_CUES)
+
+  // ── ENG-568: a video host now has a reader, so its cues are worth reading ──
+  //
+  // Until now every video host short-circuited to `reference_routed` before any cue was consulted,
+  // because there was no way to read one — the honest answer for a resource we could only look at.
+  // The watch path changed that for YouTube, TikTok and Instagram, so "write about this TikTok" can
+  // mean what it says.
+  //
+  // The DEFAULT is deliberately unchanged (Andre, 2026-09-07 D9): a bare video paste with no cue
+  // stays `reference_routed`. Flipping it to `unresolved` would make every bare YouTube paste BLOCK
+  // drafting until a 3-credit read had happened — a real cost imposed on the habit operators
+  // already have. Source intent for a video has to be SAID, which is the mirror of the news-link
+  // rule where reference intent has to be said.
+  //
+  // Vimeo and anything else with no reader keep the old short-circuit: promising to cite a video we
+  // cannot watch is worse than declining to.
+  //
+  // Keyed on WATCHABILITY, not on the host list. `VIDEO_HOST_SUFFIXES` does not contain
+  // instagram.com — correctly, because most Instagram URLs are photos, carousels or profiles — so
+  // keying the branch on that list left a bare reel paste falling through to the generic tail,
+  // where no cue means `unresolved`. That BLOCKS drafting and tells the model to pass the reel to
+  // research_topic, which is a 3-credit read plus an Apify run for a paste the operator only meant
+  // as a reference: precisely the outcome D9 exists to prevent, arriving on one platform only.
+  // Asking `classifyWatchUrl` instead means a reel takes this branch and a carousel, a profile or a
+  // photo post does not — each keeps the routing it has today.
+  if (isWatchableVideoHost(url)) {
+    if (reference && source) return 'asked'
+    if (source && !reference) return 'unresolved'
+    return 'reference_routed'
+  }
+  // Recognised as video but no adapter can read it (Vimeo). Never a source, whatever was said.
+  if (isVideoHost(url)) return 'reference_routed'
+
   if (reference && source) return 'asked'
   if (reference) return 'reference_routed'
   return 'unresolved'
@@ -1160,6 +1203,22 @@ async function executeResearchTopic(
       forcedNews: detection?.timeWordsPresent === true,
       now,
     },
+    // ENG-568 — a pasted TikTok / reel / YouTube link becomes a source through the watch path.
+    // Keyed on the turn's own identity so a replay of this call recomputes the same per-video dedupe
+    // id and the credit guard absorbs the second attempt. The durable twin builds the same reader
+    // from the effect's idempotency key.
+    videoReader: createOperatorVideoReader({
+      serviceClient,
+      workspaceId,
+      actorUserId: userId,
+      idempotencyKey: context?.agentTaskId && context?.toolCallId
+        ? `research:${context.agentTaskId}:${context.toolCallId}`
+        : randomUUID(),
+      // The SAME object `watch_video` increments, so one turn has one video budget however the
+      // watches were reached. Without this the reader's cap is per research CALL and the agent loop
+      // can make many of them in one message.
+      ...(context?.urls ? { turnUrls: context.urls } : {}),
+    }),
   })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
@@ -3784,7 +3843,6 @@ export async function executeWatchVideo(
 
   // 3. Watch it. The ENTIRE post-charge region is refund-guarded in ONE try/catch: an unavailable
   //    video, a vendor error, a too-large clip, or a timeout all refund the just-charged credits.
-  let tmpDir: string | null = null
   try {
     let analysis: WatchVideoAnalysis
     // For an upload the identity IS the workspace path — never the signed URL, whose token must not
@@ -3814,41 +3872,23 @@ export async function executeWatchVideo(
         bytes = await downloadUploadedVideo(serviceClient, uploaded.path)
       }
       analysis = await analyzeVideoBytes({ bytes }, focus)
-    } else if (target!.platform === 'youtube') {
-      // YouTube is watched by URL: Gemini fetches it (AI Studio pin). Nothing is downloaded here.
-      analysis = await analyzeYouTubeVideo(target!.url, focus)
     } else {
-      // TikTok / Instagram: the bytes come to us, behind the acquisition module's host allowlists
-      // and streaming byte cap, and go to Gemini as base64 on the Vertex pin (ENG-565).
-      tmpDir = await mkdtemp(joinPath(tmpdir(), 'a47-watch-'))
-      const acquired = await acquireSocialVideo(target!, {
-        destDir: tmpDir,
-        maxBytes: MAX_SOURCE_VIDEO_BYTES,
-        sink: { service: serviceClient, workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId },
+      // ENG-568 — the SHARED runner. `watch_video` and the operator-video source adapter watch a URL
+      // through one implementation, so the analysis the chat shows and the transcript a piece cites
+      // can never come from two different code paths.
+      const watched = await watchVideoTarget(target!, {
+        serviceClient,
+        workspaceId: scoped.workspaceId,
+        actorUserId: scoped.actorUserId,
+        ...(focus ? { focus } : {}),
       })
-      if (!acquired.ok) {
-        // `indeterminate` is the Apify RUN's state, already flagged for review by the acquisition
-        // module; the credits are for a read that did not happen, so they go back like any failure.
-        throw new WatchVideoError(acquired.code === 'indeterminate' ? 'vendor_error' : acquired.code, acquired.reason)
-      }
-      const transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
-      if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
-
-      let bytes: Buffer
-      if (transport.kind === 'shrink') {
-        // Node-only module (ffmpeg), reached by dynamic import so the workflow-safe registry's static
-        // graph never sees it — the same port shape `clip-reel-port.ts` uses.
-        const { prepareVideoForAnalysis } = await import('./prepare-video')
-        bytes = (await prepareVideoForAnalysis(acquired.path)).bytes
-      } else {
-        bytes = await readFile(acquired.path)
-      }
-      analysis = await analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript }, focus)
-      sourceUrl = acquired.sourceUrl
+      analysis = watched.analysis
+      sourceUrl = watched.sourceUrl
+      platform = watched.platform
       platformMeta = {
-        ...(acquired.authorHandle ? { author: acquired.authorHandle } : {}),
-        ...(acquired.caption ? { caption: acquired.caption } : {}),
-        ...(acquired.durationSeconds ? { duration_seconds: Math.round(acquired.durationSeconds) } : {}),
+        ...(watched.author ? { author: watched.author } : {}),
+        ...(watched.caption ? { caption: watched.caption } : {}),
+        ...(watched.durationSeconds ? { duration_seconds: Math.round(watched.durationSeconds) } : {}),
       }
     }
 
@@ -3880,11 +3920,9 @@ export async function executeWatchVideo(
         ? `${e.message} The credits were refunded.`
         : `The video analysis failed (${(e as Error).message}). The credits were refunded.`
     return { success: false, error: message }
-  } finally {
-    // The downloaded source is transient by design (D12: bytes are never kept). Never let cleanup
-    // mask the real outcome.
-    if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined)
   }
+  // The downloaded source is transient by design (plan D12: bytes are never kept). Its temp
+  // directory is removed inside `watchVideoTarget`, which owns the download.
 }
 
 /**
