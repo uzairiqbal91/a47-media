@@ -33,8 +33,6 @@ const PREVIEW_COUNT = 3
 
 export interface RoutineChangeHistoryProps {
   entries: RoutineChangeEntry[]
-  /** Written before ENG-560 shipped, so an empty list needs a different sentence. */
-  routineCreatedAt?: string | null
 }
 
 function whenLabel(iso: string): string {

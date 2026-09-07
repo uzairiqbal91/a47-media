@@ -201,6 +201,13 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
 
   return {
     ...fresh,
+    // ⚠ RESET EXPLICITLY. `draftFromContext` reads both of these from the CONTEXT rather than the
+    // routine, so they are identical in its fresh and edit branches and `{ ...context, routine:
+    // null }` carried them straight through. The confirm dialog says "every answer goes back to its
+    // default" and names exactly two exceptions; the beat going stale is the case the button exists
+    // for, and a client who pressed it found their old beat still typed in on step 1.
+    primaryBeats: [],
+    offLimitsExtra: '',
     // Carried, not defaulted. See the docblock — this list is a licence record.
     clearedFootage: current?.clearedFootage ?? [],
     // A hand-added publication survives; the SUGGESTED ones go back to the default tick set, which
@@ -283,8 +290,11 @@ export function draftToRequestBody(
     primary_beats: draft.primaryBeats,
     suggestion_feed_urls: draft.suggestionFeedUrls,
     custom_feed_ids: draft.customFeedIds,
-    // ENG-560 — always present, so the `.strict()` schema sees the same key set either way and a
-    // reset that fails to reach the server fails loudly rather than saving as an ordinary edit.
+    // ENG-560 — always present so the `.strict()` schema sees the same key set either way.
+    //
+    // It does NOT fail loudly when absent: the route's `z.boolean().optional().default(false)`
+    // parses a body without the key and records an ordinary edit. Said plainly because the previous
+    // wording claimed a guarantee the schema does not give.
     was_reset: options.wasReset === true,
   }
 }

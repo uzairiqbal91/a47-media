@@ -185,10 +185,14 @@ export async function loadRoutineSetupContext(
     getCurrentLiveVersion(client, { workspaceId }),
   ])
 
-  const instagram = await readInstagramConnection(client, workspaceId)
-  // Sequential and only when there is a routine: the id comes from the read above, and a workspace
-  // with no routine has no history by definition.
-  const history = routine ? await listRoutineChanges(client, routine.id) : []
+  // The history's only dependency is `routine.id`, which the `Promise.all` above already resolved —
+  // it does not depend on the Instagram read, and running them in series added two serial hops to
+  // every settings load, including the reload `addFeed` performs while the client is on step 2 with
+  // no history on screen.
+  const [instagram, history] = await Promise.all([
+    readInstagramConnection(client, workspaceId),
+    routine ? listRoutineChanges(client, routine.id) : Promise.resolve([]),
+  ])
   const suggestionSlugs = new Map<string, WorkspaceFeedSource>()
   for (const feed of feeds) suggestionSlugs.set(feed.source_slug, feed)
 
@@ -416,6 +420,13 @@ export async function saveRoutineSetup(
       eventType: 'routine_reset',
       actorKind: 'human',
       actorUserId: params.actorUserId,
+      // CLIENT-ASSERTED, and recorded as such. Nothing on the server observes that the interview
+      // was run from the top — the flag is a boolean in a request body, so `curl` can stamp "setup
+      // was run again" onto an ordinary one-field edit of a table whose purpose is to make an
+      // unattended agent auditable. Marking the claim is the honest floor; deriving it server-side
+      // (comparing the incoming answers against ROUTINE_DEFAULTS) is the real fix and is not this
+      // change.
+      payload: { source: 'client_asserted' },
     })
   }
 
@@ -455,6 +466,34 @@ export async function saveRoutineSetup(
     actorUserId: params.actorUserId,
     actorDisplayName: params.actorDisplayName ?? null,
   })
+
+  // ENG-560 review finding — FEEDS ARE THE CHANGE ANDRE ASKED ABOUT.
+  //
+  // The history panel says "every setting you change is listed here", and `applyFeedDelta` wrote
+  // nothing to it. A client who added two publications and dropped one opened the history and read
+  // "No changes recorded yet" — about the exact action they had just taken, and the one the whole
+  // unit was built for ("if I want to add sources or take out sources").
+  //
+  // One row for the whole delta rather than one per feed: adding four publications in a single save
+  // is one decision a client made, and four lines would bury the deadline change beside it. The
+  // migration header already names `'feeds'` as an example field value; this is what writes it.
+  const effectiveFeedChanges = feedChanges.filter((change) => change.action !== 'failed')
+  if (effectiveFeedChanges.length > 0) {
+    await recordRoutineChanges(client, {
+      routineId: upserted.routine.id,
+      workspaceId: params.workspaceId,
+      eventType: 'setting_changed',
+      actorKind: 'human',
+      actorUserId: params.actorUserId,
+      changes: [
+        {
+          field: 'feeds',
+          before: null,
+          after: effectiveFeedChanges.map((change) => `${change.action}: ${change.name}`),
+        },
+      ],
+    })
+  }
 
   return { ok: true, routine: upserted.routine, feedChanges, guideline, primaryBeats }
 }

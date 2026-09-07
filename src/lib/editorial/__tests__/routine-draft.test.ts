@@ -400,6 +400,24 @@ describe('draftForStartOver', () => {
     expect(draft.offLimits).toEqual(offLimitsSchema.parse({}))
   })
 
+  it('RESETS the beat — the stale beat is the case the button exists for', () => {
+    // Review finding: `primaryBeats` is read from the CONTEXT in both branches of
+    // `draftFromContext`, so `{ ...context, routine: null }` carried it straight through. The
+    // confirm dialog says every answer goes back to its default and names two exceptions; this was
+    // a silent third.
+    const ctx = context({ routine: routine(), primaryBeats: ['UAE business', 'fintech'] })
+
+    expect(draftFromContext(ctx).primaryBeats).toEqual(['UAE business', 'fintech'])
+    expect(draftForStartOver(ctx).primaryBeats).toEqual([])
+  })
+
+  it('RESETS the off-limits free text for the same reason', () => {
+    const ctx = context({ routine: routine(), offLimitsExtra: 'nothing about our funding' })
+
+    expect(draftFromContext(ctx).offLimitsExtra).toBe('nothing about our funding')
+    expect(draftForStartOver(ctx).offLimitsExtra).toBe('')
+  })
+
   it('is not the same thing as the edit draft — otherwise it would reset nothing', () => {
     const ctx = context({ routine: routine({ max_pieces: 9 }) })
 

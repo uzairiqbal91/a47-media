@@ -56,8 +56,11 @@ describe('upsertRoutine', () => {
     const routine = created(await upsertRoutine(fakeClient(db), 'ws-fresh', {}, STAFF))
 
     expect(routine.timezone).toBe(ROUTINE_DEFAULTS.timezone)
-    expect(routine.morning_time).toBe(ROUTINE_DEFAULTS.morning_time)
-    expect(routine.deadline_time).toBe(ROUTINE_DEFAULTS.deadline_time)
+    // WITH seconds. Postgres reads a `time` column back as `HH:MM:SS` whatever was written, and the
+    // fake now does the same — the difference `ROUTINE_DEFAULTS` does not carry, and the one that
+    // made ENG-560's no-op-save guarantee testable in the first place.
+    expect(routine.morning_time).toBe(`${ROUTINE_DEFAULTS.morning_time}:00`)
+    expect(routine.deadline_time).toBe(`${ROUTINE_DEFAULTS.deadline_time}:00`)
     expect(routine.max_pieces).toBe(ROUTINE_DEFAULTS.max_pieces)
     expect(routine.silence_cap).toBe(ROUTINE_DEFAULTS.silence_cap)
     expect(routine.off_limits).toEqual(ROUTINE_DEFAULTS.off_limits)

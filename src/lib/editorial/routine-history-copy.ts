@@ -33,6 +33,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   platforms: 'Where it posts',
   scan_platforms: 'Which sites it scans for trends',
   cleared_footage_accounts: 'Instagram accounts we may use clips from',
+  feeds: 'Publications this newsroom reads',
   'format_preferences.prefer_clip_reel': 'Prefer video reels',
   'off_limits.war_conflict': 'Off limits — war and conflict',
   'off_limits.politics_elections': 'Off limits — politics and elections',

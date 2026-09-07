@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import type { EditorialRoutineRow, Json } from '@/types/database'
+import type {
+  EditorialRoutineEventInsert,
+  EditorialRoutineRow,
+  Json,
+} from '@/types/database'
 
 import { MERGED_JSONB_COLUMNS, type RoutineEventActorKind, type RoutineEventType } from './types'
 
@@ -88,9 +92,27 @@ const NOT_A_SETTING = new Set([
  */
 const ABSENT = '\u0000undefined'
 
+/**
+ * `08:30:00` and `08:30` are the same time, and the row and the form disagree about which.
+ *
+ * ⚠ THIS IS THE WHOLE NO-OP GUARANTEE. `morning_time` and `deadline_time` are `time`, `slot_times`
+ * is `time[]`, and Postgres reads them back WITH seconds — verified against production:
+ * `10:00:00`, `{13:00:00,17:00:00,21:00:00}`. The setup screen renders and submits `HH:MM`
+ * (`displayTime` strips the seconds, because an `<input type="time">` cannot parse them).
+ *
+ * So a raw comparison sees a change in all three on EVERY save. A client who opened their settings
+ * and pressed Save without touching anything got three rows reading "What time the card arrives:
+ * was 08:30, now 08:30" — `valueLabel` slices both sides for display, so the history contradicted
+ * itself on its own line. Forever, because the column always reads back with seconds.
+ */
+function canonicalTime(value: string): string {
+  return /^\d{2}:\d{2}(:\d{2})?$/.test(value) ? value.slice(0, 5) : value
+}
+
 function canonical(value: SettingValue): string {
   if (value === undefined) return ABSENT
   return JSON.stringify(value, (_key, inner) => {
+    if (typeof inner === 'string') return canonicalTime(inner)
     if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
       return Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
     }
@@ -117,6 +139,40 @@ function asJson(value: SettingValue): Json | null {
  * OLD row against what the row is about to BECOME, not against the raw patch. A patch key whose
  * value already equals the stored one produces nothing.
  */
+
+/**
+ * What a history row may KEEP of a value.
+ *
+ * `cleared_footage_accounts` is the §8 licence record. Its `permission_note` is free text a human
+ * wrote about how consent was obtained — "DM from the owner, 4 Sept", potentially naming a person
+ * or quoting a message — and `added_by` is a user id.
+ *
+ * Storing the column whole put that in a SECOND permanent append-only table with its own lifetime,
+ * and `listRoutineChanges` selects `before`/`after`, so it also reached the browser on every
+ * settings load. `valueLabel` declining to RENDER the notes ("2 accounts") is a display choice; it
+ * does nothing about either.
+ *
+ * So the projection happens at the WRITE. Handles and the two permission flags are what a history
+ * line is about — "we stopped watching @x", "we may no longer use @y's clips" — and the note itself
+ * lives on the routine, where it is the record it was written to be.
+ */
+function redactForHistory(column: string, value: Json | null): Json | null {
+  if (column !== 'cleared_footage_accounts' || !Array.isArray(value)) return value
+
+  return value.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry
+    const account = entry as Record<string, Json>
+    return {
+      handle: typeof account.handle === 'string' ? account.handle : null,
+      read_for_ideas: account.read_for_ideas ?? null,
+      clips_allowed: account.clips_allowed ?? null,
+      // Whether a note EXISTS is the auditable fact; its text is not.
+      has_permission_note:
+        typeof account.permission_note === 'string' && account.permission_note.trim().length > 0,
+    } as Json
+  }) as Json
+}
+
 export function diffRoutineSettings(
   existing: EditorialRoutineRow,
   update: Record<string, unknown>,
@@ -147,7 +203,11 @@ export function diffRoutineSettings(
     }
 
     if (sameValue(stored, incoming as SettingValue)) continue
-    changes.push({ field: column, before: asJson(stored), after: asJson(incoming as SettingValue) })
+    changes.push({
+      field: column,
+      before: redactForHistory(column, asJson(stored)),
+      after: redactForHistory(column, asJson(incoming as SettingValue)),
+    })
   }
 
   // Stable output so a test can assert a list rather than a set, and so the history reads in the
@@ -193,6 +253,11 @@ export async function listRoutineChanges(
     .select('id, event_type, field, before, after, actor_kind, actor_user_id, created_at')
     .eq('routine_id', routineId)
     .order('created_at', { ascending: false })
+    // Every row from one save shares `created_at` — it is the transaction timestamp, and
+    // `recordRoutineChanges` writes the batch in a single insert. Without a tiebreaker Postgres may
+    // return them in any order, which discards the deliberate sort in `diffRoutineSettings` and
+    // makes the same save read differently on each reload.
+    .order('field', { ascending: true })
     .limit(limit)
 
   if (error) {
@@ -287,7 +352,11 @@ export async function recordRoutineChanges(
 
   // A whole-row event (`routine_created`, `routine_reset`) carries no field and must still write
   // one row; a `setting_changed` call with an empty diff must write none.
-  const rows =
+  // Typed against the TABLE. The Insert type existed with zero callers, so nothing checked these
+  // literals against the columns — and with the migration unapplied the insert fails, the error is
+  // swallowed by design, and the screen shows "No changes recorded yet" forever. A renamed column
+  // would have looked identical.
+  const rows: EditorialRoutineEventInsert[] =
     changes.length > 0
       ? changes.map((change) => ({
           routine_id: routineId,

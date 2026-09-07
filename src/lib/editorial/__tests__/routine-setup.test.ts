@@ -677,6 +677,34 @@ describe('saveRoutineSetup records a reset', () => {
     })
   })
 
+  it('RECORDS A FEED CHANGE — the thing the history panel was built for', async () => {
+    // Review finding: `applyFeedDelta` wrote nothing to the history, so a client who added a
+    // publication read "No changes recorded yet" about the action they had just taken.
+    vi.mocked(addWorkspaceFeed).mockResolvedValue({
+      ok: true,
+      feed: { id: 'f-new', name: KT.name },
+    } as never)
+    const { client, inserts } = fakeClient()
+
+    await saveRoutineSetup(client, {
+      workspaceId: WS,
+      actorUserId: ACTOR,
+      routine: patch(),
+      primaryBeats: [],
+      offLimitsExtra: null,
+      suggestionFeedUrls: [KT.feedUrl],
+      customFeedIds: [],
+    })
+
+    const rows = inserts
+      .filter((entry) => entry.table === 'editorial_routine_events')
+      .flatMap((entry) => entry.rows)
+    const feedRow = rows.find((row) => row.field === 'feeds')
+
+    expect(feedRow, 'no feeds row was written').toBeDefined()
+    expect(String(feedRow!.after)).toContain(KT.name)
+  })
+
   it('writes NO marker for an ordinary edit', async () => {
     const { client, inserts } = fakeClient()
 

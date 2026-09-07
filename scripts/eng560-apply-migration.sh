@@ -22,7 +22,10 @@ case "${1:-verify}" in
     VAR=SUPABASE_STAGING_DB_URL; EXPECT_CLUSTER='aws-0-'; LABEL=staging ;;
 esac
 
-DSN="$(grep -E "^${VAR}=" .env.local | head -1 | cut -d= -f2- | tr -d '"'"'"'')"
+# `|| true` is load-bearing under `set -euo pipefail`: a missing variable makes `grep` exit 1,
+# `pipefail` propagates it, and the script died HERE — before the friendly message below could
+# print. The operator of a script whose whole purpose is explicit targeting got a silent exit 1.
+DSN="$(grep -E "^${VAR}=" .env.local 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"'' || true)"
 if [ -z "$DSN" ]; then echo "$VAR not found in .env.local" >&2; exit 1; fi
 
 # The clusters genuinely differ — staging answers on aws-0, production on aws-1. Refuse outright

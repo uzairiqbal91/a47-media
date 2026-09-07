@@ -72,6 +72,46 @@ describe('diffRoutineSettings records what CHANGED, not what was submitted', () 
     expect(diffRoutineSettings(existing, update)).toEqual([])
   })
 
+  it('TREATS 08:30:00 AND 08:30 AS THE SAME TIME — the no-op guarantee lives here', () => {
+    // Review finding, verified against production: `morning_time`/`deadline_time` are `time` and
+    // `slot_times` is `time[]`, so Postgres reads them back WITH seconds (`10:00:00`,
+    // `{13:00:00,17:00:00,21:00:00}`) while the setup screen submits `HH:MM` — `displayTime` strips
+    // them because an `<input type="time">` cannot parse them.
+    //
+    // Without normalisation every save recorded three "changed" rows, and `valueLabel` sliced both
+    // sides for display, so the history read "was 08:30, now 08:30". Forever.
+    const existing = routineRow({
+      morning_time: '08:30:00',
+      deadline_time: '11:00:00',
+      slot_times: ['13:00:00', '17:00:00', '21:00:00'],
+    })
+
+    const changes = diffRoutineSettings(existing, {
+      updated_by: ACTOR_ID,
+      morning_time: '08:30',
+      deadline_time: '11:00',
+      slot_times: ['13:00', '17:00', '21:00'],
+    })
+
+    expect(changes).toEqual([])
+  })
+
+  it('still sees a REAL time change through the normalisation', () => {
+    const existing = routineRow({ deadline_time: '11:00:00' })
+    const changes = diffRoutineSettings(existing, { deadline_time: '12:00' })
+
+    expect(changes).toEqual([
+      { field: 'deadline_time', before: '11:00:00', after: '12:00' },
+    ])
+  })
+
+  it('sees a reordered slot list, which is a real change', () => {
+    const existing = routineRow({ slot_times: ['13:00:00', '17:00:00'] })
+    const changes = diffRoutineSettings(existing, { slot_times: ['17:00', '13:00'] })
+
+    expect(changes.map((c) => c.field)).toEqual(['slot_times'])
+  })
+
   it('names the one setting that moved, with both values', () => {
     const changes = diffRoutineSettings(routineRow(), {
       updated_by: ACTOR_ID,
@@ -237,8 +277,15 @@ describe('recordRoutineChanges', () => {
 })
 
 describe('a failed history write never fails the save it describes', () => {
-  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-  afterEach(() => consoleError.mockClear())
+  // Installed per test and RESTORED. It used to sit in the describe body, so it was installed when
+  // vitest collected the file — silencing `console.error` for every earlier test in it, and leaving
+  // any call they made on the spy when the first assertion below ran. That assertion could pass
+  // with the logging removed from `recordRoutineChanges` entirely.
+  let consoleError: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => consoleError.mockRestore())
 
   it('returns false and logs when the insert errors', async () => {
     const exploding = {

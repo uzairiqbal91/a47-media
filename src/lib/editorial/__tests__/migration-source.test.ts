@@ -108,9 +108,15 @@ describe('the editorial migrations', () => {
     }
   })
 
-  it('records that the SELECT policies are intentionally inert behind the REVOKE', () => {
+  it.each(MIGRATION_PATHS)('%s records that its SELECT policies are intentionally inert', (file) => {
     // Otherwise the next reader "fixes" the apparent contradiction by adding a grant.
-    expect(SQL).toMatch(/INTENTIONALLY INERT while `REVOKE ALL` stands/)
+    //
+    // PER FILE. Asserted against the concatenated corpus this was a tautology the moment a second
+    // migration arrived: the new file words the note differently and does not match, but the test
+    // was green because `20260905_01`'s text satisfied it. The guard the docblock says protects the
+    // seventh table protected only the first six.
+    const text = fs.readFileSync(file, 'utf8')
+    expect(text).toMatch(/INTENTIONALLY INERT|intentionally INERT/)
   })
 
   it('declares the three unique claims the crons insert against', () => {
