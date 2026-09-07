@@ -7,11 +7,12 @@
  * did not help. So the partition is done here, in words, instead of being left to the model.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
 
 const visionMock = vi.fn()
 vi.mock('@/lib/ai/openrouter', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/openrouter')>()
-  return { ...actual, callOpenRouterVision: (...a: unknown[]) => visionMock(...a) }
+  return { ...actual, callOpenRouterVisionWithFinishReason: (...a: unknown[]) => visionMock(...a) }
 })
 
 import {
@@ -24,12 +25,16 @@ import {
 const MERDEKA = JSON.stringify({
   palette: ['#E8452C', '#F5A524', '#2B3FA0'],
   typography: 'heavy condensed sans, all caps, headline across the upper third',
-  composition: 'full-height figure occupying the centre, landmarks massed along the lower third',
+  composition: 'a full-height mass at centre, a dense band of forms across the lower third',
   treatment: 'cutout collage with halftone texture and light leaks',
   excluded_subjects: ['Petronas Towers', 'KL Tower', 'lion dance mask', 'man in red shirt'],
 })
 
 const bytes = (seed: string) => Buffer.from(seed.repeat(8))
+
+function visionOk(content: string, finishReason: string | null = 'stop'): OpenRouterCompletion {
+  return { content, finishReason, model: 'test', usage: null }
+}
 
 beforeEach(() => {
   visionMock.mockReset()
@@ -38,7 +43,7 @@ beforeEach(() => {
 
 describe('describeStyleReference', () => {
   it('returns the style axes and the subjects to exclude', async () => {
-    visionMock.mockResolvedValue(MERDEKA)
+    visionMock.mockResolvedValue(visionOk(MERDEKA))
     const d = await describeStyleReference(bytes('a'), 'image/png')
     expect(d.palette).toEqual(['#E8452C', '#F5A524', '#2B3FA0'])
     expect(d.typography).toContain('condensed')
@@ -47,8 +52,14 @@ describe('describeStyleReference', () => {
     expect(d.descriptionFailed).toBeUndefined()
   })
 
+  it('asks for the vision default token budget, not a cap that truncates the JSON', async () => {
+    visionMock.mockResolvedValue(visionOk(MERDEKA))
+    await describeStyleReference(bytes('a'), 'image/png')
+    expect(visionMock.mock.calls[0][3]).toMatchObject({ maxTokens: 4096 })
+  })
+
   it('pays for ONE vision call when every slide carries the same reference', async () => {
-    visionMock.mockResolvedValue(MERDEKA)
+    visionMock.mockResolvedValue(visionOk(MERDEKA))
     const ref = bytes('same')
     // Nine slides, started concurrently, exactly as a nine-slide carousel renders.
     await Promise.all(Array.from({ length: 9 }, () => describeStyleReference(ref, 'image/png')))
@@ -56,7 +67,7 @@ describe('describeStyleReference', () => {
   })
 
   it('describes two different references separately', async () => {
-    visionMock.mockResolvedValue(MERDEKA)
+    visionMock.mockResolvedValue(visionOk(MERDEKA))
     await describeStyleReference(bytes('one'), 'image/png')
     await describeStyleReference(bytes('two'), 'image/png')
     expect(visionMock).toHaveBeenCalledTimes(2)
@@ -71,7 +82,7 @@ describe('describeStyleReference', () => {
   })
 
   it('does not cache a failure — a transient outage must not disable description', async () => {
-    visionMock.mockRejectedValueOnce(new Error('blip')).mockResolvedValue(MERDEKA)
+    visionMock.mockRejectedValueOnce(new Error('blip')).mockResolvedValue(visionOk(MERDEKA))
     const ref = bytes('retry')
     const first = await describeStyleReference(ref, 'image/png')
     expect(first.descriptionFailed).toBe(true)
@@ -81,9 +92,43 @@ describe('describeStyleReference', () => {
   })
 
   it('treats unparseable output as a failure rather than an empty style', async () => {
-    visionMock.mockResolvedValue('not json at all')
+    visionMock.mockResolvedValue(visionOk('not json at all'))
     const d = await describeStyleReference(bytes('junk'), 'image/png')
     expect(d.descriptionFailed).toBe(true)
+  })
+
+  it('refuses a length stop before parsing, even when the fragment looks like JSON', async () => {
+    visionMock.mockResolvedValue(visionOk(MERDEKA, 'length'))
+    const d = await describeStyleReference(bytes('cut'), 'image/png')
+    expect(d.descriptionFailed).toBe(true)
+    expect(d.summary).toBe('')
+  })
+
+  it('treats palette-only with no excluded subjects as a truncated failure, not a style', async () => {
+    visionMock.mockResolvedValue(visionOk(JSON.stringify({
+      palette: ['#18233c', '#2d4263', '#9fb4c7'],
+      typography: '',
+      composition: '',
+      treatment: '',
+      excluded_subjects: [],
+    })))
+    const d = await describeStyleReference(bytes('palette'), 'image/png')
+    expect(d.descriptionFailed).toBe(true)
+    expect(d.summary).toBe('')
+  })
+
+  it('still accepts an abstract field that has composition but no subjects', async () => {
+    visionMock.mockResolvedValue(visionOk(JSON.stringify({
+      palette: ['#111111'],
+      typography: '',
+      composition: 'full-bleed field, no divisions',
+      treatment: 'flat colour',
+      excluded_subjects: [],
+    })))
+    const d = await describeStyleReference(bytes('field'), 'image/png')
+    expect(d.descriptionFailed).toBeUndefined()
+    expect(d.composition).toContain('full-bleed')
+    expect(d.excludedSubjects).toEqual([])
   })
 })
 
@@ -92,7 +137,7 @@ describe('formatStyleReferenceDescription', () => {
     summary: '',
     palette: ['#E8452C'],
     typography: 'heavy condensed sans',
-    composition: 'figure centre, landmarks lower third',
+    composition: 'figure centre, a dense band of forms across the lower third',
     treatment: 'cutout collage',
     excludedSubjects: ['Petronas Towers', 'lion dance mask'],
   }
@@ -108,7 +153,7 @@ describe('formatStyleReferenceDescription', () => {
     const text = formatStyleReferenceDescription(full)
     expect(text).toContain('#E8452C')
     expect(text).toContain('heavy condensed sans')
-    expect(text).toContain('landmarks lower third')
+    expect(text).toContain('dense band of forms')
     expect(text).toContain('cutout collage')
   })
 
