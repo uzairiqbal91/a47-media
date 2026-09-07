@@ -58,6 +58,7 @@ export async function distillRejectionToRule(
         maxTokens: 256,
         timeout: 15_000,
         maxRetries: 1,
+        tag: 'learning.propose-rule',
       },
     )
     return parseProposedRule(response, reason)

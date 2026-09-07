@@ -1,4 +1,5 @@
-import { callOpenRouter, HAIKU_MODEL, parseAIResponse } from './openrouter'
+import { callOpenRouter, parseAIResponse } from './openrouter'
+import { SMALL_JOB_MODEL } from './text-models'
 
 const CLASSIFIER_SYSTEM_PROMPT = `You are a news article classifier. Given an article title and summary, return a JSON array of 5-10 lowercase topic tags.
 
@@ -14,7 +15,7 @@ Rules:
 - Include at least one interest category tag when applicable`
 
 /**
- * Classifies a news article into topic tags using Claude Haiku.
+ * Classifies a news article into topic tags using the small-job model (see `text-models.ts`).
  * Returns both preset interest labels and open-vocabulary tags.
  * Returns empty array on any error (silent degradation).
  * Single retry (maxRetries: 1) to preserve timeout budget.
@@ -29,11 +30,13 @@ export async function classifyArticleTopics(title: string, summary: string | nul
       CLASSIFIER_SYSTEM_PROMPT,
       content,
       {
-        model: HAIKU_MODEL,
+        // ENG-571 — 1.23x faster, 0.36x the cost, 100% valid tag arrays (n=25).
+        model: SMALL_JOB_MODEL,
         temperature: 0,
         maxTokens: 500,
         timeout: 10_000,
         maxRetries: 1,
+        tag: 'classify.article-topics',
       }
     )
 

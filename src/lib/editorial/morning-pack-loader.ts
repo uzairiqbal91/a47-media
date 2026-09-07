@@ -2,6 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
 import { scanTrendingForWorkspace } from '@/lib/agent/scan-trending-service'
+import {
+  SCAN_PLATFORMS,
+  SCAN_PLATFORM_SPECS,
+  type ScanPlatform,
+} from '@/lib/agent/scan-trending'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
@@ -18,6 +23,7 @@ import {
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import type { DailyPlanItemRow, EditorialRoutineRow } from '@/types/database'
 
+import type { MorningFeedRead, MorningUnsearchedPlatform } from './morning-pack'
 import {
   CANDIDATE_SUMMARY_CHARS,
   CANDIDATE_WINDOW_HOURS,
@@ -198,7 +204,29 @@ export async function assembleMorningPack(
       .length,
   }
 
+  // ENG-556 — what each feed actually contributed. Counted from the articles already in hand, so
+  // this costs no extra read; built from the FEED list rather than the article list so a feed that
+  // returned nothing still appears as 0. A missing row explains nothing; a zero explains a lot.
+  const articlesPerSlug = new Map<string, number>()
+  for (const article of articles) {
+    // `source` is nullable on the row. A story with no source cannot be attributed to a feed, so it
+    // is left out of the per-feed counts rather than invented into one.
+    if (!article.source) continue
+    articlesPerSlug.set(article.source, (articlesPerSlug.get(article.source) ?? 0) + 1)
+  }
+  const feedsRead: MorningFeedRead[] = enabledFeeds.map((feed) => ({
+    name: feed.name,
+    slug: feed.source_slug,
+    articles: articlesPerSlug.get(feed.source_slug) ?? 0,
+    status: feed.last_fetch_status ?? null,
+  }))
+  // ⚠ Derived from the RAW read, not from `candidates`: the candidate list drops rows with no url
+  // or title, so deriving it there would let the receipt name a count as "its ceiling" that is
+  // several below the actual ceiling. The two halves of that sentence have to come from one array.
+  const candidatesCapped = articles.length >= MAX_CANDIDATES
+
   const scans = await runScans(client, { routine, planId, attempt })
+  const unsearchedPlatforms = describeUnsearchedPlatforms(routine.scan_platforms ?? [])
 
   const clearedAccounts = clearedAccountsOf(routine)
 
@@ -232,6 +260,9 @@ export async function assembleMorningPack(
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
     candidates,
+    feedsRead,
+    unsearchedPlatforms,
+    candidatesCapped,
     // Trending topics first, then what the watched accounts posted. One list because they are the
     // same KIND of thing — chatter that may steer a pick and may never be its source — and the
     // prompt, the validator and `SOCIAL_HOST_SUFFIXES` already treat that kind correctly.
@@ -295,16 +326,32 @@ async function runScans(
     })
 
     if (!outcome.ok) {
-      summaries.push({ platform, status: `error:${outcome.reason}`, note: outcome.message })
+      summaries.push({
+        platform,
+        platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
+        status: `error:${outcome.reason}`,
+        note: outcome.message,
+      })
       continue
     }
     if (outcome.charged) creditsCharged += 1
 
     summaries.push({
       platform,
+      // ENG-556 — recorded, not re-derived. The card cannot import `SCAN_PLATFORM_SPECS` (that
+      // module pulls in OpenRouter and `node:crypto`), and title-casing the platform key on the
+      // client produced "Tiktok" and "Linkedin" beside the correct labels in the same block.
+      platform_label: outcome.result.platform_label,
       status: outcome.result.status,
       topics_found: outcome.result.topics.length,
-      note: outcome.result.unreadable_reason,
+      // `unreadable_reason` on `platform_unreadable`; on `uncorroborated` the count of topics the
+      // scan found and could not evidence, which is what stops "read, nothing trending" being said
+      // about a platform that was not quiet.
+      note:
+        outcome.result.unreadable_reason
+        ?? (outcome.result.discarded_uncorroborated
+          ? `${outcome.result.discarded_uncorroborated} topic(s) had no post behind them`
+          : undefined),
     })
 
     for (const topic of outcome.result.topics) {
@@ -360,6 +407,9 @@ async function loadWatchedAccountLeads(
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
+        // ENG-556 records a label on every summary; the card renders it verbatim rather
+        // than title-casing the key, which would put "Instagram_watch" on a screen.
+        platform_label: 'Watched accounts',
         status: 'accounts_unreadable',
         topics_found: 0,
         note: 'the saved list of watched accounts could not be read',
@@ -371,7 +421,12 @@ async function loadWatchedAccountLeads(
     return {
       leads: [],
       vendorCalls: 0,
-      summary: { platform: 'instagram_watch', status: 'no_accounts', topics_found: 0 },
+      summary: {
+        platform: 'instagram_watch',
+        platform_label: 'Watched accounts',
+        status: 'no_accounts',
+        topics_found: 0,
+      },
     }
   }
 
@@ -384,6 +439,7 @@ async function loadWatchedAccountLeads(
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
+        platform_label: 'Watched accounts',
         status: 'not_read_for_ideas',
         topics_found: 0,
         note: `${accounts.length} cleared account(s), none ticked "read for ideas"`,
@@ -450,6 +506,7 @@ async function loadWatchedAccountLeads(
     vendorCalls: polled.length,
     summary: {
       platform: 'instagram_watch',
+      platform_label: 'Watched accounts',
       status: posts.length > 0 ? 'found' : 'nothing_found',
       topics_found: leads.length,
       note: `read ${polled.length} watched account(s)`,
@@ -471,6 +528,37 @@ async function withCap<T>(work: Promise<T[]>[], budgetMs: number): Promise<T[][]
     timer.unref?.()
   })
   return Promise.all(work.map((one) => Promise.race([one, expiry])))
+}
+
+/**
+ * The platforms this routine did NOT scan this morning, with the reason each one was skipped.
+ *
+ * ENG-556. Two different absences, and the difference is the whole point of the line:
+ *
+ *   * a platform the SPEC says cannot be read (Instagram, TikTok, LinkedIn) — our finding, measured,
+ *     and nothing a client can change;
+ *   * a readable platform the client simply has switched off — theirs to turn back on.
+ *
+ * Reported for every known platform the routine did not run, so "why is there no Instagram
+ * research" is answered on the card instead of in a code comment nobody can reach.
+ */
+function describeUnsearchedPlatforms(
+  scanned: readonly string[],
+): MorningUnsearchedPlatform[] {
+  const ran = new Set(scanned)
+  return SCAN_PLATFORMS.filter((platform) => !ran.has(platform)).map((platform) => {
+    const spec = SCAN_PLATFORM_SPECS[platform]
+    return {
+      platform,
+      label: spec.label,
+      reason:
+        spec.unreadable
+        // Deliberately NOT "switch it on in your settings": `scan_platforms` has no screen. The
+        // chat is the only door, so that is what the sentence points at.
+        ?? `${spec.label} can be scanned. This routine is not set to scan it — ask in the chat to `
+          + 'add it.',
+    }
+  })
 }
 
 /** The last three days of published titles — the repeat gate's evidence, not a preference. */

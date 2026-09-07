@@ -142,6 +142,7 @@ export async function generateGuidedQuestions(
       maxTokens: QUESTION_MAX_TOKENS,
       temperature: QUESTION_TEMPERATURE,
       timeout: MODEL_TIMEOUT_MS,
+      tag: 'onboarding.guided-questions',
     })
   } catch (err) {
     return { status: 'unavailable', reason: `ai error: ${(err as Error).message}` }
@@ -226,6 +227,7 @@ export async function composeGuidedAnswer(
       maxTokens: COMPOSE_MAX_TOKENS,
       temperature: COMPOSE_TEMPERATURE,
       timeout: MODEL_TIMEOUT_MS,
+      tag: 'onboarding.guided-questions',
     })
     const parsed = parseAIResponse<{ text?: unknown }>(aiOutput)
     const text = typeof parsed?.text === 'string' ? parsed.text.trim() : ''
