@@ -301,6 +301,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     transcript: z.string(),
     breakdown: z.string(),
     source_url: z.string(),
+    // ENG-83 — declared HERE and in the safe half below, or the model sees neither. Optional because
+    // a durable replay of a version-1 result carries none of them.
+    platform: z.enum(['youtube', 'tiktok', 'instagram']).optional(),
+    author: z.string().optional(),
+    caption: z.string().optional(),
+    duration_seconds: z.number().int().nonnegative().optional(),
     model: z.string(),
     note: z.string(),
   })),
@@ -823,6 +829,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     transcript: safeText,
     breakdown: safeText,
     source_url: safeUrl,
+    /** ENG-83 — the strict twin of the four fields above. */
+    platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram']))),
+    author: safeOptional(safeStatus),
+    caption: safeOptional(safeText),
+    duration_seconds: safeOptional(safeValue(z.number().int().nonnegative().max(24 * 3600))),
     model: safeStatus,
     note: safeText,
   })),

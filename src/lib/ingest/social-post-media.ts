@@ -1,15 +1,17 @@
 /**
- * Resolve a pasted social POST url to its image, so it can serve as a visual reference (ENG-176 B).
+ * Resolve a pasted social POST url to its media, so the agent can look at it (ENG-176 B, ENG-83).
  *
  * ── The problem this solves ──
  * An operator pastes an Instagram post and says "recreate this style". The agent correctly reaches
  * for `read_image_url`, which magic-byte-checks for raster bytes and gets HTML — Instagram's public
  * endpoint is a login wall — so the reference is unusable and the operator is told to take a
  * screenshot. What the visual-reference case actually needs is not the POST, it is the post's IMAGE.
+ * ENG-83 extends the same idea to VIDEO: a TikTok or a reel is fetched here, as bytes, so
+ * `watch_video` can send them to Gemini (docs/probes/2026-09-07-multimodal-watch).
  *
  * ── Why Apify, and why this is not a new vendor ──
  * This platform already pays for Apify and already has a working integration (`apify.ts`: client,
- * cost caps, webhook, reconciler). Resolving one post's media is a second actor on an account we
+ * cost caps, webhook, reconciler). Resolving one post's media is another actor on an account we
  * already hold, not a new billing relationship or a new credential.
  *
  * ── `.call()` here, when `apify.ts` warns against it ──
@@ -18,14 +20,29 @@
  * client-side poll can only strand a paid run. The objection is to the UNBOUNDED wait, not to the
  * method. A single-post resolve is a ~10-40s job that has to finish INSIDE the chat turn — the turn
  * gate requires the reference to resolve before drafting, so a webhook-and-reconciler design cannot
- * answer the question being asked. So `.call()` is used with an EXPLICIT `waitSecs` well under the
- * route budget, and a run that outlives it is abandoned rather than waited on.
+ * answer the question being asked. So the run is bounded with an EXPLICIT deadline well under the
+ * route budget, and a run that outlives it is aborted rather than waited on.
  *
- * Failure is always a clean `null`: the caller falls back to today's honest "attach a screenshot".
+ * Failure is always a clean value: `null` for the image resolver (the caller falls back to today's
+ * honest "attach a screenshot"), a typed `{ ok: false, code }` for the video acquisition.
  */
 
+import { unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import { isApifyConfigured, fetchDatasetItems, runActorBounded, SINGLE_POST_MAX_CHARGE_USD } from './apify'
-import { isSocialHost } from '@/lib/net/social-hosts'
+import { hostMatchesSuffixes, isSocialHost } from '@/lib/net/social-hosts'
+import { safeFetch } from '@/lib/net/safe-fetch'
+import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
+import {
+  fetchInstagramPostClip,
+  INSTAGRAM_MEDIA_HOST_SUFFIXES,
+  isInstagramPostUrl,
+  recordApifyCost,
+  type CostSink,
+} from '@/lib/clip-reel/fetch-instagram-clip'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { validateYouTubeUrl } from '@/lib/agent/watch-video'
 
 /**
  * Handles single posts by direct URL (Instagram posts, reels, carousels), unlike
@@ -114,3 +131,423 @@ export async function resolveSocialPostMedia(url: string): Promise<SocialPostMed
     return null
   }
 }
+
+/* ────────────────────────── ENG-83: which video links we can watch ────────────────────────── */
+
+export type WatchPlatform = 'youtube' | 'tiktok' | 'instagram'
+
+export type WatchTarget =
+  | {
+      ok: true
+      platform: WatchPlatform
+      /** Normalised URL. For a TikTok short link this is the SHORT link until resolved. */
+      url: string
+      /** A `vm.`/`vt.`/`/t/` TikTok link that must be followed to the real post before anything else. */
+      needsResolve?: boolean
+    }
+  | { ok: false; code: 'invalid_url' | 'bad_host'; message: string }
+
+/** TikTok's own hosts. Subdomain-inclusive like the YouTube set; a lookalike fails closed. */
+export const TIKTOK_HOSTS: ReadonlySet<string> = new Set([
+  'tiktok.com',
+  'www.tiktok.com',
+  'm.tiktok.com',
+  'vm.tiktok.com',
+  'vt.tiktok.com',
+])
+
+/** `/@handle/video/<id>`, `/video/<id>`, `/v/<id>` — one post. A profile or a tag page is not. */
+export function isTikTokPostUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (!TIKTOK_HOSTS.has(parsed.hostname.toLowerCase())) return false
+    return /^\/(?:@[^/]+\/)?(?:video|v)\/\d+/.test(parsed.pathname)
+  } catch {
+    return false
+  }
+}
+
+/** The shapes TikTok's own "Copy link" produces: `vm.`/`vt.` hosts, and `/t/<code>` on the apex. */
+export function isTikTokShortLink(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname.toLowerCase()
+    if (!TIKTOK_HOSTS.has(host)) return false
+    if (host === 'vm.tiktok.com' || host === 'vt.tiktok.com') return parsed.pathname.length > 1
+    return /^\/t\/[^/]+/.test(parsed.pathname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Decide which platform a pasted video link belongs to, for FREE, before any spend. The message on
+ * refusal is operator-facing.
+ */
+export function classifyWatchUrl(raw: string): WatchTarget {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return { ok: false, code: 'invalid_url', message: 'A video URL is required.' }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { ok: false, code: 'invalid_url', message: 'That is not a valid URL.' }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, code: 'invalid_url', message: 'The URL must start with http:// or https://.' }
+  }
+
+  const youtube = validateYouTubeUrl(trimmed)
+  if (youtube.ok) return { ok: true, platform: 'youtube', url: youtube.url }
+
+  const host = parsed.hostname.toLowerCase()
+  if (TIKTOK_HOSTS.has(host)) {
+    if (isTikTokPostUrl(trimmed)) return { ok: true, platform: 'tiktok', url: parsed.toString() }
+    if (isTikTokShortLink(trimmed)) return { ok: true, platform: 'tiktok', url: parsed.toString(), needsResolve: true }
+    return {
+      ok: false,
+      code: 'bad_host',
+      message: 'That is a TikTok profile or page, not one video. Paste the link to a single TikTok video.',
+    }
+  }
+  if (/^(?:www\.|m\.)?instagram\.com$/.test(host.replace(/\.$/, ''))) {
+    if (isInstagramPostUrl(trimmed)) return { ok: true, platform: 'instagram', url: parsed.toString() }
+    return {
+      ok: false,
+      code: 'bad_host',
+      message: 'That is an Instagram profile, not one post. Paste the link to a single reel or post.',
+    }
+  }
+  return {
+    ok: false,
+    code: 'bad_host',
+    message: `Only YouTube, TikTok and Instagram video links can be watched right now (got "${host}").`,
+  }
+}
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+
+/**
+ * Follow a TikTok short link to the post it names. Every hop is re-validated by `safeFetch`, and
+ * the answer counts only if it lands on a TikTok POST — anything else (a profile, an off-host
+ * redirect, a login wall) is null.
+ */
+export async function resolveTikTokShortLink(url: string): Promise<string | null> {
+  if (!isTikTokShortLink(url)) return isTikTokPostUrl(url) ? url : null
+  let finalUrl: string | null = null
+  try {
+    const res = await safeFetch(
+      url,
+      { headers: { 'user-agent': BROWSER_UA, accept: 'text/html' }, signal: AbortSignal.timeout(15_000) },
+      { connectTimeIpCheck: true, maxRedirects: 4, onFinalUrl: (u) => { finalUrl = u } },
+    )
+    await res.body?.cancel().catch(() => undefined)
+  } catch {
+    return null
+  }
+  if (!finalUrl) return null
+  // TikTok appends tracking to the resolved link; keep the path, drop the query.
+  try {
+    const clean = new URL(finalUrl)
+    clean.search = ''
+    clean.hash = ''
+    const cleaned = clean.toString()
+    return isTikTokPostUrl(cleaned) ? cleaned : null
+  } catch {
+    return null
+  }
+}
+
+/* ────────────────────────── ENG-83: fetch one TikTok video through Apify ────────────────────────── */
+
+/** Probe-verified 2026-09-07: `postURLs` + `shouldDownloadVideos` yields the MP4 in the run's KV store. */
+export const TIKTOK_ACTOR = 'clockworks/tiktok-scraper'
+/** The actor REFUSES a cap under $0.50 (`max-total-charge-usd-below-minimum`), though one post costs ~$0.001. */
+export const TIKTOK_RUN_MAX_CHARGE_USD = 0.5
+const TIKTOK_RUN_TIMEOUT_SECS = 90
+const TIKTOK_WAIT_MS = 100_000
+/** The downloaded MP4 lives in Apify's own store, so that is the ONLY host the bytes may come from. */
+export const APIFY_MEDIA_HOST_SUFFIXES = ['api.apify.com'] as const
+/** Platform captions are a hint; cap what we pull so a hostile VTT cannot balloon the prompt. */
+const MAX_CAPTIONS_BYTES = 200 * 1024
+
+export interface TikTokVideo {
+  /** Where the bytes are — an `api.apify.com` key-value-store record after `shouldDownloadVideos`. */
+  videoUrl: string
+  /** The canonical post link, as the actor reports it. */
+  postUrl: string
+  caption?: string
+  authorHandle?: string
+  durationSeconds?: number
+  /** TikTok's own captions (`.vtt`), when the post has them. */
+  captionsUrl?: string
+}
+
+export type TikTokFetchResult =
+  | { ok: true; video: TikTokVideo; runId: string; costUsd: number | null }
+  | {
+      ok: false
+      code: 'unsupported_post' | 'unavailable' | 'vendor_error' | 'indeterminate'
+      reason: string
+      runId?: string
+      costUsd?: number | null
+    }
+
+/**
+ * Read one actor row into our shape. The keys are the ones the 2026-09-07 recording actually
+ * carries (`src/lib/ingest/__tests__/fixtures/tiktok-post.json`), not plausible spellings.
+ */
+export function parseTikTokItem(row: unknown): { video: TikTokVideo } | { slideshow: true } | null {
+  if (!row || typeof row !== 'object') return null
+  const r = row as Record<string, unknown>
+  if (r.isSlideshow === true) return { slideshow: true }
+  const meta = (r.videoMeta && typeof r.videoMeta === 'object' ? r.videoMeta : {}) as Record<string, unknown>
+  const media = Array.isArray(r.mediaUrls) ? r.mediaUrls.find((m): m is string => typeof m === 'string' && m.startsWith('http')) : undefined
+  const videoUrl = media ?? (typeof meta.downloadAddr === 'string' ? meta.downloadAddr : undefined)
+  if (!videoUrl) return null
+  const postUrl = typeof r.webVideoUrl === 'string' && r.webVideoUrl ? r.webVideoUrl : undefined
+  if (!postUrl) return null
+  const author = r.authorMeta && typeof r.authorMeta === 'object' ? (r.authorMeta as Record<string, unknown>).name : undefined
+  const subtitles = Array.isArray(meta.subtitleLinks) ? (meta.subtitleLinks as Array<Record<string, unknown>>) : []
+  const english = subtitles.find((s) => typeof s.language === 'string' && /^en/i.test(s.language)) ?? subtitles[0]
+  const captionsUrl = english && typeof english.downloadLink === 'string' ? english.downloadLink : undefined
+  return {
+    video: {
+      videoUrl,
+      postUrl,
+      ...(typeof r.text === 'string' && r.text.trim() ? { caption: r.text.trim().slice(0, 2_000) } : {}),
+      ...(typeof author === 'string' && author.trim() ? { authorHandle: `@${author.trim().replace(/^@+/, '')}` } : {}),
+      ...(typeof meta.duration === 'number' && Number.isFinite(meta.duration) && meta.duration > 0 ? { durationSeconds: meta.duration } : {}),
+      ...(captionsUrl ? { captionsUrl } : {}),
+    },
+  }
+}
+
+/**
+ * Fetch ONE TikTok post's video location, caption and captions through Apify. Does not download
+ * the bytes — {@link acquireSocialVideo} does, behind the host allowlist.
+ */
+export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Promise<TikTokFetchResult> {
+  if (!isApifyConfigured()) {
+    return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
+  }
+  if (!isTikTokPostUrl(postUrl)) {
+    return { ok: false, code: 'unavailable', reason: 'That is not a link to one TikTok video.' }
+  }
+
+  let run
+  try {
+    run = await runActorBounded(
+      TIKTOK_ACTOR,
+      {
+        postURLs: [postUrl],
+        resultsPerPage: 1,
+        shouldDownloadVideos: true,
+        shouldDownloadSubtitles: true,
+        shouldDownloadCovers: false,
+      },
+      { timeoutSecs: TIKTOK_RUN_TIMEOUT_SECS, waitMs: TIKTOK_WAIT_MS, maxChargeUsd: TIKTOK_RUN_MAX_CHARGE_USD },
+    )
+  } catch (error) {
+    return { ok: false, code: 'vendor_error', reason: error instanceof Error ? error.message : 'TikTok lookup failed' }
+  }
+  // Record the spend BEFORE judging the rows: a run that produced nothing usable still billed.
+  await recordApifyCost(sink, run, 'tiktok_post_fetch')
+
+  if (run.indeterminate) {
+    if (sink) {
+      await reportOpsAlert(sink.service, {
+        kind: 'tiktok_fetch_indeterminate',
+        dedupeKey: run.runId,
+        // Say what already happened to the OPERATOR'S credits. The watch path refunds them on this
+        // branch (the operator demonstrably got no analysis), so a reviewer acting on this alert
+        // must not issue a second refund. Only the VENDOR side is unknown and needs a human.
+        message: `TikTok lookup ended in an unknown state (${run.status}) — Apify may have been charged.`
+          + ' The operator\'s credits were already refunded automatically; check the Apify run, not the credit ledger.',
+        context: { runId: run.runId, postUrl, status: run.status, workspaceId: sink.workspaceId },
+      }).catch(() => undefined)
+    }
+    return {
+      ok: false,
+      code: 'indeterminate',
+      reason: 'The TikTok lookup did not finish in time and its outcome is unknown — it has been flagged for review.',
+      runId: run.runId,
+      costUsd: run.costUsd,
+    }
+  }
+  if (run.status !== 'SUCCEEDED' || !run.datasetId) {
+    return { ok: false, code: 'vendor_error', reason: `TikTok lookup ${run.status.toLowerCase()}.`, runId: run.runId, costUsd: run.costUsd }
+  }
+
+  const items = await fetchDatasetItems(run.datasetId)
+  if (items.length === 0) {
+    // The actor answers a private, removed or geo-blocked post with an EMPTY dataset, not an error.
+    return { ok: false, code: 'unavailable', reason: 'That TikTok could not be read — it may be private, removed, or region-locked.', runId: run.runId, costUsd: run.costUsd }
+  }
+  const parsed = parseTikTokItem(items[0])
+  if (parsed && 'slideshow' in parsed) {
+    return { ok: false, code: 'unsupported_post', reason: 'That TikTok is a photo slideshow, which the agent cannot watch yet.', runId: run.runId, costUsd: run.costUsd }
+  }
+  if (!parsed) {
+    return { ok: false, code: 'unavailable', reason: 'That TikTok has no downloadable video.', runId: run.runId, costUsd: run.costUsd }
+  }
+  return { ok: true, video: parsed.video, runId: run.runId, costUsd: run.costUsd }
+}
+
+/** Fetch TikTok's own captions. Best-effort: null on anything but a small `WEBVTT` body. */
+export async function fetchTikTokCaptions(captionsUrl: string): Promise<string | null> {
+  try {
+    const res = await safeFetch(
+      captionsUrl,
+      { headers: { 'user-agent': BROWSER_UA }, signal: AbortSignal.timeout(15_000) },
+      { connectTimeIpCheck: true, maxRedirects: 0 },
+    )
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined)
+      return null
+    }
+    const declared = Number(res.headers.get('content-length') ?? 0)
+    if (Number.isFinite(declared) && declared > MAX_CAPTIONS_BYTES) {
+      await res.body?.cancel().catch(() => undefined)
+      return null
+    }
+    const text = (await res.text()).slice(0, MAX_CAPTIONS_BYTES)
+    return /^\s*WEBVTT/.test(text) ? text : null
+  } catch {
+    return null
+  }
+}
+
+/* ────────────────────────── ENG-83: bytes on disk, ready to watch ────────────────────────── */
+
+export type AcquiredSocialVideo =
+  | {
+      ok: true
+      platform: Exclude<WatchPlatform, 'youtube'>
+      /** The downloaded file. The caller reads or shrinks it, then removes the directory. */
+      path: string
+      bytes: number
+      sourceUrl: string
+      authorHandle?: string
+      caption?: string
+      durationSeconds?: number
+      /** Platform captions to seed the transcript, when the platform published any. */
+      seedTranscript?: string
+      runId?: string
+      costUsd?: number | null
+    }
+  | {
+      ok: false
+      code: 'unavailable' | 'unsupported_post' | 'too_large' | 'vendor_error' | 'indeterminate'
+      reason: string
+    }
+
+/**
+ * Which URL is allowed to become the CITED source URL for a watched video.
+ *
+ * `postUrl` is whatever the scraper put in `webVideoUrl` / `url` — an attacker-influenced string
+ * from a third-party actor, and the house rule for scraper output is that it is untrusted. It does
+ * not stay internal: it becomes the survivor's `finalUrl`, and persistence prefers `finalUrl` over
+ * the candidate, so it is what lands in `content_outputs.sources[].url` and what a reader sees in
+ * the published footnote. So it has to clear the same gate the operator's own paste cleared, on the
+ * same platform. Anything else falls back to the URL we actually asked for, which was validated
+ * before a single request went out.
+ */
+function canonicalPostUrl(reported: string | undefined, requested: string, platform: WatchPlatform): string {
+  if (!reported) return requested
+  const checked = classifyWatchUrl(reported)
+  if (checked.ok && checked.platform === platform) return checked.url
+  return requested
+}
+
+export interface AcquireSocialVideoOptions {
+  /** An existing directory the file is written into. */
+  destDir: string
+  /** Refused above this many bytes, streaming, before the file is complete. */
+  maxBytes: number
+  /** Where Apify dollars are recorded. */
+  sink?: CostSink
+}
+
+/**
+ * Turn a TikTok or Instagram post link into a video file on disk, plus what the platform says about
+ * it. Every hop is bounded: the actor run by deadline and dollars, the download by host allowlist
+ * and a streaming byte cap. The caller decides what to do with the bytes (`decideVideoTransport`).
+ */
+export async function acquireSocialVideo(target: WatchTarget & { ok: true }, options: AcquireSocialVideoOptions): Promise<AcquiredSocialVideo> {
+  if (target.platform === 'youtube') {
+    return { ok: false, code: 'vendor_error', reason: 'YouTube is watched by URL, not downloaded.' }
+  }
+  const destPath = join(options.destDir, 'source.mp4')
+
+  if (target.platform === 'tiktok') {
+    const postUrl = target.needsResolve ? await resolveTikTokShortLink(target.url) : target.url
+    if (!postUrl) {
+      return { ok: false, code: 'unavailable', reason: 'That TikTok short link did not lead to a video.' }
+    }
+    const fetched = await fetchTikTokPostVideo(postUrl, options.sink)
+    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason }
+
+    // The record sits in Apify's store; the token is the same one that ran the actor.
+    const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+    const download = await downloadBoundedVideo(fetched.video.videoUrl, {
+      destPath,
+      maxBytes: options.maxBytes,
+      allowHostSuffixes: APIFY_MEDIA_HOST_SUFFIXES,
+      connectTimeIpCheck: true,
+      ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+    })
+    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
+
+    const seed = fetched.video.captionsUrl ? await fetchTikTokCaptions(fetched.video.captionsUrl) : null
+    return {
+      ok: true,
+      platform: 'tiktok',
+      path: download.path,
+      bytes: download.bytes,
+      sourceUrl: canonicalPostUrl(fetched.video.postUrl, postUrl, 'tiktok'),
+      authorHandle: fetched.video.authorHandle,
+      caption: fetched.video.caption,
+      durationSeconds: fetched.video.durationSeconds,
+      ...(seed ? { seedTranscript: seed } : {}),
+      runId: fetched.runId,
+      costUsd: fetched.costUsd,
+    }
+  }
+
+  // Instagram. `fetchInstagramPostClip` is deliberately ungated: the clearance list is for
+  // PUBLISHING footage, and looking at a reel is not using it.
+  const fetched = await fetchInstagramPostClip({ postUrl: target.url }, options.sink)
+  if (!fetched.ok) {
+    if (fetched.indeterminate) return { ok: false, code: 'indeterminate', reason: fetched.reason }
+    if (/no downloadable video|photo|private/i.test(fetched.reason)) return { ok: false, code: 'unavailable', reason: fetched.reason }
+    return { ok: false, code: 'vendor_error', reason: fetched.reason }
+  }
+  const download = await downloadBoundedVideo(fetched.clip.videoUrl, {
+    destPath,
+    maxBytes: options.maxBytes,
+    allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
+    connectTimeIpCheck: true,
+  })
+  if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
+  return {
+    ok: true,
+    platform: 'instagram',
+    path: download.path,
+    bytes: download.bytes,
+    sourceUrl: canonicalPostUrl(fetched.clip.postUrl, target.url, 'instagram'),
+    authorHandle: `@${fetched.clip.ownerHandle}`,
+    caption: fetched.clip.caption,
+    durationSeconds: fetched.clip.durationSeconds,
+    runId: fetched.runId,
+    costUsd: fetched.costUsd,
+  }
+}
+
+/** Remove a downloaded source file; never throws. */
+export async function discardAcquiredVideo(path: string): Promise<void> {
+  await unlink(path).catch(() => undefined)
+}
+
+export { hostMatchesSuffixes }

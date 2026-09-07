@@ -97,17 +97,29 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
-import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
+import {
+  resolveSocialPostMedia,
+  isResolvableSocialPost,
+  acquireSocialVideo,
+  classifyWatchUrl,
+} from '@/lib/ingest/social-post-media'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join as joinPath } from 'node:path'
 import {
   rehostExternalImage,
   RehostError,
   READ_IMAGE_URL_CREDIT_COST,
 } from './read-image-url'
 import {
-  validateYouTubeUrl,
   analyzeYouTubeVideo,
+  analyzeVideoBytes,
+  decideVideoTransport,
+  MAX_SOURCE_VIDEO_BYTES,
+  MAX_WATCH_VIDEO_PER_TURN,
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
+  type WatchVideoAnalysis,
 } from './watch-video'
 // ENG-532 — the charged-scan sequence, shared with the editorial routine's morning run. Node-only
 // (it reaches `workspace-beat-loader`), so like everything else in this file it is unreachable from
@@ -220,6 +232,8 @@ export interface TrackedUrl {
  */
 export interface TurnUrlState {
   urls: TrackedUrl[]
+  /** ENG-83 — `watch_video` charges this turn, against `MAX_WATCH_VIDEO_PER_TURN`. */
+  watchVideoCalls?: number
 }
 
 /**
@@ -3593,14 +3607,16 @@ export async function executeReadAttachment(
 }
 
 /**
- * watch_video (plan 2026-07-22-005, U3 YouTube leg / R19, R20, R22) — "watch" a YouTube video and
- * return a transcript + structural/style breakdown into the conversation.
+ * watch_video (plan 2026-07-22-005 U3 YouTube leg; ENG-83 TikTok + Instagram reels) — "watch" a
+ * video and return a transcript + structural/style breakdown into the conversation.
  *
- * Order mirrors read_image_url: HOST-VALIDATE first (a non-YouTube host costs nothing and is
- * refused before the URL is ever forwarded to Gemini — AE5), then METER before the vendor call
- * (KTD4/R22), then refund if the watch fails after the charge landed. The analysis is EPHEMERAL —
- * nothing is persisted, and only the PUBLIC source URL is echoed back; no signed/transient URL is
- * ever created here, so none can leak into the transcript (R20).
+ * Order mirrors read_image_url: CLASSIFY THE HOST first (a host we cannot watch costs nothing and
+ * is refused before the URL is ever forwarded to Gemini or Apify — AE5), then the per-turn ceiling,
+ * then METER before the vendor call (KTD4/R22), then refund if the watch fails after the charge
+ * landed. YouTube is watched by URL (Gemini fetches it); TikTok and Instagram clips are fetched
+ * through Apify into a temp file, shrunk with ffmpeg when large, and sent as bytes (ENG-565). The
+ * analysis is EPHEMERAL — nothing is persisted, the temp file is removed, and only the PUBLIC source
+ * URL is echoed back; no signed/transient URL is ever created here (R20).
  */
 export async function executeWatchVideo(
   args: Record<string, unknown>,
@@ -3615,13 +3631,23 @@ export async function executeWatchVideo(
     maybeContext,
   )
   const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
-  if (!rawUrl) return { success: false, error: 'url is required — the public YouTube link to watch.' }
+  if (!rawUrl) return { success: false, error: 'url is required — the public YouTube, TikTok or Instagram video link to watch.' }
   const focus = String(args.focus ?? args.question ?? '').trim().slice(0, 500)
 
-  // 1. Host-validate BEFORE any spend or vendor call (AE5). A non-YouTube host is refused here and
-  //    is NEVER forwarded to Gemini.
-  const check = validateYouTubeUrl(rawUrl)
-  if (!check.ok) return { success: false, error: check.message }
+  // 1. Classify the host BEFORE any spend or vendor call (AE5). A host we cannot watch is refused
+  //    here, for free, and is NEVER forwarded to Gemini or handed to Apify.
+  const target = classifyWatchUrl(rawUrl)
+  if (!target.ok) return { success: false, error: target.message }
+
+  // 1b. ENG-83 — a per-turn ceiling. Any pasted link can now trigger a 3-credit read, so a looping
+  //     model is bounded here, before the charge, at the same shape as the attachment cap.
+  const watchedSoFar = context?.urls?.watchVideoCalls ?? 0
+  if (watchedSoFar >= MAX_WATCH_VIDEO_PER_TURN) {
+    return {
+      success: false,
+      error: `This turn has already watched ${watchedSoFar} videos, the most it may. Ask again in a new message to watch another.`,
+    }
+  }
 
   // 2. Meter BEFORE the vendor call (KTD4/R22), billed to the acting human like every other agent
   //    render. deduct_credits is atomic: an error means NO charge landed (no refund needed).
@@ -3656,24 +3682,73 @@ export async function executeWatchVideo(
     if (error) console.error('[watch_video] refund failed:', error.message)
   }
 
+  // The charge landed; count it against the turn's ceiling whatever happens next. A refunded
+  // attempt still counts — the cap bounds attempts, and an attempt cost a vendor round trip.
+  if (context?.urls) context.urls.watchVideoCalls = watchedSoFar + 1
+
   // 3. Watch it. The ENTIRE post-charge region is refund-guarded in ONE try/catch: an unavailable
-  //    video, a vendor error, or a timeout all refund the just-charged credits.
+  //    video, a vendor error, a too-large clip, or a timeout all refund the just-charged credits.
+  let tmpDir: string | null = null
   try {
-    const analysis = await analyzeYouTubeVideo(check.url, focus)
+    let analysis: WatchVideoAnalysis
+    let sourceUrl = target.url
+    let platformMeta: { author?: string; caption?: string; duration_seconds?: number } = {}
+
+    if (target.platform === 'youtube') {
+      // YouTube is watched by URL: Gemini fetches it (AI Studio pin). Nothing is downloaded here.
+      analysis = await analyzeYouTubeVideo(target.url, focus)
+    } else {
+      // TikTok / Instagram: the bytes come to us, behind the acquisition module's host allowlists
+      // and streaming byte cap, and go to Gemini as base64 on the Vertex pin (ENG-565).
+      tmpDir = await mkdtemp(joinPath(tmpdir(), 'a47-watch-'))
+      const acquired = await acquireSocialVideo(target, {
+        destDir: tmpDir,
+        maxBytes: MAX_SOURCE_VIDEO_BYTES,
+        sink: { service: serviceClient, workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId },
+      })
+      if (!acquired.ok) {
+        // `indeterminate` is the Apify RUN's state, already flagged for review by the acquisition
+        // module; the credits are for a read that did not happen, so they go back like any failure.
+        throw new WatchVideoError(acquired.code === 'indeterminate' ? 'vendor_error' : acquired.code, acquired.reason)
+      }
+      const transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
+      if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
+
+      let bytes: Buffer
+      if (transport.kind === 'shrink') {
+        // Node-only module (ffmpeg), reached by dynamic import so the workflow-safe registry's static
+        // graph never sees it — the same port shape `clip-reel-port.ts` uses.
+        const { prepareVideoForAnalysis } = await import('./prepare-video')
+        bytes = (await prepareVideoForAnalysis(acquired.path)).bytes
+      } else {
+        bytes = await readFile(acquired.path)
+      }
+      analysis = await analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript }, focus)
+      sourceUrl = acquired.sourceUrl
+      platformMeta = {
+        ...(acquired.authorHandle ? { author: acquired.authorHandle } : {}),
+        ...(acquired.caption ? { caption: acquired.caption } : {}),
+        ...(acquired.durationSeconds ? { duration_seconds: Math.round(acquired.durationSeconds) } : {}),
+      }
+    }
+
     // Host-validated and actually watched — a video page is not a text source (R27). `rawUrl` is the
-    // string the operator pasted, which is the identity the turn state tracks; `check.url` is the
-    // normalised form, marked too so either shape clears.
+    // string the operator pasted, which is the identity the turn state tracks; the normalised and
+    // canonical forms are marked too so any shape clears.
     markTurnUrl(context?.urls, rawUrl, 'reference_routed')
-    markTurnUrl(context?.urls, check.url, 'reference_routed')
+    markTurnUrl(context?.urls, target.url, 'reference_routed')
+    markTurnUrl(context?.urls, sourceUrl, 'reference_routed')
     return {
       success: true,
       data: {
         transcript: analysis.transcript,
         breakdown: analysis.breakdown,
-        source_url: check.url,
+        source_url: sourceUrl,
+        platform: target.platform,
+        ...platformMeta,
         // The model that ANSWERED — the pin, or the fallback after a dead-pin error — not the constant.
         model: analysis.model,
-        note: 'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this".',
+        note: 'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.',
       },
     }
   } catch (e) {
@@ -3683,6 +3758,10 @@ export async function executeWatchVideo(
         ? `${e.message} The credits were refunded.`
         : `The video analysis failed (${(e as Error).message}). The credits were refunded.`
     return { success: false, error: message }
+  } finally {
+    // The downloaded source is transient by design (D12: bytes are never kept). Never let cleanup
+    // mask the real outcome.
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
