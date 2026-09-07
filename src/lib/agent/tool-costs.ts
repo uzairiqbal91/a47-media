@@ -20,3 +20,26 @@ export const MAX_VIDEO_SOURCES_PER_RESEARCH = 3
  * result is the one that cost the most.
  */
 export const SCAN_TRENDING_CREDIT_COST = 1
+/**
+ * ENG-577 — one Apify listing per account read.
+ *
+ * Priced like `scan_trending` for the same reason: one metered vendor call per operator question,
+ * charged before it leaves and charged on an empty result too, because Apify bills a run that
+ * returned nothing. The dollar ceiling on the run itself is `ACCOUNT_POSTS_MAX_CHARGE_USD` ($0.15),
+ * enforced by the reader; this is the operator-facing credit.
+ */
+export const READ_SOCIAL_ACCOUNT_CREDIT_COST = 1
+
+/**
+ * ENG-558's listing bounds, hoisted here by ENG-577 so both sides can read one copy.
+ *
+ * `read_social_account` quotes both numbers in its model-facing schema, and the tool registry is
+ * bundled for a runtime with no Node — importing `ingest/instagram-account-posts.ts` from there
+ * would drag in `./apify` and `node:crypto`, which only `npm run build` can catch. Same reasoning as
+ * {@link MAX_VIDEO_SOURCES_PER_RESEARCH} above. `instagram-account-posts.ts` re-exports these.
+ */
+export const ACCOUNT_POSTS_WINDOW_HOURS = 48
+/** Hard ceiling on posts per account, whatever a caller asks for. */
+export const ACCOUNT_POSTS_MAX = 12
+/** Caption characters kept. Enough to see the angle; a lead is not a document. */
+export const ACCOUNT_POST_CAPTION_CHARS = 400

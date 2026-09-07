@@ -99,7 +99,16 @@ export function articleNotFoundGuidance(suppliedArticleId: string | null): strin
       + 'generate from. Call research_topic first, then generate — or pass the exact article_id of an '
       + 'existing article. Do not retry this call unchanged. Holding a style reference from earlier in '
       + 'the conversation does not substitute for research: a reference says how the piece should LOOK, '
-      + 'never what it is about. Do NOT tell the operator this is a backend fault or that the error has '
+      + 'never what it is about. '
+      // ENG-577 — the case this refusal did not cover, and the one that put it in front of an operator
+      // again. "Watch this reel, then make a carousel about it" has an article-shaped route
+      // (ENG-568: a pasted video is citable through research_topic's `source_urls`), but a model
+      // holding only a watch result read "call research_topic" as advice about a topic it did not
+      // have, retried unchanged, and blamed a backend — the exact ENG-334 R7 incident, repeated.
+      + 'IF THE SUBJECT IS A VIDEO THE OPERATOR PASTED, a watch result is not the article and never '
+      + 'becomes one: call research_topic with that video URL in `source_urls`, which reads it as a '
+      + 'citable source and returns the article_id to pass back here. '
+      + 'Do NOT tell the operator this is a backend fault or that the error has '
       + 'no details — the cause is stated here and the fix is yours to make.'
     )
   }

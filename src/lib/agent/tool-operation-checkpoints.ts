@@ -140,6 +140,10 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   scan_trending: {
     scan_social: z.object({ completed: z.literal(true) }).strict(),
   },
+  /** ENG-577 — the same inspection shape, for the same charge-before-the-call reason. */
+  read_social_account: {
+    read_account_posts: z.object({ completed: z.literal(true) }).strict(),
+  },
   search_articles: {},
   generate_full_pipeline: {
     prepare: pipelineCheckpoint({

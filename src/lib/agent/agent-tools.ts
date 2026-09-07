@@ -128,6 +128,7 @@ import {
 // (it reaches `workspace-beat-loader`), so like everything else in this file it is unreachable from
 // the workflow-safe registry, which imports `agent-tools.ts` only through a dynamic `await import`.
 import { scanTrendingForWorkspace } from './scan-trending-service'
+import { readAccountPostsForWorkspace } from './read-account-posts-service'
 import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import {
   callOpenRouterVision,
@@ -873,6 +874,9 @@ export async function executeAgentTool(
 
       case 'scan_trending':
         return await executeScanTrending(validatedArgs, scoped, serviceClient, context)
+
+      case 'read_social_account':
+        return await executeReadSocialAccount(validatedArgs, scoped, serviceClient, context)
 
       case 'remember_desk_habit':
         return await executeRememberDeskHabit(
@@ -4121,6 +4125,44 @@ export async function executeScanTrending(
     // workspace beat then becomes the subject — which is the only reason a finance desk asking for
     // "today's top trending news" gets finance rather than whatever the world is loudest about.
     subject: typeof args.subject === 'string' ? args.subject : null,
+    idempotencyKey: providerIdempotencyKey,
+  })
+
+  return outcome.ok
+    ? { success: true, data: outcome.result }
+    : { success: false, error: outcome.message }
+}
+
+/**
+ * ENG-577 — `read_social_account`. What ONE named account posted recently, ranked by likes.
+ *
+ * The tool-shaped adapter over {@link readAccountPostsForWorkspace}, exactly as
+ * {@link executeScanTrending} is over `scanTrendingForWorkspace`. The sequence — validate free,
+ * meter, read, refund on throw — and every operator-facing sentence live in the service, so the
+ * cron-shaped caller this will eventually grow does not become a second copy of a metered vendor
+ * call. That is how one of the two starts charging twice or refunding never.
+ */
+export async function executeReadSocialAccount(
+  args: Record<string, unknown>,
+  scoped: Pick<WorkspaceActorSession, 'workspaceId' | 'actorUserId'>,
+  serviceClient: SupabaseClient,
+  /** Effect-ledger idempotency key when invoked by the inspection handler; turn context otherwise. */
+  providerIdempotencyKeyOrContext?: string | AgentToolContext,
+  maybeContext?: AgentToolContext,
+): Promise<ToolExecutionResult> {
+  const { providerIdempotencyKey } = resolveInspectionCall(
+    providerIdempotencyKeyOrContext,
+    maybeContext,
+  )
+
+  const outcome = await readAccountPostsForWorkspace(serviceClient, {
+    workspaceId: scoped.workspaceId,
+    // The ACTING HUMAN pays, never the workspace creator and never a service identity.
+    publisherUserId: scoped.actorUserId,
+    account: String(args.account ?? '').trim(),
+    // Both optional on the wire; the service clamps them and reports what it actually used.
+    limit: typeof args.limit === 'number' ? args.limit : 0,
+    windowHours: typeof args.window_hours === 'number' ? args.window_hours : 0,
     idempotencyKey: providerIdempotencyKey,
   })
 

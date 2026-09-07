@@ -8,6 +8,9 @@ import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import { MAX_LINKS_PER_TOPIC, MAX_SCAN_TOPICS, SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
+// From `tool-costs.ts`, NOT from `ingest/instagram-account-posts.ts` — this module is compiled into
+// the workflow bundle and that one reaches `./apify` and `node:crypto`. See ENG-577 there.
+import { ACCOUNT_POST_CAPTION_CHARS, ACCOUNT_POSTS_MAX } from '@/lib/agent/tool-costs'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -351,6 +354,35 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     subject_source: z.enum(['operator', 'workspace_beat']),
     beat: z.string().nullable(),
     off_beat: z.boolean(),
+    note: z.string(),
+  })),
+  /**
+   * ENG-577 — same absence as `scan_trending` above, and for the same reason: no `article_id`, no
+   * `source_urls`, no `sources`. A listing of somebody's posts is chatter, and the shape is what
+   * makes that true rather than a sentence asking nicely.
+   *
+   * `likes` and `comments` are NULLABLE on purpose. Instagram does not always report them, and a
+   * null that gets rendered as 0 becomes a factual claim about an account's engagement that nobody
+   * measured — so the absence survives all the way to the model, which is told to say so.
+   */
+  read_social_account: outputSchema(z.object({
+    platform: z.literal('instagram'),
+    account: z.string(),
+    window_hours: z.number(),
+    status: z.enum(['ok', 'nothing_in_window', 'unavailable', 'indeterminate', 'not_configured']),
+    ranked_by: z.literal('likes'),
+    posts_returned: z.number(),
+    posts: z.array(z.object({
+      rank: z.number(),
+      account: z.string(),
+      owner_confirmed: z.boolean(),
+      post_url: z.string(),
+      posted_at: z.string().nullable(),
+      post_type: z.string().nullable(),
+      likes: z.number().nullable(),
+      comments: z.number().nullable(),
+      caption: z.string(),
+    })),
     note: z.string(),
   })),
   remember_desk_habit: outputSchema(z.object({
@@ -890,6 +922,31 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     subject_source: safeValue(z.enum(['operator', 'workspace_beat'])),
     beat: safeNullable(safeString(400)),
     off_beat: safeBoolean,
+    note: safeText,
+  })),
+  /** ENG-577 — the strict twin of the loose shape above. Both layers or the model sees neither. */
+  read_social_account: safeOutputContract(safeObject({
+    platform: safeValue(z.literal('instagram')),
+    account: safeString(120),
+    window_hours: safeCount,
+    status: safeValue(
+      z.enum(['ok', 'nothing_in_window', 'unavailable', 'indeterminate', 'not_configured']),
+    ),
+    ranked_by: safeValue(z.literal('likes')),
+    posts_returned: safeCount,
+    posts: safeArray(safeObject({
+      rank: safeCount,
+      account: safeString(120),
+      owner_confirmed: safeBoolean,
+      post_url: safeUrl,
+      posted_at: safeNullable(safeString(40)),
+      post_type: safeNullable(safeString(40)),
+      // `safeNullable`, never `safeCount` alone: an unreported like count must reach the model as
+      // null. Coercing it to 0 would rank a post nobody measured against posts that were.
+      likes: safeNullable(safeCount),
+      comments: safeNullable(safeCount),
+      caption: safeString(ACCOUNT_POST_CAPTION_CHARS),
+    }), ACCOUNT_POSTS_MAX),
     note: safeText,
   })),
   remember_desk_habit: safeOutputContract(safeObject({

@@ -59,8 +59,23 @@ export const ACCOUNT_POSTS_ACTOR = 'apify/instagram-scraper'
  * Candidates get `CANDIDATE_WINDOW_HOURS`; leads had no window at all, so an account whose pinned
  * post is a two-year-old brand promo with 40,000 likes would have supplied the highest-traction
  * lead on the card every single morning. Two days matches the candidate window it steers.
+ *
+ * ENG-577 — the VALUE now lives in `agent/tool-costs.ts` and is re-exported here, because
+ * `read_social_account` quotes both bounds in its model-facing schema and the tool registry is
+ * bundled for a runtime with no Node. Importing this module from there would drag in `./apify` and
+ * `node:crypto` and break `npm run build` — the only check that can see it. A second copy of the
+ * number would drift, so there is one, in the module both sides may safely reach.
  */
-export const ACCOUNT_POSTS_WINDOW_HOURS = 48
+export {
+  ACCOUNT_POSTS_WINDOW_HOURS,
+  ACCOUNT_POSTS_MAX,
+  ACCOUNT_POST_CAPTION_CHARS,
+} from '@/lib/agent/tool-costs'
+import {
+  ACCOUNT_POSTS_WINDOW_HOURS,
+  ACCOUNT_POSTS_MAX,
+  ACCOUNT_POST_CAPTION_CHARS,
+} from '@/lib/agent/tool-costs'
 
 /**
  * Cost ceiling for ONE account's listing.
@@ -75,11 +90,9 @@ export const ACCOUNT_POSTS_MAX_CHARGE_USD = 0.15
 export const ACCOUNT_POSTS_TIMEOUT_SECS = 45
 export const ACCOUNT_POSTS_WAIT_MS = 50_000
 
-/** Hard ceiling on posts per account, whatever a caller asks for. */
-export const ACCOUNT_POSTS_MAX = 12
 
-/** Caption characters kept. Enough to see the angle; a lead is not a document. */
-export const ACCOUNT_POST_CAPTION_CHARS = 400
+
+
 
 export interface AccountPost {
   /**
@@ -102,6 +115,18 @@ export interface AccountPost {
   postType: string | null
   /** Likes + comments where the actor reports them. A lead with traction is a stronger steer. */
   engagement: number | null
+  /**
+   * ENG-577 — likes ALONE, kept apart from {@link engagement}.
+   *
+   * The morning card only ever needed "has traction", so both numbers were summed on the way in and
+   * the halves were unrecoverable. The moment an operator asks for the "most LIKED" posts, a sum of
+   * likes and comments answers a question nobody asked: a post with 400 likes and 900 comments
+   * outranks one with 1,000 likes on `engagement` and loses on this. Null means the actor did not
+   * report the field — which is NOT zero, and must never be ranked as zero.
+   */
+  likes: number | null
+  /** Comments alone, for the same reason. Null means not reported. */
+  comments: number | null
 }
 
 function str(row: Record<string, unknown>, key: string): string | undefined {
@@ -150,6 +175,8 @@ export function parseAccountPost(row: unknown, queriedAccount: string): AccountP
     postedAt: str(r, 'timestamp') ?? str(r, 'takenAt') ?? null,
     postType: str(r, 'type') ?? str(r, 'productType') ?? null,
     engagement,
+    likes,
+    comments,
   }
 }
 
@@ -159,23 +186,82 @@ function bareHandle(handle: string): string {
 }
 
 /**
+ * ENG-577 — what one listing actually did, for a caller that has to tell a human.
+ *
+ * {@link listRecentPostsForAccount} collapses "the account posted nothing", "the account cannot be
+ * read" and "we stopped listening" into one empty array, and that is RIGHT for the morning card: it
+ * has nobody to tell, and one account's outage must not cost the morning its other accounts.
+ *
+ * An operator who ASKED about an account is owed the difference. "Nothing in the last 24 hours" and
+ * "we could not read it" are different answers, and returning the second as the first is a false
+ * claim about somebody's account — the same shape as `scan_trending`'s `uncorroborated` vs
+ * `nothing_found`, which exists because reporting one as the other told operators a platform was
+ * quiet when it was not. So the outcome is the real return type and the array is a wrapper over it.
+ */
+export type AccountPostsOutcome = Readonly<
+  | { status: 'ok'; posts: AccountPost[]; windowHours: number }
+  /** No Apify token in this environment. Nothing ran, nothing was charged. */
+  | { status: 'not_configured'; posts: readonly []; windowHours: number }
+  | { status: 'no_handle'; posts: readonly []; windowHours: number }
+  /**
+   * The run SUCCEEDED and returned nothing for the window.
+   *
+   * Still not proof the account was silent: a private, renamed or deleted account crawls clean and
+   * empty too. Callers must say "no posts we could read", never "they posted nothing".
+   */
+  | { status: 'nothing_in_window'; posts: readonly []; windowHours: number }
+  /** The run did not succeed. Never to be reported as the account having posted nothing. */
+  | { status: 'unavailable'; posts: readonly []; windowHours: number; detail: string }
+  /** We stopped listening before it resolved; it may have run and been charged. Escalated, not failed. */
+  | { status: 'indeterminate'; posts: readonly []; windowHours: number; detail: string }
+>
+
+/**
  * Recent posts for one account. Never throws; `[]` covers every failure.
+ *
+ * Kept as the morning card's entry point precisely BECAUSE it flattens every failure — see
+ * {@link AccountPostsOutcome} for why an operator-facing caller must use {@link readRecentPostsForAccount}
+ * instead.
  *
  * @param handle `@handle` or `handle`
  * @param limit  posts wanted, clamped to {@link ACCOUNT_POSTS_MAX}
  * @param sink   ledger + alert target. Omit only where there is no workspace to bill.
  */
 export async function listRecentPostsForAccount(
-  input: { handle: string; limit: number; now?: Date },
+  input: { handle: string; limit: number; now?: Date; windowHours?: number },
   sink?: CostSink,
 ): Promise<AccountPost[]> {
+  const outcome = await readRecentPostsForAccount(input, sink)
+  return outcome.status === 'ok' ? outcome.posts : []
+}
+
+/**
+ * The same read, with the outcome intact. See {@link AccountPostsOutcome}.
+ *
+ * Never throws either — a caller that must tell a human still must not take the turn down.
+ */
+export async function readRecentPostsForAccount(
+  input: { handle: string; limit: number; now?: Date; windowHours?: number },
+  sink?: CostSink,
+): Promise<AccountPostsOutcome> {
   const handle = bareHandle(input.handle)
-  if (!handle || !isApifyConfigured()) return []
+  const requestedWindow = Math.max(
+    1,
+    Math.min(Math.round(input.windowHours ?? ACCOUNT_POSTS_WINDOW_HOURS), ACCOUNT_POSTS_WINDOW_HOURS),
+  )
+  if (!handle) return { status: 'no_handle', posts: [], windowHours: requestedWindow }
+  if (!isApifyConfigured()) {
+    return { status: 'not_configured', posts: [], windowHours: requestedWindow }
+  }
 
   const limit = Math.max(1, Math.min(Math.round(input.limit), ACCOUNT_POSTS_MAX))
-  const since = new Date(
-    (input.now?.getTime() ?? Date.now()) - ACCOUNT_POSTS_WINDOW_HOURS * 3_600_000,
-  )
+  // ENG-577 — the window is a caller's DURATION, still turned into a timestamp from our own clock.
+  // The agent tool needs it because an operator asking for "the last 24 hours" must not be answered
+  // out of a 48-hour pull and told it was 24. Clamped to the morning's ceiling in both directions so
+  // no caller can widen past what the leads window was sized for. Omitted keeps the old behaviour
+  // exactly, which is what `morning-pack-loader.ts` relies on.
+  const windowHours = requestedWindow
+  const since = new Date((input.now?.getTime() ?? Date.now()) - windowHours * 3_600_000)
 
   try {
     const run = await runActorBounded(
@@ -222,7 +308,12 @@ export async function listRecentPostsForAccount(
           },
         })
       }
-      return []
+      return {
+        status: 'indeterminate',
+        posts: [],
+        windowHours,
+        detail: `the read ended in an unknown state (${run.status})`,
+      }
     }
 
     if (run.status !== 'SUCCEEDED' || !run.datasetId) {
@@ -230,19 +321,27 @@ export async function listRecentPostsForAccount(
         handle,
         status: run.status,
       })
-      return []
+      return {
+        status: 'unavailable',
+        posts: [],
+        windowHours,
+        detail: `the read did not complete (${run.status})`,
+      }
     }
 
     const rows = await fetchDatasetItems(run.datasetId)
-    return rows
+    const posts = rows
       .map((row) => parseAccountPost(row, `@${handle}`))
       .filter((post): post is AccountPost => post !== null)
       .slice(0, limit)
+    // A SUCCEEDED run with no rows is the one empty case we may attribute to the window rather than
+    // to a fault — and even then only as "nothing we could read": see AccountPostsOutcome.
+    return posts.length === 0
+      ? { status: 'nothing_in_window', posts: [], windowHours }
+      : { status: 'ok', posts, windowHours }
   } catch (error) {
-    console.warn('[instagram-account-posts] listing failed', {
-      handle,
-      error: error instanceof Error ? error.message : String(error),
-    })
-    return []
+    const detail = error instanceof Error ? error.message : String(error)
+    console.warn('[instagram-account-posts] listing failed', { handle, error: detail })
+    return { status: 'unavailable', posts: [], windowHours, detail }
   }
 }
