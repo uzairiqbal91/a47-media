@@ -1,4 +1,6 @@
 import { act, render, screen } from '@testing-library/react'
+import { hydrateRoot } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ImageCard } from './ImageCard'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -27,6 +29,33 @@ afterEach(() => {
 })
 
 describe('ImageCard processing state', () => {
+  it('hydrates without changing the initial elapsed generation time', async () => {
+    const serverTime = new Date('2026-08-30T10:00:12.000Z')
+    const clientTime = new Date('2026-08-30T10:00:23.000Z')
+    vi.useFakeTimers()
+    vi.setSystemTime(serverTime)
+
+    const serverMarkup = renderToString(<ImageCard image={processingImage} onClick={() => undefined} />)
+    const container = document.createElement('div')
+    container.innerHTML = serverMarkup
+    document.body.appendChild(container)
+
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.setSystemTime(clientTime)
+
+    let root: ReturnType<typeof hydrateRoot> | undefined
+    await act(async () => {
+      root = hydrateRoot(container, <ImageCard image={processingImage} onClick={() => undefined} />)
+    })
+
+    expect(consoleError).not.toHaveBeenCalledWith(expect.stringContaining('Hydration failed'))
+    expect(container).toHaveTextContent('Generating · 23s')
+
+    await act(async () => root?.unmount())
+    consoleError.mockRestore()
+    container.remove()
+  })
+
   it('keeps a processing slot visible with its elapsed generation time', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-30T10:01:05.000Z'))

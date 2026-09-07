@@ -56,7 +56,7 @@ function ImageListDetails({ image, onOpen }: { image: AiImageGeneration; onOpen?
 
 export function ImageCard({ image, onClick, onDelete, onRetry, presentation, view = 'grid' }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
+  const [now, setNow] = useState(() => new Date(image.created_at).getTime())
   const frameTestId = presentation === 'library' ? 'library-image-frame' : undefined
   const isList = view === 'list'
   const actionButtonBase = 'flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1.5 text-background transition-colors lg:min-h-0 lg:min-w-0'
