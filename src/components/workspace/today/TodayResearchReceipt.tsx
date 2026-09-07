@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import {
   readCandidateLine,
@@ -40,10 +40,17 @@ import {
 export function TodayResearchReceipt({ context }: { context: unknown }) {
   const [open, setOpen] = useState(false)
 
-  const feeds = readFeedsRead(context)
-  const scans = readScanLines(context)
-  const unsearched = readUnsearched(context)
-  const candidateLine = readCandidateLine(context)
+  // Memoised on `context`: the parent polls every 15 seconds AND re-renders on every keystroke in
+  // the pause-reason box, and these four walk the raw jsonb whether or not the block is open.
+  const { feeds, scans, unsearched, candidateLine } = useMemo(
+    () => ({
+      feeds: readFeedsRead(context),
+      scans: readScanLines(context),
+      unsearched: readUnsearched(context),
+      candidateLine: readCandidateLine(context),
+    }),
+    [context],
+  )
 
   // A plan written before this shipped carries none of these keys. Nothing to account for is not
   // an empty state worth a heading — it is a card that predates the receipt.
@@ -76,14 +83,23 @@ export function TodayResearchReceipt({ context }: { context: unknown }) {
               <ul className="mt-1 space-y-0.5">
                 {feeds.map((feed) => (
                   <li
-                    key={feed.name}
+                    // `slug`, not `name`: `workspace_feed_sources` is unique on the URL only, and
+                    // the name is typed by the client — two "Gulf News" rows gave two identical
+                    // React keys and could paint one feed's count beside the other's name.
+                    key={feed.slug}
                     className="flex items-baseline justify-between gap-3 text-[12px] text-muted-foreground"
                   >
                     <span className="min-w-0 flex-1 truncate text-foreground">{feed.name}</span>
                     {/* A zero is the point of this list, not an omission from it: it is what tells
-                        "the news was quiet" from "this feed gave us nothing". */}
+                        "the news was quiet" from "this feed gave us nothing". But a feed whose last
+                        fetch FAILED gave us nothing for our own reasons, and calling that "nothing
+                        new" tells the client their paper had a quiet day. */}
                     <span className="shrink-0 tabular-nums">
-                      {feed.articles === 0 ? 'nothing new' : `${feed.articles} stories`}
+                      {feed.unreadable
+                        ? 'could not be read'
+                        : feed.articles === 0
+                          ? 'nothing new'
+                          : `${feed.articles} stories`}
                     </span>
                   </li>
                 ))}
@@ -97,8 +113,9 @@ export function TodayResearchReceipt({ context }: { context: unknown }) {
                 Trending scans
               </h3>
               <ul className="mt-1 space-y-0.5">
-                {scans.map((line) => (
-                  <li key={line} className="text-[12px] leading-relaxed text-muted-foreground">
+                {scans.map((line, index) => (
+                  // Index, because two routines can produce the same sentence for two platforms.
+                  <li key={index} className="text-[12px] leading-relaxed text-muted-foreground">
                     {line}
                   </li>
                 ))}

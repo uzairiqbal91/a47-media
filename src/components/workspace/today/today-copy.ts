@@ -26,6 +26,10 @@
  */
 
 import { failureDetail } from '@/lib/editorial/types'
+// ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
+// Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
+// component can import it; `morning-pack-loader.ts` is the half that never may.
+import { CANDIDATE_WINDOW_HOURS, MAX_CANDIDATES } from '@/lib/editorial/morning-pack'
 import type {
   DailyPlanItemRow,
   DailyPlanRow,
@@ -483,8 +487,13 @@ export const PASSED_OVER_CAVEAT =
 
 export interface FeedReadLine {
   name: string
+  /** `feed_articles.source`. The stable React key — two feeds may carry the same client-typed name. */
+  slug: string
   articles: number
+  /** `workspace_feed_sources.last_fetch_status`. `failed…` means the feed could not be READ. */
   status: string | null
+  /** True when that feed's last fetch failed: "nothing new" would be a false answer for it. */
+  unreadable: boolean
 }
 
 export interface UnsearchedLine {
@@ -505,11 +514,21 @@ function asArray(value: unknown): Record<string, unknown>[] {
 /** Every enabled feed and what it contributed, newest-first by volume. */
 export function readFeedsRead(context: unknown): FeedReadLine[] {
   return asArray(asRecord(context).feeds_read)
-    .map((entry) => ({
-      name: typeof entry.name === 'string' ? entry.name : '',
-      articles: typeof entry.articles === 'number' ? entry.articles : 0,
-      status: typeof entry.status === 'string' ? entry.status : null,
-    }))
+    .map((entry, index) => {
+      const status = typeof entry.status === 'string' ? entry.status : null
+      return {
+        name: typeof entry.name === 'string' ? entry.name : '',
+        // Falls back to the position so the key stays unique even on a plan written before `slug`
+        // was recorded. `name` is client-typed and nothing in the database makes it unique.
+        slug: typeof entry.slug === 'string' && entry.slug ? entry.slug : `feed-${index}`,
+        articles: typeof entry.articles === 'number' ? entry.articles : 0,
+        status,
+        // The `status` was recorded for exactly this and then never rendered: a feed whose fetch
+        // FAILED was displayed as "nothing new", so the client read a broken feed as a quiet paper
+        // — the one conflation the extra query in `morning-pack-loader` exists to prevent.
+        unreadable: (status ?? '').startsWith('failed'),
+      }
+    })
     .filter((entry) => entry.name.length > 0)
     // Biggest contributor first: the question behind this list is "where did today's stories come
     // from", and a feed that gave nothing is the answer to a different one — kept, but last.
@@ -526,30 +545,82 @@ export function readUnsearched(context: unknown): UnsearchedLine[] {
     .filter((entry) => entry.label.length > 0 && entry.reason.length > 0)
 }
 
-/** What each trending scan returned, as a sentence. */
+/**
+ * What each trending scan returned, as a sentence.
+ *
+ * ⚠ FOUR statuses all carry zero topics, and collapsing them into "read, nothing trending" asserts
+ * something false about the world. `scan-trending.ts` separates them for a measured reason — that
+ * exact sentence reached production once for an `uncorroborated` X scan, discarding five real UAE
+ * banking topics and reporting the sector as quiet. `platform_unreadable` is worse here: a routine
+ * with `instagram` in `scan_platforms` short-circuits before any search, and this block was the
+ * only place it appeared, so the answer to "why was there no Instagram research?" was a claim that
+ * we had read Instagram and it was quiet.
+ */
 export function readScanLines(context: unknown): string[] {
-  return asArray(asRecord(context).scan_summaries).map((entry) => {
-    const platform = typeof entry.platform === 'string' ? entry.platform : 'a platform'
-    const status = typeof entry.status === 'string' ? entry.status : 'unknown'
-    const topics = typeof entry.topics_found === 'number' ? entry.topics_found : null
-    const label = platform === 'x' ? 'X' : platform.charAt(0).toUpperCase() + platform.slice(1)
+  const lines: string[] = []
+  for (const entry of asArray(asRecord(context).scan_summaries)) {
+    const platform = typeof entry.platform === 'string' ? entry.platform.trim() : ''
+    // Dropped, not narrated. Every other reader here filters an unusable entry; this one used to
+    // render "A platform: unknown." for a `{}` in the jsonb.
+    if (!platform) continue
 
-    if (status.startsWith('error:')) return `${label}: could not be read (${status.slice(6)}).`
-    if (topics === 0 || status === 'nothing_found') return `${label}: read, nothing trending.`
-    if (topics !== null) return `${label}: ${topics} topic${topics === 1 ? '' : 's'}.`
-    return `${label}: ${status}.`
-  })
+    const status = typeof entry.status === 'string' ? entry.status : ''
+    const topics = typeof entry.topics_found === 'number' ? entry.topics_found : null
+    const note = typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim() : null
+    // Recorded by the run. The fallback only serves plans written before ENG-556.
+    const label =
+      typeof entry.platform_label === 'string' && entry.platform_label
+        ? entry.platform_label
+        : platform === 'x'
+          ? 'X'
+          : platform.charAt(0).toUpperCase() + platform.slice(1)
+
+    if (status.startsWith('error:')) {
+      lines.push(`${label}: could not be read (${status.slice(6)}).`)
+    } else if (status === 'platform_unreadable') {
+      lines.push(`${label}: not searched — ${note ?? 'this platform cannot be read for stories.'}`)
+    } else if (status === 'no_subject') {
+      lines.push(
+        `${label}: nothing was searched for — this newsroom has not said what it covers yet.`,
+      )
+    } else if (status === 'uncorroborated') {
+      lines.push(
+        `${label}: found conversation it could not evidence, so none of it was carried forward`
+        + `${note ? ` (${note})` : ''}.`,
+      )
+    } else if (topics === 0 || status === 'nothing_found') {
+      lines.push(`${label}: read, nothing trending.`)
+    } else if (topics !== null) {
+      lines.push(`${label}: ${topics} topic${topics === 1 ? '' : 's'}.`)
+    } else if (status) {
+      lines.push(`${label}: ${status}.`)
+    } else {
+      lines.push(`${label}: read.`)
+    }
+  }
+  return lines
 }
 
-/** How many stories reached the model, and whether the read hit its ceiling. */
+/**
+ * How many stories reached the model, and whether the read hit its ceiling.
+ *
+ * The window comes from `CANDIDATE_WINDOW_HOURS`, the constant the read itself uses. It was spelled
+ * "48 hours" here, so changing the read would have left this sentence asserting the old number with
+ * no test failing. `morning-pack.ts` is the deliberately Node-free half, so importing it is safe.
+ *
+ * The ceiling sentence no longer calls `count` "its ceiling": `candidate_count` is the FILTERED
+ * list (rows with no url or title are dropped) while the cap is measured on the raw read, so the
+ * two numbers can differ and naming one as the other was a contradiction inside a single sentence.
+ */
 export function readCandidateLine(context: unknown): string | null {
   const ctx = asRecord(context)
   const count = typeof ctx.candidate_count === 'number' ? ctx.candidate_count : null
   if (count === null) return null
 
-  const capped = ctx.candidates_capped === true
   const stories = `${count} ${count === 1 ? 'story' : 'stories'}`
-  return capped
-    ? `${stories} from the last 48 hours reached the editor — its ceiling, so there may have been older ones.`
-    : `${stories} from the last 48 hours reached the editor.`
+  const window = `the last ${CANDIDATE_WINDOW_HOURS} hours`
+  return ctx.candidates_capped === true
+    ? `${stories} from ${window} reached the editor. That read stops at ${MAX_CANDIDATES} stories, `
+      + 'so there may have been older ones — and a busy publication can crowd out a quieter one.'
+    : `${stories} from ${window} reached the editor.`
 }

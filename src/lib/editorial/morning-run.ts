@@ -215,18 +215,21 @@ async function planTheDay(
     // The SENTENCE is what the client reads, but it is prose. `thin_reason` is the machine-readable
     // half, so the card can pick its screen (add a feed / we could not read them / a quiet day)
     // without matching on English.
+    // ENG-556 — `buildPlanContext`, not a second hand-written literal. The inline object this
+    // replaced recorded `candidate_count` (so the receipt rendered) but none of `feeds_read`,
+    // `unsearched_platforms` or `candidates_capped` — so on a broken-feeds morning the card said
+    // "every feed failed its last fetch" above a receipt that could not name one of them. The
+    // thin-day screens are exactly the mornings this block was built for.
     await recordThinDayContext(
       client,
       plan.id,
       {
-        weekday: pack.calendar.weekday,
-        is_weekend: pack.calendar.isWeekend,
-        holiday_note: pack.calendar.holidayNote ?? undefined,
-        scan_summaries: pack.scanSummaries,
+        ...buildPackContext(pack),
+        // No model was called on this branch, so no model is claimed on the row.
+        model: undefined,
+        // 0 by definition on this branch: `assessPackThinness` is thin only with no candidates.
         candidate_count: 0,
-        credits_charged: pack.creditsCharged,
         thin_reason: thinness.reason,
-        feed_health: pack.feedHealth,
       },
       [],
     )
@@ -468,12 +471,16 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
   return { ok: false, reason: lastReason, attempts: 2 }
 }
 
-/** What the run saw, for `daily_plans.context`. Argued with later, so it records inputs not opinions. */
-function buildPlanContext(
-  pack: MorningPack,
-  validated: ValidatedPlan,
-  modelAttempts: number,
-): PlanContext {
+/**
+ * Everything `daily_plans.context` records about the PACK — what the run looked at.
+ *
+ * ⚠ ONE producer, deliberately. The thin-day short-circuit used to build its own inline literal,
+ * and it drifted: it set `candidate_count` (so the receipt rendered) but none of `feeds_read`,
+ * `unsearched_platforms` or `candidates_capped` — so on a broken-feeds morning the card said "every
+ * feed failed its last fetch" above a "what we looked at" block that could not name one of them.
+ * Those are the exact mornings the receipt was built for. A second copy is how that happens again.
+ */
+function buildPackContext(pack: MorningPack): PlanContext {
   return {
     weekday: pack.calendar.weekday,
     is_weekend: pack.calendar.isWeekend,
@@ -496,6 +503,17 @@ function buildPlanContext(
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
     max_pieces: pack.maxPieces,
+  }
+}
+
+/** What the run saw, for `daily_plans.context`. Argued with later, so it records inputs not opinions. */
+function buildPlanContext(
+  pack: MorningPack,
+  validated: ValidatedPlan,
+  modelAttempts: number,
+): PlanContext {
+  return {
+    ...buildPackContext(pack),
     model_attempts: modelAttempts,
     validator_notes: validated.notes,
   }

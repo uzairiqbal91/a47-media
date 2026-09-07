@@ -2,7 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
 import { scanTrendingForWorkspace } from '@/lib/agent/scan-trending-service'
-import { SCAN_PLATFORMS, SCAN_PLATFORM_SPECS } from '@/lib/agent/scan-trending'
+import {
+  SCAN_PLATFORMS,
+  SCAN_PLATFORM_SPECS,
+  type ScanPlatform,
+} from '@/lib/agent/scan-trending'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
@@ -207,6 +211,10 @@ export async function assembleMorningPack(
     articles: articlesPerSlug.get(feed.source_slug) ?? 0,
     status: feed.last_fetch_status ?? null,
   }))
+  // ⚠ Derived from the RAW read, not from `candidates`: the candidate list drops rows with no url
+  // or title, so deriving it there would let the receipt name a count as "its ceiling" that is
+  // several below the actual ceiling. The two halves of that sentence have to come from one array.
+  const candidatesCapped = articles.length >= MAX_CANDIDATES
 
   const scans = await runScans(client, { routine, planId, attempt })
   const unsearchedPlatforms = describeUnsearchedPlatforms(routine.scan_platforms ?? [])
@@ -231,7 +239,7 @@ export async function assembleMorningPack(
     candidates,
     feedsRead,
     unsearchedPlatforms,
-    candidatesCapped: articles.length >= MAX_CANDIDATES,
+    candidatesCapped,
     leads: scans.leads,
     footage,
     recentOutput,
@@ -289,16 +297,32 @@ async function runScans(
     })
 
     if (!outcome.ok) {
-      summaries.push({ platform, status: `error:${outcome.reason}`, note: outcome.message })
+      summaries.push({
+        platform,
+        platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
+        status: `error:${outcome.reason}`,
+        note: outcome.message,
+      })
       continue
     }
     if (outcome.charged) creditsCharged += 1
 
     summaries.push({
       platform,
+      // ENG-556 — recorded, not re-derived. The card cannot import `SCAN_PLATFORM_SPECS` (that
+      // module pulls in OpenRouter and `node:crypto`), and title-casing the platform key on the
+      // client produced "Tiktok" and "Linkedin" beside the correct labels in the same block.
+      platform_label: outcome.result.platform_label,
       status: outcome.result.status,
       topics_found: outcome.result.topics.length,
-      note: outcome.result.unreadable_reason,
+      // `unreadable_reason` on `platform_unreadable`; on `uncorroborated` the count of topics the
+      // scan found and could not evidence, which is what stops "read, nothing trending" being said
+      // about a platform that was not quiet.
+      note:
+        outcome.result.unreadable_reason
+        ?? (outcome.result.discarded_uncorroborated
+          ? `${outcome.result.discarded_uncorroborated} topic(s) had no post behind them`
+          : undefined),
     })
 
     for (const topic of outcome.result.topics) {
@@ -339,7 +363,10 @@ function describeUnsearchedPlatforms(
       label: spec.label,
       reason:
         spec.unreadable
-        ?? `${spec.label} can be scanned, but this newsroom has it switched off in its settings.`,
+        // Deliberately NOT "switch it on in your settings": `scan_platforms` has no screen. The
+        // chat is the only door, so that is what the sentence points at.
+        ?? `${spec.label} can be scanned. This routine is not set to scan it — ask in the chat to `
+          + 'add it.',
     }
   })
 }
