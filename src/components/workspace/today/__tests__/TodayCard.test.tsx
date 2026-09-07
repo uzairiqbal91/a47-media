@@ -492,6 +492,91 @@ describe('the three empties are three different screens', () => {
   })
 })
 
+/**
+ * ENG-559 — a run of thin days is a different fact from a thin day.
+ *
+ * Shahroz Personal Branding has beat `consulting` and is fed UAE general news; it returned "nothing
+ * worth posting" two days running, and each statement was TRUE. The morning run explains why in the
+ * model's own words and the card shows that sentence — but no single run can see that the same
+ * thing happened yesterday, so without this the client is told "a quiet day" every day forever.
+ */
+describe('a run of thin days', () => {
+  const thinHistory = (count: number) =>
+    Array.from({ length: 7 }, (_, i) => ({
+      planDate: `2026-09-0${7 - i}`,
+      status: (i < count ? 'empty' : 'completed') as 'empty' | 'completed',
+      confirmationKind: null,
+      confirmedByName: null,
+      pieces: i < count ? 0 : 3,
+      thinDay: i < count,
+    }))
+
+  const thinDayView = (runLength: number) =>
+    view({
+      today: {
+        plan: plan({ status: 'empty', thin_day: true, thin_day_reason: 'Nothing matched the beat.' }),
+        items: [],
+        events: [],
+      },
+      preview: null,
+      history: thinHistory(runLength),
+    })
+
+  it('says nothing extra on the FIRST thin day — a quiet day is a real result', async () => {
+    const one = thinDayView(1)
+    serve(one)
+    await renderCard(one)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('still says nothing on the second — two is a coincidence', async () => {
+    const two = thinDayView(2)
+    serve(two)
+    await renderCard(two)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('names the pattern on the third, and points at the feeds', async () => {
+    const three = thinDayView(3)
+    serve(three)
+    await renderCard(three)
+
+    expect(await screen.findByText('3 days running with nothing to post.')).toBeInTheDocument()
+    expect(
+      screen.getByText(/publications this newsroom reads do not cover what it writes about/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Check which publications you read' }),
+    ).toHaveAttribute('href', `/w/${WORKSPACE_ID}/today/setup`)
+  })
+
+  it('keeps the run’s OWN reason as the body — the warning adds to it, never replaces it', async () => {
+    const three = thinDayView(3)
+    serve(three)
+    await renderCard(three)
+
+    expect(await screen.findByText('Nothing matched the beat.')).toBeInTheDocument()
+  })
+
+  it('stays silent when the feeds are simply unreadable — that has its own screen', async () => {
+    const broken = view({
+      today: null,
+      preview: null,
+      feedHealth: { enabled: 2, failing: 2, unreadable: true, firstError: 'ETIMEDOUT' },
+      history: thinHistory(5),
+    })
+    serve(broken)
+    await renderCard(broken)
+
+    await screen.findByText('Your news feeds could not be read')
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+})
+
 describe('a paused routine', () => {
   it('says nothing will publish, and offers to start it again instead of decisions', async () => {
     const paused = view({
