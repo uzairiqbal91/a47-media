@@ -317,6 +317,18 @@ export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LEN
  * `</transcript>` strings embedded in user content are stripped before
  * the wrap is added, so the boundary is well-defined for Claude.
  */
+/**
+ * Budget for a CLIENT_METADATA block — ENG-552 item 2.
+ *
+ * A publication name, an editorial owner and a beat list. Generous for three short fields and far
+ * under any prompt's own budget, so the cap exists to bound a pathological value rather than to
+ * shape a normal one. `sanitizeForPrompt` truncates at it; nothing here is a document.
+ *
+ * One declaration because four prompt sites now use it, and a per-file copy is how three of them
+ * end up with a different idea of how much client text is acceptable.
+ */
+export const CLIENT_METADATA_MAX_CHARS = 4_000
+
 export function wrapUserContent(tag: string, content: string, maxLength?: number): string {
   const sanitized = sanitizeForPrompt(content, maxLength)
   return `<${tag}>\n${sanitized}\n</${tag}>`

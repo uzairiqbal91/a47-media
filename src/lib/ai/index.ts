@@ -80,6 +80,7 @@ export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYN
 export {
   sanitizeForPrompt,
   wrapUserContent,
+  CLIENT_METADATA_MAX_CHARS,
   wrapDocumentContent,
   PromptDocumentBudgetError,
 } from './prompt-safety'
