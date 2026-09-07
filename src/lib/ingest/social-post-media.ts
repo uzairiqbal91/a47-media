@@ -57,6 +57,16 @@ const POST_ACTOR = 'apify/instagram-scraper'
  */
 const RESOLVE_WAIT_SECS = 75
 
+/**
+ * One slide of a carousel, in the order Instagram shows them. ENG-567: measured 2026-09-07 against
+ * five live carousels — `childPosts[]` carries every slide, distinct, in order, and `childPosts[0]`
+ * is the cover (`displayUrl`). A video slide has a `videoUrl`; it is named here so the reader can
+ * say "slide 4 is a video" instead of describing its poster frame as if it were the slide.
+ */
+export type SocialPostSlide =
+  | { index: number; kind: 'image'; url: string }
+  | { index: number; kind: 'video'; posterUrl?: string; durationSeconds?: number }
+
 export interface SocialPostMedia {
   /** Direct URL of the post's image — what the vision reader and the reference path consume. */
   imageUrl: string
@@ -64,6 +74,40 @@ export interface SocialPostMedia {
   caption?: string
   /** `@handle` of the author, when present. */
   authorHandle?: string
+  /**
+   * Every slide in order. A single-image post is one slide; a carousel ("Sidecar") is all of them.
+   * `slides[0]` is always the cover that `imageUrl` names.
+   */
+  slides: SocialPostSlide[]
+}
+
+/** Instagram carousels cap at 20 slides; anything past that is not a carousel we recognise. */
+export const MAX_CAROUSEL_SLIDES = 20
+
+/** Read `childPosts[]` (a Sidecar) into ordered slides. Non-throwing; an odd row yields no children. */
+export function carouselSlidesFrom(row: unknown, coverUrl: string): SocialPostSlide[] {
+  const cover: SocialPostSlide = { index: 1, kind: 'image', url: coverUrl }
+  if (!row || typeof row !== 'object') return [cover]
+  const children = (row as Record<string, unknown>).childPosts
+  if (!Array.isArray(children) || children.length < 2) return [cover]
+  const slides: SocialPostSlide[] = []
+  for (const child of children.slice(0, MAX_CAROUSEL_SLIDES)) {
+    if (!child || typeof child !== 'object') continue
+    const c = child as Record<string, unknown>
+    const index = slides.length + 1
+    const display = typeof c.displayUrl === 'string' && c.displayUrl.startsWith('http') ? c.displayUrl : undefined
+    if (typeof c.videoUrl === 'string' && c.videoUrl) {
+      slides.push({
+        index,
+        kind: 'video',
+        ...(display ? { posterUrl: display } : {}),
+        ...(typeof c.videoDuration === 'number' && Number.isFinite(c.videoDuration) ? { durationSeconds: c.videoDuration } : {}),
+      })
+    } else if (display) {
+      slides.push({ index, kind: 'image', url: display })
+    }
+  }
+  return slides.length >= 2 ? slides : [cover]
 }
 
 /** True for a social POST url we can attempt to resolve. Instagram only in v1 (KTD22). */
@@ -122,6 +166,7 @@ export async function resolveSocialPostMedia(url: string): Promise<SocialPostMed
       imageUrl,
       ...(typeof r.caption === 'string' ? { caption: r.caption.slice(0, 2_000) } : {}),
       ...(typeof r.ownerUsername === 'string' ? { authorHandle: `@${r.ownerUsername}` } : {}),
+      slides: carouselSlidesFrom(row, imageUrl),
     }
   } catch (err) {
     console.warn('[social-post-media] resolve failed', {
