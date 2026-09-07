@@ -71,6 +71,14 @@ export interface FeedItem {
   format: string
   formatName: string
   reviewStatus: string
+  /**
+   * ENG-552 item 3 — LIVE on a social account, which `reviewStatus` does not say.
+   *
+   * `null` means "not checked on this request", not "no". Only the Published filter resolves it, so
+   * the ordinary feed renders `reviewStatus` exactly as before rather than claiming a piece is
+   * unpublished on the strength of a lookup that never ran.
+   */
+  sociallyPublished?: boolean | null
   reviewedBy: string | null
   reviewedAt: string | null
   rejectionReason: string | null
@@ -470,8 +478,13 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
-  const statusLabel = STATUS_LABELS[item.reviewStatus] ?? STATUS_LABELS.draft
-  const borderStyle = BORDER_STYLES[item.reviewStatus] ?? ''
+  // ENG-552 item 3. No social publish surface writes `review_status = 'published'` — a piece the
+  // routine posted to Instagram stays `approved`, and the card said "Approved" while it was live on
+  // the client's account. The decision was not to start flipping that column (it would be a THIRD
+  // writer for one fact), so the CARD reads the social record instead.
+  const displayStatus = item.sociallyPublished === true ? 'published' : item.reviewStatus
+  const statusLabel = STATUS_LABELS[displayStatus] ?? STATUS_LABELS.draft
+  const borderStyle = BORDER_STYLES[displayStatus] ?? ''
   const graphicState = onRetryGraphic ? (
     <GraphicRenderState item={item} onRetry={onRetryGraphic} retrying={!!isRetryingGraphic} />
   ) : null

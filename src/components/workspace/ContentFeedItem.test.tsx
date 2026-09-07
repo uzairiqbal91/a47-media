@@ -309,3 +309,77 @@ describe('renderPlaceholderLabel', () => {
     ).toBe('ARTICLE')
   })
 })
+
+
+/**
+ * ENG-552 item 3 — a piece the routine posted is LIVE, and the card used to say "Approved".
+ *
+ * No social publish surface writes `review_status = 'published'` (`publish-headless.ts` says so
+ * outright), so a piece the morning routine posted to Instagram stays `approved` forever. The
+ * decision was NOT to start flipping that column — it would be a third writer for one fact, beside
+ * `daily_plan_items.execution_status` and `content_output_posts.status` — so the card reads the
+ * social record instead.
+ */
+describe('a socially published piece reads as Published', () => {
+  it('says Published when the social record says it went out, even though review_status is approved', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: true })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Published')).toBeInTheDocument()
+    expect(screen.queryByText('Approved')).toBeNull()
+  })
+
+  it('still says Approved when the piece has NOT gone out', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Approved')).toBeInTheDocument()
+  })
+
+  it('falls back to review_status when the lookup did not run', () => {
+    // `null` is "not checked on this request", not "no". The ordinary feed does not resolve it, and
+    // rendering "not published" from a lookup that never ran would be inventing an answer.
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: null })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Approved')).toBeInTheDocument()
+  })
+
+  it('does not override a REJECTED piece', () => {
+    // A rejected piece that somehow carries a completed post is a contradiction worth seeing rather
+    // than smoothing over — but the override only ever fires on an explicit `true`, so the rejected
+    // label survives unless the social record actually says it went out.
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'rejected', sociallyPublished: null })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Rejected')).toBeInTheDocument()
+  })
+})

@@ -124,11 +124,22 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
    * allowlist.
    */
   const addFeed = useCallback(
-    async (input: { name: string; feedUrl: string }) => {
+    async (input: { name: string; feedUrl: string; tier: string; jurisdiction: string }) => {
       const res = await fetch(`/api/w/${workspaceId}/feeds`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: input.name, feedUrl: input.feedUrl, tier: 'tier1' }),
+        // ENG-552 item 8 — the client's own answer, not a hardcoded `tier1`.
+        //
+        // `tier` drives the G2 source-strength gate and `jurisdiction` is a POOL BOUNDARY:
+        // feed-build selects on `.eq('jurisdiction','UAE')` for every UAE workspace, so a wire
+        // stored as UAE puts world news into every workspace's idea-card pool. Both were sent as
+        // "a UAE paper of record" whatever the client pasted.
+        body: JSON.stringify({
+          name: input.name,
+          feedUrl: input.feedUrl,
+          tier: input.tier,
+          jurisdiction: input.jurisdiction,
+        }),
       })
       const body = (await res.json().catch(() => null)) as
         | { feed?: { id: string }; error?: string }

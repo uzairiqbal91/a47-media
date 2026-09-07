@@ -270,11 +270,45 @@ export function StepBeat({ draft, patch, context }: StepProps) {
 
 export interface StepReadingProps extends StepProps {
   /** Adds a publication through the existing feeds route, which probes and refuses in plain English. */
-  onAddFeed: (input: { name: string; feedUrl: string }) => Promise<{ ok: boolean; error?: string }>
+  onAddFeed: (input: {
+    name: string
+    feedUrl: string
+    tier: string
+    jurisdiction: string
+  }) => Promise<{ ok: boolean; error?: string }>
 }
+
+/**
+ * ENG-552 item 8 — the three kinds a client may add, and what each one MEANS downstream.
+ *
+ * `tier` decides how the morning run's G2 source-strength gate weighs a story; `jurisdiction` is a
+ * pool boundary rather than a label. The blurbs say the consequence rather than the field name,
+ * because "tier 2" means nothing to the person choosing.
+ */
+const FEED_KIND_CHOICES: {
+  value: 'tier1' | 'tier2' | 'global'
+  label: string
+  blurb: string
+}[] = [
+  { value: 'tier1', label: 'A UAE paper of record', blurb: 'Strong enough to carry a hard news story on its own.' },
+  { value: 'tier2', label: 'UAE lifestyle or listings', blurb: 'Good for colour and weekend pieces, not for a lead.' },
+  { value: 'global', label: 'An international wire', blurb: 'World news. Kept out of the UAE story pool, and used for the global slot.' },
+]
 
 export function StepReading({ draft, patch, context, onAddFeed }: StepReadingProps) {
   const [name, setName] = useState('')
+  /**
+   * ENG-552 item 8 — what KIND of publication this is.
+   *
+   * It was hardcoded to a UAE paper of record whatever the client pasted, which got both axes
+   * wrong for a wire: `tier` decides how the G2 source gate weighs it, and `jurisdiction` is a POOL
+   * BOUNDARY — an international feed stored as UAE puts world news into every UAE workspace's
+   * idea-card pool, not just this one's.
+   *
+   * The three options are the three groups the suggestion list above already uses, so a client is
+   * choosing between the same categories they just read.
+   */
+  const [feedKind, setFeedKind] = useState<'tier1' | 'tier2' | 'global'>('tier1')
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
@@ -298,11 +332,21 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
     if (!name.trim() || !url.trim()) return
     setAdding(true)
     setAddError(null)
-    const result = await onAddFeed({ name: name.trim(), feedUrl: url.trim() })
+    const result = await onAddFeed({
+      name: name.trim(),
+      feedUrl: url.trim(),
+      tier: feedKind,
+      // Tier and jurisdiction co-vary for a hand-added feed because the client is answering one
+      // question ("what kind of publication is this"). They are separate axes on the SHIPPED list —
+      // ENG-559 has four regional feeds that are tier1 and GLOBAL — and nothing here stops a
+      // suggestion from using them independently.
+      jurisdiction: feedKind === 'global' ? 'GLOBAL' : 'UAE',
+    })
     setAdding(false)
     if (result.ok) {
       setName('')
       setUrl('')
+      setFeedKind('tier1')
       return
     }
     // The feeds route answers with a sentence a client can act on ("that address is a web page, not
@@ -392,6 +436,35 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
             onChange={(event) => setUrl(event.target.value)}
           />
         </div>
+
+        {/* ENG-552 item 8 — the same three groups the suggestion list above uses, so a client is
+            choosing between categories they have just read rather than new vocabulary. */}
+        <fieldset className="mt-3">
+          <legend className="mb-1.5 text-xs font-medium text-foreground">
+            What kind of publication is it?
+          </legend>
+          <div className="grid gap-1.5">
+            {FEED_KIND_CHOICES.map((choice) => (
+              <label
+                key={choice.value}
+                className="flex cursor-pointer items-start gap-2 text-xs text-foreground"
+              >
+                <input
+                  type="radio"
+                  name="feed-kind"
+                  className="mt-0.5"
+                  value={choice.value}
+                  checked={feedKind === choice.value}
+                  onChange={() => setFeedKind(choice.value)}
+                />
+                <span>
+                  <span className="font-medium">{choice.label}</span>{' '}
+                  <span className="text-muted-foreground">{choice.blurb}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         {addError && <p className="mt-2 text-sm text-destructive">{addError}</p>}
         <Button
           type="button"
