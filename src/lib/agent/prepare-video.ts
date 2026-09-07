@@ -87,6 +87,20 @@ export interface PreparedVideo {
  * analysis shape. Throws {@link WatchVideoError} so the executor maps every failure to a refund
  * and a sentence the operator can act on.
  */
+/**
+ * Strip any URL out of a line of ffmpeg stderr before it becomes an operator-visible message.
+ *
+ * ffmpeg echoes its `-i` argument back on the failing line, and that argument can be a Supabase
+ * SIGNED url — `...?token=<jwt>`. This error string does not stay in the log: it becomes a
+ * `WatchVideoError` message, which the tool returns as its result, which reaches the model, the
+ * chat transcript AND the durable effect ledger. A short-lived credential must not be written to
+ * any of those. The rest of the line is the useful half ("Invalid data found...", "moov atom not
+ * found") and is kept.
+ */
+export function redactUrls(line: string): string {
+  return line.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
+}
+
 export async function prepareVideoForAnalysis(input: string): Promise<PreparedVideo> {
   const binary = ffmpegBinaryPath()
   if (!binary) throw new WatchVideoError('vendor_error', 'The video converter is not available on this server.')
@@ -117,7 +131,7 @@ export async function prepareVideoForAnalysis(input: string): Promise<PreparedVi
       'vendor_error',
       killed
         ? 'Preparing the video took too long. Try a shorter clip.'
-        : `The video could not be prepared${stderr ? ` (${stderr.trim().split('\n').pop()})` : ''}.`,
+        : `The video could not be prepared${stderr ? ` (${redactUrls(stderr.trim().split('\n').pop() ?? '')})` : ''}.`,
     )
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {})
