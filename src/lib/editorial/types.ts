@@ -493,6 +493,29 @@ export const clearedFootageAccountSchema = z.object({
   platform: z.literal('instagram'),
   handle: z.string().min(1).max(200),
   permission_note: z.string().max(2000).optional(),
+  /**
+   * ENG-557 — we may READ this account's posts to steer the day's picks.
+   *
+   * No permission is needed for this and none is claimed: reading what a public account published
+   * is not republishing it, and a post read this way reaches the model as a LEAD, which
+   * `morning-pack.ts` keeps structurally incapable of becoming a source.
+   *
+   * Defaults TRUE so that every entry written before this existed keeps working. Those entries were
+   * added as footage accounts, which means somebody already decided this account is worth watching.
+   */
+  read_for_ideas: z.boolean().default(true),
+  /**
+   * ENG-557 — we may CUT this account's video into a reel. The §8 licence claim.
+   *
+   * Defaults TRUE for the same backward-compatibility reason, and the direction is safe only
+   * because of what the list used to mean: before this change, being on it WAS clip clearance, and
+   * every stored entry carries a `permission_note` because the route has always required one.
+   * Defaulting to false would revoke licences nobody revoked.
+   *
+   * ⚠ `isClearedFootageAccount` now requires this. An account ticked for reading only is NOT clip
+   * clearance, and treating the list as undifferentiated is the whole hazard of merging the two.
+   */
+  clips_allowed: z.boolean().default(true),
   added_by: z.string().uuid().nullish(),
   added_at: z.string().optional(),
 })

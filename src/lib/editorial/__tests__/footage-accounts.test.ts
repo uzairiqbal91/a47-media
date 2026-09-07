@@ -25,6 +25,8 @@ const GOOD = {
   platform: 'instagram' as const,
   handle: '@dubaifoodie',
   permission_note: 'written agreement, 12 Aug',
+  read_for_ideas: true,
+  clips_allowed: true,
   added_by: OTHER,
   added_at: '2026-08-12T00:00:00.000Z',
 }
@@ -92,6 +94,11 @@ describe('stampClearedFootageAccounts', () => {
         platform: 'instagram',
         handle: '@new',
         permission_note: 'DM on 3 Sep',
+        // ENG-557 — a form that sends neither tick gets both, which is what this list meant before
+        // the ticks existed. Defaulting `clips_allowed` to false here would refuse a licence the
+        // client just recorded a note for.
+        read_for_ideas: true,
+        clips_allowed: true,
         added_by: ACTOR,
         added_at: NOW.toISOString(),
       },
