@@ -57,6 +57,15 @@ export type QueueGiveUpReason =
 
 export const QUEUE_WAITING_NOTICE = 'Waiting for the current message to finish…'
 
+/**
+ * Shown instead when the turn being waited on has parked on a question.
+ *
+ * The wait is real, but it is no longer passive: the running turn cannot finish until somebody
+ * answers, so telling the operator to keep waiting would be telling them to wait for themselves.
+ */
+export const QUEUE_WAITING_ON_QUESTION_NOTICE
+  = 'Answer the question above — your message goes as soon as that turn finishes.'
+
 /** Shown when the queue stops. In every case the text goes back to the composer at the same moment. */
 export const QUEUE_GIVE_UP_NOTICES: Record<QueueGiveUpReason, string> = {
   expired: 'The previous message has been running for ten minutes and still has not finished. Your text is back in the box — send it again when you are ready.',

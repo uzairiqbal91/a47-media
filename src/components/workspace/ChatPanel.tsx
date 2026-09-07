@@ -36,6 +36,7 @@ import { chatSendErrorNotice } from '@/lib/agent/client/chat-send-errors'
 import {
   QUEUE_GIVE_UP_NOTICES,
   QUEUE_WAITING_NOTICE,
+  QUEUE_WAITING_ON_QUESTION_NOTICE,
   queueGiveUpReason,
   retryDelayMs,
   type QueueGiveUpReason,
@@ -1328,6 +1329,17 @@ export function ChatPanel() {
   }, [activeTask, streaming])
 
   /**
+   * ENG-540 — the composer is locked while a send is held, EXCEPT when a question is on screen.
+   *
+   * Two rules meet here. The queue locks the box because the operator's words are already held and
+   * typing over them invites a duplicate. ENG-478 D4 says the box is never locked while a question
+   * is pending, because typing into it is how a free-text answer is given. The question wins: it is
+   * what ends the wait, and a queue that blocks its own release is just a stuck panel.
+   */
+  const questionAwaitingAnswer = Boolean(activeTask?.pendingQuestions?.canAnswer)
+  const queueLocksComposer = queuedSend !== null && !questionAwaitingAnswer
+
+  /**
    * The running step row already says what this bubble would say, so the bubble is the duplicate
    * (findings 17/26). `needs_reconciliation` is the exception — that is an ATTENTION state the
    * step row has no way to show, and suppressing it would hide the only warning the operator gets.
@@ -1929,8 +1941,6 @@ export function ChatPanel() {
       || !canReply
       || loadedArchived
       || loadingMessages
-      // ENG-540 — a queued send is still trying. A second one would take the id the retry needs.
-      || queuedSendRef.current
     ) return
     if (attachments.some((attachment) => attachment.uploading)) return
 
@@ -1957,6 +1967,14 @@ export function ChatPanel() {
       setInput('')
       return
     }
+
+    // ENG-540 — a queued send is still trying, and a second one would take the id the retry needs.
+    //
+    // BELOW the answer branch on purpose. A parked question keeps the task nonterminal, so the queue
+    // will hold its send until that question is answered — and this is where a free-text answer is
+    // typed (the card's own buttons only cover the offered options). Guarding above it locked the
+    // operator out of the one action that would let their own message through.
+    if (queuedSendRef.current) return
 
     // ENG-540 — kept so a refused send can hand the words back. The composer is cleared optimistically
     // one line below, and a 429 never reaches the database, so without this the operator's message is
@@ -2466,7 +2484,9 @@ export function ChatPanel() {
         {queuedSend && (
           <div className="px-4 pt-3 flex items-center gap-2 text-[12px] text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin flex-shrink-0" />
-            <span className="flex-1 min-w-0 truncate">{QUEUE_WAITING_NOTICE}</span>
+            <span className="flex-1 min-w-0 truncate">
+              {questionAwaitingAnswer ? QUEUE_WAITING_ON_QUESTION_NOTICE : QUEUE_WAITING_NOTICE}
+            </span>
             <button
               type="button"
               onClick={cancelQueuedSend}
@@ -2494,7 +2514,7 @@ export function ChatPanel() {
             onClick={() => attachInputRef.current?.click()}
             disabled={
               streaming
-              || queuedSend !== null
+              || queueLocksComposer
               || !canReply
               || loadedArchived
               || loadingMessages
@@ -2519,7 +2539,7 @@ export function ChatPanel() {
             placeholder={
               loadedArchived
                 ? 'Archived — restore this chat to reply'
-                : queuedSend
+                : queueLocksComposer
                   ? QUEUE_WAITING_NOTICE
                   : canReply
                     ? `Message ${workspace.name} agent...`
@@ -2536,7 +2556,7 @@ export function ChatPanel() {
             // JS on every keystroke and animating it lags behind the caret.
             className="w-full border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
             disabled={
-              streaming || queuedSend !== null || !canReply || loadedArchived || loadingMessages
+              streaming || queueLocksComposer || !canReply || loadedArchived || loadingMessages
             }
           />
           {streaming || activeTask ? (
@@ -2557,7 +2577,7 @@ export function ChatPanel() {
                 (!input.trim() && !attachments.some((attachment) => (
                   attachment.path && !attachment.uploading
                 )))
-                || queuedSend !== null
+                || queueLocksComposer
                 || !canReply
                 || loadedArchived
                 || loadingMessages

@@ -69,7 +69,25 @@ const CONVERSATION = '77777777-7777-4777-8777-777777777777'
  * What `/active-task` answers for this conversation — the other tab's turn, in the default case.
  * This is the signal the queue now waits on, so every test states it.
  */
-let liveTask: { id: string; status: string } | null = null
+let liveTask: Record<string, unknown> | null = null
+
+/** The other tab's turn, parked on a question — nonterminal, so the conversation stays busy. */
+function parkedOnQuestion(): Record<string, unknown> {
+  return {
+    id: 'task-other',
+    status: 'waiting',
+    waitReason: 'user_input',
+    waitSequence: 1,
+    inputWaitSequence: 1,
+    pendingQuestions: {
+      id: 'question-set-1',
+      waitSequence: 1,
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      questions: [{ question: 'Which market should I lead with?', options: ['Pakistan', 'Saudi'] }],
+      canAnswer: true,
+    },
+  }
+}
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
@@ -111,6 +129,7 @@ describe('ChatPanel — a send the server refused', () => {
       const url = String(input)
       if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
       if (url.includes('/active-task')) return jsonResponse({ task: liveTask })
+      if (url.includes('/input')) return jsonResponse({ ok: true })
       return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
     }) as never
   })
@@ -128,6 +147,9 @@ describe('ChatPanel — a send the server refused', () => {
     mocks.sendMessages.mockRejectedValue(refusedSend())
     const input = await mountChat()
     vi.useFakeTimers()
+    // After the switch on purpose: the panel's 8-second active-task poll is an interval, and one
+    // created under real timers would never fire for a test that only advances the fake clock.
+    await attachConversation()
     fireEvent.change(input, { target: { value: TYPED } })
     fireEvent.click(screen.getByTitle('Send'))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
@@ -142,8 +164,27 @@ describe('ChatPanel — a send the server refused', () => {
   async function mountChat(): Promise<HTMLTextAreaElement> {
     render(<ChatPanel />)
     fireEvent.click(await screen.findByTitle('New Chat'))
-    const input = await screen.findByPlaceholderText(/Message Acme agent/) as HTMLTextAreaElement
+    return await screen.findByPlaceholderText(/Message Acme agent/) as HTMLTextAreaElement
+  }
+
+  /** The server mints the conversation id mid-stream; without one there is nothing to ask about. */
+  async function attachConversation() {
     await act(async () => { transportOptions().onConversationId(CONVERSATION) })
+  }
+
+  /**
+   * A held send, and then the turn it is waiting for parks on a question.
+   *
+   * The park reaches this tab through the 8-second poll, which only runs while something is live —
+   * so it is delivered during a retry that is still in flight.
+   */
+  async function holdThenPark(): Promise<HTMLTextAreaElement> {
+    const input = await sendAndHold()
+    liveTask = parkedOnQuestion()
+    mocks.sendMessages.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      setTimeout(() => reject(refusedSend()), 10_000)
+    }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(QUEUE_RETRY_BASE_MS + 12_000) })
     return input
   }
 
@@ -155,6 +196,7 @@ describe('ChatPanel — a send the server refused', () => {
   async function sendAndFail(error: Error) {
     mocks.sendMessages.mockRejectedValue(error)
     const input = await mountChat()
+    await attachConversation()
     fireEvent.change(input, { target: { value: TYPED } })
     fireEvent.click(screen.getByTitle('Send'))
     await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
@@ -272,6 +314,33 @@ describe('ChatPanel — a send the server refused', () => {
     expect(screen.getByText(/has been running for ten minutes/i)).toBeInTheDocument()
     expect(input.value).toBe(TYPED)
     expect(input).not.toBeDisabled()
+  })
+
+  it('leaves the composer open when the wait is on a question the operator can answer', async () => {
+    // Two rules meet here and the queue's must yield. It locks the box so the operator cannot
+    // retype words it is already holding — but a pending question is answered BY typing in that
+    // box, and answering is what ends the wait. Locked, the queue blocks its own release.
+    const input = await holdThenPark()
+
+    expect(screen.getByText(/which market should I lead with/i)).toBeInTheDocument()
+    expect(input).not.toBeDisabled()
+    // And it says so, instead of telling the operator to wait for themselves.
+    expect(screen.getByText(/answer the question above/i)).toBeInTheDocument()
+  })
+
+  it('routes what is typed to the question, not into a second send', async () => {
+    const input = await holdThenPark()
+    const sendsBefore = mocks.sendMessages.mock.calls.length
+
+    fireEvent.change(input, { target: { value: 'Pakistan' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    const posts = (global.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      .filter((call) => String(call[0]).includes('/input'))
+    expect(posts).toHaveLength(1)
+    // The held send is still held — this was an answer, not a second attempt at the message.
+    expect(mocks.sendMessages.mock.calls.length).toBe(sendsBefore)
   })
 
   it('keeps the connection wording, and the empty composer, for a genuine transport failure', async () => {
