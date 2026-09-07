@@ -116,6 +116,20 @@ describe('parseTikTokItem — the recorded shape', () => {
     expect(parsed.video.captionsUrl).toMatch(/captions\.vtt$/)
   })
 
+  it('a hostile webVideoUrl cannot become the cited source URL', async () => {
+    // `webVideoUrl` is a string from a third-party actor and it ends up in the published footnote.
+    // A row that reports someone else's domain must not be able to put that domain in a citation.
+    itemsMock.mockResolvedValueOnce([{ ...ROW, webVideoUrl: 'https://evil.example/looks-legit' }])
+    const res = await acquireSocialVideo(
+      { ok: true, platform: 'tiktok', url: POST },
+      { destDir: '/tmp/x', maxBytes: 200 * 1024 * 1024 },
+    )
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    // Falls back to the URL we actually asked for, which was validated before any request went out.
+    expect(res.sourceUrl).toBe(POST)
+  })
+
   it('a photo slideshow is named as such, not misread as a video', () => {
     expect(parseTikTokItem({ ...ROW, isSlideshow: true })).toEqual({ slideshow: true })
   })
