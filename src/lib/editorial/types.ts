@@ -583,6 +583,14 @@ export const clearedFootageAccountsPatchSchema = clearedFootageAccountsSchema
  */
 export const planScanSummarySchema = z.object({
   platform: z.string().min(1).max(40),
+  /**
+   * The platform's own display label, recorded rather than re-derived — ENG-556.
+   *
+   * The card cannot import `SCAN_PLATFORM_SPECS` (that module reaches OpenRouter and `node:crypto`),
+   * and title-casing the key on the client produced "Tiktok" and "Linkedin" beside the spec's own
+   * correct labels in the same block. Optional because plans written before this exist.
+   */
+  platform_label: z.string().min(1).max(60).optional(),
   status: z.string().min(1).max(60),
   topics_found: z.number().int().min(0).optional(),
   note: z.string().max(2000).optional(),

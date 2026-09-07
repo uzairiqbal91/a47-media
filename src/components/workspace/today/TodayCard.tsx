@@ -25,6 +25,7 @@ import {
   statusLine,
 } from './today-copy'
 import { useTodayPlan } from './useTodayPlan'
+import { TodayResearchReceipt } from './TodayResearchReceipt'
 
 /**
  * ENG-533 (ENG-529 U3) — the morning card: `/w/[workspaceId]/today`.
@@ -546,6 +547,13 @@ export function TodayCard({
           })}
         </section>
       )}
+
+      {/* ENG-556 — what the run actually read this morning.
+          Andre had to ask why there was no Instagram research, and the answer existed only in a
+          code comment. Three of the seven complaints in this round were "why did it do that?", and
+          every answer was already in the system. Collapsed by default: it is the reason BEHIND the
+          card, not the card. */}
+      {plan && <TodayResearchReceipt context={plan.context} />}
 
       {backups.length > 0 && (
         <section className="mt-5" aria-label="Backups">

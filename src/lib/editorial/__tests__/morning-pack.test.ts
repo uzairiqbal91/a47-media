@@ -36,6 +36,7 @@ const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
 const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
 const { listRecentReelsForAccount } = await import('@/lib/clip-reel/fetch-instagram-clip')
 const { MAX_FOOTAGE_ACCOUNTS } = await import('../morning-pack')
+const { MAX_CANDIDATES } = await import('../morning-pack')
 const { OFF_LIMITS_KEYS } = await import('../types')
 
 /**
@@ -438,5 +439,156 @@ describe('loadFootageCandidates — the ENG-535 seam, wired by ENG-557', () => {
 
     expect(listRecentReelsForAccount).not.toHaveBeenCalled()
     expect(candidates).toEqual([])
+  })
+})
+
+describe('the research receipt — ENG-556', () => {
+  it('records the platform LABEL, because the card cannot import the spec', async () => {
+    // `scan-trending.ts` reaches OpenRouter and `node:crypto`, so a client component title-cased
+    // the platform key instead and produced "Tiktok" and "Linkedin" beside the correct labels.
+    scanTrendingForWorkspace.mockResolvedValue(scanOk(2, { platform: 'reddit', platform_label: 'Reddit' }))
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    for (const summary of pack.scanSummaries) {
+      expect(summary.platform_label).toBeTruthy()
+    }
+  })
+
+  it('records a label even when the scan ERRORED and returned no result', async () => {
+    scanTrendingForWorkspace.mockResolvedValue({ ok: false, reason: 'no_credits', message: 'out of credits' })
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ scan_platforms: ['x'] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries[0]).toMatchObject({ platform: 'x', platform_label: 'X' })
+  })
+
+  it('does not send a client to a setting that has no screen', async () => {
+    // `scan_platforms` is editable nowhere in the product; the chat is the only door. A receipt
+    // whose purpose is honest explanation must not point at a control that does not exist.
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ scan_platforms: ['x'] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    const reddit = pack.unsearchedPlatforms.find((entry) => entry.platform === 'reddit')!
+    expect(reddit.reason).toMatch(/ask in the chat/)
+    expect(reddit.reason).not.toMatch(/settings/)
+  })
+
+  it('measures the ceiling on the RAW read, not on the filtered candidate list', async () => {
+    // `candidates` drops rows with no url or title. Deriving the cap there would let the card name
+    // a count as "its ceiling" that sits several below the actual ceiling.
+    listFeedArticlesForWorkspace.mockResolvedValue(
+      Array.from({ length: MAX_CANDIDATES }, (_, i) => ({
+        id: `a${i}`,
+        source: 'gulfnews',
+        // Every third row is unusable, so `candidates.length` lands well under the cap.
+        source_url: i % 3 === 0 ? null : `https://gulfnews.com/${i}`,
+        title: `story ${i}`,
+        summary: '',
+        published_at: '2026-09-07T02:00:00.000Z',
+        tier: 'tier1',
+      })),
+    )
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.candidates.length).toBeLessThan(MAX_CANDIDATES)
+    expect(pack.candidatesCapped).toBe(true)
+  })
+})
+
+describe('expandOffLimits', () => {
+  it('expands every enabled class into the playbook\'s own G4 wording', () => {
+    const lines = expandOffLimits({
+      war_conflict: true,
+      politics_elections: false,
+      religion_beyond_practical: false,
+      private_individuals_crime: true,
+    })
+
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toMatch(/No war or conflict coverage/)
+    expect(lines[1]).toMatch(/No named private individuals/)
+  })
+
+  it('an EMPTY object means all four are off limits, never none', () => {
+    expect(expandOffLimits({})).toHaveLength(OFF_LIMITS_KEYS.length)
+  })
+
+  it('an unreadable value falls back to all four rather than to silence', () => {
+    expect(expandOffLimits('not an object')).toHaveLength(OFF_LIMITS_KEYS.length)
+    expect(expandOffLimits(null)).toHaveLength(OFF_LIMITS_KEYS.length)
+  })
+})
+
+describe('assessPackThinness — three different screens, not one', () => {
+  const base = {
+    routineId: 'r',
+    workspaceId: 'w',
+    candidates: [],
+    leads: [],
+    footage: [],
+    recentOutput: [],
+    recentPicks: [],
+    calendar: { planDate: '2026-09-07', weekday: 'Monday', isWeekend: false, holidayNote: null },
+    guardrails: { beat: null, bannedBeats: [], redLines: [], thingsWeNeverDo: [], offLimits: [], regulated: false },
+    scanSummaries: [],
+    feedsRead: [],
+    unsearchedPlatforms: [],
+    candidatesCapped: false,
+    maxPieces: 3,
+    videoAllowed: true,
+    creditsCharged: 0,
+  }
+
+  it('is not thin when there are candidates', () => {
+    expect(
+      assessPackThinness({ ...base, candidates: [{} as never], feedHealth: { enabled: 2, failing: 0 } }),
+    ).toMatchObject({ thin: false })
+  })
+
+  it('is not thin when the scans found leads, even with no feed articles', () => {
+    expect(
+      assessPackThinness({ ...base, leads: [{} as never], feedHealth: { enabled: 2, failing: 0 } }),
+    ).toMatchObject({ thin: false })
+  })
+
+  it('says NO FEEDS when the workspace has not set any up', () => {
+    const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 0, failing: 0 } })
+    expect(verdict.reason).toBe('no_feeds')
+    expect(verdict.sentence).toMatch(/No news sources are switched on/)
+  })
+
+  it('says OUR PROBLEM when every enabled feed last failed', () => {
+    const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 3, failing: 3 } })
+    expect(verdict.reason).toBe('feeds_unreadable')
+    // Reporting our outage as an editorial judgement is the failure this branch exists to prevent.
+    expect(verdict.sentence).toMatch(/a problem on our side, not a quiet news day/)
+  })
+
+  it('says NOTHING MET THE BAR when the feeds were fine and empty', () => {
+    const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 3, failing: 1 } })
+    expect(verdict.reason).toBe('nothing_worth_posting')
+    expect(verdict.sentence).toMatch(/A quiet day is a real outcome/)
   })
 })

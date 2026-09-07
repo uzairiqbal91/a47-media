@@ -15,6 +15,7 @@ import { TodayCard } from '../TodayCard'
 import { PASSED_OVER_CAVEAT } from '../today-copy'
 import { WORKSPACE_ID, PLAN_ID, item, plan, routine, view } from './today-fixtures'
 import type { TodayView } from '@/lib/editorial/today-view'
+import type { Json } from '@/types/database'
 
 vi.mock('@/hooks/useIsPhoneViewport', () => ({
   useViewport: () => ({ isPhone: false, isResolved: true }),
@@ -722,6 +723,179 @@ describe('the three empties are three different screens', () => {
       await screen.findByText(/Today’s card could not be made: the model returned nothing usable/),
     ).toBeInTheDocument()
     expect(screen.queryByText('Nothing worth posting today')).toBeNull()
+  })
+})
+
+/**
+ * ENG-556 — the card accounts for its own morning.
+ *
+ * Andre: "I noticed that there wasn't any research done on the social media Instagram posts.
+ * What's the reason for this?" He had to ask, and the answer existed — Instagram was measured on
+ * 2026-09-03 and marked unreadable — but it lived in a code comment.
+ */
+describe('what we looked at this morning', () => {
+  const CONTEXT = {
+    candidate_count: 71,
+    candidates_capped: false,
+    feeds_read: [
+      { name: 'Gulf News', slug: 'gulfnews', articles: 25, status: 'ok: 25 items' },
+      { name: 'Khaleej Times — UAE', slug: 'kt', articles: 25, status: 'ok: 25 items' },
+      { name: 'Al Jazeera English', slug: 'aj', articles: 0, status: 'ok: 25 items' },
+    ],
+    scan_summaries: [
+      { platform: 'x', status: 'found', topics_found: 4 },
+      { platform: 'reddit', status: 'nothing_found', topics_found: 0 },
+    ],
+    unsearched_platforms: [
+      {
+        platform: 'instagram',
+        label: 'Instagram',
+        reason: 'Instagram cannot be read for story discovery. Its posts are images and video behind a login.',
+      },
+    ],
+  }
+
+  // `context as Json`, not `{ context } as never`: `as never` made the whole argument assignable
+  // to anything, so a renamed or retyped `daily_plans.context` would still compile and these seven
+  // tests would fail at assertion time with an opaque "button not found".
+  const withReceipt = (context: unknown = CONTEXT) =>
+    view({
+      today: { plan: plan({ context: context as Json }), items: [], events: [] },
+      preview: null,
+    })
+
+  async function openReceipt(payload: ReturnType<typeof view>) {
+    serve(payload)
+    await renderCard(payload)
+    fireEvent.click(await screen.findByRole('button', { name: /What we looked at this morning/ }))
+  }
+
+  it('is collapsed by default — it is the reasoning behind the card, not the card', async () => {
+    const v = withReceipt()
+    serve(v)
+    await renderCard(v)
+
+    expect(
+      await screen.findByRole('button', { name: /What we looked at this morning/ }),
+    ).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Gulf News')).toBeNull()
+  })
+
+  it('names every publication read and what each gave', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Gulf News')).toBeInTheDocument()
+    expect(screen.getAllByText('25 stories')).toHaveLength(2)
+  })
+
+  it('shows a feed that gave NOTHING — that is what tells a quiet day from a dead feed', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Al Jazeera English')).toBeInTheDocument()
+    expect(screen.getByText('nothing new')).toBeInTheDocument()
+  })
+
+  it('ANSWERS THE INSTAGRAM QUESTION on the card, in the reason we measured', async () => {
+    // The complaint this whole unit exists for.
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('Instagram:')).toBeInTheDocument()
+    expect(screen.getByText(/images and video behind a login/)).toBeInTheDocument()
+  })
+
+  it('reports a scan that ran and found nothing differently from one that broke', async () => {
+    await openReceipt(withReceipt())
+
+    expect(await screen.findByText('X: 4 topics.')).toBeInTheDocument()
+    expect(screen.getByText('Reddit: read, nothing trending.')).toBeInTheDocument()
+  })
+
+  it('says when the read hit its ceiling, so a full pack is not mistaken for the whole world', async () => {
+    // `candidate_count` is the FILTERED list and the cap is measured on the raw read, so the two
+    // numbers can differ — the sentence used to name this count as "its ceiling", which is a
+    // contradiction inside itself whenever a row was dropped for a missing url.
+    await openReceipt(withReceipt({ ...CONTEXT, candidate_count: 38, candidates_capped: true }))
+
+    expect(await screen.findByText(/38 stories/)).toBeInTheDocument()
+    expect(screen.getByText(/crowd out a quieter one/)).toBeInTheDocument()
+  })
+
+  it('says a FAILED feed could not be read, never that its paper was quiet', async () => {
+    // `status` was threaded from the database through the pack and the plan context and then never
+    // rendered, so a 503 from Gulf News displayed as "nothing new" — and on a feeds-unreadable day
+    // the card and the receipt contradicted each other on the same screen.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        feeds_read: [{ name: 'Gulf News', slug: 'gulfnews', articles: 0, status: 'failed: 503' }],
+      }),
+    )
+
+    expect(await screen.findByText('could not be read')).toBeInTheDocument()
+    expect(screen.queryByText('nothing new')).toBeNull()
+  })
+
+  it.each([
+    ['platform_unreadable', /not searched/],
+    ['no_subject', /has not said what it covers/],
+    ['uncorroborated', /could not evidence/],
+  ])('does NOT report %s as "read, nothing trending"', async (status, needle) => {
+    // All three carry zero topics. Collapsing them asserts the platform was quiet, which is false
+    // for every one of them — and `uncorroborated` reached production saying exactly that about an
+    // X scan that had found five real banking topics it could not cite.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [{ platform: 'x', platform_label: 'X', status, topics_found: 0 }],
+      }),
+    )
+
+    expect(await screen.findByText(needle)).toBeInTheDocument()
+    expect(screen.queryByText('X: read, nothing trending.')).toBeNull()
+  })
+
+  it('uses the label the run recorded, not one title-cased on the client', async () => {
+    // `charAt(0).toUpperCase()` produced "Tiktok" and "Linkedin" beside the spec's own correct
+    // labels in the "Not searched" list directly below.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [
+          { platform: 'tiktok', platform_label: 'TikTok', status: 'nothing_found', topics_found: 0 },
+        ],
+      }),
+    )
+
+    expect(await screen.findByText('TikTok: read, nothing trending.')).toBeInTheDocument()
+  })
+
+  it('drops a scan entry with no platform instead of narrating it', async () => {
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [{}, [], { platform: 'x', platform_label: 'X', status: 'found', topics_found: 2 }],
+      }),
+    )
+
+    expect(await screen.findByText('X: 2 topics.')).toBeInTheDocument()
+    expect(screen.queryByText(/A platform/)).toBeNull()
+  })
+
+  it('renders NOTHING for a plan written before this shipped', async () => {
+    // Every key absent. A card that predates the receipt is not an empty state worth a heading.
+    const old = withReceipt({})
+    serve(old)
+    await renderCard(old)
+
+    expect(screen.queryByRole('button', { name: /What we looked at this morning/ })).toBeNull()
+  })
+
+  it('survives a malformed context instead of taking the card down with it', async () => {
+    const junk = withReceipt({ feeds_read: 'not an array', scan_summaries: [null, 42] })
+    serve(junk)
+    await renderCard(junk)
+
+    expect(screen.queryByRole('button', { name: /What we looked at this morning/ })).toBeNull()
   })
 })
 

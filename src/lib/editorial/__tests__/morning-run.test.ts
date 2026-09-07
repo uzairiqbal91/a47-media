@@ -93,6 +93,9 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
       regulated: false,
     },
     scanSummaries: [{ platform: 'x', status: 'found', topics_found: 2 }],
+    feedsRead: [],
+    unsearchedPlatforms: [],
+    candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
     feedHealth: { enabled: 2, failing: 0 },
@@ -286,6 +289,34 @@ describe('runMorningPlan — thin days', () => {
     expect(context.feed_health).toEqual({ enabled: 0, failing: 0 })
     // No model was called, so no model is claimed on the row.
     expect(context.model).toBeUndefined()
+  })
+
+  it('a thin day records the FULL receipt — these are the mornings it was built for', async () => {
+    // The short-circuit used to build its own inline context literal. It set `candidate_count`, so
+    // the receipt rendered — with nothing in it. On a broken-feeds morning the card said "every
+    // feed failed its last fetch" above a block that could not name one of them.
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () =>
+          pack({
+            candidates: [],
+            leads: [],
+            feedHealth: { enabled: 1, failing: 1 },
+            feedsRead: [{ name: 'Gulf News', slug: 'gulfnews', articles: 0, status: 'failed: 503' }],
+            unsearchedPlatforms: [
+              { platform: 'instagram', label: 'Instagram', reason: 'behind a login' },
+            ],
+          }),
+        callModel: async () => GOOD_RESPONSE,
+      },
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.feeds_read).toHaveLength(1)
+    expect(context.unsearched_platforms).toHaveLength(1)
+    expect(context.candidates_capped).toBe(false)
   })
 
   it('says our feeds failed, not that the news was quiet', async () => {
