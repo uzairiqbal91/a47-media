@@ -114,3 +114,24 @@ export function queueGiveUpReason(
   if (state.unexplainedRefusals >= QUEUE_MAX_UNEXPLAINED_REFUSALS) return 'unexplained'
   return null
 }
+
+/**
+ * Whether the turn now running belongs to THIS tab, for the purpose of showing it a question.
+ *
+ * Every tab open on a conversation sees the same live task. That is right for the transcript — the
+ * conversation is shared, and its content is shared with it — and wrong for a question, which is an
+ * instruction addressed to whoever wrote the prompt that raised it. A tab holding a refused send of
+ * its own did not write that prompt: it is being asked to decide something it cannot see the reason
+ * for, while its own words sit unsent.
+ *
+ * With no send held, every tab qualifies on purpose. A question that only one tab could ever answer
+ * would be unanswerable the moment that tab was closed, or the operator moved to another device.
+ */
+export function queueOwnsThisTab(
+  queued: QueuedSend | null,
+  activeTaskId: string | null,
+  startedTaskId: string | null,
+): boolean {
+  if (!queued) return true
+  return activeTaskId !== null && activeTaskId === startedTaskId
+}

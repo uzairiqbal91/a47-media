@@ -38,6 +38,7 @@ import {
   QUEUE_WAITING_NOTICE,
   QUEUE_WAITING_ON_QUESTION_NOTICE,
   queueGiveUpReason,
+  queueOwnsThisTab,
   retryDelayMs,
   type QueueGiveUpReason,
   type QueuedSend,
@@ -663,6 +664,7 @@ export function ChatPanel() {
     answeredWaitRef.current = null
     pendingResumeRef.current = null
     decidedApprovalsRef.current = []
+    setStartedTaskId(null)
     setAnsweredInterviews([])
     if (parkRecheckRef.current) {
       clearTimeout(parkRecheckRef.current)
@@ -724,6 +726,16 @@ export function ChatPanel() {
    * consumed by whichever of them happens to run first.
    */
   const busyRefusalRef = useRef(false)
+  /**
+   * ENG-540 — the task THIS tab started, as opposed to one it is only watching.
+   *
+   * Every tab on a conversation sees the same live task, which is right for a progress badge and
+   * wrong for a question: a tab whose own send was refused did not raise that question, cannot see
+   * what it is about, and is being asked to answer for a turn somebody else's typing started.
+   */
+  const [startedTaskId, setStartedTaskId] = useState<string | null>(null)
+  const startedTaskIdRef = useRef<string | null>(null)
+  startedTaskIdRef.current = startedTaskId
   const chatKeyRef = useRef(chatKey)
   chatKeyRef.current = chatKey
   const refreshConversationsRef = useRef<(() => void) | null>(null)
@@ -769,6 +781,8 @@ export function ChatPanel() {
           queuedSendRef.current = null
           setQueuedSend(null)
         }
+        // This tab's own turn, which is what makes its questions this tab's to answer.
+        setStartedTaskId(taskId)
         setActiveTask((current) => current
           ? { ...current, taskId }
           : {
@@ -1336,7 +1350,8 @@ export function ChatPanel() {
    * is pending, because typing into it is how a free-text answer is given. The question wins: it is
    * what ends the wait, and a queue that blocks its own release is just a stuck panel.
    */
-  const questionAwaitingAnswer = Boolean(activeTask?.pendingQuestions?.canAnswer)
+  const questionIsOurs = queueOwnsThisTab(queuedSend, activeTask?.taskId ?? null, startedTaskId)
+  const questionAwaitingAnswer = Boolean(activeTask?.pendingQuestions?.canAnswer) && questionIsOurs
   const queueLocksComposer = queuedSend !== null && !questionAwaitingAnswer
 
   /**
@@ -1962,6 +1977,10 @@ export function ChatPanel() {
     if (
       text
       && activeTask?.pendingQuestions?.canAnswer
+      // ENG-540 — and only if the card is actually on screen here. A tab holding a refused send
+      // hides another turn's question; swallowing what is typed into an invisible card would lose
+      // the words with nothing to show for them.
+      && queueOwnsThisTab(queuedSendRef.current, activeTask.taskId, startedTaskIdRef.current)
       && clarifyingRef.current?.answerCurrent(text)
     ) {
       setInput('')
@@ -2363,7 +2382,7 @@ export function ChatPanel() {
             }}
           />
         ))}
-        {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence ? (
+        {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence && questionIsOurs ? (
           // The clickable card is the interview. A wait whose question set has not landed yet used
           // to flash the July textarea ("Agent needs input") for a beat — that is the race between
           // `beginWait` and `createQuestionSet`. Hold a quiet line until the set arrives; the
@@ -2408,7 +2427,7 @@ export function ChatPanel() {
             />
           )
         ) : null}
-        {questionStep && activeTask?.pendingQuestions?.canAnswer ? (
+        {questionStep && questionAwaitingAnswer ? (
           // D4 — the composer is never locked, so it has to say where a typed reply will land.
           // Without this line the operator types an aside and is surprised it became their answer.
           <div className="flex items-center gap-1.5 px-4 pt-2.5 text-[11px] leading-snug text-primary">

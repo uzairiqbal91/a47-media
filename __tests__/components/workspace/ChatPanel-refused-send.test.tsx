@@ -180,11 +180,36 @@ describe('ChatPanel — a send the server refused', () => {
    */
   async function holdThenPark(): Promise<HTMLTextAreaElement> {
     const input = await sendAndHold()
+    await park()
+    return input
+  }
+
+  /** The running turn stops on a question, and this tab hears about it during a retry. */
+  async function park() {
     liveTask = parkedOnQuestion()
     mocks.sendMessages.mockImplementationOnce(() => new Promise((_resolve, reject) => {
       setTimeout(() => reject(refusedSend()), 10_000)
     }))
     await act(async () => { await vi.advanceTimersByTimeAsync(QUEUE_RETRY_BASE_MS + 12_000) })
+  }
+
+  /**
+   * The tab that STARTED the running turn, now holding a follow-up of its own — one operator typing
+   * a second instruction before the first has finished. The question that follows is theirs.
+   *
+   * Enter rather than the Send button: with a task on screen the panel offers Stop in its place.
+   */
+  async function ownThenPark(): Promise<HTMLTextAreaElement> {
+    mocks.sendMessages.mockRejectedValue(refusedSend())
+    const input = await mountChat()
+    vi.useFakeTimers()
+    await attachConversation()
+    // What the transport does when the server accepts a send: this tab now owns `task-other`.
+    await act(async () => { transportOptions().onTaskId('task-other') })
+    fireEvent.change(input, { target: { value: TYPED } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await park()
     return input
   }
 
@@ -316,11 +341,11 @@ describe('ChatPanel — a send the server refused', () => {
     expect(input).not.toBeDisabled()
   })
 
-  it('leaves the composer open when the wait is on a question the operator can answer', async () => {
+  it('leaves the composer open when the wait is on a question this tab raised', async () => {
     // Two rules meet here and the queue's must yield. It locks the box so the operator cannot
     // retype words it is already holding — but a pending question is answered BY typing in that
     // box, and answering is what ends the wait. Locked, the queue blocks its own release.
-    const input = await holdThenPark()
+    const input = await ownThenPark()
 
     expect(screen.getByText(/which market should I lead with/i)).toBeInTheDocument()
     expect(input).not.toBeDisabled()
@@ -329,7 +354,7 @@ describe('ChatPanel — a send the server refused', () => {
   })
 
   it('routes what is typed to the question, not into a second send', async () => {
-    const input = await holdThenPark()
+    const input = await ownThenPark()
     const sendsBefore = mocks.sendMessages.mock.calls.length
 
     fireEvent.change(input, { target: { value: 'Pakistan' } })
@@ -341,6 +366,18 @@ describe('ChatPanel — a send the server refused', () => {
     expect(posts).toHaveLength(1)
     // The held send is still held — this was an answer, not a second attempt at the message.
     expect(mocks.sendMessages.mock.calls.length).toBe(sendsBefore)
+  })
+
+  it('does not put another turn\u2019s question in front of a tab whose own send is held', async () => {
+    // The complaint this comes from: one tab was asked which market to lead with while all it had
+    // typed was "hi". It could not see the prompt behind the question, and answering would have
+    // spoken for a turn somebody else's typing started.
+    const input = await holdThenPark()
+
+    expect(screen.queryByText(/which market should I lead with/i)).not.toBeInTheDocument()
+    // So the queue's own rule stands again here: the box stays shut on the words it is holding.
+    expect(input).toBeDisabled()
+    expect(screen.getByText(/waiting for the current message to finish/i)).toBeInTheDocument()
   })
 
   it('keeps the connection wording, and the empty composer, for a genuine transport failure', async () => {
