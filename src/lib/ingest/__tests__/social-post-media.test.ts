@@ -10,14 +10,18 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const callMock = vi.fn()
+const runMock = vi.fn()
 const listItemsMock = vi.fn()
 vi.mock('@/lib/ingest/apify', async (orig) => {
   const actual = await orig<typeof import('@/lib/ingest/apify')>()
   return {
     ...actual,
     isApifyConfigured: () => true,
-    apifyClient: () => ({ actor: () => ({ call: (...a: unknown[]) => callMock(...a) }) }),
+    // ENG-535 lifted the bounded actor run into `apify.ts` as `runActorBounded`, so this module no
+    // longer reaches for `apifyClient().actor().call()`. The bound is now the SHARED one — and it
+    // gained an `abort()` on the deadline, which the old `.call()` could not do: a run that
+    // outlived the wait was abandoned but kept billing.
+    runActorBounded: (...a: unknown[]) => runMock(...a),
     fetchDatasetItems: (...a: unknown[]) => listItemsMock(...a),
   }
 })
@@ -39,7 +43,7 @@ const SIDECAR_ROW = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  callMock.mockResolvedValue({ status: 'SUCCEEDED', defaultDatasetId: 'ds-1' })
+  runMock.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds-1', costUsd: 0.004, runId: 'run-1' })
   listItemsMock.mockResolvedValue([SIDECAR_ROW])
 })
 
@@ -82,22 +86,22 @@ describe('resolving', () => {
 
   it('the run is BOUNDED and cost-capped — a chat turn cannot wait minutes', async () => {
     await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
-    const opts = callMock.mock.calls[0][1] as {
-      waitSecs?: number
-      timeout?: number
-      maxTotalChargeUsd?: number
+    const opts = runMock.mock.calls[0][2] as {
+      waitMs?: number
+      timeoutSecs?: number
+      maxChargeUsd?: number
     }
     // `maxItems` is a silent no-op on PAY_PER_EVENT actors; this is the cap that binds.
-    expect(opts.maxTotalChargeUsd).toBeGreaterThan(0)
-    expect(opts.waitSecs).toBeGreaterThan(0)
-    expect(opts.waitSecs).toBeLessThan(300) // well under the chat route's ceiling
-    expect(opts.timeout).toBe(opts.waitSecs)
+    expect(opts.maxChargeUsd).toBeGreaterThan(0)
+    expect(opts.timeoutSecs).toBeGreaterThan(0)
+    expect(opts.timeoutSecs).toBeLessThan(300) // well under the chat route's ceiling
+    expect(opts.waitMs).toBe((opts.timeoutSecs ?? 0) * 1000)
   })
 })
 
 describe('every failure degrades to the honest refusal', () => {
   it('a run that did not succeed returns null', async () => {
-    callMock.mockResolvedValue({ status: 'TIMED-OUT', defaultDatasetId: 'ds-1' })
+    runMock.mockResolvedValue({ status: 'TIMED-OUT', datasetId: 'ds-1', costUsd: null, runId: 'run-1', indeterminate: true })
     expect(await resolveSocialPostMedia('https://www.instagram.com/p/ABC/')).toBeNull()
   })
 
@@ -112,12 +116,12 @@ describe('every failure degrades to the honest refusal', () => {
   })
 
   it('a THROW from the actor is swallowed — it must never break the turn', async () => {
-    callMock.mockRejectedValue(new Error('apify exploded'))
+    runMock.mockRejectedValue(new Error('apify exploded'))
     await expect(resolveSocialPostMedia('https://www.instagram.com/p/ABC/')).resolves.toBeNull()
   })
 
   it('a non-post url is never sent to the actor at all — no spend on a guess', async () => {
     expect(await resolveSocialPostMedia('https://reuters.com/world/story')).toBeNull()
-    expect(callMock).not.toHaveBeenCalled()
+    expect(runMock).not.toHaveBeenCalled()
   })
 })

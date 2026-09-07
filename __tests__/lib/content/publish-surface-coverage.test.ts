@@ -796,20 +796,36 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
     return out
   }
 
-  const routeFiles = walkRoutes(API_ROOT)
-  const platformRoutes = routeFiles.filter((f) => {
+  // ENG-536 — a submitter no longer has to be a route. `/api/social/post` handed its whole gate
+  // stack, its connection lookup and its `createPost` call to `publishContentOutputHeadless`, so
+  // that the ENG-529 daily-routine cron can run the identical stack without a browser session.
+  // Scanning only `src/app/api/**` after that move would have quietly dropped a submitting surface
+  // from discovery — the gate assertions below would still pass, over a set that no longer contains
+  // the file that talks to Post for Me. So the scan covers the LIBRARY submitters too, and the
+  // expected list names them by their repo-relative path.
+  const LIBRARY_SUBMITTERS = [path.join(process.cwd(), 'src', 'lib', 'social', 'publish-headless.ts')]
+
+  const candidateFiles = [...walkRoutes(API_ROOT), ...LIBRARY_SUBMITTERS]
+  const platformRoutes = candidateFiles.filter((f) => {
     const src = fs.readFileSync(f, 'utf8')
     return PLATFORM_SUBMIT_MARKERS.some((m) => m.re.test(src))
   })
 
+  /** Route files stay named relative to the API root; library files, relative to the repo. */
+  function label(file: string): string {
+    return file.startsWith(API_ROOT)
+      ? path.relative(API_ROOT, file).replace(/\\/g, '/')
+      : path.relative(process.cwd(), file).replace(/\\/g, '/')
+  }
+
   it('discovers the known platform-submitting surfaces (guards against the discovery silently matching nothing)', () => {
-    const rel = platformRoutes.map((f) => path.relative(API_ROOT, f).replace(/\\/g, '/')).sort()
+    const rel = platformRoutes.map(label).sort()
     expect(rel).toEqual(
       [
         'linkedin/post-image/route.ts',
         'linkedin/post-multi-image/route.ts',
         'linkedin/post-text/route.ts',
-        'social/post/route.ts',
+        'src/lib/social/publish-headless.ts',
         'social/wordpress/publish/route.ts',
         'x/post/route.ts',
       ].sort(),
@@ -818,7 +834,7 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   it('every platform-submitting route references the source gate', () => {
     const offenders = platformRoutes.filter((f) => !GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
-    expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+    expect(offenders.map(label)).toEqual([])
   })
 
   // The editorial approval gate has the same "one unguarded surface defeats it"
@@ -840,7 +856,7 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   it('every platform-submitting route wires the editorial approval gate', () => {
     const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
-    expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+    expect(offenders.map(label)).toEqual([])
   })
 })
 

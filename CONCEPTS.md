@@ -336,6 +336,13 @@ It is observability, never authority: exactly one writer, zero gate readers (the
 
 ## Research pipeline
 
+### Workspace feed source
+A news feed one client workspace subscribes to, unioned into the existing feed-ingest cron rather than fetched by anything of its own. It is a subscription, not a store: articles land in the global `feed_articles` table, which deliberately carries no workspace column, and what makes a row *this* workspace's candidate is its **source slug** — a pure, deterministic function of the feed URL, identical in every workspace that subscribes to the same feed. Two workspaces on one feed therefore share one fetch and one set of rows; had the slug been per-workspace, the second workspace's insert would be swallowed by the article table's uniqueness on source URL and its morning run would report an empty day beside a feed list claiming perfect health.
+
+Each source also carries a **jurisdiction tag**, which is a pool boundary rather than a label: the idea-card builder selects candidates by that tag, and every UAE workspace — regulated ones included — resolves to `UAE`, so a global wire tagged `UAE` would drop stories with no local nexus into every workspace's pool. Global feeds are tagged `GLOBAL`, which matches no workspace, and the routine reaches them by source slug instead.
+
+A saved feed has been fetched and parsed, never merely reached: a 200 response carrying an HTML page is refused at the moment it is added, because the client is told they subscribed. Each fetch stamps every row sharing that URL with what happened, including the item count on success — "ok" alone cannot distinguish a feed carrying twenty stories from one that has quietly gone empty. Disabling a feed changes what that workspace reads, not what the platform ingests; removing one drops the subscription while leaving the already-ingested articles, which may be another workspace's candidates and are the evidence behind anything already planned from them.
+
 ### Widening ladder
 The research search-and-verify loop that starts at the operator's requested recency window and widens it rung by rung until verified sources appear or the rungs run out. Every rung verifies its candidates under one shared byte-and-time budget, and the ladder stops early when that budget is spent. An early stop is a statement about the run's budget, never about the topic — it must surface as a retryable outage, not as the editorial verdict that no reliable sources exist.
 
@@ -606,6 +613,34 @@ This is why "route the check through the function" is not, by itself, a way to e
 One end-to-end generation job for a single piece of content: source article → angle selection → storyboard → content output → post-steps (rendering, audio synthesis, compliance intake). A run is marked completed as soon as its content output is saved — decorative post-steps such as the hero image must never gate completion, because an interrupted post-step would otherwise strand a finished piece invisibly.
 
 The exception is a post-step that produces the piece itself rather than decorating it: where the artifact *is* the output, the run stays in flight until that artifact lands, and completes only once it does. Such a run is not merely uncompleted, it is owed work, so it carries a status naming what it waits for and something outside the original request must be able to finish or fail it (the Reaper). The distinction to hold is decorative versus constitutive, not "post-step versus not" — reading it as the latter either completes a piece that does not exist yet, or strands one that does.
+
+### Daily plan
+The durable row a client's editorial routine writes each morning: the day's two to four picks with their reasons, formats and slot times, the stories passed over with the gate each failed, and two researched backups. It is the contract between three separate pieces of work that never share a process — the unattended morning run that writes it, the card the client answers, and the execution run that makes and publishes what was decided — which is why its whole lifecycle has to be readable from the row alone rather than inferred from an agent task's status.
+
+Its statuses distinguish outcomes that look alike from outside: **empty** is a thin day, a real editorial result, while **failed** means the morning run broke and nobody was told what today's plan was. Confirmation carries the same distinction — a plan confirmed by **silence** at the deadline is a day that went out unread, recorded as such per piece, and is not the same event as one a person confirmed.
+
+### Effective pick
+The pieces a daily plan will actually make: picks the client kept or left unanswered, plus any backup swapped in for a pick, at the position it inherited. An unanswered pick counts as kept because the routine's default is action — if nobody opens the card, the day still happens. Dropped picks, the picks a swap replaced, un-swapped backups, and the passed-over stories are all excluded. It answers what was *decided*, never what happened afterwards, so it reads no execution state; a decided piece can still be **held** rather than queued when the cap on what silence may publish is spent, or when it was risk-flagged and *nobody looked at it* — a pick the client explicitly kept, or a backup they swapped in, has been considered by a person and goes out even under a silent confirmation.
+
+### Execution run
+The unattended agent turn that makes ONE piece a daily plan already decided on. It is dispatched by the editorial sweep at most one at a time per workspace — the three durable compute slots are shared with live chat — and it carries a standing order naming the exact format, headline, angle and source URLs, with an instruction to stop and say why rather than substitute any of them. Its idempotency key is derived from the plan item, so a re-dispatch after a crash is handed the turn that already exists rather than generating the piece a second time.
+
+What makes it different from the morning run is where the human sits. The morning run asks nothing because it writes a row for a person to answer; the execution run asks nothing because that answer has already been given, hours earlier, on the card. It never publishes: a piece is made, format-checked, approved from the recorded decision, and only then handed to the publisher at its slot time.
+
+### Silence confirm
+A day's picks locked in by the deadline passing rather than by anyone answering. It is recorded as its own kind of confirmation — never folded into a human one, and never attributed to a person — because the whole point of separating them is being able to count later how often nobody looked.
+
+It reverses a product rule ("a human always approves") and is only defensible with the narrowings it was bought with: a risk-flagged pick nobody touched is **held** rather than published, silence may publish no more than a stated daily cap, and a **paused** routine confirms nothing at all — which is what makes "I am away this week" a different state from "I did not open the card". The approval it produces is stamped from the decision recorded on the plan row, never by the agent judging its own output, and it locks *which stories run* rather than declaring any piece good: every gate that judges the piece itself runs afterwards, unchanged.
+
+### In-flight piece
+A piece whose publish has already left the building: the post row is claimed and the provider may have accepted it, so what happens next is the provider's answer and not ours to decide. It is neither finished nor stoppable.
+
+That makes it the one thing a pause cannot take back. Stopping a day cancels every piece it can, leaves this one alone, and says so — recording it as cancelled would be a false record while the post goes live, and it would also strand the submission, since only an in-flight piece is ever settled. "Nothing more will happen" and "something is already happening and only the provider can say what" are different states, and collapsing them is how a client's card and their account start disagreeing.
+
+### Format fallback
+A piece made in a different format from the one its plan named, with the swap recorded and shown to the client. Today it happens when a short clip cannot be licensed, fetched or assembled: the pick is not dropped and the client is not left with a gap, so the piece is made as a carousel instead.
+
+The plan keeps saying what was PLANNED and a separate field records what was DELIVERED, because the two disagreeing is the fact worth having. That is the difference between a fallback and the silent substitution it exists to prevent — a piece delivered in a format nobody chose, with nothing anywhere saying so, is indistinguishable from the plan having asked for it.
 
 ### Content output
 The produced piece a Run yields — its copy, caption, and the metadata describing any media attached to it. It is what the feed displays and what every publishing surface reads, and for non-regulated content it also carries the approval state the publish gate checks.

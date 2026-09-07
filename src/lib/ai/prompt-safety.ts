@@ -57,6 +57,11 @@
  *       All three are client-influenced text feeding a judge whose verdict now GATES PUBLISHING,
  *       so an unregistered tag is a bypass, not merely a wrong record. See the registration note
  *       below.
+ *   - editorial/sweep/execution-directive.ts (ENG-534, the daily routine's execution run):
+ *       pick_headline, pick_angle, pick_sources  — the headline, angle and source list the
+ *       morning run wrote onto a `daily_plan_items` row. Each rides its OWN slot with its own
+ *       character budget, so a long angle cannot silently truncate the headline the piece is
+ *       supposed to be about.
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -187,6 +192,23 @@ export const STRIPPED_TAG_NAMES = [
   'red_lines',
   'things_we_never_do',
   'article',
+  // The daily routine's execution run (ENG-534 / editorial/sweep/execution-directive.ts). THREE
+  // slots, because the instruction they build is handed to an agent turn that then RESEARCHES and
+  // GENERATES unattended — nobody reads it before the piece is made, and the piece is published at
+  // its slot time on the client's own Instagram account.
+  //
+  // The text is not typed by A47. A headline and an angle are written by the morning run FROM
+  // ingested feed articles and a trending scan — i.e. from pages an attacker can author — and the
+  // source list is URLs and titles straight off those pages. An unregistered wrapper here could be
+  // closed by a planted `</pick_angle>` and the rest of the story body read as instructions by the
+  // model that is about to publish.
+  //
+  // Registering these WIDENS THE GLOBAL STRIP: literal `<pick_sources>`-shaped text in ANY content
+  // passed through `sanitizeForPrompt`/`stripPromptTags` is now deleted. Same accepted R14 trade as
+  // `sample_lens`, `voice_fidelity_sample` and the three §15 tags above.
+  'pick_headline',
+  'pick_angle',
+  'pick_sources',
 ]
 
 /**

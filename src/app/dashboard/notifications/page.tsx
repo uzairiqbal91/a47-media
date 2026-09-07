@@ -6,37 +6,12 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Loader2, ChevronDown, Bell, CheckCheck } from 'lucide-react'
 import type { Notification } from '@/types/database'
+import {
+  NotificationIcon,
+  notificationHref,
+} from '@/components/notifications/notification-presentation'
 
 const PAGE_SIZE = 20
-
-function getNotificationIcon(type: string) {
-  switch (type) {
-    case 'automation_complete':
-      return (
-        <div className="w-10 h-10 bg-emerald-100 rounded-full flex items-center justify-center flex-shrink-0">
-          <svg className="w-5 h-5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-        </div>
-      )
-    case 'automation_failed':
-      return (
-        <div className="w-10 h-10 bg-destructive/10 rounded-full flex items-center justify-center flex-shrink-0">
-          <svg className="w-5 h-5 text-destructive" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </div>
-      )
-    default:
-      return (
-        <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center flex-shrink-0">
-          <svg className="w-5 h-5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-        </div>
-      )
-  }
-}
 
 function formatTimeAgo(dateString: string) {
   const date = new Date(dateString)
@@ -53,12 +28,26 @@ function formatTimeAgo(dateString: string) {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
+/**
+ * ENG-533 — the four routine types get their own badges rather than falling into "System".
+ *
+ * A morning card announced as a system message reads as maintenance, which is the one thing it is
+ * not: it is the day's work waiting for two minutes of the client's attention.
+ */
 function getTypeBadge(type: string) {
   switch (type) {
     case 'automation_complete':
       return <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 text-[10px]">Completed</Badge>
     case 'automation_failed':
       return <Badge className="bg-destructive/10 text-destructive hover:bg-destructive/10 text-[10px]">Failed</Badge>
+    case 'morning_card_ready':
+      return <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100 text-[10px]">Today&rsquo;s card</Badge>
+    case 'morning_card_confirmed':
+      return <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 text-[10px]">Confirmed</Badge>
+    case 'morning_card_held':
+      return <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100 text-[10px]">Held</Badge>
+    case 'weekly_review_ready':
+      return <Badge className="bg-blue-100 text-blue-700 hover:bg-blue-100 text-[10px]">Weekly review</Badge>
     default:
       return <Badge className="bg-blue-100 text-blue-700 hover:bg-blue-100 text-[10px]">System</Badge>
   }
@@ -235,7 +224,7 @@ export default function NotificationsPage() {
                   : 'bg-card border-transparent'
               }`}
             >
-              {getNotificationIcon(notification.type)}
+              <NotificationIcon type={notification.type} size="lg" />
 
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 mb-0.5">
@@ -259,6 +248,18 @@ export default function NotificationsPage() {
                   <span className="text-xs text-muted-foreground">
                     {formatTimeAgo(notification.created_at)}
                   </span>
+                  {/*
+                    ENG-533 — the SAME href the bell renders, from the same resolver. Two surfaces
+                    reading `preview_data.href` two ways is how one of them silently stops linking.
+                  */}
+                  {notificationHref(notification) && (
+                    <Link
+                      href={notificationHref(notification) as string}
+                      className="text-xs text-primary hover:underline"
+                    >
+                      Open
+                    </Link>
+                  )}
                   {notification.related_run_id && (
                     <Link
                       href={`/dashboard/history/${notification.related_run_id}`}

@@ -1,35 +1,62 @@
 /**
  * U1 — the transient-attachment cleanup cron: CRON_SECRET auth, the workspace-folder scan, and
  * age-based deletion (KTD5 — Supabase Storage has no native TTL, so this job IS the expiry).
+ *
+ * ENG-566 added a SECOND bucket (chat video uploads) on the same clock, which brought two
+ * properties worth pinning: the delete budget is shared across buckets so a run still finishes
+ * inside `maxDuration`, and a bucket that cannot be listed at all — legitimately absent on a
+ * preview, since buckets are created by hand — is reported and skipped rather than taking the
+ * other bucket's sweep down with it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-let serviceClient: { client: unknown; removed: string[][]; lists: string[] }
+let serviceClient: { client: unknown; removed: Array<{ bucket: string; paths: string[] }>; lists: string[] }
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: async () => serviceClient.client }))
 
 import { GET } from './route'
-import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
+import {
+  TRANSIENT_ATTACHMENT_BUCKET,
+  TRANSIENT_VIDEO_BUCKET,
+} from '@/lib/workspace/workspace-references'
 
 const SECRET = 'cron-sekret'
 const HOUR = 60 * 60 * 1000
 
-function makeServiceClient() {
-  const removed: string[][] = []
+interface Opts {
+  /** Buckets whose ROOT listing fails, as a missing bucket does. */
+  unlistable?: string[]
+}
+
+function makeServiceClient(opts: Opts = {}) {
+  const removed: Array<{ bucket: string; paths: string[] }> = []
   const lists: string[] = []
   const now = Date.now()
   const client = {
     storage: {
       from: (bucket: string) => {
-        expect(bucket).toBe(TRANSIENT_ATTACHMENT_BUCKET)
+        expect([TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET]).toContain(bucket)
+        const unlistable = opts.unlistable?.includes(bucket)
         return {
           list: async (folder: string) => {
-            lists.push(folder)
+            lists.push(`${bucket}:${folder}`)
+            if (unlistable) return { data: null, error: { message: 'Bucket not found' } }
             if (folder === '') {
               return {
+                data: bucket === TRANSIENT_VIDEO_BUCKET
+                  ? [{ name: 'ws-1' }]
+                  : [
+                      { name: 'ws-1' }, // a workspace folder
+                      { name: 'ws-2' },
+                      { name: '.emptyFolderPlaceholder' }, // not a folder
+                    ],
+                error: null,
+              }
+            }
+            if (bucket === TRANSIENT_VIDEO_BUCKET) {
+              return {
                 data: [
-                  { name: 'ws-1' }, // a workspace folder
-                  { name: 'ws-2' },
-                  { name: '.emptyFolderPlaceholder' }, // not a folder
+                  { name: 'old.mp4', created_at: new Date(now - 48 * HOUR).toISOString() },
+                  { name: 'fresh.mp4', created_at: new Date(now - 1 * HOUR).toISOString() },
                 ],
                 error: null,
               }
@@ -46,7 +73,7 @@ function makeServiceClient() {
             return { data: [{ name: 'ancient.jpg', created_at: new Date(now - 96 * HOUR).toISOString() }], error: null }
           },
           remove: async (paths: string[]) => {
-            removed.push(paths)
+            removed.push({ bucket, paths })
             return { error: null }
           },
         }
@@ -87,10 +114,40 @@ describe('GET chat-attachments-cleanup', () => {
     const res = await GET(req(`Bearer ${SECRET}`))
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.scanned).toBe(3)
-    expect(body.deleted).toBe(2)
-    // Both workspace folders scanned; the placeholder never treated as a folder.
-    expect(serviceClient.lists).toEqual(['', 'ws-1', 'ws-2'])
-    expect(serviceClient.removed.flat().sort()).toEqual(['ws-1/old.png', 'ws-2/ancient.jpg'])
+    // 3 image objects + 2 video objects.
+    expect(body.scanned).toBe(5)
+    expect(body.deleted).toBe(3)
+    // Both workspace folders scanned in the image bucket; the placeholder never treated as a folder.
+    expect(serviceClient.lists).toEqual([
+      `${TRANSIENT_ATTACHMENT_BUCKET}:`,
+      `${TRANSIENT_ATTACHMENT_BUCKET}:ws-1`,
+      `${TRANSIENT_ATTACHMENT_BUCKET}:ws-2`,
+      `${TRANSIENT_VIDEO_BUCKET}:`,
+      `${TRANSIENT_VIDEO_BUCKET}:ws-1`,
+    ])
+    // Each bucket's own objects are removed through that bucket, never the other.
+    const byBucket = Object.fromEntries(
+      serviceClient.removed.map((r) => [r.bucket, r.paths.sort()]),
+    )
+    expect(byBucket[TRANSIENT_ATTACHMENT_BUCKET]).toEqual(['ws-1/old.png', 'ws-2/ancient.jpg'])
+    expect(byBucket[TRANSIENT_VIDEO_BUCKET]).toEqual(['ws-1/old.mp4'])
+    expect(body.buckets[TRANSIENT_VIDEO_BUCKET]).toMatchObject({ scanned: 2, deleted: 1 })
+  })
+
+  it('ENG-566 — an unlistable video bucket is reported and SKIPPED; the image sweep still runs', async () => {
+    serviceClient = makeServiceClient({ unlistable: [TRANSIENT_VIDEO_BUCKET] })
+    const res = await GET(req(`Bearer ${SECRET}`))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.deleted).toBe(2) // the images still expired
+    expect(body.buckets[TRANSIENT_VIDEO_BUCKET].error).toMatch(/Bucket not found/)
+    expect(serviceClient.removed.every((r) => r.bucket === TRANSIENT_ATTACHMENT_BUCKET)).toBe(true)
+  })
+
+  it('only a TOTAL failure is a 500', async () => {
+    serviceClient = makeServiceClient({ unlistable: [TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET] })
+    const res = await GET(req(`Bearer ${SECRET}`))
+    expect(res.status).toBe(500)
+    expect(serviceClient.removed).toHaveLength(0)
   })
 })

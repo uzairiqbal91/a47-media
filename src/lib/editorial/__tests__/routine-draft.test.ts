@@ -1,0 +1,342 @@
+/**
+ * ENG-538 — the wizard's state, which is where three of this unit's requirements actually live.
+ *
+ * "The default path is six taps" is only true if every step opens already answered, and that is a
+ * property of {@link draftFromContext}, not of the buttons. "Opening the settings again pre-fills
+ * from the saved routine" is the same function on the other branch. And "the review describes what
+ * will be saved" is the two serialisers agreeing about one object.
+ */
+import { describe, it, expect } from 'vitest'
+
+import {
+  draftFeedNames,
+  draftFromContext,
+  draftToRequestBody,
+  draftToReviewInput,
+  suggestedTiersForBeat,
+} from '../routine-draft'
+import { ROUTINE_DEFAULTS, offLimitsSchema } from '../types'
+import type { RoutineSetupContext } from '../routine-setup'
+import type { EditorialRoutineRow } from '@/types/database'
+
+const WS = '11111111-1111-1111-1111-111111111111'
+const USER = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+
+const SUGGESTIONS: RoutineSetupContext['suggestions'] = [
+  {
+    name: 'Khaleej Times — UAE',
+    feedUrl: 'https://kt.example/uae.rss',
+    homepageUrl: 'https://kt.example',
+    tier: 'tier1',
+    jurisdiction: 'UAE',
+    note: 'The UAE daily.',
+    feedId: null,
+    enabled: false,
+  },
+  {
+    name: "What's On Dubai",
+    feedUrl: 'https://whatson.example/feed/',
+    homepageUrl: 'https://whatson.example',
+    tier: 'tier2',
+    jurisdiction: 'UAE',
+    note: 'Listings and lifestyle.',
+    feedId: null,
+    enabled: false,
+  },
+  {
+    name: 'BBC News — World',
+    feedUrl: 'https://bbc.example/world.xml',
+    homepageUrl: 'https://bbc.example',
+    tier: 'global',
+    jurisdiction: 'GLOBAL',
+    note: 'International wire.',
+    feedId: null,
+    enabled: false,
+  },
+]
+
+function context(overrides: Partial<RoutineSetupContext> = {}): RoutineSetupContext {
+  return {
+    routine: null,
+    beat: 'UAE business and fintech · Readers: founders and finance teams',
+    primaryBeats: ['UAE business'],
+    suggestions: SUGGESTIONS,
+    customFeeds: [],
+    unavailableFeeds: [],
+    tier1SourcesHint: null,
+    hasGuideline: true,
+    ownBannedBeats: [],
+    offLimitsExtra: null,
+    instagramConnected: true,
+    instagramUsername: '@client',
+    suggestedTimezone: 'Asia/Dubai',
+    ...overrides,
+  }
+}
+
+function routine(overrides: Partial<EditorialRoutineRow> = {}): EditorialRoutineRow {
+  return {
+    id: '22222222-2222-2222-2222-222222222222',
+    client_workspace_id: WS,
+    owner_user_id: USER,
+    status: 'active',
+    timezone: 'Asia/Riyadh',
+    // Postgres reads a `time` back WITH seconds. An `<input type="time">` cannot show `08:00:00`,
+    // so the pre-fill has to strip them or the edit path asks a question that already has an answer.
+    morning_time: '07:15:00',
+    deadline_time: '10:45:00',
+    slot_times: ['12:00:00', '18:30:00'],
+    max_pieces: 4,
+    silence_cap: 2,
+    publish_enabled: false,
+    platforms: ['instagram'],
+    scan_platforms: ['x'],
+    format_preferences: { prefer_clip_reel: false },
+    off_limits: { war_conflict: false },
+    cleared_footage_accounts: [
+      {
+        platform: 'instagram',
+        handle: '@dubaifoodie',
+        permission_note: 'written agreement, 12 Aug',
+        added_by: USER,
+        added_at: '2026-08-12T00:00:00Z',
+      },
+    ],
+    weekend_max_pieces: 0,
+    paused_at: null,
+    paused_by: null,
+    pause_reason: null,
+    created_by: USER,
+    updated_by: USER,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-01T00:00:00Z',
+    last_morning_run_date: null,
+    last_weekly_review_week: null,
+    ...overrides,
+  } as EditorialRoutineRow
+}
+
+describe('suggestedTiersForBeat', () => {
+  it('adds the lifestyle group only when the beat argues for it', () => {
+    expect(suggestedTiersForBeat('UAE business and fintech').tier2).toBe(false)
+    expect(suggestedTiersForBeat('Dubai dining and travel').tier2).toBe(true)
+  })
+
+  it('adds the international wires only when the beat argues for them', () => {
+    expect(suggestedTiersForBeat('UAE retail').global).toBe(false)
+    expect(suggestedTiersForBeat('global markets and cross-border trade').global).toBe(true)
+  })
+
+  it('answers no to both for a workspace with no beat at all', () => {
+    expect(suggestedTiersForBeat(null)).toEqual({ tier2: false, global: false })
+  })
+})
+
+describe('the FIRST RUN — every step opens already answered', () => {
+  const draft = draftFromContext(context())
+
+  it('ticks the papers of record and nothing else, for a business beat', () => {
+    // Pre-ticking everything is wrong in the expensive direction: more feeds means the same story
+    // from three angles crowding a three-piece day.
+    expect(draft.suggestionFeedUrls).toEqual(['https://kt.example/uae.rss'])
+  })
+
+  it('ticks the lifestyle and global groups when the beat asks for them', () => {
+    const wide = draftFromContext(context({ beat: 'Dubai dining, travel and world markets' }))
+    expect(wide.suggestionFeedUrls).toHaveLength(3)
+  })
+
+  it('starts with all four topic limits ON', () => {
+    expect(draft.offLimits).toEqual(offLimitsSchema.parse({}))
+  })
+
+  it('takes the caps, times and slots from ROUTINE_DEFAULTS, so the UI and the DB agree', () => {
+    expect(draft.maxPieces).toBe(ROUTINE_DEFAULTS.max_pieces)
+    expect(draft.weekendMaxPieces).toBe(ROUTINE_DEFAULTS.weekend_max_pieces)
+    expect(draft.morningTime).toBe(ROUTINE_DEFAULTS.morning_time)
+    expect(draft.deadlineTime).toBe(ROUTINE_DEFAULTS.deadline_time)
+    expect(draft.slotTimes).toEqual([...ROUTINE_DEFAULTS.slot_times])
+    expect(draft.preferClipReel).toBe(ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel)
+    expect(draft.publishEnabled).toBe(ROUTINE_DEFAULTS.publish_enabled)
+  })
+
+  it('uses the publisher’s own timezone when they have set one', () => {
+    expect(draftFromContext(context({ suggestedTimezone: 'Asia/Karachi' })).timezone).toBe(
+      'Asia/Karachi',
+    )
+  })
+
+  it('falls back to the routine default when the publisher has no timezone', () => {
+    expect(draftFromContext(context({ suggestedTimezone: '' })).timezone).toBe(
+      ROUTINE_DEFAULTS.timezone,
+    )
+  })
+
+  it('carries the workspace’s existing primary beats rather than asking for them again', () => {
+    expect(draft.primaryBeats).toEqual(['UAE business'])
+  })
+})
+
+describe('the EDIT path — pre-filled from the saved routine', () => {
+  const ctx = context({
+    routine: routine(),
+    offLimitsExtra: 'our own funding rounds',
+    suggestions: SUGGESTIONS.map((suggestion, index) => ({
+      ...suggestion,
+      feedId: `feed-${index}`,
+      enabled: index === 2,
+    })),
+    customFeeds: [
+      { id: 'custom-on', name: 'Client blog', enabled: true } as never,
+      { id: 'custom-off', name: 'Old wire', enabled: false } as never,
+    ],
+  })
+  const draft = draftFromContext(ctx)
+
+  it('takes every answer from the row, not from the defaults', () => {
+    expect(draft.timezone).toBe('Asia/Riyadh')
+    expect(draft.maxPieces).toBe(4)
+    expect(draft.weekendMaxPieces).toBe(0)
+    expect(draft.preferClipReel).toBe(false)
+  })
+
+  it('strips the seconds Postgres adds, so the time controls can show the stored value', () => {
+    expect(draft.morningTime).toBe('07:15')
+    expect(draft.deadlineTime).toBe('10:45')
+    expect(draft.slotTimes).toEqual(['12:00', '18:30'])
+  })
+
+  it('reads a class MISSING from the stored object as off limits, not as allowed', () => {
+    // `offLimitsSchema`'s per-key default is `true`, and this is the read that depends on it: an
+    // older row written before a class existed must not come back switched off.
+    expect(draft.offLimits.war_conflict).toBe(false)
+    expect(draft.offLimits.politics_elections).toBe(true)
+    expect(draft.offLimits.private_individuals_crime).toBe(true)
+  })
+
+  it('pre-fills the free off-limits line from the brand book, or saving would DELETE it', () => {
+    expect(draft.offLimitsExtra).toBe('our own funding rounds')
+  })
+
+  it('pre-fills the cleared footage accounts with their permission notes', () => {
+    expect(draft.clearedFootage).toEqual([
+      { handle: '@dubaifoodie', permissionNote: 'written agreement, 12 Aug' },
+    ])
+  })
+
+  it('ticks exactly the feeds that are enabled today', () => {
+    expect(draft.suggestionFeedUrls).toEqual(['https://bbc.example/world.xml'])
+    expect(draft.customFeedIds).toEqual(['custom-on'])
+  })
+
+  it('CARRIES publish_enabled even though no step asks about it', () => {
+    // The interview has no publishing switch. Dropping the stored value would silently re-arm
+    // publishing for a client who had deliberately stopped it.
+    expect(draft.publishEnabled).toBe(false)
+    expect(draftToRequestBody(draft).publish_enabled).toBe(false)
+  })
+
+  it('survives a stored jsonb shape it cannot parse rather than throwing the screen away', () => {
+    const broken = draftFromContext(
+      context({ routine: routine({ cleared_footage_accounts: 'not a list' as never }) }),
+    )
+    expect(broken.clearedFootage).toEqual([])
+  })
+
+  it('does NOT lose the whole footage list to one entry with an unreadable stamp', () => {
+    // The wholesale-replacement bug: `cleared_footage_accounts` is the one routine column
+    // `upsertRoutine` REPLACES rather than merges, so a form that opens with no accounts deletes
+    // every §8 licence record on the next save. A strict whole-list parse did exactly that for one
+    // legacy `added_by`.
+    const draft = draftFromContext(
+      context({
+        routine: routine({
+          cleared_footage_accounts: [
+            { platform: 'instagram', handle: '@legacy', permission_note: 'email, 2024', added_by: 'not-a-uuid' },
+            { platform: 'instagram', handle: '@fine', permission_note: 'written agreement', added_by: USER },
+          ] as never,
+        }),
+      }),
+    )
+    expect(draft.clearedFootage.map((account) => account.handle)).toEqual(['@legacy', '@fine'])
+  })
+})
+
+describe('draftFeedNames', () => {
+  it('names the suggestions and the custom feeds that are on, in that order', () => {
+    const ctx = context({
+      customFeeds: [{ id: 'custom-on', name: 'Client blog', enabled: true } as never],
+    })
+    const draft = {
+      ...draftFromContext(ctx),
+      suggestionFeedUrls: ['https://kt.example/uae.rss', 'https://bbc.example/world.xml'],
+      customFeedIds: ['custom-on'],
+    }
+    expect(draftFeedNames(draft, ctx)).toEqual([
+      'Khaleej Times — UAE',
+      'BBC News — World',
+      'Client blog',
+    ])
+  })
+})
+
+describe('the review and the save read the SAME object', () => {
+  const ctx = context({ routine: routine(), offLimitsExtra: 'our own funding rounds' })
+  const draft = draftFromContext(ctx)
+
+  it('so the sentences cannot describe one routine while the save writes another', () => {
+    const review = draftToReviewInput(draft, ctx)
+    const body = draftToRequestBody(draft)
+    expect(review.timezone).toBe(body.timezone)
+    expect(review.morningTime).toBe(body.morning_time)
+    expect(review.deadlineTime).toBe(body.deadline_time)
+    expect(review.slotTimes).toEqual(body.slot_times)
+    expect(review.maxPieces).toBe(body.max_pieces)
+    expect(review.weekendMaxPieces).toBe(body.weekend_max_pieces)
+    expect(review.publishEnabled).toBe(body.publish_enabled)
+    expect(review.preferClipReel).toBe(body.prefer_clip_reel)
+    expect(review.offLimits).toEqual(body.off_limits)
+    expect(review.offLimitsExtra).toBe(body.off_limits_extra)
+  })
+
+  it('takes the status from the SAVED routine, so a paused one is not described as running', () => {
+    const paused = context({ routine: routine({ status: 'paused' }) })
+    expect(draftToReviewInput(draftFromContext(paused), paused).status).toBe('paused')
+  })
+
+  it('calls a workspace with no routine active, because it is about to be', () => {
+    const fresh = context()
+    expect(draftToReviewInput(draftFromContext(fresh), fresh).status).toBe('active')
+  })
+})
+
+describe('draftToRequestBody', () => {
+  it('drops a footage account with no permission note instead of failing the whole interview', () => {
+    // The route requires the note. A half-filled row left behind in the form must not be able to
+    // fail a completed interview at the last screen.
+    const draft = {
+      ...draftFromContext(context()),
+      clearedFootage: [
+        { handle: '@good', permissionNote: 'written agreement' },
+        { handle: '@nonote', permissionNote: '  ' },
+        { handle: '   ', permissionNote: 'orphan note' },
+      ],
+    }
+    expect(draftToRequestBody(draft).cleared_footage_accounts).toEqual([
+      { handle: '@good', permission_note: 'written agreement' },
+    ])
+  })
+
+  it('never sends added_by or added_at — those are the server’s licence record', () => {
+    const draft = draftFromContext(context({ routine: routine() }))
+    const accounts = draftToRequestBody(draft).cleared_footage_accounts as Record<string, unknown>[]
+    for (const account of accounts) {
+      expect(Object.keys(account).sort()).toEqual(['handle', 'permission_note'])
+    }
+  })
+
+  it('sends null rather than an empty string for an untouched free off-limits line', () => {
+    const draft = { ...draftFromContext(context()), offLimitsExtra: '   ' }
+    expect(draftToRequestBody(draft).off_limits_extra).toBeNull()
+  })
+})

@@ -1,0 +1,524 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { EditorialRoutineRow } from '@/types/database'
+
+import type { MorningPack } from '../morning-pack'
+import { runMorningPlan } from '../morning-run'
+import { FakeSupabase, fakeClient } from './fake-supabase'
+
+/**
+ * ENG-532 — the morning run, end to end, against a small real database.
+ *
+ * The two seams (`assemblePack`, `callModel`) are replaced; every store call underneath is the real
+ * one, running against `fake-supabase.ts`. That is the point: what this file asserts is the STATE
+ * MACHINE — which rows exist afterwards, in which status, with which notification — and a mocked
+ * store would agree with a run that never wrote anything.
+ */
+
+const WS = 'ws-1'
+const OWNER = '11111111-1111-4111-8111-111111111111'
+/** 08:35 Monday in Dubai — inside the morning window, well before the 11:00 deadline. */
+const NOW = new Date('2026-09-07T04:35:00.000Z')
+const PLAN_DATE = '2026-09-07'
+
+function routine(over: Partial<EditorialRoutineRow> = {}): EditorialRoutineRow {
+  return {
+    id: 'routine-1',
+    client_workspace_id: WS,
+    owner_user_id: OWNER,
+    status: 'active',
+    timezone: 'Asia/Dubai',
+    morning_time: '08:30:00',
+    deadline_time: '11:00:00',
+    slot_times: ['13:00', '17:00', '21:00'],
+    max_pieces: 3,
+    silence_cap: 3,
+    publish_enabled: true,
+    platforms: ['instagram'],
+    scan_platforms: ['x'],
+    format_preferences: {},
+    off_limits: {},
+    cleared_footage_accounts: [],
+    weekend_max_pieces: 2,
+    paused_at: null,
+    paused_by: null,
+    pause_reason: null,
+    created_by: OWNER,
+    updated_by: null,
+    created_at: NOW.toISOString(),
+    updated_at: NOW.toISOString(),
+    last_morning_run_date: null,
+    last_weekly_review_week: null,
+    ...over,
+  } as EditorialRoutineRow
+}
+
+function pack(over: Partial<MorningPack> = {}): MorningPack {
+  return {
+    routineId: 'routine-1',
+    workspaceId: WS,
+    candidates: [
+      {
+        id: 'c1',
+        title: 'Fuel prices for September',
+        summary: 'The new prices apply from Monday.',
+        publisher: 'khaleejtimes',
+        url: 'https://www.khaleejtimes.com/one',
+        tier: 'tier1',
+        publishedAt: '2026-09-07T02:00:00.000Z',
+        feedArticleId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      },
+      {
+        id: 'c2',
+        title: 'New rules for school buses',
+        summary: 'What changes for parents.',
+        publisher: 'gulfnews',
+        url: 'https://gulfnews.com/two',
+        tier: 'tier1',
+        publishedAt: '2026-09-07T01:00:00.000Z',
+        feedArticleId: null,
+      },
+    ],
+    leads: [],
+    footage: [],
+    recentOutput: [],
+    recentPicks: [],
+    calendar: { planDate: PLAN_DATE, weekday: 'Monday', isWeekend: false, holidayNote: null },
+    guardrails: {
+      beat: 'UAE business',
+      bannedBeats: [],
+      redLines: [],
+      thingsWeNeverDo: [],
+      offLimits: [],
+      regulated: false,
+    },
+    scanSummaries: [{ platform: 'x', status: 'found', topics_found: 2 }],
+    maxPieces: 3,
+    videoAllowed: true,
+    feedHealth: { enabled: 2, failing: 0 },
+    creditsCharged: 1,
+    ...over,
+  }
+}
+
+const GOOD_RESPONSE = JSON.stringify({
+  thin_day: false,
+  picks: [
+    {
+      candidate_id: 'c1',
+      headline: 'Fuel prices change on Monday',
+      angle: 'What it costs a daily commuter',
+      bucket: 'daily_brief',
+      format: 'carousel',
+      slide_count: 6,
+      reason: 'Everyone who drives pays this on Monday morning.',
+      scores: { p1: 3, p2: 1, p3: 2, p4: 2, p5: 1, p6: 3, p7: 0 },
+      risk_flag: false,
+    },
+  ],
+  backups: [
+    {
+      candidate_id: 'c2',
+      headline: 'School bus rules change',
+      bucket: 'daily_brief',
+      format: 'carousel',
+      reason: 'Parents ask about this every term.',
+      scores: { p1: 2, p2: 1, p3: 2, p4: 2, p5: 2, p6: 2, p7: 0 },
+      risk_flag: false,
+    },
+  ],
+  rejected: [],
+  parked: [],
+})
+
+let db: FakeSupabase
+
+function seed(): FakeSupabase {
+  return new FakeSupabase({
+    client_workspaces: [{ id: WS, created_by: OWNER, archived_at: null }],
+  })
+}
+
+function deps(over: { pack?: MorningPack; model?: (s: string, u: string) => Promise<string> } = {}) {
+  return {
+    assemblePack: async () => over.pack ?? pack(),
+    callModel: over.model ?? (async () => GOOD_RESPONSE),
+  }
+}
+
+beforeEach(() => {
+  db = seed()
+  vi.restoreAllMocks()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+
+describe('runMorningPlan — the happy path', () => {
+  it('claims the day, writes the picks, and notifies the owner with the Today link', async () => {
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps(),
+    })
+
+    expect(result.outcome).toBe('proposed')
+
+    const plan = db.rows('daily_plans')[0]
+    expect(plan.status).toBe('proposed')
+    expect(plan.plan_date).toBe(PLAN_DATE)
+    // The deadline is 11:00 Dubai on the plan's own date, stamped at claim time.
+    expect(plan.deadline_at).toBe('2026-09-07T07:00:00.000Z')
+
+    const items = db.rows('daily_plan_items')
+    expect(items.filter((item) => item.kind === 'pick')).toHaveLength(1)
+    expect(items.filter((item) => item.kind === 'backup')).toHaveLength(1)
+
+    const notification = db.rows('notifications')[0]
+    expect(notification.type).toBe('morning_card_ready')
+    expect(notification.publisher_id).toBe(OWNER)
+    expect(notification.preview_data).toMatchObject({ href: `/w/${WS}/today` })
+  })
+
+  it('records the run in editorial_routine_runs, with its cost', async () => {
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
+
+    const run = db.rows('editorial_routine_runs')[0]
+    expect(run.kind).toBe('morning')
+    expect(run.status).toBe('succeeded')
+    expect(run.finished_at).not.toBeNull()
+    expect(run.cost).toMatchObject({ credits: 1 })
+    expect(run.summary).toMatchObject({ outcome: 'proposed', picks: 1, backups: 1 })
+  })
+
+  it('records what it saw on the plan\'s context, including the model it used', async () => {
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.model).toBe('anthropic/claude-sonnet-4.5')
+    expect(context.candidate_count).toBe(2)
+    expect(context.credits_charged).toBe(1)
+    expect(context.weekday).toBe('Monday')
+    expect(context.scan_summaries).toHaveLength(1)
+  })
+
+  it('assigns the routine\'s first slot to the picked piece', async () => {
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
+
+    const pick = db.rows('daily_plan_items').find((item) => item.kind === 'pick')
+    expect(pick?.slot_time).toBe('13:00')
+    expect(pick?.slot_at).toBe('2026-09-07T09:00:00.000Z')
+  })
+})
+
+describe('runMorningPlan — the day is claimed once', () => {
+  it('a second run on the same day reports already_planned and spends nothing', async () => {
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
+
+    const assemble = vi.fn(async () => pack())
+    const second = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { assemblePack: assemble, callModel: async () => GOOD_RESPONSE },
+    })
+
+    expect(second.outcome).toBe('already_planned')
+    // Nothing was read and nothing was charged: the claim lost before any work began.
+    expect(assemble).not.toHaveBeenCalled()
+    expect(db.rows('daily_plans')).toHaveLength(1)
+  })
+
+  it('refuses to plan for a routine that is no longer active', async () => {
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine({ status: 'paused' }),
+      now: NOW,
+      deps: deps(),
+    })
+
+    expect(result.outcome).toBe('skipped_paused')
+    expect(db.rows('daily_plans')).toHaveLength(0)
+  })
+
+  it('refuses to claim a day whose deadline cannot be read', async () => {
+    // An unreadable deadline means the sweep would never confirm the card and the day would sit
+    // unanswered forever. Not claiming leaves it fixable before tomorrow.
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine({ deadline_time: 'not a time' }),
+      now: NOW,
+      deps: deps(),
+    })
+
+    expect(result.outcome).toBe('failed')
+    expect(result.summary).toMatchObject({ reason: 'unreadable_deadline_time' })
+    expect(db.rows('daily_plans')).toHaveLength(0)
+  })
+})
+
+describe('runMorningPlan — thin days', () => {
+  it('a pack with no candidates and no leads never reaches the model', async () => {
+    const model = vi.fn(async () => GOOD_RESPONSE)
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => pack({ candidates: [], leads: [], feedHealth: { enabled: 2, failing: 2 } }),
+        callModel: model,
+      },
+    })
+
+    expect(result.outcome).toBe('empty')
+    expect(model).not.toHaveBeenCalled()
+    expect(db.rows('daily_plans')[0].status).toBe('empty')
+    // A quiet day IS a card — it just has nothing on it — so it keeps the editorial type.
+    expect(db.rows('notifications')[0].type).toBe('morning_card_ready')
+  })
+
+  it('records a MACHINE-READABLE thin_reason, so the card need not match on English', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => pack({ candidates: [], leads: [], feedHealth: { enabled: 0, failing: 0 } }),
+        callModel: async () => GOOD_RESPONSE,
+      },
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.thin_reason).toBe('no_feeds')
+    expect(context.feed_health).toEqual({ enabled: 0, failing: 0 })
+    // No model was called, so no model is claimed on the row.
+    expect(context.model).toBeUndefined()
+  })
+
+  it('says our feeds failed, not that the news was quiet', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => pack({ candidates: [], leads: [], feedHealth: { enabled: 3, failing: 3 } }),
+        callModel: async () => GOOD_RESPONSE,
+      },
+    })
+
+    expect(String(db.rows('daily_plans')[0].thin_day_reason)).toMatch(
+      /a problem on our side, not a quiet news day/,
+    )
+  })
+
+  it('a model-declared thin day goes straight from planning to empty, writing NO item rows', async () => {
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({
+        model: async () =>
+          JSON.stringify({
+            thin_day: true,
+            thin_day_reason: 'Everything today was PR.',
+            picks: [],
+            backups: [],
+            rejected: [{ candidate_id: 'c1', gate: 'G1', reason: 'Sponsored feature.' }],
+            parked: [],
+          }),
+      }),
+    })
+
+    expect(result.outcome).toBe('empty')
+    const plan = db.rows('daily_plans')[0]
+    expect(plan.status).toBe('empty')
+    expect(plan.thin_day_reason).toBe('Everything today was PR.')
+    // Routing a quiet day through `writeProposedPlan` would flip it to `proposed` first — the exact
+    // window `plan-store.ts` orders its writes items-first to prevent.
+    expect(db.rows('daily_plan_items')).toHaveLength(0)
+    // What was looked at is still recorded, in the context rather than as rows.
+    const context = plan.context as { passed_over?: { gate?: string }[]; thin_reason?: string }
+    expect(context.passed_over).toHaveLength(1)
+    expect(context.passed_over?.[0].gate).toBe('G1')
+    expect(context.thin_reason).toBe('model_declined')
+  })
+
+  it('a plan is never left in `planning` when every pick was hallucinated', async () => {
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({
+        model: async () =>
+          JSON.stringify({
+            thin_day: false,
+            picks: [
+              {
+                candidate_id: 'c99',
+                headline: 'A story we never had',
+                bucket: 'daily_brief',
+                format: 'carousel',
+                reason: 'It sounded good.',
+                scores: { p1: 3, p2: 3, p3: 3, p4: 3, p5: 3, p6: 3, p7: 3 },
+                risk_flag: false,
+              },
+            ],
+            backups: [],
+            rejected: [],
+            parked: [],
+          }),
+      }),
+    })
+
+    expect(result.outcome).toBe('empty')
+    expect(db.rows('daily_plans')[0].status).toBe('empty')
+  })
+})
+
+describe('runMorningPlan — the model misbehaves', () => {
+  it('retries once with the validation errors, then succeeds', async () => {
+    const model = vi
+      .fn<(system: string, user: string) => Promise<string>>()
+      .mockResolvedValueOnce(JSON.stringify({ thin_day: false, picks: 'not an array' }))
+      .mockResolvedValueOnce(GOOD_RESPONSE)
+
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({ model }),
+    })
+
+    expect(result.outcome).toBe('proposed')
+    expect(model).toHaveBeenCalledTimes(2)
+    // The retry carries OUR OWN validator's messages verbatim; a paraphrase describes a different
+    // failure and the model cannot fix what it is told imprecisely.
+    expect(model.mock.calls[1][1]).toMatch(/YOUR PREVIOUS ANSWER WAS REJECTED/)
+    expect(model.mock.calls[1][1]).toMatch(/picks:/)
+    expect(db.rows('editorial_routine_runs')[0].summary).toMatchObject({ outcome: 'proposed' })
+  })
+
+  it('fails the plan after a SECOND malformed answer — never a third call', async () => {
+    const model = vi.fn(async () => '{"nonsense": true}')
+
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({ model }),
+    })
+
+    expect(result.outcome).toBe('failed')
+    expect(model).toHaveBeenCalledTimes(2)
+    const plan = db.rows('daily_plans')[0]
+    expect(plan.status).toBe('failed')
+    expect(String(plan.failure_reason)).toMatch(/did not match the required shape/)
+    expect(db.rows('editorial_routine_runs')[0].status).toBe('failed')
+    // `system`, NOT `morning_card_ready`: there is no card, and the four editorial types each
+    // assert something a broken run cannot claim.
+    expect(db.rows('notifications')[0].type).toBe('system')
+  })
+
+  it('prose is retried as "not a JSON object", not as a shape error', async () => {
+    const model = vi
+      .fn<(system: string, user: string) => Promise<string>>()
+      .mockResolvedValueOnce('I am afraid I cannot do that.')
+      .mockResolvedValueOnce(GOOD_RESPONSE)
+
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model }) })
+
+    // `parseAIResponse` runs `jsonrepair`, which turns prose into a JSON STRING rather than
+    // returning null — so a null-only check made this branch unreachable and reported a refusal as
+    // a schema mismatch.
+    expect(model.mock.calls[1][1]).toMatch(/was not a JSON object/)
+  })
+
+  it('a VENDOR failure is reported as itself and is not retried as a rejection', async () => {
+    const model = vi.fn(async () => {
+      throw new Error('openrouter 502')
+    })
+
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({ model }),
+    })
+
+    expect(result.outcome).toBe('failed')
+    // Telling a model "your last answer was rejected" when it never answered would be a lie.
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(String(db.rows('daily_plans')[0].failure_reason)).toMatch(/the model call failed/)
+  })
+
+  it('an unexpected throw leaves the plan FAILED, never in planning', async () => {
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => {
+          throw new Error('the feed reader exploded')
+        },
+      },
+    })
+
+    expect(result.outcome).toBe('failed')
+    const plan = db.rows('daily_plans')[0]
+    // `failed` with `proposed_at` null is the ONE state `claimPlanForDate` can reclaim, so the day
+    // is not lost — a crash costs an attempt, not the morning.
+    expect(plan.status).toBe('failed')
+    expect(plan.proposed_at).toBeNull()
+    expect(String(plan.failure_reason)).toMatch(/the feed reader exploded/)
+    expect(db.rows('editorial_routine_runs')[0].status).toBe('failed')
+    expect(db.rows('notifications')[0].type).toBe('system')
+  })
+
+  it('a failed plan that never proposed is reclaimed by the next run, on a new attempt', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { assemblePack: async () => { throw new Error('boom') } },
+    })
+
+    const seen: number[] = []
+    const second = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async (_client, input) => {
+          seen.push(input.attempt)
+          return pack()
+        },
+        callModel: async () => GOOD_RESPONSE,
+      },
+    })
+
+    expect(second.outcome).toBe('proposed')
+    // The scans key their charge on the attempt, so a genuinely new attempt pays for the vendor
+    // call it makes rather than being deduplicated against the crashed one.
+    expect(seen).toEqual([2])
+    expect(db.rows('daily_plans')).toHaveLength(1)
+  })
+})
+
+describe('runMorningPlan — a regulated workspace', () => {
+  it('downgrades a proposed reel to a carousel before it is ever written', async () => {
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => pack({ videoAllowed: false }),
+        callModel: async () =>
+          JSON.stringify({
+            thin_day: false,
+            picks: [
+              {
+                candidate_id: 'c1',
+                headline: 'Rain hits the morning commute',
+                bucket: 'daily_brief',
+                format: 'clip_reel',
+                reason: 'People are posting videos of it everywhere.',
+                scores: { p1: 3, p2: 3, p3: 1, p4: 2, p5: 1, p6: 1, p7: 0 },
+                risk_flag: false,
+              },
+            ],
+            backups: [],
+            rejected: [],
+            parked: [],
+          }),
+      },
+    })
+
+    expect(result.outcome).toBe('proposed')
+    const pick = db.rows('daily_plan_items').find((item) => item.kind === 'pick')
+    expect(pick?.format).toBe('carousel')
+    expect(String(pick?.risk_note)).toMatch(/video is not available for regulated workspaces/)
+  })
+})

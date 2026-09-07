@@ -85,6 +85,30 @@ export interface PrepareRunInput {
    * workspace, so no path is left recording a language nobody chose.
    */
   language?: string
+  /**
+   * ENG-534 — the durable agent turn this run was generated inside. Stamped onto
+   * `runs.metadata.agent_task_id`.
+   *
+   * ── Why it had to exist ──
+   * Nothing linked an `agent_tasks` row to the `content_outputs` row its turn produced. The
+   * strongest chain available was `agent_tasks.conversation_id → runs.conversation_id →
+   * content_outputs.run_id`, and it is CONVERSATION-grained: one conversation holds many turns and
+   * one turn can call `generate_full_pipeline` more than once, so it cannot answer "which output
+   * did THIS turn make". `runs.conversation_id` is also UPDATE-able by an authenticated owner
+   * (`runs_update_own` — the trigger that blocks workspace re-anchoring does not cover it), which
+   * is not a column an unattended publisher should trust.
+   *
+   * `runs.metadata` is server-managed on INSERT and UPDATE — a non-service write is refused with
+   * 42501, pinned by `__tests__/integration/runs-generation-context-guard.test.ts` — so this rides
+   * the seam that already carries `format_intent`, `ad_hoc_references` and `language`, and needs no
+   * migration.
+   *
+   * ⚠ TWO PRODUCERS. It must be supplied by BOTH the durable effect handler
+   * (`effects/handlers/content.ts`) and the legacy inline executor (`agent-tools.ts`). A field
+   * present on one construction site and absent on the other is how craft direction went missing
+   * before; live chat runs through the durable one.
+   */
+  agentTaskId?: string
 }
 
 export interface RunGenerationContext {
@@ -437,6 +461,7 @@ export async function prepareRun(
     conversationId,
     adHocReferences,
     language,
+    agentTaskId,
   } = input
 
   if (automationId) {
@@ -669,6 +694,10 @@ export async function prepareRun(
   // intent, for the same reason: the writer seam rebuilds its context from the run by runId, so an
   // in-memory parameter would not survive the durable step boundary.
   if (language) metadata.language = language
+  // ENG-534 — the only task-grained pointer from an agent turn to the piece it made. The daily
+  // routine's settlement watch reads it back as `runs.metadata->>agent_task_id`; see
+  // `PrepareRunInput.agentTaskId` for why the conversation id could not do this job.
+  if (agentTaskId) metadata.agent_task_id = agentTaskId
   runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client

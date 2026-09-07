@@ -8,6 +8,7 @@ import {
   READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
   SCAN_TRENDING_CREDIT_COST,
+  MAX_VIDEO_SOURCES_PER_RESEARCH,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
@@ -329,7 +330,13 @@ export function createAgentToolRegistry(
           .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
-      maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
+      // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched
+      // through this call at WATCH_VIDEO_CREDIT_COST each, capped at MAX_VIDEO_SOURCES_PER_RESEARCH.
+      // `maxCredits` is the QUOTE every spend figure is derived from — the effect-ledger record, the
+      // approval quote, the capability view's cost class — so leaving it at 1 under-reported this
+      // tool by nine credits wherever those are read.
+      maxCredits: 1 + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      timeoutMs: 180_000, retry: 'proven_pre_submit_only',
       operationKeys: ['research', 'persist_article'],
     }),
     /**
@@ -347,10 +354,21 @@ export function createAgentToolRegistry(
      * unverified social chatter beside a "write this" button had to say what it is on its face.
      *
      * `headless: 'forbidden'` — a scan proposes work to a human. An unattended run has nobody to
-     * pick from the list. ENG-529 (the daily editorial routine, which SUPERSEDED ENG-483's morning
-     * brief) must revisit this deliberately rather than inherit it — and note its architecture does
-     * NOT want a paused agent: the plan row is the contract, so a headless scan there would feed a
-     * row, not park a turn.
+     * pick from the list.
+     *
+     * ⚠ ENG-529 REVISITED THIS AND THE BAN STAYS (ENG-532, 2026-09-05). The daily editorial
+     * routine's morning run DOES scan, twice a morning, unattended — and it does so WITHOUT this
+     * tool and without an agent turn. It calls `scanTrendingForWorkspace` in
+     * `src/lib/agent/scan-trending-service.ts` (the charged sequence this executor was extracted
+     * into) directly from `/api/cron/editorial-morning`, and writes the leads into a `daily_plans`
+     * row that a human then picks from on the Today card.
+     *
+     * That is the whole reason the flag does not have to move. The ban is about a PAUSED AGENT with
+     * nobody to answer it, not about the vendor call: a headless agent holding a list of leads has
+     * only `ask_operator`, which is refused three ways for a non-chat trigger. A pipeline that
+     * writes a row has a reader. So: do NOT flip this to `allowed`, do NOT touch
+     * `HEADLESS_FORBIDDEN_TOOLS`, and do NOT import the service from this file — this module is
+     * bundled for a runtime with no Node, and that service reaches `node:crypto` and `undici`.
      */
     register({
       name: 'scan_trending',
@@ -753,15 +771,29 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'watch_video',
+      // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
+      // `url` optional. Bumped again so an effect recorded under either older shape is never
+      // replayed against this one.
+      version: 3,
       label: 'Watching the video',
       description:
-        'Watch a public YouTube video and return an ephemeral transcript plus structural and visual breakdown.',
+        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. What it returns is context for the conversation, never a citable source.',
+      // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition, and the
+      // executor refuses "neither" and "both" with sentences the model can act on.
       inputSchema: z.object({
-        url: workflowHttpUrl('The public YouTube URL').max(2_048),
+        url: workflowHttpUrl('The public YouTube, TikTok or Instagram video URL').max(2_048).optional(),
+        path: z.string().trim().min(1).max(4_000).optional()
+          .describe('The exact workspace path of a video the operator attached in this chat.'),
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
-      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 210_000,
+      // ENG-83/565 put an Apify run (up to 100s), a bounded download (up to 90s) and an ffmpeg
+      // shrink (up to 120s) IN FRONT of a Gemini call that alone budgets 200s. The old 210s was
+      // sized for the YouTube-only path, where the model call was the whole job. Left at 210s a
+      // TikTok watch aborts mid-flight AFTER the 3 credits are deducted, and the abort kills the
+      // very catch block that refunds them — the stranded-charge shape this repo has been bitten
+      // by before. 300s is the executor's own ceiling (`effects/client.ts`).
+      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
     }),
     register({

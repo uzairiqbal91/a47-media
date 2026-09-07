@@ -1,0 +1,450 @@
+/**
+ * ENG-538 — "Set up my newsroom", the wizard.
+ *
+ * The claim this file exists to hold honest is the TAP COUNT. "Six taps, no typing" is the reason
+ * this replaces a blank automation-instruction textarea at all, and it is only true if every step
+ * opens already answered — which is a property of the rendered screens, not of the draft builder
+ * that `routine-draft.test.ts` covers. So the default path is walked here, click by click, and the
+ * request body it produces is asserted against the defaults.
+ *
+ * The rest is what a client can see and reach: the read-only context blocks that stop a step being a
+ * question, the unavailable feeds shown WITH their reason rather than as a tickable option, the
+ * review's "Change" jumping back to the right step, and the whole thing rendering on a phone.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
+
+const push = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+
+import { RoutineSetupFlow } from '@/components/editorial/RoutineSetupFlow'
+import { ROUTINE_DEFAULTS, OFF_LIMITS_KEYS } from '@/lib/editorial/types'
+import { OFF_LIMITS_PROMPTS, ROUTINE_OFF_LIMITS_PREFIX } from '@/lib/editorial/off-limits'
+
+const WS = '11111111-1111-4111-8111-111111111111'
+const USER = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+
+const SUGGESTIONS = [
+  {
+    name: 'Khaleej Times — UAE',
+    feedUrl: 'https://kt.example/uae.rss',
+    homepageUrl: 'https://kt.example',
+    tier: 'tier1',
+    jurisdiction: 'UAE',
+    note: 'The UAE daily most of the team already reads.',
+    feedId: null,
+    enabled: false,
+  },
+  {
+    name: "What's On Dubai",
+    feedUrl: 'https://whatson.example/feed/',
+    homepageUrl: 'https://whatson.example',
+    tier: 'tier2',
+    jurisdiction: 'UAE',
+    note: 'Dubai listings and lifestyle.',
+    feedId: null,
+    enabled: false,
+  },
+]
+
+function context(overrides: Record<string, unknown> = {}) {
+  return {
+    routine: null,
+    beat: 'UAE business and fintech · Readers: founders and finance teams',
+    primaryBeats: ['UAE business'],
+    suggestions: SUGGESTIONS,
+    customFeeds: [],
+    unavailableFeeds: [
+      { name: 'WAM (Emirates News Agency)', reason: 'WAM’s RSS is not public.' },
+    ],
+    tier1SourcesHint: 'The National, Khaleej Times',
+    hasGuideline: true,
+    ownBannedBeats: ['gambling — house rule'],
+    offLimitsExtra: null,
+    instagramConnected: true,
+    instagramUsername: '@client',
+    suggestedTimezone: 'Asia/Dubai',
+    ...overrides,
+  }
+}
+
+const savedRoutine = {
+  id: 'routine-1',
+  client_workspace_id: WS,
+  owner_user_id: USER,
+  status: 'active',
+  timezone: 'Asia/Riyadh',
+  morning_time: '07:15:00',
+  deadline_time: '10:45:00',
+  slot_times: ['12:00:00'],
+  max_pieces: 4,
+  silence_cap: 2,
+  publish_enabled: true,
+  platforms: ['instagram'],
+  scan_platforms: ['x'],
+  format_preferences: { prefer_clip_reel: false },
+  off_limits: { war_conflict: false },
+  cleared_footage_accounts: [],
+  weekend_max_pieces: 0,
+  paused_at: null,
+  paused_by: null,
+  pause_reason: null,
+  created_by: USER,
+  updated_by: USER,
+  created_at: '2026-09-01T00:00:00Z',
+  updated_at: '2026-09-01T00:00:00Z',
+  last_morning_run_date: null,
+  last_weekly_review_week: null,
+}
+
+const fetchMock = vi.fn()
+
+function mockFetch(ctx: Record<string, unknown>) {
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') {
+      return {
+        ok: true,
+        json: async () => ({
+          routine: savedRoutine,
+          feedChanges: [{ name: 'Khaleej Times — UAE', action: 'added' }],
+          guideline: { status: 'mirrored', lines: 4 },
+          primaryBeatsWritten: false,
+        }),
+      }
+    }
+    if (init?.method === 'POST') {
+      return { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
+    }
+    return { ok: true, json: async () => ctx }
+  })
+  vi.stubGlobal('fetch', fetchMock)
+}
+
+/** `useViewport` reads `matchMedia(...).matches`; `true` is a phone. */
+function setViewport(isPhone: boolean) {
+  window.matchMedia = ((query: string) => ({
+    matches: isPhone,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia
+}
+
+/** Wait for the first step to be on screen. */
+async function ready() {
+  await screen.findByRole('heading', { name: 'Your beat' })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  setViewport(false)
+  mockFetch(context())
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('the default path is SIX taps and no typing', () => {
+  it('Next, Next, Next, Next, Review, Save — and the body is the defaults', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    let taps = 0
+    const tap = (name: RegExp | string) => {
+      fireEvent.click(screen.getByRole('button', { name }))
+      taps += 1
+    }
+
+    tap(/^Next$/)
+    await screen.findByRole('heading', { name: 'What to read' })
+    tap(/^Next$/)
+    await screen.findByRole('heading', { name: 'Off limits' })
+    tap(/^Next$/)
+    await screen.findByRole('heading', { name: 'Formats and footage' })
+    tap(/^Next$/)
+    await screen.findByRole('heading', { name: 'When' })
+    tap(/^Review$/)
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    tap(/^Save and start$/)
+
+    expect(taps).toBe(6)
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true)
+    })
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    const body = JSON.parse(put[1].body as string)
+
+    expect(body).toMatchObject({
+      timezone: ROUTINE_DEFAULTS.timezone,
+      morning_time: ROUTINE_DEFAULTS.morning_time,
+      deadline_time: ROUTINE_DEFAULTS.deadline_time,
+      slot_times: [...ROUTINE_DEFAULTS.slot_times],
+      max_pieces: ROUTINE_DEFAULTS.max_pieces,
+      weekend_max_pieces: ROUTINE_DEFAULTS.weekend_max_pieces,
+      publish_enabled: ROUTINE_DEFAULTS.publish_enabled,
+      prefer_clip_reel: true,
+      off_limits: { war_conflict: true, politics_elections: true, religion_beyond_practical: true, private_individuals_crime: true },
+      // Tier 1 ticked, tier 2 left alone: the beat says business, not lifestyle.
+      suggestion_feed_urls: ['https://kt.example/uae.rss'],
+      primary_beats: ['UAE business'],
+      cleared_footage_accounts: [],
+      off_limits_extra: null,
+    })
+  })
+
+  it('lands on a confirmation that names what happened, not a bare tick', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+    expect(screen.getByText(/Added Khaleej Times/)).toBeInTheDocument()
+    expect(screen.getByText(/brand book now carries 4 off-limits lines/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Go to Today/ }))
+    expect(push).toHaveBeenCalledWith(`/w/${WS}/today`)
+  })
+})
+
+describe('every step shows what the platform already knows', () => {
+  it('shows the resolved beat read-only rather than asking for it', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    expect(screen.getByText(/UAE business and fintech · Readers/)).toBeInTheDocument()
+    // The chips are the ONLY editable part, and they are the only UI that writes `primary_beats`.
+    expect(screen.getByLabelText('Anything the beat is missing?')).toBeInTheDocument()
+    expect(screen.getByText('UAE business')).toBeInTheDocument()
+  })
+
+  it('shows the brand notes’ trusted outlets as a HINT, never as a tickable source', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    expect(screen.getByText('The National, Khaleej Times')).toBeInTheDocument()
+    expect(screen.getByText(/They are not feeds/)).toBeInTheDocument()
+    // And it is not one of the checkboxes.
+    const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
+    expect(boxes.some((text) => text.includes('The National, Khaleej Times'))).toBe(false)
+  })
+
+  it('shows an unavailable publication WITH its reason, and not as an option', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    expect(screen.getByText('Asked for, but not available')).toBeInTheDocument()
+    expect(screen.getByText(/WAM’s RSS is not public/)).toBeInTheDocument()
+    const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
+    expect(boxes.some((text) => text.includes('WAM'))).toBe(false)
+  })
+
+  it('shows the brand book’s existing banned beats before asking about the four classes', async () => {
+    // Not decoration: the save stamps `confirmed by AM` on this whole field, and that is only
+    // honest if the person saving has been shown every line it covers.
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+
+    expect(screen.getByText('Your brand book already says never to cover')).toBeInTheDocument()
+    expect(screen.getByText('gambling — house rule')).toBeInTheDocument()
+  })
+
+  it('shows the Instagram connection, and a way to fix it when there is none', async () => {
+    mockFetch(context({ instagramConnected: false, instagramUsername: null }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'When' })
+
+    expect(screen.getByText(/Instagram is not connected, so nothing will post/)).toBeInTheDocument()
+    // The link uses the ROUTE's workspace id, which is the only one available on a first run.
+    expect(screen.getByRole('link', { name: 'Connect Instagram' })).toHaveAttribute(
+      'href',
+      `/w/${WS}/connectors`,
+    )
+  })
+})
+
+describe('the off-limits step', () => {
+  it('opens with all four classes ON, each with its plain explanation', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+
+    for (const key of OFF_LIMITS_KEYS) {
+      const toggle = screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS[key].title })
+      expect(toggle).toBeChecked()
+      expect(screen.getByText(OFF_LIMITS_PROMPTS[key].explanation)).toBeInTheDocument()
+    }
+  })
+
+  it('sends the class the client switched off, and only that one', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+
+    fireEvent.click(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title }))
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Save and start$/ }))
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true)
+    })
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string).off_limits).toEqual({
+      war_conflict: true,
+      politics_elections: false,
+      religion_beyond_practical: true,
+      private_individuals_crime: true,
+    })
+  })
+
+  it('disables the free line and says why when there is no brand book to keep it in', async () => {
+    mockFetch(context({ hasGuideline: false, ownBannedBeats: [] }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+
+    expect(screen.getByLabelText('Anything else we should never cover?')).toBeDisabled()
+    expect(screen.getByText(/no brand book yet, so there is nowhere to keep it/)).toBeInTheDocument()
+  })
+})
+
+describe('the review page', () => {
+  async function toReview() {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+  }
+
+  it('describes the routine in sentences a client can read', async () => {
+    await toReview()
+    expect(screen.getByText(/You cover UAE business\./)).toBeInTheDocument()
+    expect(screen.getByText(/Each morning I will read Khaleej Times — UAE/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/The card lands at 08:30 Dubai time and you have until 11:00/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Posting to Instagram at 13:00, 17:00 and 21:00\./)).toBeInTheDocument()
+    expect(screen.getByText(/^I will not touch war and active conflict/)).toBeInTheDocument()
+  })
+
+  it('jumps back to the step that owns a sentence rather than restarting', async () => {
+    await toReview()
+    const offLimits = screen.getByText(/^I will not touch war and active conflict/).closest('li')!
+    fireEvent.click(within(offLimits).getByRole('button', { name: /Change/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+  })
+
+  it('shows the save failure in place, keeping every answer', async () => {
+    await toReview()
+    fetchMock.mockImplementationOnce(async () => ({
+      ok: false,
+      json: async () => ({ error: 'Too many saves at once — try again in a moment.' }),
+    }))
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    expect(await screen.findByText(/Too many saves at once/)).toBeInTheDocument()
+    // Still on the review, with the sentences intact — nothing to re-answer.
+    expect(screen.getByRole('heading', { name: 'Here is what I will do' })).toBeInTheDocument()
+  })
+})
+
+describe('the EDIT path', () => {
+  it('opens pre-filled from the saved routine and offers to update it', async () => {
+    mockFetch(
+      context({ routine: savedRoutine, offLimitsExtra: 'our own funding rounds', hasGuideline: true }),
+    )
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await screen.findByRole('heading', { name: 'Your daily routine' })
+    expect(screen.getByText(/Saving updates the routine you already have/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+
+    // The stored object has only `war_conflict: false`; the three it does not mention default to ON.
+    expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeChecked()
+    expect(
+      screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title }),
+    ).toBeChecked()
+    // The free line comes back out of the brand book — otherwise saving would delete it.
+    expect(screen.getByLabelText('Anything else we should never cover?')).toHaveValue(
+      'our own funding rounds',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Formats and footage' })
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'When' })
+    // Seconds stripped, so the time controls can show the stored value at all.
+    expect(screen.getByLabelText('Morning card lands at')).toHaveValue('07:15')
+    expect(screen.getByLabelText('Answer by')).toHaveValue('10:45')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    expect(screen.getByRole('button', { name: /^Save changes$/ })).toBeInTheDocument()
+  })
+
+  it('warns on the review that a paused routine is not running', async () => {
+    mockFetch(context({ routine: { ...savedRoutine, status: 'paused' } }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await screen.findByRole('heading', { name: 'Your daily routine' })
+    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    expect(await screen.findByText(/This routine is paused/)).toBeInTheDocument()
+  })
+})
+
+describe('the phone', () => {
+  it('renders the whole flow — there is no desktop handoff on this surface', async () => {
+    setViewport(true)
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    expect(screen.queryByText(/bigger screen/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('progressbar')).toBeInTheDocument()
+    expect(screen.getByText(/Step 1 of 5 · Your beat/)).toBeInTheDocument()
+  })
+})
+
+describe('failing to load', () => {
+  it('says so instead of showing an empty interview', async () => {
+    // An empty setup screen reads as "you have no routine", which is a different and much worse
+    // claim than "we could not read it" — and it offers to create a routine that already exists.
+    fetchMock.mockImplementation(async () => ({
+      ok: false,
+      json: async () => ({ error: 'Could not load your newsroom settings.' }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    expect(await screen.findByText('Could not load your newsroom settings.')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Your beat' })).not.toBeInTheDocument()
+  })
+})
+
+describe('the off-limits mirror prefix', () => {
+  it('is the marker the setup screen filters the client’s own lines by', () => {
+    // A cheap guard on the one string the read-only block and the mirror must agree about.
+    expect(ROUTINE_OFF_LIMITS_PREFIX).toBe('Routine off-limits: ')
+  })
+})

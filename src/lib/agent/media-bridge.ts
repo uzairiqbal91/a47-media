@@ -31,6 +31,7 @@ import { categoryForModality, type ContentModality } from '@/lib/content/format-
 import type { Source } from '@/lib/content/sources'
 import type { ContentClass } from '@/lib/content/content-class'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
+import { AGENT_MEDIA_CONTENT_KIND, AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/content/agent-media-kinds'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 export type MediaGenerationTable = 'ai_avatar_generations' | 'ai_video_generations'
@@ -48,11 +49,17 @@ export interface LinkGenerationResult {
   runId?: string
 }
 
-/** Marker so `content_outputs` written by this bridge are identifiable + de-dupable. */
-export const AGENT_MEDIA_CONTENT_KIND = 'agent_media'
-
-/** Marker for the multi-scene storyboard feed item the agent creates for review (U5). */
-export const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
+/**
+ * The `content.kind` markers this bridge writes. DECLARED in `@/lib/content/agent-media-kinds` and
+ * re-exported here so they stay discoverable beside the writer — the declaration has to sit in a
+ * dependency-free module because `feed-image-status.ts` reads them and is client-safe, while this
+ * file is not.
+ */
+export {
+  AGENT_MEDIA_CONTENT_KIND,
+  AGENT_VIDEO_STORYBOARD_KIND,
+  CLIP_REEL_KIND,
+} from '@/lib/content/agent-media-kinds'
 
 /** Map a generation-row status onto the `content_outputs.video_status` the feed renders. */
 function toVideoStatus(status: unknown): 'processing' | 'completed' | 'failed' {
@@ -100,7 +107,7 @@ async function findExistingFeedRow(
  * a null pin WITH the reason it is null. The reason lives here — the one derivation — so no call
  * site re-maps outcomes to strings (and no call site can drift).
  */
-type LensPin =
+export type LensPin =
   | { lensVersionId: string; lensReason?: undefined }
   | { lensVersionId: null; lensReason: string }
 
@@ -170,7 +177,7 @@ async function resolveLensPin(
  * generation with no voice pin rather than lose it from the feed — see the policy note at the
  * `linkGenerationToWorkspace` call site.
  */
-async function resolveRunAnchors(
+export async function resolveRunAnchors(
   serviceClient: SupabaseClient,
   workspaceId: string,
   modality: ContentModality,

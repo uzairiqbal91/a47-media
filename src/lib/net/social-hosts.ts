@@ -58,13 +58,32 @@ export const SOCIAL_HOST_SUFFIXES = [
   'linkedin.com',
 ] as const
 
-/** Suffix-matched social-host check on a URL. Non-throwing; an unparseable URL is "not social". */
-export function isSocialHost(url: string): boolean {
+/**
+ * Suffix-matched host test over an arbitrary list. Non-throwing; an unparseable URL is never a
+ * match. The trailing-dot strip matters: `instagram.com.` is the same host as `instagram.com` to
+ * DNS but not to `endsWith`, and a check that misses it can be walked straight past.
+ *
+ * ENG-535 lifted this out of {@link isSocialHost} so the clip download's Instagram/Facebook CDN
+ * ALLOWLIST is the same matcher as the social DENYLIST. Two hand-rolled suffix tests over two lists
+ * is how one of them ends up subtly weaker than the other.
+ */
+export function hostMatchesSuffixes(
+  url: string,
+  suffixes: readonly string[],
+  options?: { httpsOnly?: boolean },
+): boolean {
   let host: string
   try {
-    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '')
+    const parsed = new URL(url)
+    if (options?.httpsOnly && parsed.protocol !== 'https:') return false
+    host = parsed.hostname.toLowerCase().replace(/\.$/, '')
   } catch {
     return false
   }
-  return SOCIAL_HOST_SUFFIXES.some((s) => host === s || host.endsWith('.' + s))
+  return suffixes.some((s) => host === s || host.endsWith('.' + s))
+}
+
+/** Suffix-matched social-host check on a URL. Non-throwing; an unparseable URL is "not social". */
+export function isSocialHost(url: string): boolean {
+  return hostMatchesSuffixes(url, SOCIAL_HOST_SUFFIXES)
 }

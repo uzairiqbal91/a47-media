@@ -17,7 +17,6 @@ import { WordPressPublishModal } from '@/components/library/WordPressPublishModa
 import { PlatformButton } from '@/components/library/PlatformButton'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
 import type { ContentOutputDetails } from '@/types/content-output'
-import { cleanupStalePosts } from '@/lib/social/cleanup-stale-posts'
 
 type FormatCategory = 'video' | 'audio' | 'text' | 'graphic' | string
 
@@ -117,15 +116,13 @@ export function PublishModal({
   useEffect(() => {
     if (!open) return
 
-    const supabase = createClient()
-    void (async () => {
-      try {
-        await cleanupStalePosts(supabase)
-      } catch (err) {
-        console.error('[PublishModal] cleanupStalePosts failed:', err)
-      }
-      await refresh()
-    })()
+    // ENG-536 — this used to call `cleanupStalePosts` first, which flipped every `uploading` row
+    // older than 30 minutes to `failed` from the BROWSER, without asking Post for Me. A `failed`
+    // row is one `try_claim_post_upload` away from being re-claimed, so that blind flip re-armed a
+    // second `createPost` for a post that may already have been live. Settlement is now entirely
+    // server-side: the webhook, `/api/cron/poll-postforme-posts`, and its lost-submission observer,
+    // which only fails a row the provider has DENIED. Opening this modal just reads.
+    void refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, contentOutputId])
 

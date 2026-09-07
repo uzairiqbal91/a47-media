@@ -66,7 +66,7 @@
     },
     {
       "path": "/api/cron/feed-ingest",
-      "schedule": "0 5 * * *"
+      "schedule": "*/30 * * * *"
     },
     {
       "path": "/api/cron/feed-embed",
@@ -95,6 +95,18 @@
     {
       "path": "/api/cron/lens-review-maintenance",
       "schedule": "17 * * * *"
+    },
+    {
+      "path": "/api/cron/editorial-morning",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/editorial-sweep",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/editorial-weekly",
+      "schedule": "0 * * * *"
     }
   ]
 }
