@@ -291,6 +291,21 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     path: z.string(),
     bytes: z.number().int().nonnegative(),
     note: z.string(),
+    // ENG-176 B emitted this and both layers stripped it; declared now, with the ENG-567 fields, in
+    // BOTH halves or the model sees none of them. All optional: a single image carries none.
+    resolved_from_post: z.string().optional(),
+    caption: z.string().optional(),
+    author: z.string().optional(),
+    slide_count: z.number().int().positive().optional(),
+    slides: z.array(z.object({
+      index: z.number().int().positive(),
+      on_screen_text: z.string(),
+      description: z.string(),
+    })).optional(),
+    narrative: z.string().optional(),
+    style: z.string().optional(),
+    video_slides: z.array(z.number().int().positive()).optional(),
+    unread_slides: z.array(z.number().int().positive()).optional(),
   })),
   read_attachment: outputSchema(z.object({
     description: z.string(),
@@ -301,6 +316,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     transcript: z.string(),
     breakdown: z.string(),
     source_url: z.string(),
+    // ENG-83 — declared HERE and in the safe half below, or the model sees neither. Optional because
+    // a durable replay of a version-1 result carries none of them.
+    platform: z.enum(['youtube', 'tiktok', 'instagram', 'upload']).optional(),
+    author: z.string().optional(),
+    caption: z.string().optional(),
+    duration_seconds: z.number().int().nonnegative().optional(),
     model: z.string(),
     note: z.string(),
   })),
@@ -813,6 +834,20 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     path: safeUrl,
     bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
     note: safeText,
+    /** ENG-567 — the strict twin of the carousel fields above. */
+    resolved_from_post: safeOptional(safeUrl),
+    caption: safeOptional(safeText),
+    author: safeOptional(safeStatus),
+    slide_count: safeOptional(safeValue(z.number().int().positive().max(20))),
+    slides: safeOptional(safeArray(safeObject({
+      index: safeValue(z.number().int().positive().max(20)),
+      on_screen_text: safeText,
+      description: safeText,
+    }), 20)),
+    narrative: safeOptional(safeText),
+    style: safeOptional(safeText),
+    video_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
+    unread_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
   })),
   read_attachment: safeOutputContract(safeObject({
     description: safeText,
@@ -823,6 +858,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     transcript: safeText,
     breakdown: safeText,
     source_url: safeUrl,
+    /** ENG-83 — the strict twin of the four fields above. */
+    platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram', 'upload']))),
+    author: safeOptional(safeStatus),
+    caption: safeOptional(safeText),
+    duration_seconds: safeOptional(safeValue(z.number().int().nonnegative().max(24 * 3600))),
     model: safeStatus,
     note: safeText,
   })),

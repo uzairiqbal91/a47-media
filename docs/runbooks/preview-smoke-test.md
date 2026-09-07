@@ -147,6 +147,35 @@ posture — see `src/lib/workspace/workspace-references.ts`).
 Most of production's buckets belong to retired or unrelated surfaces and are not worth copying.
 Create the one the feature under test needs.
 
+#### `agent-chat-video` ✅ created on staging AND production 2026-09-07 (ENG-566)
+
+Chat video uploads have their OWN bucket, deliberately: `agent-chat-attachments` is what
+`reference_images`, the brand-kit promote route and the image re-host all trust, and every one of
+them assumes raster bytes. Applied via the Supabase MCP on both `tizwxetsanhgrwuzldim` (staging) and
+`cfsktcwxalknmohpuocg` (production) with exactly this statement:
+
+```sql
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('agent-chat-video', 'agent-chat-video', false, 209715200, array['video/mp4','video/webm'])
+on conflict (id) do nothing;
+```
+
+Verified on both afterwards: `public=false`, 209715200 bytes (200 MB), `{video/mp4,video/webm}`, and
+**zero `storage.objects` policies naming it** — the same deny-by-default posture as the image bucket.
+Check that last part rather than assuming it, because it is the access control:
+
+```sql
+select count(*) from pg_policies
+ where schemaname='storage' and tablename='objects'
+   and (coalesce(qual,'') like '%agent-chat-video%' or coalesce(with_check,'') like '%agent-chat-video%');
+-- expect 0
+```
+
+If the bucket is missing on an environment, uploads fail with a sentence that says so
+(`uploadFailureMessage` names a missing bucket as a deployment problem and does NOT tell the
+operator to retry), and the `chat-attachments-cleanup` cron skips that bucket and still sweeps the
+other rather than failing the whole run.
+
 ---
 
 ---

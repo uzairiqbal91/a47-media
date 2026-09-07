@@ -69,6 +69,12 @@ function salvageFootageAccount(raw: unknown): ClearedFootageAccount | null {
       typeof record.permission_note === 'string' && record.permission_note.trim()
         ? record.permission_note.slice(0, 2000)
         : undefined,
+    // ENG-557. `!== false`, not `=== true`: an entry written before these fields existed has
+    // neither key, and it was on this list back when membership WAS clip clearance. Reading a
+    // missing key as `false` would revoke a licence nobody revoked, on a row we are salvaging
+    // precisely because we are trying not to lose anything.
+    read_for_ideas: record.read_for_ideas !== false,
+    clips_allowed: record.clips_allowed !== false,
     // Nulled, not guessed. Claiming the current actor cleared an account they have never seen is
     // the one thing this record must not do.
     added_by: null,
@@ -88,7 +94,12 @@ function salvageFootageAccount(raw: unknown): ClearedFootageAccount | null {
  * `instagram.com/x` is one entry rather than three, and one of them silently newer than the others.
  */
 export function stampClearedFootageAccounts(
-  incoming: readonly { handle: string; permission_note?: string | null }[],
+  incoming: readonly {
+    handle: string
+    permission_note?: string | null
+    read_for_ideas?: boolean
+    clips_allowed?: boolean
+  }[],
   stored: readonly ClearedFootageAccount[],
   actorUserId: string,
   now: Date,
@@ -107,6 +118,11 @@ export function stampClearedFootageAccounts(
       platform: 'instagram',
       handle,
       permission_note: entry.permission_note?.trim() || undefined,
+      // ENG-557 — the CLIENT's answer wins where they gave one, and a form that predates the ticks
+      // falls back to the prior entry rather than to a default, so an unrelated save cannot flip a
+      // permission the client never touched.
+      read_for_ideas: entry.read_for_ideas ?? prior?.read_for_ideas ?? true,
+      clips_allowed: entry.clips_allowed ?? prior?.clips_allowed ?? true,
       // A salvaged prior carries `added_by: null`, and `?? actorUserId` would quietly turn that
       // "we do not know" into "this person said so". `prior` existing at all is the test.
       added_by: prior ? prior.added_by ?? null : actorUserId,
