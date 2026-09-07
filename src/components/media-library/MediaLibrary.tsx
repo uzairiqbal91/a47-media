@@ -11,6 +11,7 @@ import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
+const MAX_EMPTY_LIBRARY_PAGES = 8
 type LibraryResponse = { items: MediaLibraryItem[]; nextCursor: string | null }
 
 function requestUrl(filters: LibraryFilters, cursor?: string | null) {
@@ -48,10 +49,25 @@ export function MediaLibrary() {
     const sequence = ++sequenceRef.current
     if (cursor) { setLoadingMore(true); setLoadMoreError(null) } else { setState('loading'); setError(null); setLoadMoreError(null) }
     try {
-      const result = await readResponse(await fetch(requestUrl(activeFilters, cursor), { signal: controller.signal }))
+      let pageCursor = cursor
+      const collected: MediaLibraryItem[] = []
+      let lastNext: string | null = null
+      for (let page = 0; page < MAX_EMPTY_LIBRARY_PAGES; page += 1) {
+        const result = await readResponse(await fetch(requestUrl(activeFilters, pageCursor), { signal: controller.signal }))
+        if (sequence !== sequenceRef.current) return
+        for (const item of result.items) {
+          if (!collected.some(existing => existing.key === item.key)) collected.push(item)
+        }
+        lastNext = result.nextCursor
+        if (collected.length > 0 || !result.nextCursor || result.nextCursor === pageCursor) break
+        pageCursor = result.nextCursor
+      }
       if (sequence !== sequenceRef.current) return
-      setItems(previous => cursor ? [...previous, ...result.items.filter(item => !previous.some(existing => existing.key === item.key))] : result.items)
-      setNextCursor(result.nextCursor); setState('ready')
+      setItems(previous => {
+        const base = cursor ? previous : []
+        return [...base, ...collected.filter(item => !base.some(existing => existing.key === item.key))]
+      })
+      setNextCursor(lastNext); setState('ready')
     } catch (reason) {
       if (controller.signal.aborted || sequence !== sequenceRef.current) return
       const message = reason instanceof Error ? reason.message : 'The library could not be loaded.'
@@ -103,8 +119,8 @@ export function MediaLibrary() {
     <div className="mt-1">
       {state === 'loading' && <LoadingGrid />}
       {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
-      {state === 'ready' && items.length === 0 && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
-      {state === 'ready' && items.length > 0 && <><LibraryGrid items={items} view={view} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
+      {state === 'ready' && items.length === 0 && !nextCursor && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
+      {state === 'ready' && (items.length > 0 || nextCursor) && <>{items.length > 0 && <LibraryGrid items={items} view={view} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />}{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
     <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />
   </div>

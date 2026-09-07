@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice } from '@/lib/media-library/normalize'
-import { decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
+import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
 type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'story-voice' | 'reel-voice'
@@ -11,11 +11,16 @@ type Source = { type: MediaType; kind: SourceKind; query: any }
 function withCursor(query: any, type: MediaType, position: { createdAt: string; id: string } | undefined, newest: boolean, limit: number) {
   let paged = query
   if (position) {
+    const createdAt = canonicalizeLibraryTimestamp(position.createdAt) ?? position.createdAt
     paged = newest
-      ? paged.or(`created_at.lt.${position.createdAt},and(created_at.eq.${position.createdAt},id.lt.${position.id})`)
-      : paged.or(`created_at.gt.${position.createdAt},and(created_at.eq.${position.createdAt},id.gt.${position.id})`)
+      ? paged.or(`created_at.lt.${createdAt},and(created_at.eq.${createdAt},id.lt.${position.id})`)
+      : paged.or(`created_at.gt.${createdAt},and(created_at.eq.${createdAt},id.gt.${position.id})`)
   }
   return paged.order('created_at', { ascending: !newest }).order('id', { ascending: !newest }).limit(limit + 1)
+}
+
+function cursorPosition(createdAt: string, id: string) {
+  return { createdAt: canonicalizeLibraryTimestamp(createdAt) ?? createdAt, id }
 }
 
 export async function GET(request: NextRequest) {
@@ -143,7 +148,7 @@ export async function GET(request: NextRequest) {
   for (const type of active) {
     const emitted = items.filter((item) => item.type === type).at(-1)
     if (emitted) {
-      positions[type] = { createdAt: emitted.createdAt, id: emitted.id }
+      positions[type] = cursorPosition(emitted.createdAt, emitted.id)
       continue
     }
 
@@ -151,7 +156,7 @@ export async function GET(request: NextRequest) {
     const scannedForType = mergeMediaItems(normalizedItems.filter((item) => item.type === type), filters.sort)
     if (matchesForType.length === 0 && scannedForType.length > filters.limit) {
       const lastScanned = scannedForType[filters.limit - 1]
-      positions[type] = { createdAt: lastScanned.createdAt, id: lastScanned.id }
+      positions[type] = cursorPosition(lastScanned.createdAt, lastScanned.id)
     }
   }
 

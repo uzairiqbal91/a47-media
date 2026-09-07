@@ -270,6 +270,30 @@ describe('MediaLibrary', () => {
     expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest&cursor=cursor-2')
   })
 
+  it('keeps scanning empty favourite or search pages until a match appears', async () => {
+    fetchMock()
+      .mockResolvedValueOnce(response(libraryResponse([], 'cursor-2')))
+      .mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+    expect(await screen.findByText(IMAGE.title)).toBeInTheDocument()
+    expect(screen.queryByText('Your creations will appear here after you make something.')).not.toBeInTheDocument()
+    expect(fetchMock()).toHaveBeenCalledTimes(2)
+    expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest&cursor=cursor-2')
+  })
+
+  it('keeps Load more available when empty pages still have a cursor', async () => {
+    fetchMock().mockImplementation(async (input: string) => {
+      const url = String(input)
+      const cursor = new URL(url, 'http://localhost').searchParams.get('cursor')
+      const page = cursor ? Number(cursor.replace('cursor-', '')) : 1
+      return response(libraryResponse([], `cursor-${page + 1}`))
+    })
+    render(<MediaLibrary />)
+    expect(await screen.findByRole('button', { name: 'Load more' })).toBeInTheDocument()
+    expect(screen.queryByText('Your creations will appear here after you make something.')).not.toBeInTheDocument()
+    expect(fetchMock()).toHaveBeenCalledTimes(8)
+  })
+
   it('routes an empty library to Create and retries API failures', async () => {
     const user = userEvent.setup()
     fetchMock().mockResolvedValueOnce(response(libraryResponse([])))

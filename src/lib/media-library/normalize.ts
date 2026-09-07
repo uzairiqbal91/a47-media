@@ -1,3 +1,4 @@
+import { canonicalizeLibraryTimestamp } from './query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from './types'
 import { getStockVoice, getVoiceModel } from '@/lib/ai/ai-voice-models'
 import { VOICE_CLONE_MODEL_BY_ADAPTER } from '@/lib/ai/voice-clones'
@@ -8,7 +9,7 @@ const title = (value: unknown, fallback: string) => {
 }
 const base = (type: MediaType, row: Record<string, unknown>, metadata: MediaMetadata | null, fallback: string, mediaUrl: string | null): MediaLibraryItem => ({
   key: `${type}:${row.id}`, id: String(row.id), type, title: title(metadata?.display_name, fallback),
-  createdAt: String(row.created_at), status: String(row.status), refunded: row.credits_refunded === true,
+  createdAt: canonicalizeLibraryTimestamp(String(row.created_at)) ?? String(row.created_at), status: String(row.status), refunded: row.credits_refunded === true,
   isFavorite: metadata?.is_favorite === true, mediaUrl, durationSeconds: typeof row.duration_sec === 'number' ? row.duration_sec : null,
   prompt: typeof row.prompt === 'string' ? row.prompt : typeof row.input_text === 'string' ? row.input_text : null,
   model: typeof row.model === 'string' ? row.model : null,

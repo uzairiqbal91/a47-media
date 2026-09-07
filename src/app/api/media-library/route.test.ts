@@ -65,4 +65,29 @@ describe('GET /api/media-library', () => {
     ])
     expect(new Set(keys).size).toBe(keys.length)
   })
+  it('round-trips PostgREST +00:00 timestamps in load-more cursors', async () => {
+    const row = (id: string, created_at: string) => ({ id, prompt: id, created_at, status: 'completed', image_url: `${id}.png`, model: 'm' })
+    const firstImage = chain([row('11111111-1111-4111-8111-111111111111', '2026-08-06T00:00:00.123456+00:00'), row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00+00:00')])
+    const secondImage = chain([row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00+00:00')])
+    let page = 0
+    from.mockImplementation((table: string) => ({
+      ai_image_generations: page === 0 ? firstImage : secondImage,
+      media_asset_metadata: chain([]),
+    } as Record<string, any>)[table])
+    const one = await (await GET(request('?type=image&limit=1'))).json()
+    page = 1
+    const two = await GET(request(`?type=image&limit=1&cursor=${one.nextCursor}`))
+    expect(one.items[0].createdAt).toBe('2026-08-06T00:00:00.123456Z')
+    expect(two.status).toBe(200)
+    expect((await two.json()).items.map((item: { id: string }) => item.id)).toEqual(['11111111-1111-4111-8111-111111111112'])
+    expect(secondImage.or).toHaveBeenCalledWith('created_at.lt.2026-08-06T00:00:00.123456Z,and(created_at.eq.2026-08-06T00:00:00.123456Z,id.lt.11111111-1111-4111-8111-111111111111)')
+  })
+  it('returns an empty favourite page with a continuation cursor', async () => {
+    const row = (id: string, created_at: string) => ({ id, prompt: id, created_at, status: 'completed', image_url: `${id}.png`, model: 'm' })
+    const image = chain([row('11111111-1111-4111-8111-111111111111', '2026-08-06T00:00:00Z'), row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')])
+    from.mockImplementation((table: string) => ({ ai_image_generations: image, media_asset_metadata: chain([]) } as Record<string, any>)[table])
+    const body = await (await GET(request('?type=image&favorite=true&limit=1'))).json()
+    expect(body.items).toEqual([])
+    expect(body.nextCursor).toEqual(expect.any(String))
+  })
 })

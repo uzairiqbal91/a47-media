@@ -14,6 +14,10 @@ describe('media-library normalization', () => {
     expect(mergeMediaItems([item, normalizeVideo({ id: 'two', prompt: 'later', created_at: '2026-08-02T00:00:00Z', status: 'completed', video_url: null, duration_sec: null, credits_refunded: false }, null)]).map(x => x.id)).toEqual(['two', 'one'])
   })
 
+  it('stores PostgREST offset timestamps as UTC Z so mixed pages sort stably', () => {
+    expect(normalizeImage({ id: 'image-1', prompt: 'Skyline', created_at: '2026-08-01T00:00:00.123456+00:00', status: 'completed', image_url: null }, null).createdAt).toBe('2026-08-01T00:00:00.123456Z')
+  })
+
   it.each([
     ['stock', { model: 'ilmu-tts-v2', voice_id: 'voice_1', voice_label: 'Malaysian Female' }, { modelLabel: 'ILMU TTS v2', provider: 'ilmu', voiceLabel: 'Malaysian Female' }],
     ['clone', { model: 'qwen3-tts-vc-2026-01-22', voice_id: 'clone-id', voice_label: 'Maya' }, { modelLabel: 'Qwen Voice Clone', provider: 'qwen', voiceLabel: 'Maya' }],
