@@ -109,9 +109,19 @@ interface OpenRouterRequest {
  * returned 12 of 12 captions cut off mid-word.
  *
  * ⚠ `effort: 'none'` is NOT universally honoured. `google/gemini-3.8-flash` rejects it outright with
- * `HTTP 400 "Reasoning is mandatory for this endpoint and cannot be disabled"`. Anthropic models
- * emit no reasoning tokens at all, so the option is inert for them. Only send it on a model where it
- * has been measured — see `src/lib/ai/text-models.ts`.
+ * `HTTP 400 "Reasoning is mandatory for this endpoint and cannot be disabled"`. Only send it on a
+ * model where it has been measured — see `src/lib/ai/text-models.ts`.
+ *
+ * ⚠ "Anthropic models emit no reasoning tokens at all, so the option is inert for them" — THIS LINE
+ * USED TO STAND HERE AND IT IS FALSE FROM SONNET 5 ONWARDS. It was true of every Anthropic model in
+ * the repo when it was written, which is exactly why it survived the ENG-552 model swap unread: the
+ * morning run left `reasoning` unset on the assumption it could not matter, and
+ * `anthropic/claude-sonnet-5` spent 15,331 of a 16,000-token budget thinking. Every editorial
+ * routine failed all three attempts on 2026-09-08 and no client got a card. Treat "inert for this
+ * vendor" as a claim with an expiry date: measure per MODEL, never per family.
+ *
+ * ⚠ `{ max_tokens: N }` is a shape OpenRouter documents and this model IGNORED — measured at 12,041
+ * reasoning tokens against a 2,000 cap. `effort` is the control that actually bound it here.
  */
 export type OpenRouterReasoning = { effort: 'none' | 'low' | 'medium' | 'high' }
 

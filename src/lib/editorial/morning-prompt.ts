@@ -50,8 +50,44 @@ import { ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
  * Here the same shape would cost a whole morning: an unparseable answer fails the schema, the run
  * is recorded `failed`, and the client gets no card at all. So the switch is deliberately NOT a
  * one-line model swap — see {@link MORNING_MAX_TOKENS} and {@link MORNING_TIMEOUT_MS}.
+ *
+ * ── AND IT HAPPENED ANYWAY, ON THE FIRST MORNING. A THIRD TIME, ONE SIZE UP ──
+ *
+ * 2026-09-08: both live routines failed all three attempts, `aborted due to timeout`, and no client
+ * got a card. The paragraph above raised the two budgets it could see and missed the third, which
+ * is the one that actually bit: the model's own THINKING is unbounded by default, and it spends the
+ * completion budget. Measured on the real 80-candidate prompt (17,152 prompt tokens):
+ *
+ *   free reasoning, 16k budget → 167 s, `length`, 15,331 of 16,000 tokens spent thinking,
+ *                                ~669 left for the answer. Truncated JSON. THIS WAS PRODUCTION.
+ *   free reasoning, 32k budget → 180 s, `stop`, valid — but 180 s leaves no room for the repair
+ *                                attempt inside a 300 s route, so it trades one failure for another.
+ *   `reasoning: {max_tokens}`  → IGNORED for this model: still 12,041 reasoning tokens, still
+ *                                truncated. Do not reach for it.
+ *   `{ effort: 'low' }`        → 39.3 / 44.8 / 50.2 s over three samples, `stop` every time,
+ *                                453–1,128 reasoning tokens, 4,046–5,542 completion. VALID.
+ *
+ * So the fix is not more wall clock — it is bounding the thinking. {@link MORNING_REASONING} does
+ * that, which is why {@link MORNING_TIMEOUT_MS} and {@link MORNING_MAX_TOKENS} did NOT move again:
+ * at ~45 s the call now uses half its timeout and a third of its token budget, and the repair
+ * attempt survives. Sonnet 5 so bounded is also FASTER than the Sonnet 4.5 it replaced (61 s on the
+ * same prompt), so ENG-552's cost saving is kept rather than bought back with reliability.
  */
 export const MORNING_MODEL = 'anthropic/claude-sonnet-5'
+
+/**
+ * How much silent thinking the morning is willing to pay for — the budget the outage was about.
+ *
+ * ⚠ THIS IS LOAD-BEARING, NOT A TUNING KNOB. Removing it restores the 2026-09-08 outage exactly:
+ * unbounded reasoning spends {@link MORNING_MAX_TOKENS} before the answer starts, and the run fails
+ * for every client on every attempt. `morning-budget.test.ts` pins it for that reason.
+ *
+ * `'low'` rather than `'none'`: the pick is an editorial judgement and a few hundred tokens of it
+ * measurably buys the fuller answer — `'none'` came back at 41 s with 3 backups, `'low'` at 39–50 s
+ * with the five ENG-555 widened the net for. Both are far inside the budget; `'low'` is the one
+ * that uses the headroom for the product.
+ */
+export const MORNING_REASONING = { effort: 'low' } as const
 
 /** Low, not zero: the pick is a judgement, and a deterministic one repeats yesterday's mistake. */
 export const MORNING_TEMPERATURE = 0.3

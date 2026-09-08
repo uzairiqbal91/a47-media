@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  MORNING_MAX_TOKENS,
+  MORNING_MODEL,
   MORNING_MODEL_ATTEMPTS,
   MORNING_MODEL_WORST_CASE_MS,
+  MORNING_REASONING,
   MORNING_TIMEOUT_MS,
   MORNING_VENDOR_RETRIES,
 } from '../morning-prompt'
@@ -57,6 +60,42 @@ describe('the morning run fits inside its route', () => {
     // AbortSignal TimeoutError does not. Unset, one morning could spend 3 x 2 x the per-fetch
     // budget inside a 300 s route.
     expect(MORNING_VENDOR_RETRIES).toBe(1)
+  })
+})
+
+/**
+ * The 2026-09-08 outage, pinned.
+ *
+ * Every routine failed all three attempts and no client got a card, because the model's THINKING is
+ * unbounded by default and spends the same budget as the answer: 15,331 of 16,000 tokens, leaving a
+ * truncated JSON that fails the schema. The two budgets the file above guards were both fine — the
+ * one nobody was watching was the third.
+ *
+ * These assertions are cheap and they are not decoration: dropping `MORNING_REASONING` restores the
+ * outage exactly, and it is one deletion away at all times because it reads like a tuning knob.
+ */
+describe('the morning bounds the model’s thinking, not just its clock', () => {
+  it('sends a reasoning bound at all — without one the run spends its whole budget thinking', () => {
+    expect(MORNING_REASONING).toBeDefined()
+    expect(MORNING_REASONING.effort).toBeDefined()
+  })
+
+  it('keeps that bound low enough to leave the answer room inside the token budget', () => {
+    // Measured on the real 80-candidate prompt: 'low' spent 453–1,128 reasoning tokens across three
+    // samples and finished in 39–50 s. Unbounded spent 15,331 and never finished at all.
+    expect(['none', 'low']).toContain(MORNING_REASONING.effort)
+  })
+
+  it('leaves the answer the larger share of the completion budget', () => {
+    // The answer is ~4,000–5,500 tokens (3 picks, 5 backups, 8 rejections, seven scores each).
+    // A budget that cannot hold that plus its thinking is the trap, whatever the clock says.
+    expect(MORNING_MAX_TOKENS).toBeGreaterThanOrEqual(16_000)
+  })
+
+  it('still names a model whose reasoning behaviour was actually measured', () => {
+    // Per-MODEL, never per-family: "Anthropic emits no reasoning tokens" was true until Sonnet 5 and
+    // is what let the outage through. A swap here needs its own measurement, not this one.
+    expect(MORNING_MODEL).toBe('anthropic/claude-sonnet-5')
   })
 })
 

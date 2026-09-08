@@ -8,6 +8,7 @@ import { assembleMorningPack } from './morning-pack-loader'
 import {
   MORNING_MAX_TOKENS,
   MORNING_MODEL,
+  MORNING_REASONING,
   MORNING_SYSTEM_PROMPT,
   MORNING_TEMPERATURE,
   MORNING_MODEL_ATTEMPTS,
@@ -440,6 +441,10 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
         maxTokens: MORNING_MAX_TOKENS,
         timeout: MORNING_TIMEOUT_MS,
         responseFormat: { type: 'json_object' },
+        // ENG-552 follow-up — the 2026-09-08 outage. Unbounded, this model's thinking ate 15,331 of
+        // the 16,000-token budget and every routine failed all three attempts on a truncated
+        // answer. Bounding it is the whole fix; see MORNING_REASONING.
+        reasoning: MORNING_REASONING,
         // ENG-555 review — `callOpenRouter` defaults to THREE retries and retries any error whose
         // message does not name OpenRouter, which an `AbortSignal.timeout` TimeoutError does not.
         // Left at the default, one morning could spend 3 x the per-fetch budget x the two attempts
