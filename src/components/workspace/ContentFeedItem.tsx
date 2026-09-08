@@ -501,10 +501,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
       <div
         className={cn(
           'bg-card rounded-2xl border border-black/10 overflow-hidden flex flex-col transition-all hover:border-black/20',
-        // ENG-497 — the workspace feed shows every chat's output, so the pieces THIS chat just made
-        // have to be findable at a glance. A tinted left edge reads as "yours" without competing
-        // with the status badge, which is the thing the operator is actually triaging on.
-        fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
+          fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
           borderStyle
         )}
       >
@@ -591,7 +588,6 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
     <div
       className={cn(
         'bg-card rounded-2xl border border-black/10 p-4 transition-all',
-        // ENG-497 — see the grid variant above.
         fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
         borderStyle
       )}

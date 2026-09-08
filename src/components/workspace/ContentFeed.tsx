@@ -102,7 +102,11 @@ function partitionPinnedFeedItems(
   const mine: FeedItem[] = []
   const rest: FeedItem[] = []
   for (const item of items) {
-    (item.conversationId === pinConversationId ? mine : rest).push(item)
+    if (item.conversationId === pinConversationId) {
+      mine.push(item)
+    } else {
+      rest.push(item)
+    }
   }
   return { mine, rest, grouped: true }
 }
