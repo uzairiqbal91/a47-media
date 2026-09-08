@@ -386,9 +386,7 @@ export async function GET(req: NextRequest) {
     return {
       id: item.id,
       runId: item.run_id,
-      // Which chat produced this. The workspace feed shows everything (ENG-497), so the card needs
-      // this to say "From this chat" rather than leaving the operator to guess which of five
-      // sessions made a piece.
+      // ENG-497: workspace feed is unfiltered; the card uses this to mark "from this chat".
       conversationId: convId,
       fromAutomation: !!(convId && automationConvIds?.has(convId)),
       // Unresolvable publisher (deleted account, legacy row) → null; the card falls back to
