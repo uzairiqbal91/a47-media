@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import {
-  callOpenRouterVision,
+  callOpenRouterVisionWithFinishReason,
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
@@ -60,6 +60,12 @@ export interface StyleReferenceDescription {
 /** A style read is a small structured description, not a generation. Kept under the reference
  *  budget so a slow vision call cannot dominate an image generation. */
 const DESCRIPTION_TIMEOUT_MS = 20_000
+/**
+ * Vision's default. 1024 truncated the ENG-527 describer mid-JSON: jsonrepair then turned a
+ * palette-only fragment into a "successful" description with an empty exclusion list, and the
+ * model still copied the Petronas Towers onto a UFC slide.
+ */
+const DESCRIPTION_MAX_TOKENS = 4096
 
 const DESCRIPTION_PROMPT = `You describe the VISUAL STYLE of a reference image for a designer who will never see it.
 
@@ -159,18 +165,23 @@ export async function describeStyleReference(
   // Returning `{descriptionFailed}` from in here would resolve the promise, leave it in the cache,
   // and let one transient vision outage disable description for the rest of the process.
   const pending = (async (): Promise<StyleReferenceDescription> => {
-    const raw = await callOpenRouterVision(
+    const completion = await callOpenRouterVisionWithFinishReason(
       DESCRIPTION_PROMPT,
       [{ base64: bytes.toString('base64'), mimeType }],
       'Describe this image\'s visual style.',
       {
         model: GEMINI_FLASH_LATEST_MODEL,
         temperature: 0,
-        maxTokens: 1024,
+        maxTokens: DESCRIPTION_MAX_TOKENS,
         timeout: DESCRIPTION_TIMEOUT_MS,
       },
     )
-    const parsed = parseAIResponse(raw) as Record<string, unknown> | null
+    // ENG-250: refuse a length stop BEFORE parsing. jsonrepair would otherwise close a truncated
+    // object into a palette-only "success" and the prompt would never name the excluded subjects.
+    if (completion.finishReason === 'length') {
+      throw new Error('style description truncated (finish_reason=length)')
+    }
+    const parsed = parseAIResponse(completion.content) as Record<string, unknown> | null
     const description: StyleReferenceDescription = {
       summary: '',
       palette: listOf(parsed?.palette, 6, 32),
@@ -182,9 +193,16 @@ export async function describeStyleReference(
     // A read that named none of the four style axes is not a reference with no style — it is a read
     // that did not work. Treat it as a failure so it is retried and reported, not silently accepted
     // as "this image has nothing to say", which would look identical downstream.
-    const described = description.palette.length > 0 || description.typography
-      || description.composition || description.treatment
+    const hasStyleProse = Boolean(
+      description.typography || description.composition || description.treatment,
+    )
+    const described = description.palette.length > 0 || hasStyleProse
     if (!described) throw new Error('style description returned no usable axis')
+    // Palette-only with nothing to exclude is the truncated-JSON shape from the live ENG-527
+    // review, not a reference with no subjects. An abstract field still has composition/treatment.
+    if (!hasStyleProse && description.excludedSubjects.length === 0) {
+      throw new Error('style description returned palette only with no excluded subjects')
+    }
     return { ...description, summary: formatStyleReferenceDescription(description) }
   })()
 

@@ -1196,6 +1196,15 @@ export function parseAIResponse<T = any>(response: string): T | null {
   return null
 }
 
+type OpenRouterVisionOptions = {
+  temperature?: number
+  maxTokens?: number
+  model?: string
+  timeout?: number
+  provider?: OpenRouterProviderRouting
+  responseFormat?: OpenRouterResponseFormat
+}
+
 /**
  * Call OpenRouter API with vision (multimodal) support.
  * Accepts base64-encoded images or image URLs alongside text.
@@ -1209,15 +1218,24 @@ export async function callOpenRouterVision(
    */
   images: Array<({ base64: string; mimeType?: string } | { url: string }) & { label?: string }>,
   userText: string,
-  options: {
-    temperature?: number
-    maxTokens?: number
-    model?: string
-    timeout?: number
-    provider?: OpenRouterProviderRouting
-    responseFormat?: OpenRouterResponseFormat
-  } = {}
+  options: OpenRouterVisionOptions = {},
 ): Promise<string> {
+  return (await callOpenRouterVisionWithFinishReason(systemPrompt, images, userText, options)).content
+}
+
+/**
+ * The same vision call, returning finish_reason (ENG-250).
+ *
+ * A `length` stop must be refused before `parseAIResponse`: jsonrepair turns a truncated body into
+ * a plausible amputated object, which is how ENG-527's describer recorded `styleDescribed: true`
+ * from a palette-only fragment.
+ */
+export async function callOpenRouterVisionWithFinishReason(
+  systemPrompt: string,
+  images: Array<{ base64: string; mimeType?: string } | { url: string }>,
+  userText: string,
+  options: OpenRouterVisionOptions = {},
+): Promise<OpenRouterCompletion> {
   const {
     temperature = 0.3,
     maxTokens = 4096,
@@ -1255,7 +1273,7 @@ export async function callOpenRouterVision(
     ...(responseFormat && { response_format: responseFormat }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'Vision API')
+  return callOpenRouterBaseDetailed(payload, timeout, 'Vision API')
 }
 
 /**
