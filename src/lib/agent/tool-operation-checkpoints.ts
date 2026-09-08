@@ -9,6 +9,15 @@ import type { AgentToolName } from './tool-registry-types'
 const checkpointId = z.string().trim().min(1).max(500)
 const checkpointIdList = z.array(checkpointId).max(100)
 const researchPosture = z.enum(['evergreen', 'current_news'])
+/**
+ * ENG-578 — why this is a bounded STRING and not `z.enum(['social_only'])`.
+ *
+ * `social_only` is the only reason today. An enum would be tighter and would recreate the very bug
+ * this field is being added to fix: the next reason anyone adds becomes an undeclared value that a
+ * `.strict()` parse rejects, failing a paid operation whose work already succeeded. A checkpoint is
+ * a durable identity record, not a place to re-litigate a vocabulary the publish gate already owns.
+ */
+const unverifiedReason = z.string().trim().min(1).max(200)
 const carouselQaSummaryCheckpoint = z.object({
   status: z.enum(['rendering', 'pass', 'needs_review', 'failed', 'unknown']),
   renderedCount: z.number().int().min(0).max(30),
@@ -122,6 +131,15 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       sourceQuality: sourceQualityReportSchema.optional(),
       /** The run's searched-slot target, carried so the replayed note can size "thin" correctly. */
       searchFillTarget: z.number().int().min(0).max(50).optional(),
+      // ENG-578 — DECLARED HERE OR THE OPERATION DIES. `research` emits this whenever the cited set
+      // is social-only, and this schema is `.strict()`: an undeclared key is not stripped, it is a
+      // rejection (`INVALID_HANDLER_RESULT`) that fails an operation whose real work already
+      // succeeded and was paid for. ENG-568 added the emit on both halves of the durable path and
+      // added it to neither schema, so from that deploy EVERY piece sourced only to a pasted video
+      // — the exact case ENG-568 exists to serve — killed its own turn. Measured in production
+      // 2026-09-08: the article row was written at 22:33:48.15 and the operation was marked failed
+      // 250ms later. This is the same trap the `recency` note above describes, sprung.
+      unverifiedReason: unverifiedReason.optional(),
     }).strict(),
     persist_article: z.object({
       articleId: checkpointId,
@@ -129,6 +147,8 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       recency: recencyWindowReportSchema.optional(),
       sourceQuality: sourceQualityReportSchema.optional(),
       searchFillTarget: z.number().int().min(0).max(50).optional(),
+      /** ENG-578 — the twin of the field above; `persistArticle` writes it onto its own checkpoint. */
+      unverifiedReason: unverifiedReason.optional(),
     }).strict(),
   },
   /**

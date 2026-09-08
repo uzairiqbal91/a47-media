@@ -741,6 +741,60 @@ describe('content effect handlers', () => {
     })
   })
 
+  /**
+   * ENG-578 — the link that was missing between the two durable operations.
+   *
+   * `research` wrote `unverifiedReason` onto its checkpoint and `persistArticle` already knew how to
+   * emit `unverified_reason` from it (ENG-568) — but nothing here read the field back out, so on the
+   * runtime that actually serves live chat the operator was never told a piece cannot be published.
+   * A field written and read with a broken link in the middle: every layer looks correct alone.
+   */
+  it('threads unverifiedReason from the research checkpoint into persistArticle', async () => {
+    const caps = capabilities()
+    const handlers = createContentEffectHandlers(caps)
+    const persistApi = effects({
+      research: {
+        articleId: 'article-1',
+        sourceIds: ['https://www.instagram.com/p/Dc-80U3DBoN/'],
+        researchPosture: 'current_news',
+        unverifiedReason: 'social_only',
+      },
+    })
+    await handlers.research_topic!(context(
+      'research_topic',
+      'persist_article',
+      { topic: 'a viral clip' },
+      persistApi,
+    ))
+    expect(caps.persistArticle).toHaveBeenCalledWith(expect.objectContaining({
+      unverifiedReason: 'social_only',
+    }))
+  })
+
+  it('passes no unverifiedReason when the research checkpoint carries none', async () => {
+    const caps = capabilities()
+    const handlers = createContentEffectHandlers(caps)
+    const persistApi = effects({
+      research: {
+        articleId: 'article-1',
+        sourceIds: ['https://example.com/source'],
+        researchPosture: 'current_news',
+      },
+    })
+    await handlers.research_topic!(context(
+      'research_topic',
+      'persist_article',
+      { topic: 'Oil and the UAE' },
+      persistApi,
+    ))
+    // `undefined`, never the empty string: `persistArticle` spreads this into the result only when
+    // truthy, and an empty string would read as "we checked and there is no reason" to every later
+    // layer rather than "no judgement was recorded".
+    expect(caps.persistArticle).toHaveBeenCalledWith(expect.objectContaining({
+      unverifiedReason: undefined,
+    }))
+  })
+
   it('carries a new evergreen posture through both durable checkpoints', async () => {
     const caps = capabilities()
     vi.mocked(caps.research).mockResolvedValueOnce({
