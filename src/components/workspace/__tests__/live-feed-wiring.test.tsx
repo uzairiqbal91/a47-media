@@ -48,7 +48,6 @@ const EXPECTED_SUBSCRIPTION = {
   filter: `client_workspace_id=eq.${WS}`,
 }
 
-// ─── Realtime channel mock — captures the INSERT callback so the test can fire it ────────
 let insertCallback: (() => void) | null = null
 let capturedOn: { event: string; config: unknown } | null = null
 const fakeChannel = {
@@ -104,7 +103,6 @@ function page(items: FeedPage['items'], nextCursor: string | null = null, hasMor
   return { items, nextCursor, hasMore }
 }
 
-/** Queue of feed responses; each content-feed fetch shifts one. */
 let feedPages: FeedPage[] = []
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -148,6 +146,18 @@ function renderFeed() {
   )
 }
 
+function installIntersectingObserver() {
+  let callback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null
+  class FakeIO {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) { callback = cb }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', FakeIO)
+  return () => callback!([{ isIntersecting: true }])
+}
+
 describe('live feed wiring (U4)', () => {
   it('subscribes to content_outputs INSERTs for THIS workspace — the loop’s fragile joint', async () => {
     feedPages = [page([feedItem()])]
@@ -155,7 +165,7 @@ describe('live feed wiring (U4)', () => {
     expect(await screen.findByText('My earlier piece')).toBeInTheDocument()
     expect(capturedOn?.event).toBe('postgres_changes')
     expect(capturedOn?.config).toEqual(EXPECTED_SUBSCRIPTION)
-    expect(insertCallback).not.toBeNull() // config matched, so tests may drive the callback
+    expect(insertCallback).not.toBeNull()
   })
 
   it('removes the realtime channel on unmount', () => {
@@ -174,16 +184,14 @@ describe('live feed wiring (U4)', () => {
     feedPages = [page([feedItem()]), page([colleagueItem, feedItem()])]
     renderFeed()
 
-    // Initial page: only my own earlier piece.
     expect(await screen.findByText('My earlier piece')).toBeInTheDocument()
     expect(screen.queryByText('Colleague live piece')).not.toBeInTheDocument()
     expect(contentFeedCalls()).toHaveLength(1)
 
-    // The realtime INSERT event arrives (post-RLS-arm, a colleague's row IS delivered).
     expect(insertCallback).not.toBeNull()
     act(() => insertCallback!())
 
-    // The feed refetched page 1 — workspace-scoped, no creator scoping re-imposed client-side.
+    // Workspace-scoped refetch — no creator filter re-imposed client-side.
     expect(await screen.findByText('Colleague live piece')).toBeInTheDocument()
     expect(contentFeedCalls()).toHaveLength(2)
     expect(String(contentFeedCalls()[0][0])).toContain(`workspace_id=${WS}`)
@@ -212,7 +220,6 @@ describe('live feed wiring (U4)', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/api/content-feed')) {
-        // calls already include this one — the first feed fetch is the initial load.
         return contentFeedCalls().length === 1
           ? new Promise<Response>((r) => { resolveInitial = r })
           : new Promise<Response>((r) => { resolveLive = r })
@@ -224,15 +231,12 @@ describe('live feed wiring (U4)', () => {
     })
     renderFeed()
 
-    // The live bump fires while the initial load is still in flight.
     act(() => insertCallback!())
     await waitFor(() => expect(contentFeedCalls()).toHaveLength(2), { timeout: 2000 })
 
-    // The live refetch resolves FIRST…
     await act(async () => {
       resolveLive(feedResponse(page([feedItem({ id: 'co-live', title: 'Live piece' })])))
     })
-    // …then the stale initial load resolves with the OLD item — it must be discarded.
     await act(async () => {
       resolveInitial(feedResponse(page([feedItem({ id: 'co-old', title: 'Stale initial' })])))
     })
@@ -258,14 +262,12 @@ describe('live feed wiring (U4)', () => {
     })
     renderFeed()
 
-    // The live bump fires while the initial load is still in flight — and its fetch FAILS.
     act(() => insertCallback!())
     await waitFor(() => expect(contentFeedCalls()).toHaveLength(2), { timeout: 2000 })
     await act(async () => {
       rejectLive(new Error('network down'))
     })
 
-    // The initial load's GOOD response must still apply (not be discarded into an empty feed).
     await act(async () => {
       resolveInitial(feedResponse(page([feedItem()])) )
     })
@@ -278,41 +280,66 @@ describe('live feed wiring (U4)', () => {
     const p3 = feedItem({ id: 'p3', title: 'Page three' })
     const live = feedItem({ id: 'co-live', title: 'Live arrival' })
     feedPages = [
-      page([p1], 'cursor-2', true), // initial: page 1, more available
-      page([p2], 'cursor-3', true), // loadMore: page 2, still more
-      page([live, p1], 'cursor-2', true), // the bump's fresh page 1 — its cursor must NOT be adopted
-      page([p3], null, false), // the post-bump loadMore MUST continue from cursor-3
+      page([p1], 'cursor-2', true),
+      page([p2], 'cursor-3', true),
+      page([live, p1], 'cursor-2', true), // bump page 1 — do not adopt its cursor
+      page([p3], null, false), // post-bump loadMore continues from cursor-3
     ]
 
-    // Drive loadMore through the IntersectionObserver the component registers.
-    let ioCallback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null
-    class FakeIO {
-      constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) { ioCallback = cb }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal('IntersectionObserver', FakeIO)
+    const intersect = installIntersectingObserver()
 
     renderFeed()
     expect(await screen.findByText('Page one')).toBeInTheDocument()
 
-    await act(async () => { ioCallback!([{ isIntersecting: true }]) })
+    await act(async () => { intersect() })
     expect(await screen.findByText('Page two')).toBeInTheDocument()
 
-    // A colleague's INSERT lands while the viewer is two pages deep.
     act(() => insertCallback!())
     expect(await screen.findByText('Live arrival')).toBeInTheDocument()
 
-    // The tail survived: page 2 is still there (no collapse), page 1 refreshed alongside.
     expect(screen.getByText('Page two')).toBeInTheDocument()
     expect(screen.getByText('Page one')).toBeInTheDocument()
 
-    // Pagination continues from the TAIL's cursor (cursor-3), not the fresh page-1 cursor.
-    await act(async () => { ioCallback!([{ isIntersecting: true }]) })
+    // Pagination continues from the tail's cursor (cursor-3), not the fresh page-1 cursor.
+    await act(async () => { intersect() })
     await waitFor(() => expect(contentFeedCalls()).toHaveLength(4), { timeout: 2000 })
     expect(String(contentFeedCalls()[3][0])).toContain('cursor=cursor-3')
     expect(await screen.findByText('Page three')).toBeInTheDocument()
+  })
+
+  it('does not request the same next page twice when the scroll observer fires in one tick', async () => {
+    const p1 = feedItem({ id: 'p1', title: 'Page one' })
+    const p2 = feedItem({ id: 'p2', title: 'Page two' })
+    feedPages = [page([p1], 'cursor-2', true), page([p2])]
+
+    const intersect = installIntersectingObserver()
+
+    renderFeed()
+    expect(await screen.findByText('Page one')).toBeInTheDocument()
+
+    await act(async () => {
+      intersect()
+      intersect()
+    })
+
+    expect(await screen.findByText('Page two')).toBeInTheDocument()
+    expect(contentFeedCalls()).toHaveLength(2)
+  })
+
+  it('renders one card when adjacent pages contain the same item id', async () => {
+    const boundary = feedItem({ id: 'boundary', title: 'Boundary piece' })
+    const p2 = feedItem({ id: 'p2', title: 'Page two' })
+    feedPages = [page([boundary], 'cursor-2', true), page([boundary, p2])]
+
+    const intersect = installIntersectingObserver()
+
+    renderFeed()
+    expect(await screen.findByText('Boundary piece')).toBeInTheDocument()
+
+    await act(async () => { intersect() })
+
+    expect(await screen.findByText('Page two')).toBeInTheDocument()
+    expect(screen.getAllByText('Boundary piece')).toHaveLength(1)
   })
 
   it('renders the creator mark with initials fallback when no avatar (R4)', async () => {
@@ -328,7 +355,7 @@ describe('live feed wiring (U4)', () => {
     renderFeed()
 
     expect(await screen.findByText('Alice A')).toBeInTheDocument()
-    expect(screen.getByText('AA')).toBeInTheDocument() // initials fallback
+    expect(screen.getByText('AA')).toBeInTheDocument()
   })
 
   it('renders the creator avatar when one exists (R4)', async () => {
@@ -390,10 +417,8 @@ describe('live feed wiring (U4)', () => {
     feedPages = [page([]), page([cronItem])]
     renderFeed()
 
-    // Empty feed first (no content yet).
     expect(await screen.findByText('No content yet')).toBeInTheDocument()
 
-    // Cron's INSERT event — no SSE stream, no watcher adoption involved.
     act(() => insertCallback!())
 
     expect(await screen.findByText('Morning automation draft')).toBeInTheDocument()

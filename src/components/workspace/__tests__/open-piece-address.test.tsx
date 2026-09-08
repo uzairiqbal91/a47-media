@@ -1,16 +1,8 @@
 /**
  * ENG-439 U17 (R24a) — an open piece has its own address.
  *
- * It was `useState` inside `ContentFeed`, which meant an open piece could not be linked to, opened
- * on another device, or returned to, and the browser's own Back had nothing to go back TO. The
- * product owner asked for the addressing half of the deferred U12 so the phone excerpt could offer
- * a real "open this at my desk" link.
- *
- * The assertion that earns this file is the deep link surviving MOUNT. `ContentFeed` clears the open
- * piece whenever the scoped conversation changes, and that effect's own comment relied on firing
- * once at mount against an already-null value — a no-op while the value was state. Read from the
- * URL it is not a no-op: without the skip, a link naming a piece is cleared before the panel ever
- * renders, and the link looks broken for a reason nothing in the URL explains.
+ * The deep link must survive mount. ContentFeed clears the open piece when the conversation
+ * changes, and that effect fires at mount; against URL state that is not a no-op.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
@@ -103,9 +95,6 @@ describe('opening and closing writes the address (R24a)', () => {
 
 describe('a link straight to a piece (R24a)', () => {
   it('opens it, and is NOT cleared by the mount-run reset', async () => {
-    // The whole reason this unit needed a second change. `ContentFeed` resets the open piece on a
-    // conversation change, and that effect fires once at mount — harmless against state, fatal
-    // against a URL.
     routerMockState.reset('/w/ws-1/library')
     window.history.replaceState({}, '', '/w/ws-1/library?piece=co-1')
     const push = routerPush.getMockImplementation()!
@@ -129,6 +118,25 @@ describe('changing conversation still closes the open piece (ENG-121)', () => {
     rerender(
       <WorkspaceProvider workspace={{ id: 'ws-1', name: 'Acme' } as never} stats={null} isStaffViewer={false}>
         <ContentFeed statusFilter="all" formatFilter="all" conversationId="conv-b" />
+      </WorkspaceProvider>,
+    )
+
+    await waitFor(() => expect(routerMockState.params.get(OPEN_PIECE_PARAM)).toBeNull())
+  })
+
+  it('clears it when the pinned chat is cleared (New Chat on Chat+Feed)', async () => {
+    const { rerender } = render(
+      <WorkspaceProvider workspace={{ id: 'ws-1', name: 'Acme' } as never} stats={null} isStaffViewer={false}>
+        <ContentFeed statusFilter="all" formatFilter="all" pinConversationId="conv-a" />
+      </WorkspaceProvider>,
+    )
+    await waitFor(() => expect(screen.getByText('A piece to open')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('A piece to open'))
+    await waitFor(() => expect(routerMockState.params.get(OPEN_PIECE_PARAM)).toBe('co-1'))
+
+    rerender(
+      <WorkspaceProvider workspace={{ id: 'ws-1', name: 'Acme' } as never} stats={null} isStaffViewer={false}>
+        <ContentFeed statusFilter="all" formatFilter="all" pinConversationId={null} />
       </WorkspaceProvider>,
     )
 

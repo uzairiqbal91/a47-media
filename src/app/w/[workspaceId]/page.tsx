@@ -14,9 +14,9 @@ export default function WorkspaceChatFeedPage() {
   const [formatFilter, setFormatFilter] = useState('all')
 
   // On a phone this route is the CHAT, and the chat fills it (KTD11). The feed is the pill's other
-  // segment — `/w/[workspaceId]/library` — which reads the workspace's whole feed rather than this
-  // conversation's. Rendering nothing here is what lets `<main>` collapse (`empty:hidden` in the
-  // layout) so the chat gets the full width instead of half of it.
+  // segment — `/w/[workspaceId]/library`. Both surfaces read the workspace's whole content feed.
+  // Rendering nothing here is what lets `<main>` collapse (`empty:hidden` in the layout) so the
+  // chat gets the full width instead of half of it.
   // Two returns, not one condition. `isPhone` reads false until the effect resolves, so
   // `isResolved && isPhone` let the DESKTOP feed mount on a phone for that frame — firing its
   // /api/content-feed fetch and its active-runs poll on every phone visit before throwing it away.
@@ -44,7 +44,8 @@ export default function WorkspaceChatFeedPage() {
       <ContentFeed
         statusFilter={statusFilter}
         formatFilter={formatFilter}
-        conversationId={activeConversationId}
+        // ENG-497 — workspace-wide, grouped under "From this chat" vs the rest. Not a filter.
+        pinConversationId={activeConversationId}
       />
     </div>
   )

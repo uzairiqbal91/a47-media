@@ -487,6 +487,8 @@ export async function GET(req: NextRequest) {
     return {
       id: item.id,
       runId: item.run_id,
+      // ENG-497: workspace feed is unfiltered; the card uses this to mark "from this chat".
+      conversationId: convId,
       fromAutomation: !!(convId && automationConvIds?.has(convId)),
       // Unresolvable publisher (deleted account, legacy row) → null; the card falls back to
       // rendering without a name rather than mis-attributing.

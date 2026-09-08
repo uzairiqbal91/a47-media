@@ -95,6 +95,12 @@ export interface FeedItem {
   videoStatus?: string | null
   /** Feed triage (U14/R21): true when this draft was produced by an automation run. */
   fromAutomation?: boolean
+  /**
+   * ENG-497 — the chat session whose run produced this piece, or null for a piece with no
+   * conversation behind it (an unattended automation). Read by the Chat+Feed panel to mark the
+   * pieces the open chat made; the Content Library has no chat to compare against and ignores it.
+   */
+  conversationId?: string | null
   /** Who produced this piece (R4) — the run's publisher. Null when unresolvable (deleted
    *  account, legacy row): the card then renders without a creator label. */
   creator?: { id: string; name: string; avatarUrl: string | null } | null
@@ -182,6 +188,14 @@ interface ContentFeedItemProps {
   isActioning?: boolean
   /** 'list' = horizontal row (default); 'grid' = vertical card with the thumbnail on top. */
   variant?: 'list' | 'grid'
+  /**
+   * ENG-497 — this piece came out of the chat open beside the feed.
+   *
+   * Passed rather than derived from `item.conversationId` because only the caller knows which chat
+   * is open, and the Content Library has no chat at all. A card must never claim "this chat" on a
+   * surface where there isn't one.
+   */
+  fromThisChat?: boolean
   /** ENG-179 R7: re-enqueue a failed graphic's render. */
   onRetryGraphic?: (id: string) => void
   /** True while THIS card's retry request is in flight — the control disables so a double-click
@@ -471,6 +485,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   item,
   workspaceId,
   regulated,
+  fromThisChat,
   onApprove,
   onReject,
   onPublish,
@@ -503,6 +518,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
       <div
         className={cn(
           'bg-card rounded-2xl border border-black/10 overflow-hidden flex flex-col transition-all hover:border-black/20',
+          fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
           borderStyle
         )}
       >
@@ -548,6 +564,11 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                   </span>
                 )
               })()}
+              {fromThisChat && (
+                <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/15 text-primary">
+                  From this chat
+                </span>
+              )}
               {item.fromAutomation && (
                 <span
                   className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
@@ -584,6 +605,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
     <div
       className={cn(
         'bg-card rounded-2xl border border-black/10 p-4 transition-all',
+        fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
         borderStyle
       )}
     >
@@ -648,6 +670,11 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
               </span>
             )
           })()}
+          {fromThisChat && (
+            <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/15 text-primary">
+              From this chat
+            </span>
+          )}
           {item.fromAutomation && (
             <span
               className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
