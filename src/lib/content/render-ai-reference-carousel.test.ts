@@ -165,7 +165,13 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
     expect(generateImageMock).toHaveBeenCalledTimes(7)
     const expectedBudget = carouselAiPerSlideBudgetMs(7, 'gpt-image-2')
     for (const call of generateImageMock.mock.calls) {
-      expect(call[0]).toMatchObject({ model: 'gpt-image-2', budgetMs: expectedBudget })
+      expect(call[0]).toMatchObject({
+        model: 'gpt-image-2',
+        budgetMs: expectedBudget,
+        // ENG-527 — the production on-switch. Dropping this line still passes every describer
+        // test, because those call generateGraphicImage with the flag set by hand.
+        describeStyleReferences: true,
+      })
       expect(call[0].prompt).toContain('STYLE controls visual language only')
       expect(call[0].prompt).not.toContain('STRUCTURED GUIDANCE')
     }
