@@ -1,11 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter, CLIENT_INTERVIEW_LENS_PROMPT } from '@/lib/ai'
+import { clientMetadataBlock } from './client-metadata-block'
 import {
   parseMarkdownToLensData,
   validateLensData,
 } from '@/lib/lens/lens-parser'
 import { upsertLensForType, insertLensVersion } from './lens-persistence'
 import { getCurrentInterview } from './interview-persistence'
+import {
+  INTERVIEW_SECTION_KEYS,
+  missingInterviewSections,
+} from './interview-sections'
 
 /**
  * Business logic for `POST /api/clients/[workspaceId]/interview/generate-qa-lens` (U6).
@@ -31,14 +36,15 @@ const QA_LENS_TEMPERATURE = 0.7
 const QA_LENS_TIMEOUT_MS = 160_000
 const QA_LENS_MAX_RETRIES = 1
 
-const SECTION_KEYS = [
-  'brand_voice',
-  'target_audience',
-  'topics_covered',
-  'tone_style',
-  'editorial_perspective',
-  'content_goals',
-] as const
+/**
+ * ENG-485 — the shared list, not a local copy.
+ *
+ * This gate is the one `fill-gap` has to agree with: it decides whether the chain builds a voice
+ * guide or parks as `needs_input`. If its idea of "filled" ever diverged from the gap screen's, the
+ * screen would report nothing missing, start a chain, and that chain would immediately park on a
+ * section it still considered empty — a permanent spinner with the server insisting all is well.
+ */
+const SECTION_KEYS = INTERVIEW_SECTION_KEYS
 
 export type GenerateQaLensResult =
   | {
@@ -70,10 +76,7 @@ export async function generateQaLensForClient(
   if (!interview) return { status: 'no_interview' }
 
   const captured = (interview.captured_answers ?? {}) as Record<string, unknown>
-  const missing = SECTION_KEYS.filter(k => {
-    const v = captured[k]
-    return typeof v !== 'string' || v.trim().length === 0
-  })
+  const missing = missingInterviewSections(captured)
   if (missing.length > 0) {
     return { status: 'incomplete_answers', missing: [...missing] }
   }
@@ -104,6 +107,7 @@ export async function generateQaLensForClient(
         temperature: QA_LENS_TEMPERATURE,
         timeout: QA_LENS_TIMEOUT_MS,
         maxRetries: QA_LENS_MAX_RETRIES,
+        tag: 'onboarding.qa-lens',
       }
     )
   } catch (err) {
@@ -161,12 +165,9 @@ function buildQaUserPrompt(
   answers: Record<string, string>,
   additionalNotes: string
 ): string {
+  // ENG-552 item 2 — client-typed values, wrapped. See `client-metadata-block.ts` for why.
   return `CLIENT METADATA:
-- Publication name: ${meta.publication_name}
-- Editorial owner: ${meta.editorial_owner_name ?? 'unknown'}
-- Primary beats: ${
-    meta.primary_beats.length > 0 ? meta.primary_beats.join(', ') : 'unknown'
-  }
+${clientMetadataBlock(meta)}
 
 CAPTURED ANSWERS:
 - Brand Voice & Personality: ${answers.brand_voice}

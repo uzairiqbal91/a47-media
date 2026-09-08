@@ -55,8 +55,7 @@
 
 @layer base {
   :root {
-    /* Editorial palette — the ONLY palette (the design tokens and component contract v3.0, single-system unification).
-       Warm cream + near-black ink + a single rust accent. Governs every surface. */
+    /* Legacy editorial palette retained by the marketing implementation. */
     --editorial-bg: #F9FAFB;
     --editorial-ink: #1A1A1A;
     --editorial-muted: #7A7A7A;
@@ -68,7 +67,7 @@
 
     /* Legacy brand tokens — ALIASED to editorial values (do NOT use in new code).
        Retired coral/navy. Kept only so any remaining consumer renders editorial
-       until the sweep removes the references. See the design tokens and component contract */
+       until the sweep removes the references. */
     --a47-red: var(--editorial-rust);
     --a47-red-hover: var(--editorial-rust-hover);
     --a47-navy: var(--editorial-ink);
@@ -91,7 +90,7 @@
     --marketing-text-tertiary: var(--editorial-muted);
     --marketing-border: var(--editorial-rule);
 
-    /* shadcn semantic tokens — all resolve to editorial values (the design tokens and component contract). */
+    /* Default semantic tokens. Product routes override these in `.theme-creator`. */
     --background: 210 20% 98%;          /* #F9FAFB editorial bg */
     --foreground: 0 0% 10%;             /* #1A1A1A ink */
     --card: 0 0% 100%;                  /* #FFFFFF */
@@ -120,7 +119,7 @@
        below `lg`, so every scroll region and every fixed sibling has to reserve
        its height plus whatever the device reserves for its own home indicator.
        These are the single definition; the utilities at the bottom of this file
-       are the only intended consumers. See the design tokens and component contract/§14. */
+       are the only intended consumers. */
     --mobile-tab-bar-h: 4rem;                     /* the bar itself, safe area excluded */
     --mobile-header-h: 3.75rem;                   /* the mobile dashboard header */
     --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -222,12 +221,55 @@
     font-feature-settings: "rlig" 1, "calt" 1;
   }
 
+  .theme-creator {
+    --background: 240 8% 97%;
+    --foreground: 0 0% 9%;
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 9%;
+    --primary: 18 82% 48%;
+    --primary-foreground: 0 0% 100%;
+    --primary-dark: 18 84% 40%;
+    --secondary: 0 0% 13%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 240 5% 94%;
+    --muted-foreground: 240 3% 45%;
+    --accent: 18 100% 96%;
+    --accent-foreground: 18 82% 40%;
+    --border: 240 6% 88%;
+    --input: 240 6% 88%;
+    --input-background: 240 8% 97%;
+    --ring: 18 82% 48%;
+    --radius: 0.875rem;
+    --sidebar-background: 0 0% 100%;
+    --sidebar-foreground: 0 0% 13%;
+    --sidebar-primary: 18 82% 48%;
+    --sidebar-accent: 240 5% 94%;
+    --sidebar-border: 240 6% 88%;
+    --sidebar-ring: 18 82% 48%;
+    color: hsl(var(--foreground));
+    font-family: var(--font-inter), system-ui, sans-serif;
+    font-feature-settings: "ss01", "cv11", "calt";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .theme-creator h1,
+  .theme-creator h2,
+  .theme-creator h3,
+  .theme-creator h4,
+  .theme-creator h5,
+  .theme-creator h6 {
+    font-family: var(--font-inter), system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
   h1, h2, h3, h4, h5, h6 {
-    font-family: var(--font-fraunces), Georgia, "Times New Roman", serif;
+    font-family: var(--font-newsreader), Georgia, "Times New Roman", serif;
   }
 
   /* Editorial scope — wrap any marketing route in <div class="theme-editorial">
-     to flip the surface to the editorial palette + Fraunces/Inter. Dashboard
+     to flip the surface to the editorial palette + Newsreader/Inter. Dashboard
      and other product surfaces are unaffected. */
   .theme-editorial {
     background-color: var(--editorial-bg);
@@ -243,7 +285,7 @@
   .theme-editorial h4,
   .theme-editorial h5,
   .theme-editorial h6 {
-    font-family: var(--font-fraunces), Georgia, "Times New Roman", serif;
+    font-family: var(--font-newsreader), Georgia, "Times New Roman", serif;
     color: var(--editorial-ink);
     letter-spacing: -0.01em;
   }
@@ -305,6 +347,58 @@
   .border-glow-hover:hover {
     box-shadow: 0 0 0 1px hsl(var(--primary) / 0.1),
                 0 4px 16px hsl(var(--primary) / 0.08);
+  }
+
+  .generation-canvas {
+    background:
+      radial-gradient(circle at 20% 15%, hsl(var(--primary) / 0.12), transparent 42%),
+      hsl(var(--muted));
+  }
+
+  .generation-canvas::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(115deg, transparent 30%, hsl(var(--background) / 0.5) 48%, transparent 66%);
+    transform: translateX(-120%);
+    animation: generation-shimmer 3.6s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  .generation-wave {
+    position: absolute;
+    left: -45%;
+    width: 190%;
+    aspect-ratio: 1;
+    border-radius: 44%;
+    transform-origin: 50% 50%;
+  }
+
+  .generation-wave-back {
+    top: 34%;
+    background: hsl(var(--primary) / 0.08);
+    animation: generation-wave 11s linear infinite;
+  }
+
+  .generation-wave-middle {
+    top: 42%;
+    background: hsl(var(--primary) / 0.12);
+    animation: generation-wave 8s linear infinite reverse;
+  }
+
+  .generation-wave-front {
+    top: 50%;
+    background: hsl(var(--primary) / 0.16);
+    animation: generation-wave 6.5s linear infinite;
+  }
+
+  @keyframes generation-wave {
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes generation-shimmer {
+    0%, 18% { transform: translateX(-120%); }
+    72%, 100% { transform: translateX(120%); }
   }
 
   /* Wizard card shimmer sweep on hover */
@@ -409,44 +503,21 @@
       padding-bottom: var(--safe-bottom);
     }
 
-    /* Rung 1 — `bottom` for a fixed control floating clear of the tab bar. The
-       Create button owns the right corner at this rung; the help bubble moves to
-       the left corner at the same rung, so neither ever covers the other. */
+    /* `bottom` for a fixed control floating clear of the tab bar. */
     .above-mobile-nav {
       bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 1rem);
     }
 
-    /* Rung 4 — a pinned decision bar inside an open content piece (ENG-439 U7). FLUSH above the
-       tab bar, deliberately without rung 1's `+ 1rem`: this is a full-width bar rather than a
-       floating control, and a gap beneath it would show the piece scrolling past underneath.
-       Rung 1's occupants (the Create button, the help bubble) are not mounted on `/w/*`, so
-       nothing collides at this rung. The bar raises `--toaster-offset-bottom` itself while it is
-       mounted — that is runtime state a stylesheet cannot express, so it lives on the component
-       (KTD6), not here. */
+    /* A full-width decision bar sits flush above the mobile tab bar. Unlike
+       floating controls, it deliberately has no extra 1rem gap beneath it. */
     .above-mobile-nav-flush {
       bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom));
     }
 
-    /* Bottom padding for the scroll region a rung-4 bar overlays. The bar is `fixed`, so it takes
-       no space in flow and the last line of a piece would otherwise sit underneath it.
-
-       No `+ var(--safe-bottom)` here, deliberately: the region's ancestor `<main>` already carries
-       `mobile-nav-clearance`, which reserves the tab bar AND the safe area AND a further 1rem — so
-       this region's own bottom already sits above all of it, and the only thing still overlapping
-       is the bar itself. Adding the inset again would be the same double-count the bar had. */
+    /* The decision bar is fixed, so reserve its height in the detail scroller.
+       The ancestor already accounts for the tab bar and safe-area inset. */
     .phone-decision-bar-clearance {
       padding-bottom: var(--phone-decision-bar-h);
-    }
-
-    /* Rung 3 — the help panel, docked above the toast band (rung 2, set by
-       `--toaster-offset-bottom` below) so a toast raised while the panel is open
-       is still readable rather than stacked on top of it. The cap is what is
-       actually left between rung 3 and the mobile header. */
-    .mobile-help-panel {
-      bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 11.5rem);
-      max-height: calc(
-        100dvh - var(--mobile-header-h) - var(--mobile-tab-bar-h) - var(--safe-bottom) - 12.5rem
-      );
     }
 
     /* The height of the band between the mobile header and the tab bar. A studio

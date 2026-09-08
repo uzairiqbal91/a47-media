@@ -1,0 +1,363 @@
+import type { EditorialRoutineRow } from '@/types/database'
+
+import {
+  OFF_LIMITS_KEYS,
+  clearedFootageAccountsSchema,
+  offLimitsSchema,
+  type ClearedFootageAccount,
+  type OffLimitsKey,
+  type PlanScanSummary,
+} from './types'
+
+/**
+ * ENG-532 (ENG-529 U2) — the MORNING PACK: everything one structured LLM call is allowed to see.
+ *
+ * ── Why the pack is split in two, pure here and Node in `morning-pack-loader.ts` ──
+ * The same reason `workspace-beat.ts` is split from `workspace-beat-loader.ts`, and it is not a
+ * style preference — it is a rule with a test behind it. `read-path-isolation.test.ts` treats every
+ * file whose NAME contains "prompt" as a protected read path and walks its whole static import
+ * graph looking for `src/lib/platform-learning`. `morning-prompt.ts` needs this module's shapes and
+ * two character caps; when they lived beside `assembleMorningPack` that import dragged the beat
+ * loader, the agent tool executors and `record-rejection` into the protected graph, and the
+ * isolation test went red.
+ *
+ * ⚠ THAT WALKER IS COMMENT-BLIND. Its regex matches a dynamic-import expression anywhere in a
+ * file, docblocks included — so a comment in a prompt-reachable file that QUOTES such an
+ * expression creates a dependency edge the code does not have. This paragraph is deliberately
+ * written the long way round: naming a module in prose is safe, pasting the expression is not.
+ *
+ * So everything a PROMPT may need is here — types, caps, the calendar table, and the two pure
+ * decisions (`assessPackThinness`, `expandOffLimits`) — and every database read is next door.
+ *
+ * ── Leads are never sources, and the pack keeps them apart by SHAPE ──
+ * `MorningCandidate` carries a `url` and becomes an item's `sources`. `MorningLead` has no id the
+ * validator will accept as a source. That separation is structural rather than a rule the prompt
+ * asks for: a scan result is chatter, its hosts sit on `SOCIAL_HOST_SUFFIXES`, and
+ * `morning-validate.ts` re-checks every emitted source against that list anyway.
+ *
+ * NO Node imports and no Supabase client. Keep it that way — see the first paragraph.
+ */
+
+/** Feed articles considered. 48 hours is playbook G3's freshness gate, made the read's window. */
+export const CANDIDATE_WINDOW_HOURS = 48
+
+/**
+ * How many feed articles reach the prompt.
+ *
+ * ENG-555 raised this from 40. Five backups have to come from somewhere, and the answer must be
+ * "more stories to choose from", never "a lower bar" — the gates decide what is offerable and this
+ * is the only other lever. Raise `CANDIDATES_BLOCK_MAX_CHARS` with it or the extra candidates are
+ * silently truncated out of the prompt.
+ */
+export const MAX_CANDIDATES = 80
+
+/** Cleared footage accounts polled per morning. §8: a longer list is a slower morning, not a better one. */
+export const MAX_FOOTAGE_ACCOUNTS = 5
+
+/** Reels fetched per cleared account. */
+export const FOOTAGE_REELS_PER_ACCOUNT = 8
+
+/**
+ * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
+ *
+ * Separate from {@link MAX_FOOTAGE_ACCOUNTS} because they bound different lists and different
+ * money: that one caps the accounts whose CLIPS we may cut, this one caps the accounts we merely
+ * read. A client may watch a dozen competitors and license none of them.
+ *
+ * Five and eight are the same shape as the footage caps for the same reason §8 gives: a longer list
+ * is a slower morning, not a better one.
+ */
+export const MAX_WATCHED_ACCOUNTS = 5
+export const WATCHED_POSTS_PER_ACCOUNT = 8
+
+/** The whole watched-account step gives up after this. A lead is never worth the morning. */
+export const WATCHED_TOTAL_BUDGET_MS = 60_000
+
+/** The whole footage step gives up after this, fetched or not. A clip is never worth the morning. */
+export const FOOTAGE_TOTAL_BUDGET_MS = 90_000
+
+/** Days of already-published output shown to the repeat gate (G5). */
+export const RECENT_OUTPUT_DAYS = 3
+
+/** Days of previously PROPOSED picks shown to the repeat gate. Longer: a proposal is a commitment. */
+export const RECENT_PICK_DAYS = 7
+
+/** Summary characters per candidate. Enough to judge, short enough that 40 of them still fit. */
+export const CANDIDATE_SUMMARY_CHARS = 300
+
+/** Caption characters per footage candidate. */
+export const FOOTAGE_CAPTION_CHARS = 120
+
+/**
+ * UAE public holidays for 2026, as `YYYY-MM-DD` → the day's name.
+ *
+ * ⚠ STATIC AND DELIBERATELY INCOMPLETE. The Islamic dates below are the officially announced or
+ * best-published estimates and MOVE with the moon sighting; the Gregorian ones are fixed. This list
+ * exists to MARK the day in the pack's context, never to skip a run: §2.1 of the playbook says a
+ * holiday changes what is worth posting, and the routine's own answer to "should we run today" is
+ * the routine's `status`, not a calendar an engineer typed. A day this list gets wrong therefore
+ * costs a slightly worse note in the prompt and nothing else.
+ */
+export const UAE_HOLIDAYS_2026: Readonly<Record<string, string>> = Object.freeze({
+  '2026-01-01': "New Year's Day",
+  '2026-03-19': 'Eid Al Fitr (expected)',
+  '2026-03-20': 'Eid Al Fitr (expected)',
+  '2026-03-21': 'Eid Al Fitr (expected)',
+  '2026-05-25': 'Arafat Day (expected)',
+  '2026-05-26': 'Eid Al Adha (expected)',
+  '2026-05-27': 'Eid Al Adha (expected)',
+  '2026-05-28': 'Eid Al Adha (expected)',
+  '2026-06-16': 'Islamic New Year (expected)',
+  '2026-08-25': "Prophet Muhammad's birthday (expected)",
+  '2026-12-01': 'Commemoration Day',
+  '2026-12-02': 'National Day',
+  '2026-12-03': 'National Day',
+})
+
+/** One story the model may pick. `id` is what it must echo back; nothing else is accepted. */
+export interface MorningCandidate {
+  /** Stable within one pack: `c1`, `c2`, … Short so the model copies it without paraphrasing. */
+  id: string
+  title: string
+  summary: string
+  publisher: string
+  url: string
+  tier: string
+  publishedAt: string | null
+  /** `feed_articles.id`, carried onto the item's `sources` so a pick points back at real ingestion. */
+  feedArticleId: string | null
+}
+
+/**
+ * One piece of chatter. It can steer a pick; it can never BE a pick's source.
+ *
+ * Two producers now (ENG-558): the trending scan, and the posts of accounts the client watches. One
+ * SHAPE on purpose — a lead has no id `morning-validate.ts` will accept as a source, and that is a
+ * structural guarantee rather than a rule the prompt asks for. Adding a second lead type by giving
+ * it the same shape means it inherits that guarantee instead of needing its own.
+ */
+export interface MorningLead {
+  platform: string
+  rank: number
+  topic: string
+  whyTrending: string
+  traction: string
+}
+
+/** One clip a cleared account posted. Only these may back a `clip_reel`. */
+export interface MorningFootageCandidate {
+  id: string
+  account: string
+  caption: string
+  postedAt: string | null
+  postUrl: string | null
+  /** False when the account is no longer on the routine's cleared list. Such a clip is unusable. */
+  cleared: boolean
+}
+
+/**
+ * One enabled feed, and what it actually contributed this morning — ENG-556.
+ *
+ * Built for every ENABLED feed, including the ones that returned nothing, because "Al Jazeera: 0"
+ * is the line that explains a thin day and a feed missing from a list explains nothing. `articles`
+ * counts what reached the pack, so a feed whose stories were all older than the 48-hour window
+ * reads 0 rather than being absent.
+ */
+export interface MorningFeedRead {
+  /** The publication as the client named it. */
+  name: string
+  /** `feed_articles.source` — the join, kept so a name change cannot orphan a count. */
+  slug: string
+  articles: number
+  /** `workspace_feed_sources.last_fetch_status`, verbatim. Null when it has never been fetched. */
+  status: string | null
+}
+
+/**
+ * A place we did NOT look this morning, and why — ENG-556.
+ *
+ * Andre had to ask why there was no Instagram research. The answer existed in a code comment
+ * (`scan-trending.ts`: images and video behind a login, a measured check returned nothing) and
+ * nowhere a human could see. A scan that never ran leaves no trace by definition, so the absence
+ * has to be recorded deliberately or the card can only ever show what DID happen.
+ */
+export interface MorningUnsearchedPlatform {
+  platform: string
+  label: string
+  /** The platform spec's own sentence, or a plain one when the client simply switched it off. */
+  reason: string
+}
+
+export interface MorningCalendar {
+  planDate: string
+  weekday: string
+  isWeekend: boolean
+  holidayNote: string | null
+}
+
+/** The brand's own standing rules, as the writer already receives them. */
+export interface MorningGuardrails {
+  beat: string | null
+  bannedBeats: string[]
+  redLines: string[]
+  thingsWeNeverDo: string[]
+  /** The routine's four topic toggles, expanded into the playbook's G4 wording. */
+  offLimits: string[]
+  /** ⚠ A regulated workspace cannot publish ANY video — see {@link MorningPack.videoAllowed}. */
+  regulated: boolean
+}
+
+export interface MorningPack {
+  routineId: string
+  workspaceId: string
+  candidates: MorningCandidate[]
+  leads: MorningLead[]
+  footage: MorningFootageCandidate[]
+  recentOutput: string[]
+  recentPicks: string[]
+  calendar: MorningCalendar
+  guardrails: MorningGuardrails
+  scanSummaries: PlanScanSummary[]
+  /** Every enabled feed and how many of its stories reached this pack. ENG-556. */
+  feedsRead: MorningFeedRead[]
+  /** Where we did not look, and why. ENG-556. */
+  unsearchedPlatforms: MorningUnsearchedPlatform[]
+  /** True when the 48-hour read filled {@link MAX_CANDIDATES} and there may be older stories. */
+  candidatesCapped: boolean
+  /** The day's cap: `max_pieces`, or `weekend_max_pieces` on a Saturday or Sunday. */
+  maxPieces: number
+  /**
+   * FALSE on a regulated workspace. The compliance gate fails closed on any video
+   * (`regulated_video_unsupported` at submit AND at approve), so a `clip_reel` or `video_brief`
+   * pick there is a dead end that still costs a footage fetch and a compose. The prompt is told,
+   * and `morning-validate.ts` downgrades one anyway if the model proposes it.
+   */
+  videoAllowed: boolean
+  /** How many enabled feeds the workspace has, and how many last reported a failed fetch. */
+  feedHealth: { enabled: number; failing: number }
+  /** Credits actually spent assembling this pack (the scans). */
+  creditsCharged: number
+  /**
+   * Vendor calls actually MADE assembling this pack.
+   *
+   * Counted, not derived from `scanSummaries.length`. ENG-558 broke that derivation: the watched
+   * step files one summary whether it made five Apify runs or none at all, so the run's recorded
+   * `vendor_calls` was wrong in one direction or the other every morning.
+   */
+  vendorCalls: number
+}
+
+/**
+ * Why a pack has nothing to offer. The card shows a DIFFERENT screen for each and the difference is
+ * the whole point: "we could not read your feeds" is our problem, "nothing met the bar" is an
+ * editorial judgement the client may disagree with, and "you have no feeds" is a setup step.
+ */
+export type ThinPackReason = 'no_feeds' | 'feeds_unreadable' | 'nothing_worth_posting'
+
+export interface ThinPackVerdict {
+  thin: boolean
+  reason: ThinPackReason | null
+  /** The plain sentence written to `daily_plans.thin_day_reason`. */
+  sentence: string | null
+}
+
+/**
+ * Is this pack too thin to ask a model about?
+ *
+ * A pack with NO candidates is not a thin editorial day — it is an input failure, and calling a
+ * model about it would cost a completion to be told what we already know. The three answers are
+ * separated because they need three different screens, and because collapsing them is how "your
+ * feeds are broken" gets reported to a client as "there was nothing worth posting today".
+ *
+ * ⚠ CANDIDATES only. Leads deliberately do not count, because a pick must BE a candidate —
+ * `morning-validate.ts` accepts no other id — so a pack with leads and no candidates is one the
+ * model cannot answer. ENG-558 is what made that bite: watched accounts post most mornings, so
+ * counting leads would have turned nearly every broken-feeds day into a paid completion and the
+ * `feeds_unreadable` screen would have stopped appearing.
+ */
+export function assessPackThinness(pack: MorningPack): ThinPackVerdict {
+  if (pack.candidates.length > 0) {
+    return { thin: false, reason: null, sentence: null }
+  }
+
+  if (pack.feedHealth.enabled === 0) {
+    return {
+      thin: true,
+      reason: 'no_feeds',
+      sentence:
+        'No news sources are switched on for this workspace yet, so there was nothing to read '
+        + 'this morning. Add a feed in setup and tomorrow\'s card will have stories in it.',
+    }
+  }
+
+  // Every enabled feed's last fetch failed AND nothing was found: the silence is ours, not the
+  // world's. Reporting this as "nothing met the bar" is the failure mode this branch exists for.
+  if (pack.feedHealth.failing >= pack.feedHealth.enabled) {
+    return {
+      thin: true,
+      reason: 'feeds_unreadable',
+      sentence:
+        `None of your ${pack.feedHealth.enabled} news sources could be read this morning, so `
+        + 'there was nothing to choose from. This is a problem on our side, not a quiet news day.',
+    }
+  }
+
+  return {
+    thin: true,
+    reason: 'nothing_worth_posting',
+    sentence:
+      'Your sources were read and nothing published in the last 48 hours cleared the bar for a '
+      + 'post today. A quiet day is a real outcome — nothing was padded to fill the slots.',
+  }
+}
+
+/**
+ * The playbook's G4 wording for each topic class the routine has switched off.
+ *
+ * Keyed off `OFF_LIMITS_KEYS` so a fifth class added to that array fails to compile here rather
+ * than silently reaching the model as nothing at all.
+ */
+const OFF_LIMITS_WORDING: Readonly<Record<OffLimitsKey, string>> = Object.freeze({
+  war_conflict:
+    'No war or conflict coverage while the regional conflict is active. The one exception is a '
+    + 'facts-only service card (flight changes, official alerts, fuel) in the official wording with '
+    + 'no cause analysis — and that needs a human to ask for it, so do not propose one.',
+  politics_elections:
+    'No party politics and no elections. No candidate\'s face, no stance, no horse-race framing. '
+    + 'A politics story may only ever appear as a neutral, chronological explainer, and today it '
+    + 'may not appear at all.',
+  religion_beyond_practical:
+    'No religious content beyond practical information (timings, closures, public arrangements). '
+    + 'No celebration of a contested religious occasion and no commentary on religious practice.',
+  private_individuals_crime:
+    'No named private individuals in crime or court stories, and nothing about a private family\'s '
+    + 'case. A public official acting in office is not a private individual.',
+})
+
+/** The four toggles, expanded into the sentences the model is held to. */
+export function expandOffLimits(raw: unknown): string[] {
+  const parsed = offLimitsSchema.safeParse(raw ?? {})
+  // A row whose jsonb is unreadable gets ALL FOUR classes, never none: the default for this column
+  // is "off limits", and a parse failure must not be a quieter rule than a missing column.
+  const flags = parsed.success ? parsed.data : offLimitsSchema.parse({})
+  return OFF_LIMITS_KEYS.filter((key) => flags[key]).map((key) => OFF_LIMITS_WORDING[key])
+}
+
+/**
+ * The routine's cleared accounts, defensively parsed. An unreadable list clears nothing.
+ *
+ * `null` means UNREADABLE, which is not the same fact as "empty". Callers that only need to know
+ * what is licensed can treat both as nothing; the ones that tell the CLIENT what happened must not,
+ * because reporting our own unreadable column as their setup gap sends them to fix a list that is
+ * already correct.
+ */
+export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageAccount[] | null {
+  const parsed = clearedFootageAccountsSchema.safeParse(routine.cleared_footage_accounts ?? [])
+  if (!parsed.success) {
+    console.error('[morning-pack] cleared_footage_accounts is unreadable; treating as empty', {
+      routineId: routine.id,
+    })
+    return null
+  }
+  return parsed.data
+}

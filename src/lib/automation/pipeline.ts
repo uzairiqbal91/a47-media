@@ -26,6 +26,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
+import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
@@ -109,17 +110,25 @@ import { readingLevel, type ReadingLevel } from '@/lib/content/reading-level'
 import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
 import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
+import { buildWriterPromptSpine } from '@/lib/content/writer-prompt-spine'
+import {
+  buildConstraintReceipt,
+  describeReceipt,
+  isMissingConstraintReceiptColumn,
+  type ConstraintReceipt,
+} from '@/lib/lens/constraint-receipt'
 import {
   articleLengthPhrase,
-  buildLensPromptBlock,
+  buildLengthLine,
   lensPromptWithoutConstraints,
   NO_LENS_SENTINEL,
   type ArticleRequirements,
 } from '@/lib/lens/writer-constraints'
+import { clampAssembledLensHead } from '@/lib/lens/lens-brief'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
-import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
+import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
 import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
@@ -158,7 +167,11 @@ import {
   writeStoryboardField,
 } from '@/lib/content/slop/seam-fields'
 import { resolveCarouselStyleContract } from '@/lib/content/carousel-style-contract'
-import { resolveCarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import {
+  referenceLedStyleProfile,
+  resolveCarouselStyleProfile,
+} from '@/lib/content/carousel-style-profile'
+import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import type { CarouselSlideKind } from '@/lib/content/carousel-render-contract'
 import {
   compileCarouselGenerationCopyContracts,
@@ -358,6 +371,7 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
     temperature: 0.8,
     maxTokens: 4096,
     responseFormat: { type: 'json_object' },
+    tag: 'writer.angles',
   })
 
   const parsed = parseAIResponse(aiResponse)
@@ -572,6 +586,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     maxTokens: 6144,
     timeout: 240_000,
     responseFormat: { type: 'json_object' },
+    tag: 'writer.storyboard',
   })
 
   const parsed = parseAIResponse(aiResponse)
@@ -681,6 +696,18 @@ export interface ContentResult {
    * "queued" rather than describe a finished piece.
    */
   isGraphicQueued: boolean
+  /**
+   * ENG-548 — the operator's word target replaced a length this client had CONFIRMED.
+   *
+   * Returned rather than announced, for the same reason `guideline` below is: this function has a
+   * run id and a Supabase client and NO conversation, and the notice has to reach the chat the
+   * caller holds.
+   *
+   * Present ONLY when a confirmed band actually existed and was overridden — never when the client
+   * confirmed no band, which is the common case and is not an event. The override itself stands;
+   * this exists so it stops being invisible, which is the whole ticket.
+   */
+  lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
   /**
    * §15 (U4 · R15) — what the compliance check decided, so the caller can tell the operator.
    *
@@ -833,6 +860,15 @@ export async function generateContentForRun(
   // rather than from a second read: the writer and the filter disagreeing about a client's limits
   // is the two-stores failure KTD4 exists to prevent.
   const writerConstraints = resolveWriterConstraints(lensVersion)
+  // ENG-548. Declared out here, not where it is computed: the writer branches sit inside a nested
+  // block and the insert is at function level, so a receipt declared at the compute site would be
+  // out of scope by the time there is a row to write it to.
+  let constraintReceiptForInsert: ConstraintReceipt | null = null
+  // The length line actually sent to the writer this run, for the receipt. `''` means a branch
+  // DECIDED to send none; `null` means no branch said anything, which the receipt reports as a
+  // miss — the generic writer branch also serves text formats and sends neither the band nor the
+  // constraint block. Defaulting this to `''` would certify that path as fine.
+  let writerLengthLineSent: string | null = null
 
   const brandContext = run.brand_context_cache || ''
 
@@ -1092,7 +1128,26 @@ export async function generateContentForRun(
       mismatchAcknowledged: intent?.carouselStyleMismatchAcknowledged,
     })
     const slideCount = styleContract.slideCount
-    const styleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
+    const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
+    /**
+     * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
+     *
+     * The render stage already applies exactly this swap (`render-html-carousel.ts`: "an
+     * attachment silences the saved LOOK"), but this stage resolved the brand profile directly, so
+     * one run could carry the attachment's visuals over the selected references' word budgets —
+     * measured on prod 2026-09-02 (`087e01ef`): a news-card look with duck-carousel copy, "In 200
+     * Days" and no body on a nine-slide explainer. Same helper, same guard, same workspace-scoped
+     * sanitiser as the renderer, so the two stages read one rule and cannot drift apart again.
+     */
+    const pipelineAdHocReferences = run.client_workspace_id
+      ? sanitizeAdHocReferencePaths(
+          (run.metadata as { ad_hoc_references?: unknown } | null)?.ad_hoc_references,
+          run.client_workspace_id,
+        )
+      : []
+    const styleProfile = pipelineAdHocReferences.length > 0
+      ? referenceLedStyleProfile(brandStyleProfile)
+      : brandStyleProfile
     const generationCopyContracts = compileCarouselGenerationCopyContracts(styleProfile, slideCount)
     const generationCopyContractPrompt = formatCarouselGenerationCopyContracts(
       generationCopyContracts,
@@ -1103,7 +1158,23 @@ export async function generateContentForRun(
     const carouselFormatGuidance = intent
       ? `## REQUESTED STYLE\n${intent.description}\n${operatorDirectionBlock(intent)}\n`
       : ''
-    const selectedStyleRule = styleContract.source === 'selected_style'
+    /**
+     * ENG-515 (2a) — the attachment silences the selected reference HERE too, or the prompt
+     * contradicts itself.
+     *
+     * `styleProfile` above already yields to the neutral house profile when the run carries an
+     * attachment, so the POSITION-SPECIFIC COPY CONTRACTS printed below are house defaults. Left
+     * alone, this rule went on telling the writer that "the selected carousel style is an exact
+     * structural contract" for a deck the same prompt had just stopped describing — two sources of
+     * truth in one prompt, which is the disagreement this ticket exists to end.
+     *
+     * `slideCount` deliberately still comes from `styleContract`: it is also fed by the operator's
+     * request and the format preset, and it backs the hard `parsed.slides.length !== slideCount`
+     * check below. Changing how many slides an attachment run produces is a product decision, not
+     * a consistency fix, so it stays as it is.
+     */
+    const referencesGovernCopy = pipelineAdHocReferences.length === 0
+    const selectedStyleRule = referencesGovernCopy && styleContract.source === 'selected_style'
       ? styleContract.reasonCode === 'partial_style_reference_adapted'
         ? `- The selected carousel reference is partial (${styleContract.selectedReferenceCount} of ${styleContract.referenceSlideCount} positions available). Use the available palette, typography, spacing, and semantic role evidence, and extrapolate missing positions. Do not claim exact position mapping.`
         : styleContract.fidelityMode === 'brand_adapted'
@@ -1141,7 +1212,7 @@ ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 ${generationCopyContractPrompt}
 
 Rules:
-- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story; only make it a call to action when the selected reference style actually contains a CTA/outro.
+- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}
 ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
@@ -1157,6 +1228,7 @@ ${selectedStyleRule}
       // request up to 20 slides, widening the output this must cover.
       maxTokens: 8192,
       responseFormat: { type: 'json_object' },
+      tag: 'writer.carousel',
     })
     const copyResponse = await acceptFinalWriterCompletion(copyCompletion, copyPrompt)
 
@@ -1204,6 +1276,7 @@ ${selectedStyleRule}
       headline: string
       body?: string
     }> = []
+    const carouselVoiceBrief = lensMarkdown ? clampAssembledLensHead(lensMarkdown) : null
     for (let index = 0; index < slideCount; index++) {
       const generated = parsed.slides[index] as Record<string, unknown>
       const source = {
@@ -1219,6 +1292,9 @@ ${selectedStyleRule}
         articleTitle: news?.title || 'Untitled Article',
         articleSummary: news?.deep_research_article || news?.summary || '',
         siblingSlides: preparedSiblings,
+        // ENG-481 round 2 — the fit rewrites keep the voice the copy pass wrote in. The BRIEF
+        // (bounded head of the lens), because this runs per slide.
+        brandVoiceBrief: carouselVoiceBrief,
       })
       slides.push({
         position: index + 1,
@@ -1363,6 +1439,19 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
     let userPrompt: string
     let systemPrompt: string
     let maxTokens: number
+    /**
+     * ENG-571 — which writer model this branch asks for, set BY the branch.
+     *
+     * The first version of this swap re-derived the choice from `isTextFormat` down at the options
+     * object and claimed it "cannot disagree with which branch actually ran". It could: a text run
+     * with no `format_intent` and no text-format prompt falls through to the generic VIDEO/OTHER
+     * branch, which is a different system prompt and an 8192-token budget the bake-off never
+     * measured, and it would have been swapped too. The measurement covers the free-form branch
+     * below and nothing else, so that branch is the only one that names a model.
+     */
+    let writerModel: string | null = null
+    /** The job name on the usage meter. Also set by the branch, for the same reason. */
+    let writerTag = 'writer.unbranched'
 
     if (intent && isTextFormat) {
       // FREE-FORM TEXT (#369): honor the operator's requested format verbatim
@@ -1370,6 +1459,12 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // fixed spec. The description comes from runs.metadata.format_intent.
       systemPrompt = GENERATE_FREEFORM_TEXT
       maxTokens = getFreeformTextMaxTokens(intent.words)
+      // The ONE branch the ENG-571 writer bake-off measured, on 20 real client articles: 13.5s
+      // typical against 36.0s, 30.1s at the tail against 101.6s, and the publish gate's verdict on
+      // the drafts. Thinking off because `getFreeformTextMaxTokens` was sized for a model that does
+      // none, and a reasoning model spends that budget thinking instead of writing.
+      writerModel = WRITER_TEXT_MODEL
+      writerTag = 'writer.article'
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
       // PRECEDENCE: the operator's number, then the lens's, then nothing.
@@ -1388,17 +1483,13 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // (`articleBand` below, at the guideline check). Instructing a ±25% range and judging a ±15%
       // one is two derivations of the same length disagreeing, which manufactures violations the
       // writer was never asked to avoid.
-      const confirmedBand = writerConstraints.articleLength ?? null
-      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords, confirmedBand)
-      const hasConfirmedBand = confirmedBand?.min != null || confirmedBand?.max != null
-      const operatorWords = operatorWordTarget(intent)
-      const lengthLine = operatorWords
-        ? `Target length: about ${operatorWords} words.`
-        : lensLengthPhrase
-          ? hasConfirmedBand
-            ? `Target length: ${lensLengthPhrase} — the length this publication requires, and the piece is checked against it.`
-            : `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
-          : ''
+      // ENG-549 — ONE definition, shared with the format-spec branch below. It was inline here and
+      // absent there, which is exactly how a confirmed band went missing on that path.
+      const lengthLine = buildLengthLine({
+        operatorWords: operatorWordTarget(intent),
+        targetArticleWords: writerConstraints.targetArticleWords,
+        articleLength: writerConstraints.articleLength,
+      })
 
       // The run already paid for angle selection + an intent-aware storyboard
       // (routeByFormat runs both before content) — feed them in as an optional
@@ -1410,40 +1501,49 @@ ${JSON.stringify(storyboard, null, 2)}
 ` : ''
 
 
-      userPrompt = `
-${protectedTopicPrompt}
+      // ENG-549 — ONE spine, shared with the format-spec branch below. Only the format section and
+      // the closing instruction differ; everything a client confirmed is assembled in one place, so
+      // a branch cannot forget a section it does not write.
+      writerLengthLineSent = lengthLine
+      userPrompt = buildWriterPromptSpine({
+        protectedTopicPrompt,
+        articleTitle: news?.title || 'Untitled Article',
+        articleContent,
+        verifiedEvidence,
+        angleContext,
+        storyboardBlock: storyboardOutline,
+        lensMarkdown,
+        writerConstraints,
+        brandContext,
+        lengthLine,
+        // Unconditional, exactly as this branch has always sent it. Gating it here would change the
+        // prompt on the path every chat article takes, which this refactor deliberately does not do.
+        // ─── THE POSTURE ANSWERS ONE QUESTION: does a STATED MAXIMUM apply to this piece? ───
+        //
+        // Not "is this an article" and not "which branch am I in" — both were tried and both are the
+        // wrong axis. "Let the piece run long" is safe exactly when no ceiling has been stated, and
+        // dangerous exactly when one has, whatever the piece is called.
+        //
+        // HERE the writer has no format spec: its system prompt (`GENERATE_FREEFORM_TEXT`) states no
+        // maximum, and the length line is a band or a target. So an article may run long — the
+        // wording every chat article already receives, byte for byte.
+        //
+        // A NON-ARTICLE on this same branch is a caption, a tweet or a social post asked for in
+        // chat, where the operator's own stated count is the ceiling. Review round 4.
+        framedRedLines: redLinesPromptBlock(brandContext, isArticleTextFormat ? 'may_run_long' : 'hard_limit'),
+        formatSection: `## REQUESTED FORMAT\n${intent.description}`,
+        extraDirectives: operatorDirectionBlock(intent),
+        closingInstruction: `Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article${verifiedSet.count > 0 ? ' and — for every figure, quotation and attribution — in the VERIFIED SOURCE EXCERPTS above' : ''}. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
 
----
+${NO_MODEL_SOURCES_BLOCK_RULE}`,
+      })
 
-## SOURCE ARTICLE
-**Title:** ${news?.title || 'Untitled Article'}
-
-${articleContent}
-
----
-${verifiedEvidence}${angleContext}
-${storyboardOutline}
-## CREATOR LENS
-${buildLensPromptBlock(lensMarkdown, writerConstraints)}
-${brandContext ? `\n${brandContext}\n` : ''}
----
-
-## REQUESTED FORMAT
-${intent.description}
-${lengthLine}
-${operatorDirectionBlock(intent)}
-${redLinesPromptBlock(brandContext)}
----
-
-Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article${verifiedSet.count > 0 ? ' and — for every figure, quotation and attribution — in the VERIFIED SOURCE EXCERPTS above' : ''}. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
-
-${NO_MODEL_SOURCES_BLOCK_RULE}
-`.trim()
-
+    // Audio deliberately keeps the shared default: only the text writer was measured.
     } else if (audioPrompt && isAudioFormat) {
       // AUDIO FORMAT: Use format-specific audio prompt
       systemPrompt = audioPrompt
       maxTokens = getAudioFormatMaxTokens(format.spec_name)
+      writerTag = 'writer.audio'
 
       const isMultiArticle = !!(format.spec_details as Record<string, unknown>)?.multi_article
 
@@ -1543,51 +1643,117 @@ Using the storyboard as your narrative outline, produce a word-for-word broadcas
       }
 
     } else if (textPrompt && isTextFormat) {
-      // TEXT FORMAT: Use format-specific text prompt with angle context
+      // TEXT FORMAT: the format's OWN system prompt, which defines its own JSON shape
+      // ({ generation_meta, content: { hook, body }, quality_checks } for a LinkedIn Post, and so
+      // on). That contract is why this branch is not deleted into the free-form one above — routing
+      // these through it would flatten a structured output four formats and their consumers rely on.
       systemPrompt = textPrompt
       maxTokens = getTextFormatMaxTokens(format.spec_name)
+      // Structured text (LinkedIn post and friends) — a different prompt and a different JSON
+      // contract from the free-form branch, and not measured. Stays on the shared default.
+      writerTag = 'writer.text-format'
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
-
-      // Selected angle for context
       const angleContext = await fetchSelectedAngleContext(client, runId, run.selected_angle_index)
-
       const storyboardContext = storyboard ? `
 ## STORYBOARD (approved outline)
 ${JSON.stringify(storyboard, null, 2)}
 ` : ''
 
-      userPrompt = `
-${protectedTopicPrompt}
-
----
-
-## SOURCE ARTICLE
-**Title:** ${news?.title || 'Untitled Article'}
-
-${articleContent}
-
----
-${verifiedEvidence}${angleContext}
-${storyboardContext}
-## CREATOR LENS
-${buildLensPromptBlock(lensMarkdown, writerConstraints)}
-${brandContext ? `\n${brandContext}\n` : ''}
----
-
-## FORMAT SPECIFICATION
+      // ENG-549 — the SAME spine as the free-form branch. This branch used to assemble its own,
+      // and had already drifted: no length line at all, and the client's red lines arriving as
+      // ordinary prose with none of the framing that marks them absolute. Both are fixed by being
+      // built here rather than remembered.
+      // ENG-549 review round 3 — build it FIRST and hand the same string to both the prompt and the
+      // receipt. The round-2 version passed `lengthLine: ''` to the spine and never touched the
+      // carrier, so the receipt still saw `null` and recorded `absent` on every run of this branch:
+      // the fix was inert, and its own guard only grepped for the spine argument.
+      const formatSpecLengthLine = isArticleTextFormat
+        ? buildLengthLine({
+            operatorWords: operatorWordTarget(intent),
+            targetArticleWords: writerConstraints.targetArticleWords,
+            articleLength: writerConstraints.articleLength,
+          })
+        : ''
+      writerLengthLineSent = formatSpecLengthLine
+      userPrompt = buildWriterPromptSpine({
+        protectedTopicPrompt,
+        articleTitle: news?.title || 'Untitled Article',
+        articleContent,
+        verifiedEvidence,
+        angleContext,
+        storyboardBlock: storyboardContext,
+        lensMarkdown,
+        writerConstraints,
+        brandContext,
+        // ─── ENG-549 — the frame reaches this branch; the band goes where it is CHECKED ───
+        //
+        // Every format here states its own hard limit in its own system prompt:
+        //
+        //   Blog Post Long   "1000 words MAX, strict limit"     ← isArticleTextFormat TRUE
+        //   Blog Post Short  "500 words MAX, strict limit"      ← isArticleTextFormat TRUE
+        //   LinkedIn Post    "150 words MAX (strict)"
+        //   Newsletter       "500 words MAX (strict)"
+        //   Tweet Thread N   "280 characters HARD MAX — no exceptions"
+        //
+        // 1. THE FRAMING — SENT, and this is the gap the ticket was opened to close. This branch got
+        //    the client's red lines only as ordinary prose buried in §15 of the guideline, never the
+        //    frame that marks them ABSOLUTE and teaches how to keep one without deleting a fact
+        //    ("RE-ATTRIBUTE it — do not delete it"). That frame is as true of a tweet as of an
+        //    800-word article.
+        //
+        //    Exactly ONE sentence of it was ever unsafe here — "let the piece run long", an
+        //    authorisation to overrun a ceiling nothing downstream clamps (`caption-limits.ts`
+        //    carries only the Instagram figure; there is no tweet or LinkedIn validator, so an
+        //    overrun reaches the publish call). `hard_limit` swaps that clause for one that keeps the
+        //    rule absolute INSIDE the format's maximum. Withholding the whole block to avoid one
+        //    sentence would trade the entire frame for it.
+        //
+        // 2. THE CLIENT'S BAND — sent to the formats whose output is JUDGED against it, withheld
+        //    from the rest. `runGuidelineCheckPass` grades on `writerConstraints.articleLength` when
+        //    `isArticleTextFormat`, and `intent` is always null on this branch, so that predicate
+        //    reduces to `isFixedBlogPostFormat`: the two blog posts are checked, the three social
+        //    formats are declined with `not_article_format`.
+        //
+        //    ⚠ Review round 2 removed this line on the theory that a client band contradicts the
+        //    format's own MAX. Round 3 checked `main` instead of reasoning about it: PR #799 (ENG-548)
+        //    ADDED the line here, so removing it is a regression, and it reintroduces the exact
+        //    ENG-549 defect for blog posts — the writer graded against a band nobody told it. The
+        //    formats the gate admits are precisely the ones that need it.
+        //
+        //    The band-vs-format-MAX conflict is real, PREDATES this PR, and ships on `main` today.
+        //    Which authority wins is a product decision about the client's rulebook, not something a
+        //    refactor should settle in either direction. Recorded on ENG-549 with three options.
+        lengthLine: formatSpecLengthLine,
+        // ⚠ ALWAYS `hard_limit` here, and NOT the free-form branch's predicate. Same question — does a
+        // stated maximum apply — with a different answer, because every format this branch serves
+        // states one in its own system prompt, the two blog posts included:
+        //
+        //   Blog Post Long  "1000 words MAX (count them — strict)"
+        //   Blog Post Short "500 words MAX, strict limit"
+        //
+        // Review round 4 keyed this on `isArticleTextFormat` for symmetry with the branch above, and
+        // round 5 caught what that does: on this branch that predicate is true for EXACTLY those two
+        // blog posts, so the formats with the strictest stated caps were the ones told to run long.
+        // Nothing clamps a blog-post overrun — the §15 pass grades the client band, not the format
+        // MAX — so the overrun reaches the publish call.
+        //
+        // The two sites differ because the formats differ, not because the branches do.
+        framedRedLines: redLinesPromptBlock(brandContext, 'hard_limit'),
+        formatSection: `## FORMAT SPECIFICATION
 Format: ${format.spec_name}
-${JSON.stringify(format.spec_details, null, 2)}
-
----
-
-Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
-`.trim()
+${JSON.stringify(format.spec_details, null, 2)}`,
+        closingInstruction: "Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.",
+      })
 
     } else {
       // VIDEO / OTHER: Generic content generation
       systemPrompt = GENERATE_CONTENT
       maxTokens = 8192
+      // Reached by video and carousel runs, and by a text run carrying neither a `format_intent`
+      // nor a text-format prompt. Previously recorded to the meter as `writer.article`, which put
+      // every video generation in the bucket the writer's cost and latency were cut on.
+      writerTag = 'writer.generic'
 
       userPrompt = `
 ${protectedTopicPrompt}
@@ -1615,11 +1781,54 @@ Transform this storyboard into publish-ready content that matches the creator's 
 `.trim()
     }
 
+    // ─── ENG-548 — what steered this writer, recorded rather than assumed ───
+    //
+    // ONE call for all five branches above, for the same reason the injection below is one call: a
+    // copy per branch is exactly the drift this exists to catch. Placed HERE because `userPrompt`
+    // is final at this point — checking anything earlier would record a prompt that was still
+    // being assembled.
+    //
+    // It found its own second defect on the way in (ENG-549). Two of these five branches write text
+    // and they did not send the same things: `textPrompt && isTextFormat` sent NO LENGTH at all, on
+    // 17 live articles across two real clients. Nothing reported that, for the same reason nothing
+    // reported the length band one path over: arrival was never checked. Fixed here by both
+    // branches calling the same `buildLengthLine`.
+    //
+    // ⚠ That branch does send the client's red RULES — it pastes the whole guideline. An earlier
+    // comment claimed otherwise; it was reasoned, not tested, and this receipt disproved it.
+    //
+    // RECORDS, NEVER BLOCKS. See `constraint-receipt.ts` — ENG-326 is the incident where a
+    // constraint-related hard stop destroyed three of a client's articles.
+    const constraintReceipt = buildConstraintReceipt({
+      prompt: userPrompt,
+      lensMarkdown,
+      constraints: writerConstraints,
+      brandContext,
+      operatorWords: operatorWordTarget(intent),
+      // Only the two TEXT branches send the constraint block and a length line; the audio and
+      // video branches call `lensPromptWithoutConstraints` on purpose. Derived from the same
+      // `isTextFormat` the branch chain above switches on, so it cannot disagree with which
+      // branch actually ran.
+      prosePromptSite: isTextFormat,
+      // ENG-549 review round 2 — the line THIS RUN put in the prompt, not a rebuild of it. The two
+      // text branches now disagree on purpose (the format-spec one sends none), and a receipt that
+      // re-derived the expectation recorded every such run as a failure.
+      lengthLineSent: writerLengthLineSent,
+    })
+    constraintReceiptForInsert = constraintReceipt
+    if (!constraintReceipt.ok || constraintReceipt.overridden.length > 0) {
+      console.warn(`[pipeline] ${describeReceipt(constraintReceipt)}`, { runId })
+    }
+
     const completionOptions = {
       temperature: 0.7,
       maxTokens,
       timeout: 240_000,
       responseFormat: { type: 'json_object' as const },
+      // ENG-571 — both of these are set by the branch that ran, not re-derived here. Five branches
+      // share this one object, so anything computed at this line is a guess about which one it is.
+      tag: writerTag,
+      ...(writerModel ? { model: writerModel, reasoning: NO_REASONING } : {}),
     }
     // ONE injection for all five writer branches above (free-form text, both audio shapes, fixed
     // text, generic), because the gate below judges all five the same way and a copy per branch is
@@ -2101,6 +2310,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
                 temperature: 0,
                 maxTokens,
                 timeout: 240_000,
+                // Named for the job, not for "not the others". `tag` is the dimension every cost
+                // and latency read is cut on, and a bucket called `other` cannot be cut on at all —
+                // especially beside `writer.repair`, which is a DIFFERENT repair pass.
+                tag: 'writer.requirements-repair',
               },
             )
             if (repair.finishReason !== 'stop') {
@@ -2612,6 +2825,20 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.writing_rule_check = writingRuleCheck ?? null
   }
 
+  // ─── ENG-548 — the constraint receipt, beside the three checks above ───
+  //
+  // Written on every PROMPT-ASSEMBLING writer run, including the clean ones. "Everything arrived"
+  // and "nobody ever recorded whether it arrived" are different states, and a column that only
+  // appears when something went wrong cannot tell them apart — which is precisely how a
+  // client-confirmed length band went missing on 185 of 187 runs without anyone noticing.
+  //
+  // ⚠ The infographic and carousel branches return before the receipt is computed, so their rows
+  // carry NULL. NULL therefore means "predates the receipt" OR "is a graphic" OR "the column was
+  // missing" — never "nothing was missing". The migration's comment says the same.
+  if (constraintReceiptForInsert) {
+    insertPayload.constraint_receipt = constraintReceiptForInsert
+  }
+
   // ─── ENG-404 U3 — the piece's LANGUAGE, recorded at creation (R3, R28) ───
   //
   // One language per piece, written where the piece is written. Before this, nothing on this path
@@ -2752,6 +2979,30 @@ Transform this storyboard into publish-ready content that matches the creator's 
     )
     delete insertPayload.article_requirements_status
     delete insertPayload.article_requirements_check
+    const retriedInsert = await client
+      .from('content_outputs')
+      .insert(insertPayload)
+      .select('id')
+      .single()
+    insertedRow = retriedInsert.data
+    contentError = retriedInsert.error
+  }
+
+  // ENG-548 — the same tolerance, a THIRD block, for the reason the ENG-371 comment below gives:
+  // these three migrations are applied by hand on three different days, so "the ENG-371 columns
+  // exist and the ENG-548 one does not" is a real state. A receipt is an OBSERVATION; it must never
+  // be the reason a client's article fails to save.
+  if (
+    contentError
+    && insertPayload.constraint_receipt !== undefined
+    && isMissingConstraintReceiptColumn(contentError)
+  ) {
+    console.warn(
+      '[generateContentForRun] constraint_receipt column is missing — saving without the constraint '
+      + `receipt (apply supabase/migrations/20260904_01_constraint_receipt.sql): ${contentError.message}`,
+      { runId },
+    )
+    delete insertPayload.constraint_receipt
     const retriedInsert = await client
       .from('content_outputs')
       .insert(insertPayload)
@@ -3038,6 +3289,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
     isGraphicQueued: queuedForImage,
+    // Read off the receipt rather than recomputed — ALL THREE VALUES, not just the predicate.
+    // An earlier version took the flag from the receipt and then re-derived the numbers, which is
+    // two derivations of one fact that can disagree; its `?? 0` fallback would have put
+    // "you asked for 0 words" in front of an operator on the day they did.
+    ...(constraintReceiptForInsert?.lengthOverride
+      ? { lengthOverride: constraintReceiptForInsert.lengthOverride }
+      : {}),
     ...(guidelineVerdict !== undefined
       ? {
           guideline: {
@@ -3082,16 +3340,19 @@ export async function resolveAutomationVoice(
   client: SupabaseClient
 ): Promise<VoiceConfig> {
   if (workspaceId) {
-    const tts = await resolveWorkspaceTtsVoice(workspaceId, client)
-    return tts ?? { type: 'stock', voiceId: DEFAULT_VOICE }
+    // ENG-481 PR 2 — the BRAND voice, which is now a clone or a stock voice rather than only a
+    // clone. `synthesizeAudio` already routes through `getProvider`, so an ElevenLabs brand voice
+    // needs nothing further here; the resolver was the only thing that could not name one.
+    const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, client)
+    return brandVoice ?? { type: 'stock', voiceId: DEFAULT_VOICE }
   }
 
   // PERSONAL arm — #344: the per-user brand_kits population is being retired, so resolve the user's
   // PERSONAL WORKSPACE voice first, with a legacy publisher-kit fallback while both populations exist.
   const personalWsId = await findPersonalWorkspaceId(client, publisherId)
   if (personalWsId) {
-    const tts = await resolveWorkspaceTtsVoice(personalWsId, client)
-    if (tts) return tts
+    const brandVoice = await resolveWorkspaceBrandVoice(personalWsId, client)
+    if (brandVoice) return brandVoice
   }
 
   try {

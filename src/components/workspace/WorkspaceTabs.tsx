@@ -12,11 +12,11 @@ interface WorkspaceTabsProps {
 }
 
 /**
- * The six workspace destinations, declared once and rendered two ways (ENG-439 U2).
+ * The seven workspace destinations, declared once and rendered two ways (ENG-439 U2, ENG-533).
  *
- * The phone split is the DECLARATION — `PRIMARY_TABS` are the two the pill carries, `SECONDARY_TABS`
- * the four behind the overflow control — and the desktop strip's `TABS` is derived by concatenating
- * them. That direction matters: a tab cannot exist in one treatment and not the other, and the
+ * The phone split is the DECLARATION — `PRIMARY_TABS` are the three the pill carries,
+ * `SECONDARY_TABS` the four behind the overflow control — and the desktop strip's `TABS` is derived
+ * by concatenating them. That direction matters: a tab cannot exist in one treatment and not the other, and the
  * active-tab rule cannot drift between them. A second hardcoded array is how two navigations end up
  * disagreeing about where you are.
  *
@@ -27,6 +27,11 @@ interface WorkspaceTabsProps {
 interface WorkspaceTab {
   label: string
   href: string
+  /**
+   * ENG-481 — this destination READS on a phone. Its editors may still be desktop-only behind
+   * their own wall; what matters here is that the row does not promise a wall it will not show.
+   */
+  phoneReady?: boolean
 }
 
 /** A tab the phone pill carries. `phoneLabel` is required here, so the split cannot silently
@@ -36,12 +41,24 @@ interface PrimaryTab extends WorkspaceTab {
 }
 
 const PRIMARY_TABS: readonly PrimaryTab[] = [
+  /**
+   * ENG-533 — FIRST, ahead of the chat.
+   *
+   * The daily editorial routine's whole premise is that the client's morning is a card they answer
+   * in two minutes, not a conversation they start. A destination that only exists behind the chat
+   * tab is one the client has to remember to look for, and D7 makes the in-product card the ONLY
+   * delivery channel there is — there is no email and no WhatsApp behind it to catch a miss.
+   *
+   * `href: '/today'` and not `''`: the bare workspace route is the chat's, and `isActive` treats
+   * `''` as an exact match on the base path, so two tabs claiming it would both read as current.
+   */
+  { label: 'Today', phoneLabel: 'Today', href: '/today', phoneReady: true },
   { label: 'Chat + Feed', phoneLabel: 'Chat', href: '' },
   { label: 'Content Library', phoneLabel: 'Feed', href: '/library' },
 ]
 
 const SECONDARY_TABS: readonly WorkspaceTab[] = [
-  { label: 'Brand Setup', href: '/brand' },
+  { label: 'Brand Setup', href: '/brand', phoneReady: true },
   { label: 'Automations', href: '/automations' },
   { label: 'Connectors', href: '/connectors' },
   { label: 'Agent Config', href: '/config' },
@@ -143,7 +160,7 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
         open={overflowOpen}
         onOpenChange={setOverflowOpen}
         title="Set up this client"
-        description="These four are built for a wide screen."
+        description="Brand Setup reads on a phone. The other three are built for a wide screen."
       >
         <div className="px-6 pb-2">
           {SECONDARY_TABS.map((tab) => (
@@ -155,10 +172,13 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
             >
               <span className="flex-1 font-medium">{tab.label}</span>
               {/* Marked BEFORE the tap, not after it (R2). A row that looks ordinary and then
-                  refuses reads as broken; a row that says so first reads as honest. */}
-              <span className="rounded border border-black/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
-                Desktop
-              </span>
+                  refuses reads as broken; a row that says so first reads as honest — and a row
+                  that opens fine must NOT carry the mark, or the mark stops meaning anything. */}
+              {!tab.phoneReady && (
+                <span className="rounded border border-black/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                  Desktop
+                </span>
+              )}
               <span aria-hidden="true" className="text-muted-foreground">
                 &rsaquo;
               </span>

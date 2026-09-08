@@ -2,6 +2,28 @@ import { describe, expect, it } from 'vitest'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 
 describe('video error model labels', () => {
+  it('explains provider audio copyright rejections without exposing the request id', () => {
+    const error = categorizeVideoError(
+      'The request failed because the output audio may be related to copyright restrictions. Request id: secret-provider-id',
+      'seedance-2-0',
+    )
+
+    expect(error).toEqual({
+      label: 'Generated audio was rejected',
+      suggestion: 'The provider flagged the generated audio for possible copyright restrictions. Try again with audio disabled.',
+    })
+    expect(`${error.label} ${error.suggestion}`).not.toContain('secret-provider-id')
+  })
+
+  it('keeps an unknown failure actionable after the failed card is removed', () => {
+    const error = categorizeVideoError('Unexpected provider failure', 'seedance-2-0')
+
+    expect(error).toEqual({
+      label: 'Generation failed',
+      suggestion: 'Try again with a different prompt or model.',
+    })
+  })
+
   it('uses the actual Seedance 2.5 label for face moderation failures', () => {
     const error = categorizeVideoError('Real person faces detected', 'seedance-2-5')
 

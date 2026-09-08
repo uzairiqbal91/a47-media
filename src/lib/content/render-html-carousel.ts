@@ -11,7 +11,10 @@ import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
-import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  referenceLedStyleProfile,
+} from '@/lib/content/carousel-style-profile'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
@@ -131,6 +134,8 @@ export interface HtmlCarouselContext {
   carouselCopy: StoredCarouselCopy
   articleTitle: string
   articleSummary: string
+  /** ENG-481 round 2 — the brand's voice brief, handed to the copy-fit rewriter. */
+  brandVoiceBrief: string | null
   researchSourceCount: number
   resolvedRealImageCount: number
   requestedImageCount: number
@@ -387,7 +392,27 @@ export function buildAiImagePrompt(params: {
       ]
     : ['Do not depict any identifiable real individual.']
   return [
-    `Create a text-free editorial news photograph for slide ${params.position} of ${params.total} in a social carousel.`,
+    // ENG-476. A GENERATED image is an illustration, never a photograph.
+    //
+    // This function only runs when the matcher found no real photograph for the slide, so every
+    // image it produces fills a gap in the evidence. Asking for a "photograph" filled that gap with
+    // synthetic photorealism: generic AI stock at best, and on prod run b832690f a fabricated scene
+    // of a real event showing a green SALOON CAR beneath copy naming a green Ford Ranger.
+    //
+    // Measured on that slide with one variable changed: the photograph register drew a saloon car
+    // twice, the illustration register drew the pickup with the cable coils the story describes. The
+    // honest register was also the accurate one — asking for a photograph pushes the model toward a
+    // plausible-looking photo and it falls back on generic subjects, while asking for a drawing lets
+    // it be literal about a stated fact.
+    //
+    // The lead REPLACES the old photograph line rather than sitting alongside it. Previously the
+    // only non-photographic language lived inside `identityPolicy` below and spoke about PEOPLE, not
+    // medium, so the two contradicted and the model arbitrated — which is why one slide came back
+    // photorealistic and another as flat silhouettes from this same call.
+    `Create a text-free editorial ILLUSTRATION for slide ${params.position} of ${params.total} in a social carousel.`,
+    'This is a stylised graphic, not a photograph. Flat vector-style shapes, limited palette, clean',
+    'geometry, no photorealistic texture, no lens effects, no photographic lighting. A reader must',
+    'recognise it as an illustration at a glance and never mistake it for documentary imagery.',
     'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
     'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
@@ -442,29 +467,6 @@ function adHocStyleReferenceUrls(brand: BrandIdentity): string[] {
   const count = brand.adHocReferenceCount
   if (count <= 0) return []
   return brand.referenceImageUrls.slice(0, count)
-}
-
-/**
- * The brand's style profile with its LOOK removed and its SKELETON kept.
- *
- * Everything visual — colours, per-slide-class layout, image treatment, heading family, frame —
- * comes from the neutral house default so the attached reference is the only style signal the
- * renderer carries. `middle.copyCapacity` is carried over from the client's own profile because it
- * is a fit constraint, not a look: it says how many words a headline and body can hold at this
- * layout, and a poster cannot supply it. (`cover` carries no capacity in the schema.)
- *
- * `referenceSequence` / `slideArchetypes` deliberately do NOT come across. They map slide positions
- * onto the brand's own reference deck, and anchoring a reference-led render to a deck it is not
- * copying is how one carousel ended up wearing two different brand templates.
- */
-function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): CarouselStyleProfile {
-  return {
-    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
-    middle: {
-      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
-      ...(brandProfile.middle?.copyCapacity ? { copyCapacity: brandProfile.middle.copyCapacity } : {}),
-    },
-  }
 }
 
 export function buildAiReferencePayload(params: {
@@ -535,6 +537,8 @@ async function resolveAiAsset(params: {
   contentReferenceUrls?: string[]
   protectedPersonNames?: string[]
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+  /** Size of the researched photo pool when this slide fell through to generation. */
+  candidateCount: number
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
@@ -568,6 +572,11 @@ async function resolveAiAsset(params: {
         resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
         asset: {
           assetType: 'ai_fallback',
+          // Every image this function produces is now a drawing, not a photograph. Recorded rather
+          // than inferred, so "how often did we fill an evidence gap, and with what?" is answerable
+          // from the row instead of from reading the prompt.
+          imageRegister: 'illustration',
+          candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
           ...(contentReferenceDropped ? { reasonCodes: ['content_reference_unsupported'] } : {}),
           generationModel: generated.model,
@@ -581,6 +590,7 @@ async function resolveAiAsset(params: {
       return {
         asset: {
           assetType: 'typographic_fallback',
+          candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
           generationPrompt: prompt,
         },
@@ -591,6 +601,7 @@ async function resolveAiAsset(params: {
   return {
     asset: {
       assetType: 'typographic_fallback',
+      candidateCount: params.candidateCount,
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
     },
@@ -929,6 +940,7 @@ export async function loadHtmlCarouselContext(
       carouselCopy,
       articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
       articleSummary: text(news.summary),
+      brandVoiceBrief: brand.lensVoiceBrief ?? null,
       researchSourceCount: verifiedSources.length,
       resolvedRealImageCount: verifiedRealImageRows.length,
       requestedImageCount: storedSlides.length,
@@ -1088,6 +1100,7 @@ export async function loadHtmlCarouselContext(
         ? undefined
         : contentReferencesByPosition.get(slide.position),
       fallbackReason,
+      candidateCount: realImageCandidates.length,
       model: options.contentAssetModel,
       fallbackModels: options.contentAssetFallbackModels,
     })
@@ -1160,6 +1173,8 @@ export async function loadHtmlCarouselContext(
     carouselCopy,
     articleTitle,
     articleSummary: text(news.summary),
+    // The export path rebuilds a context without re-fitting copy, so no rewrite reads this.
+    brandVoiceBrief: null,
     researchSourceCount: verifiedSources.length,
     resolvedRealImageCount,
     requestedImageCount: storedSlides.length,
@@ -1291,6 +1306,9 @@ async function saveSlideUrls(
       return {
       position: slide.position,
       asset_type: slide.asset.assetType,
+      // ENG-476 — structured medium + pool size must land on the durable row, not only in memory.
+      image_register: slide.asset.imageRegister,
+      candidate_count: slide.asset.candidateCount,
       reason_code: slide.asset.reasonCode,
       source_url: slide.asset.sourceUrl,
       credit: slide.asset.credit,
@@ -1492,6 +1510,9 @@ export async function renderHtmlCarouselForRun(
           articleSummary: context.articleSummary,
           reasons: verdict.reasons,
           siblingSlides,
+          // ENG-481 round 2 — the fit pass keeps the brand's voice (the brief loaded with the
+          // rest of this render's identity), instead of flattening what the copy pass wrote.
+          brandVoiceBrief: context.brandVoiceBrief,
         })
         if (!rewritten) continue
         Object.assign(slide, rewritten)

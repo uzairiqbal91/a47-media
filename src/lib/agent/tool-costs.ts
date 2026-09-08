@@ -3,3 +3,43 @@ export const READ_IMAGE_URL_CREDIT_COST = 1
 /** Same vendor leg as `read_image_url` — the fetch/re-host half is skipped, the vision call is not. */
 export const READ_ATTACHMENT_CREDIT_COST = 1
 export const WATCH_VIDEO_CREDIT_COST = 3
+
+/**
+ * How many videos ONE `research_topic` call may watch. A pasted list is not a budget to spend.
+ *
+ * Lives here rather than beside the reader that enforces it because `tool-registrations.ts` needs it
+ * for that tool's credit quote, and the registry's static import graph must never reach a Node
+ * built-in — `operator-video-source.ts` imports `node:crypto`. Neither tsc nor the test suite can
+ * see that violation; only `npm run build` can.
+ */
+export const MAX_VIDEO_SOURCES_PER_RESEARCH = 3
+/**
+ * ENG-482 — one live search per scan. Measured 2026-09-03: $0.020–$0.043 per call, the top of that
+ * range being a scan that found NOTHING (the refusal still ran the search). Priced like
+ * `research_topic`'s single search leg, and charged on an empty result too, because the empty
+ * result is the one that cost the most.
+ */
+export const SCAN_TRENDING_CREDIT_COST = 1
+/**
+ * ENG-577 — one Apify listing per account read.
+ *
+ * Priced like `scan_trending` for the same reason: one metered vendor call per operator question,
+ * charged before it leaves and charged on an empty result too, because Apify bills a run that
+ * returned nothing. The dollar ceiling on the run itself is `ACCOUNT_POSTS_MAX_CHARGE_USD` ($0.15),
+ * enforced by the reader; this is the operator-facing credit.
+ */
+export const READ_SOCIAL_ACCOUNT_CREDIT_COST = 1
+
+/**
+ * ENG-558's listing bounds, hoisted here by ENG-577 so both sides can read one copy.
+ *
+ * `read_social_account` quotes both numbers in its model-facing schema, and the tool registry is
+ * bundled for a runtime with no Node — importing `ingest/instagram-account-posts.ts` from there
+ * would drag in `./apify` and `node:crypto`, which only `npm run build` can catch. Same reasoning as
+ * {@link MAX_VIDEO_SOURCES_PER_RESEARCH} above. `instagram-account-posts.ts` re-exports these.
+ */
+export const ACCOUNT_POSTS_WINDOW_HOURS = 48
+/** Hard ceiling on posts per account, whatever a caller asks for. */
+export const ACCOUNT_POSTS_MAX = 12
+/** Caption characters kept. Enough to see the angle; a lead is not a document. */
+export const ACCOUNT_POST_CAPTION_CHARS = 400

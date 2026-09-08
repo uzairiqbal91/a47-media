@@ -27,9 +27,9 @@ export function RatioSelector({ option, value, onChange }: {
       <label className="text-xs text-muted-foreground mb-2 block">Aspect ratio</label>
       <div className="flex flex-wrap gap-1.5">
         {(option.choices ?? []).map((choice, i) => (
-          <button key={choice} type="button" onClick={() => onChange(choice)}
+          <button key={choice} type="button" aria-pressed={value === choice} onClick={() => onChange(choice)}
             className={cn(
-              'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
+              'flex min-w-[40px] flex-col items-center gap-0.5 rounded-xl border px-2.5 py-2 text-[10px] font-medium transition-colors lg:rounded-lg',
               value === choice
                 ? 'border-primary bg-primary/10 text-primary'
                 : 'border-border bg-background text-muted-foreground hover:border-primary/50'
@@ -58,6 +58,7 @@ export function DurationSlider({ option, value, onChange }: {
       <div className="flex items-center gap-3">
         <input
           type="range"
+          aria-label="Duration"
           min={option.min ?? 2}
           max={option.max ?? 10}
           step={option.step ?? 1}
@@ -84,9 +85,9 @@ export function ResolutionPills({ option, value, onChange }: {
       <label className="text-xs text-muted-foreground mb-2 block">Resolution</label>
       <div className="flex gap-1.5">
         {(option.choices ?? []).map(choice => (
-          <button key={choice} type="button" onClick={() => onChange(choice)}
+          <button key={choice} type="button" aria-pressed={value === choice} onClick={() => onChange(choice)}
             className={cn(
-              'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+              'rounded-xl border px-2.5 py-1 text-xs font-medium transition-colors lg:rounded-md',
               value === choice
                 ? 'border-primary bg-primary/10 text-primary'
                 : 'border-border bg-background text-muted-foreground hover:border-primary/50'
@@ -112,9 +113,9 @@ export function QuantityPills({ option, value, onChange }: {
       <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
       <div className="flex gap-1.5">
         {Array.from({ length: max - min + 1 }, (_, i) => i + min).map(n => (
-          <button key={n} type="button" onClick={() => onChange(n)}
+          <button key={n} type="button" aria-pressed={value === n} onClick={() => onChange(n)}
             className={cn(
-              'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
+              'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-md',
               value === n
                 ? 'border-primary bg-primary/10 text-primary'
                 : 'border-border bg-background text-muted-foreground hover:border-primary/50'

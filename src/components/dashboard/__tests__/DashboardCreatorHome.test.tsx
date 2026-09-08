@@ -1,42 +1,79 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { render, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { DashboardCreatorHome } from '../DashboardCreatorHome'
 
+const push = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+
 describe('DashboardCreatorHome', () => {
-  it.each([
-    ['Image', '/dashboard/ai-images'],
-    ['Video', '/dashboard/ai-videos'],
-    ['Voice', '/dashboard/ai-voice'],
-    ['Library', '/dashboard/library'],
-  ])('opens %s in one activation', (label, href) => {
+  beforeEach(() => { push.mockClear(); sessionStorage.clear() })
+
+  it('uses Home as the stable page title while keeping Inspiration as the gallery label', () => {
     render(<DashboardCreatorHome />)
-    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', href)
+    expect(screen.getByRole('heading', { level: 1, name: 'Home' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Inspiration' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Inspiration' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Inspiration gallery')).toBeInTheDocument()
+    expect(screen.getByText('Coastal dispatch')).toBeInTheDocument()
+    expect(screen.getByText('Three olives')).toBeInTheDocument()
+    expect(screen.getByText('Field notes')).toBeInTheDocument()
+    expect(screen.queryByRole('tablist', { name: 'Inspiration filters' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('searchbox', { name: 'Search inspiration' })).not.toBeInTheDocument()
   })
 
-  it('shows supported creator choices without a duplicate quick-access section', () => {
+  it('saves a prompt-only video prefill before studio routing', async () => {
+    const user = userEvent.setup()
     render(<DashboardCreatorHome />)
-    expect(screen.getByRole('heading', { name: 'What would you like to create?' })).toBeInTheDocument()
-    expect(screen.getByText('Start with the format your story needs, and A47 turns your newsroom idea into a finished media asset.')).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Quick access' })).not.toBeInTheDocument()
-    expect(screen.queryByText(/Avatar|Story Studio|Reels/i)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Video' }))
+    await user.type(screen.getByLabelText('What do you want to make?'), 'A night train through rain')
+    await user.click(screen.getByRole('button', { name: 'Create video' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'A night train through rain' })
   })
 
-  it('keeps the original action-first homepage without a separate showcase or CTA', () => {
+  it('saves a voice script before routing to the voice studio', async () => {
+    const user = userEvent.setup()
     render(<DashboardCreatorHome />)
 
-    expect(screen.queryByLabelText('Generated work showcase')).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Start creating' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Voice' }))
+    await user.type(screen.getByLabelText('What do you want to make?'), 'A calm morning news briefing')
+    await user.click(screen.getByRole('button', { name: 'Create voice' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-voice')
+    expect(consumeCreationPrefill('voice')).toEqual({ mode: 'voice', script: 'A calm morning news briefing' })
   })
 
-  it('keeps tool cards plain until their full-card collage preview is hovered or focused', () => {
-    const { container } = render(<DashboardCreatorHome />)
+  it('routes an inspiration variation with its prompt and visual reference', async () => {
+    const user = userEvent.setup()
+    render(<DashboardCreatorHome />)
+    await user.click(screen.getByRole('button', { name: 'Make something like Coastal dispatch' }))
+    const dialog = screen.getByRole('dialog', { name: 'Coastal dispatch' })
+    await user.click(within(dialog).getByRole('button', { name: 'video' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Create video' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video',
+      prompt: expect.any(String),
+      referenceUrl: '/inspiration/images/sea-turtle.webp',
+    })
+  })
 
-    for (const label of ['Image', 'Video', 'Voice', 'Library']) {
-      const card = screen.getByRole('link', { name: label })
-      const preview = card.querySelector('[data-hover-preview]')
-      expect(preview).toHaveClass('opacity-0', 'group-hover:opacity-20', 'group-focus-visible:opacity-20')
-    }
-    expect(container.querySelectorAll('[data-hover-preview]')).toHaveLength(4)
-    expect(screen.queryByText(/BytePlus|OpenAI|Gemini|Kling|DashScope|ILMU/i)).not.toBeInTheDocument()
+  it('uses the standard mobile page title, dense gallery, and safe sticky composer', () => {
+    render(<DashboardCreatorHome />)
+    expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2')
+    expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]', 'rounded-full')
+    expect(screen.getByRole('button', { name: 'Choose creation type' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Home' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'What will you create?' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Find a starting point' })).not.toBeInTheDocument()
+  })
+
+  it('loads a visually useful For you feed instead of a single placeholder', () => {
+    render(<DashboardCreatorHome />)
+
+    expect(screen.getAllByRole('img').length).toBeGreaterThanOrEqual(8)
+    expect(screen.getByLabelText('Inspiration gallery').querySelector('[aria-label^="Placeholder"]')).toBeNull()
   })
 })

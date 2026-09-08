@@ -10,6 +10,9 @@ import {
   platformCaptionLimit,
   isSourceClass,
   sourceClassNote,
+  sourceDomains,
+  formatSourceDomainLine,
+  sourceDomainLineFromText,
   SOURCE_CLASSES,
   type Source,
 } from './sources'
@@ -387,5 +390,98 @@ describe('ENG-276 — sourceClassNote is one string with two consumers', () => {
     expect(isSourceClass('press_release')).toBe(true)
     expect(isSourceClass('press release')).toBe(false)
     expect(isSourceClass(undefined)).toBe(false)
+  })
+})
+describe('sourceDomains', () => {
+  it('returns one host per publisher, in source order', () => {
+    expect(sourceDomains([
+      { url: 'https://reuters.com/a' },
+      { url: 'https://bloomberg.com/b' },
+    ])).toEqual(['reuters.com', 'bloomberg.com'])
+  })
+
+  it('collapses repeats of the same publisher to a single entry', () => {
+    expect(sourceDomains([
+      { url: 'https://reuters.com/one' },
+      { url: 'https://reuters.com/two' },
+      { url: 'https://www.reuters.com/three' },
+    ])).toEqual(['reuters.com'])
+  })
+
+  it('collapses a subdomain into the parent WHEN the parent is also cited', () => {
+    expect(sourceDomains([
+      { url: 'https://africa.businessinsider.com/x' },
+      { url: 'https://businessinsider.com/y' },
+    ])).toEqual(['businessinsider.com'])
+  })
+
+  it('keeps a subdomain when the parent is NOT cited — it is the only host we actually have', () => {
+    expect(sourceDomains([{ url: 'https://africa.businessinsider.com/x' }])).toEqual([
+      'africa.businessinsider.com',
+    ])
+    expect(sourceDomains([{ url: 'https://www.bbc.co.uk/news/1' }])).toEqual(['bbc.co.uk'])
+  })
+
+  it('drops entries with no usable http(s) host', () => {
+    expect(sourceDomains([
+      { url: 'not a url' },
+      { url: 'javascript:alert(1)' },
+      { url: 'https://reuters.com/a' },
+    ])).toEqual(['reuters.com'])
+  })
+
+  it('returns nothing for an empty set', () => {
+    expect(sourceDomains([])).toEqual([])
+  })
+})
+
+describe('formatSourceDomainLine', () => {
+  it('renders one pipe-separated line after a blank line', () => {
+    expect(formatSourceDomainLine([
+      { url: 'https://reuters.com/a' },
+      { url: 'https://bloomberg.com/b' },
+    ])).toBe('\n\nSources: reuters.com | bloomberg.com')
+  })
+
+  it('carries no article URLs — that is the whole point of the reduction', () => {
+    expect(formatSourceDomainLine([{ url: 'https://reuters.com/a/very/long/path' }])).not.toContain(
+      '/very/long/path',
+    )
+  })
+
+  it('is empty — not a bare "Sources:" — when nothing is citable', () => {
+    expect(formatSourceDomainLine([])).toBe('')
+    expect(formatSourceDomainLine([{ url: 'nope' }])).toBe('')
+  })
+
+  it('is far shorter than the footnote it replaces', () => {
+    const sources: Source[] = [
+      { url: 'https://reuters.com/a', source_name: 'Reuters' },
+      { url: 'https://bloomberg.com/b', source_name: 'Bloomberg' },
+    ]
+    expect(formatSourceDomainLine(sources).length).toBeLessThan(formatSourceFootnote(sources).length)
+  })
+})
+
+describe('sourceDomainLineFromText', () => {
+  it('recovers the publisher line from a rendered footnote', () => {
+    const footnote = formatSourceFootnote([
+      { url: 'https://reuters.com/a', source_name: 'Reuters' },
+      { url: 'https://bloomberg.com/b', source_name: 'Bloomberg' },
+    ])
+    expect(sourceDomainLineFromText(footnote)).toBe('\n\nSources: reuters.com | bloomberg.com')
+  })
+
+  it('dedupes across the whole blob, including trailing punctuation on a URL', () => {
+    expect(sourceDomainLineFromText('see https://reuters.com/a, and https://reuters.com/b.')).toBe(
+      '\n\nSources: reuters.com',
+    )
+  })
+
+  it('is empty for text with no links, and for nothing at all', () => {
+    expect(sourceDomainLineFromText('no links here')).toBe('')
+    expect(sourceDomainLineFromText('')).toBe('')
+    expect(sourceDomainLineFromText(null)).toBe('')
+    expect(sourceDomainLineFromText(undefined)).toBe('')
   })
 })

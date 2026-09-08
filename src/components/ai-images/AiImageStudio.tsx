@@ -1,43 +1,128 @@
 'use client'
 
-import { useState, useCallback, useRef, useMemo } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
-import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, NANO_BANANA_FLASH_MODEL, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
 import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
+import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
+import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
 import { ImageLightbox } from './ImageLightbox'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
+import { consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
+import { categorizeImageError } from '@/lib/ai/image-error-categories'
 
 interface Props {
   initialImages: AiImageGeneration[]
+  initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
 }
 
-export function AiImageStudio({ initialImages }: Props) {
+interface ImageGenerationResult {
+  status: 'completed' | 'failed'
+  error_message?: string
+}
+
+function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult | null {
+  const failed = images.filter(image => image.status === 'failed')
+  if (failed.length === 0) return null
+
+  const errors = failed.map(image => categorizeImageError(image.error_message))
+  const firstError = errors[0]
+  if (errors.every(error => error.label === 'Prompt blocked by safety checks')) {
+    return submitRefused(
+      failed.length === images.length
+        ? 'This prompt was blocked by the image model’s safety checks.'
+        : `${failed.length} ${failed.length === 1 ? 'image was' : 'images were'} blocked by the image model’s safety checks.`,
+      firstError.suggestion,
+    )
+  }
+
+  return submitRefused(
+    failed.length === images.length
+      ? `${firstError.label}.`
+      : `${failed.length} of ${images.length} images could not be generated.`,
+    failed.length === images.length
+      ? firstError.suggestion
+      : 'The successful images are available in your library.',
+  )
+}
+
+export function AiImageStudio({ initialImages, initialDraft }: Props) {
+  const router = useRouter()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [isImportingReference, setIsImportingReference] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
+  const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
+  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
-  const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
+  const [resultSort, setResultSort] = useState<ImageResultSort>('newest')
+  const [resultView, setResultView] = useState<ImageResultView>('grid')
+  const promptBarRef = useRef<ImagePromptBarHandle | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
+  const prefillAutoOpenedRef = useRef(false)
+
+  useEffect(() => {
+    const draft = initialDraft ?? consumeCreationPrefill('image')
+    if (!draft) return
+    setCreationPrompt(draft.prompt)
+    setHasInitialCreationPrefill(true)
+    if (!draft.referenceUrl && !draft.sourceImageId) return
+
+    let cancelled = false
+    setIsImportingReference(true)
+    const importReference = draft.sourceImageId
+      ? importCreationReference(draft.sourceImageId, '/api/ai-images/upload-reference')
+      : importInspirationReference(draft.referenceUrl!, '/api/ai-images/upload-reference')
+    void importReference
+      .then((url) => {
+        if (!cancelled) setReferenceImages([{ url }])
+      })
+      .catch(() => {
+        if (!cancelled) toast.error(draft.sourceImageId
+          ? 'Could not attach the selected image. Please try again.'
+          : 'Could not import the inspiration reference. Please try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setIsImportingReference(false)
+      })
+
+    return () => { cancelled = true }
+  }, [initialDraft])
+
+  useEffect(() => {
+    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
+    prefillAutoOpenedRef.current = true
+    setIsCreateOpen(true)
+  }, [hasInitialCreationPrefill, isPhone])
 
   const processingCount = useMemo(
     () => images.filter(img => img.status === 'processing').length,
     [images]
   )
 
+  const visibleImages = useMemo(() => (
+    images.filter(image => image.status !== 'failed').sort((a, b) => {
+      const direction = resultSort === 'newest' ? -1 : 1
+      return direction * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+    })
+  ), [images, resultSort])
+
   // Memoize lightbox-eligible images (P2 #283: prevent -1 index)
   const lightboxImages = useMemo(
-    () => images.filter(img => img.status === 'completed' || img.status === 'failed'),
+    () => images.filter(img => img.status === 'completed'),
     [images]
   )
 
@@ -61,7 +146,7 @@ export function AiImageStudio({ initialImages }: Props) {
 
     setIsGenerating(true)
 
-    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro'
+    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro' || modelOpts.model === 'nano-banana-flash'
       ? modelOpts.gpt_size
       : opts.size
 
@@ -104,15 +189,20 @@ export function AiImageStudio({ initialImages }: Props) {
         return submitRefused(data.error || 'Generation failed')
       }
 
+      const generationData = await res.json() as { images?: ImageGenerationResult[] }
+      const generationFailure = failedGenerationResult(generationData.images ?? [])
+
       // Refresh full list from server (replaces placeholders with real data)
       const refreshRes = await fetch('/api/ai-images')
       if (refreshRes.ok) {
         const refreshData = await refreshRes.json()
-        setImages(refreshData.images)
+        const refreshedImages = refreshData.images as AiImageGeneration[]
+        setImages(refreshedImages)
       } else {
         // Fallback: just remove placeholders
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
       }
+      if (generationFailure) return generationFailure
       return submitAccepted()
     } catch (err) {
       console.error('[AiImageStudio] Generation error:', err)
@@ -135,18 +225,33 @@ export function AiImageStudio({ initialImages }: Props) {
 
   const handleDelete = useCallback(async (id: string) => {
     const res = await fetch(`/api/ai-images/${id}`, { method: 'DELETE' })
-    if (res.ok) {
-      setImages(prev => prev.filter(img => img.id !== id))
-      setLightboxIndex(null)
+    if (!res.ok) {
+      const body: unknown = await res.json().catch(() => null)
+      const message = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
+        ? body.error
+        : 'Could not delete image.'
+      throw new Error(message)
     }
+    setImages(prev => prev.filter(img => img.id !== id))
+    setLightboxIndex(null)
   }, [])
 
   const handleRetry = useCallback((image: AiImageGeneration) => {
-    // Restore reference images from the original generation
     const urls = parseReferenceImageUrls(image.reference_image_url)
-    if (urls.length > 0) {
-      setReferenceImages(urls.map(url => ({ url })))
-    }
+    setReferenceImages(urls.map(url => ({ url })))
+    setSelectedModel(
+      image.model === 'gpt-image-2'
+        ? 'gpt-image-2'
+        : image.model === NANO_BANANA_PRO_MODEL
+          ? 'nano-banana-pro'
+          : image.model === NANO_BANANA_FLASH_MODEL
+            ? 'nano-banana-flash'
+          : image.model === SEEDREAM_PRO_MODEL
+            ? 'seedream-pro'
+            : 'seedream'
+    )
+    if (image.quality) setGptQuality(image.quality)
+    if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
 
     if (isPhone) {
@@ -154,20 +259,52 @@ export function AiImageStudio({ initialImages }: Props) {
       // sheet has to open first — setting the prompt on an unmounted ref is a silent
       // no-op, and the user gets an empty form where they asked for a retry.
       setIsCreateOpen(true)
-      setTimeout(() => promptBarRef.current?.setPrompt(image.prompt), 50)
+      setTimeout(() => {
+        promptBarRef.current?.setPrompt(image.prompt)
+        promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
+      }, 50)
       return
     }
 
     promptBarRef.current?.setPrompt(image.prompt)
+    promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
   }, [isPhone])
 
-  const handleUseAsReference = useCallback((image: AiImageGeneration) => {
-    if (image.image_url) {
-      setReferenceImages(prev =>
-        prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url: image.image_url! }]
-      )
-      setLightboxIndex(null)
+  const handleCreateVariation = useCallback((image: AiImageGeneration) => {
+    setReferenceImages(image.image_url ? [{ url: image.image_url }] : [])
+    setLightboxIndex(null)
+    if (isPhone) {
+      setIsCreateOpen(true)
+      setTimeout(() => promptBarRef.current?.setPrompt(image.prompt), 50)
+      return
     }
+    promptBarRef.current?.setPrompt(image.prompt)
+  }, [isPhone])
+
+  const handleAnimate = useCallback((image: AiImageGeneration) => {
+    saveCreationPrefill({ mode: 'video', prompt: image.prompt, sourceImageId: image.id })
+    router.push('/dashboard/ai-videos')
+  }, [router])
+
+  const handleUpdateMetadata = useCallback(async (
+    image: AiImageGeneration,
+    update: { title?: string; isFavorite?: boolean },
+  ) => {
+    const response = await fetch(`/api/media-library/image/${image.id}/metadata`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite }),
+    })
+    const body = await response.json().catch(() => ({})) as {
+      error?: string
+      metadata?: { displayName?: string; isFavorite?: boolean }
+    }
+    if (!response.ok) throw new Error(body.error || 'Could not save image metadata.')
+    setImages(previous => previous.map(candidate => candidate.id === image.id ? {
+      ...candidate,
+      display_name: body.metadata?.displayName ?? update.title ?? candidate.display_name,
+      is_favorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.is_favorite,
+    } : candidate))
   }, [])
 
   // Compute lightbox index safely (P2 #283)
@@ -191,8 +328,10 @@ export function AiImageStudio({ initialImages }: Props) {
   const promptBar = (onGenerate: typeof handleGenerate) => (
     <ImagePromptBar
       ref={promptBarRef}
+      initialPrompt={creationPrompt}
       onGenerate={onGenerate}
       isGenerating={isGenerating}
+      isImportingReference={isImportingReference}
       model={selectedModel}
       gptQuality={gptQuality}
       gptSize={gptSize}
@@ -211,10 +350,27 @@ export function AiImageStudio({ initialImages }: Props) {
 
   const resultsGrid = (
     <ImageGrid
-      images={images}
-      onImageClick={(index) => setLightboxIndex(index)}
+      images={visibleImages}
+      onImageClick={(index) => {
+        const clicked = visibleImages[index]
+        if (!clicked || clicked.status !== 'completed') return
+        setLightboxIndex(images.findIndex(image => image.id === clicked.id))
+      }}
       onDelete={handleDelete}
       onRetry={handleRetry}
+      onCreate={() => { setIsCreateOpen(true); setTimeout(() => promptBarRef.current?.setPrompt(''), 0) }}
+      view={resultView}
+    />
+  )
+
+  const resultsToolbar = (compact = false) => (
+    <ImageResultsToolbar
+      resultCount={visibleImages.length}
+      sort={resultSort}
+      view={resultView}
+      onSortChange={setResultSort}
+      onViewChange={setResultView}
+      compact={compact}
     />
   )
 
@@ -224,8 +380,10 @@ export function AiImageStudio({ initialImages }: Props) {
       currentIndex={resolvedLightboxIndex}
       onClose={() => setLightboxIndex(null)}
       onDelete={handleDelete}
-      onRetry={handleRetry}
-      onUseAsReference={handleUseAsReference}
+      onCreateVariation={handleCreateVariation}
+      onRegenerate={handleRetry}
+      onAnimate={handleAnimate}
+      onUpdate={handleUpdateMetadata}
     />
   )
 
@@ -236,12 +394,7 @@ export function AiImageStudio({ initialImages }: Props) {
   if (isPhone) {
     return (
       <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
-        <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
-          <h2 className="font-display text-sm font-semibold text-foreground">My Images</h2>
-          {images.length > 0 && (
-            <span className="text-xs text-muted-foreground">({images.length})</span>
-          )}
-        </div>
+        <div className="sticky top-0 z-10">{resultsToolbar(true)}</div>
 
         <div className="flex-1 py-4">{resultsGrid}</div>
 
@@ -250,11 +403,11 @@ export function AiImageStudio({ initialImages }: Props) {
           onOpenChange={setIsCreateOpen}
           title="New image"
           description="Describe the image you want."
-          triggerLabel="Create image"
+          triggerLabel="Create images"
         >
           {(submit) => (
             <div className="space-y-4">
-              {modelSelector}
+              <div className="px-6">{modelSelector}</div>
               {promptBar((opts) => submit(() => handleGenerate(opts)))}
             </div>
           )}
@@ -265,46 +418,37 @@ export function AiImageStudio({ initialImages }: Props) {
     )
   }
 
-  // ── DESKTOP: the split-pane, unchanged ──
-  // `hidden lg:flex` — see AiVideoStudio: the hook reports desktop for the first render,
+  // ── DESKTOP: creation controls + library-first results ──
+  // `hidden lg:block` — see AiVideoStudio: the hook reports desktop for the first render,
   // and a phone must not paint the split-pane while waiting for it.
   return (
-    <div className="hidden lg:flex h-[calc(100vh-105px)] bg-background text-foreground">
-      {/* ── LEFT PANEL ── */}
-      <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
-        {/* Model selector dropdown */}
-        <div className="px-6 pt-4 pb-0">{modelSelector}</div>
+    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
+        {/* ── LEFT PANEL ── */}
+        <section aria-label="Image creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
+          <div className="border-b border-border px-6 py-5">
+            <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create image</h2>
+          </div>
+          {/* Model selector dropdown */}
+          <div className="px-6 pb-0 pt-4">{modelSelector}</div>
 
-        {promptBar(generateAndToast)}
+          {promptBar(generateAndToast)}
+        </section>
+
+        {/* ── RIGHT CREATIONS LIBRARY ── */}
+        <section aria-label="Image creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
+          {resultsToolbar()}
+          <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
+            {resultsGrid}
+          </div>
+
+          <FloatingProcessingIndicator
+            processingCount={processingCount}
+            galleryRef={galleryRef}
+            processingSelector="[data-processing]"
+          />
+        </section>
       </div>
-
-      {/* ── RIGHT GALLERY ── */}
-      <div className="flex-1 flex flex-col min-w-0 relative">
-        {/* Gallery header */}
-        <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-foreground font-display">
-            My Images
-          </h2>
-          {images.length > 0 && (
-            <span className="text-xs text-muted-foreground">
-              ({images.length})
-            </span>
-          )}
-        </div>
-
-        {/* Scrollable gallery */}
-        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
-          {resultsGrid}
-        </div>
-
-        <FloatingProcessingIndicator
-          processingCount={processingCount}
-          galleryRef={galleryRef}
-          processingSelector="[data-processing]"
-        />
-      </div>
-
-      {/* Lightbox */}
       {lightbox}
     </div>
   )

@@ -1,3 +1,4 @@
+import { VOICE_CLONE_COST } from '@/lib/ai/voice-clones'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -58,9 +59,9 @@ describe('VoiceLibrary', () => {
     vi.useRealTimers()
   })
 
-  it('shows the two-credit first-voice empty state without hiding the rest of the studio', () => {
+  it('shows the priced first-voice empty state without hiding the rest of the studio', () => {
     renderLibrary([])
-    expect(screen.getByRole('button', { name: /create your first voice — 2 credits/i })).toBeVisible()
+    expect(screen.getByRole('button', { name: new RegExp(`create your first voice — ${VOICE_CLONE_COST} credits`, 'i') })).toBeVisible()
     expect(screen.getByText(/10–60 second sample/i)).toBeVisible()
   })
 
@@ -115,10 +116,12 @@ describe('VoiceLibrary', () => {
   })
 
   it.each([
-    [true, '2 credits returned'],
+    [true, `${VOICE_CLONE_COST} credits returned`],
     [false, 'could not be returned automatically'],
   ])('renders only verified refund copy', (creditsRefunded, copy) => {
-    renderLibrary([clone({ status: 'failed', sampleUrl: null, creditsCharged: 2, creditsRefunded, errorCode: 'provider' })])
+    // A clone that was charged was charged the clone price — the refund copy renders the ROW's
+    // number, so a fixture quoting a price the database never takes would test nothing real.
+    renderLibrary([clone({ status: 'failed', sampleUrl: null, creditsCharged: VOICE_CLONE_COST, creditsRefunded, errorCode: 'provider' })])
     expect(screen.getByText(new RegExp(copy, 'i'))).toBeVisible()
   })
 

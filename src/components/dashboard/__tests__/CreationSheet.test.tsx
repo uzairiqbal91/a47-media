@@ -55,7 +55,17 @@ describe('CreationSheet', () => {
     render(<Harness result={submitAccepted} />)
 
     expect(screen.queryByRole('button', { name: 'Generate' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Create video' })).toBeInTheDocument()
+    const trigger = screen.getByRole('button', { name: 'Create video' })
+    expect(trigger).toHaveTextContent('Create video')
+    expect(trigger.className).not.toContain('shadow-')
+  })
+
+  it('uses the full-width sticky mobile action from the approved studio mockup', () => {
+    render(<Harness result={submitAccepted} />)
+
+    const trigger = screen.getByRole('button', { name: 'Create video' })
+    expect(trigger).toHaveClass('inset-x-4', 'justify-center', 'rounded-xl')
+    expect(trigger).not.toHaveClass('right-4', 'rounded-full')
   })
 
   it('renders its children when open', async () => {
@@ -125,7 +135,7 @@ describe('CreationSheet', () => {
     await screen.findByRole('dialog')
 
     const close = screen.getByRole('button', { name: 'Close' })
-    // KTD2 / the design tokens and component contract — the primitive's default was a 16px icon's own box.
+    // The primitive's default was a 16px icon's own box.
     expect(close.className).toContain('h-11')
     expect(close.className).toContain('w-11')
 
@@ -145,6 +155,16 @@ describe('CreationSheet', () => {
     // supplies position and nothing else, and a long form leaves the screen upward.
     expect(dialog.className).toContain('mobile-sheet-cap')
     expect(dialog.querySelector('.overflow-y-auto')).not.toBeNull()
+  })
+
+  it('uses the rounded, divider-free mobile drawer treatment', async () => {
+    render(<Harness result={submitAccepted} />)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(dialog.className).toContain('rounded-t-3xl')
+    expect(dialog.querySelector('.border-b')).toBeNull()
   })
 
   it('returns the result to the caller rather than swallowing it', async () => {

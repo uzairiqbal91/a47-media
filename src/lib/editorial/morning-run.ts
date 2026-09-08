@@ -1,0 +1,627 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import type { EditorialRoutineRow } from '@/types/database'
+
+import { assessPackThinness, type MorningPack } from './morning-pack'
+import { assembleMorningPack } from './morning-pack-loader'
+import {
+  MORNING_MAX_TOKENS,
+  MORNING_MODEL,
+  MORNING_REASONING,
+  MORNING_SYSTEM_PROMPT,
+  MORNING_TEMPERATURE,
+  MORNING_MODEL_ATTEMPTS,
+  MORNING_TIMEOUT_MS,
+  MORNING_VENDOR_RETRIES,
+  buildMorningUserPrompt,
+  morningResponseSchema,
+  type MorningResponse,
+} from './morning-prompt'
+import { validateMorningPlan, type ValidatedPlan } from './morning-validate'
+import { notifyRoutine } from './notify'
+import {
+  claimPlanForDate,
+  markPlanEmpty,
+  markPlanFailed,
+  writeProposedPlan,
+} from './plan-store'
+import { finishRoutineRun, startRoutineRun } from './run-store'
+import { deadlineAtFor, localDateFor } from './time'
+import type { PlanContext } from './types'
+
+/**
+ * ENG-532 (ENG-529 U2) — the morning run. Claim a day, read the pack, ask once, validate, write.
+ *
+ * ── IT IS NOT AN AGENT TURN, AND THAT IS THE DESIGN ──
+ * The routine's hardest constraint is that an unattended run must never call `ask_operator`. This
+ * satisfies it STRUCTURALLY rather than by instruction: there is no agent runtime here, no tool
+ * loop, no `agent_tasks` row, and therefore no `ask_operator` to call or to refuse. The pipeline
+ * makes exactly one model call, which returns JSON and cannot invoke anything. The human's decision
+ * point is the `daily_plans` row itself — the Today card reads it, the client answers it, and the
+ * deadline sweep acts on it. A paused agent waiting for a person would hold a compute slot for
+ * hours and would still have nobody to answer it before 08:31.
+ *
+ * ── The five steps, and what each one guarantees ──
+ *  1. CLAIM. `claimPlanForDate` inserts on `(routine_id, plan_date)` UNIQUE. Two crons in one
+ *     minute is normal and only one of them wins; the loser reports `already_planned` and spends
+ *     nothing. A crashed earlier attempt is reclaimed by that same function, which is why the scans
+ *     key their charge on the plan's ATTEMPT.
+ *  2. PACK. Every read the day can rest on. A pack with nothing in it short-circuits to
+ *     `markPlanEmpty` BEFORE the model call — asking a model about an empty list costs a completion
+ *     to be told what we already know.
+ *  3. ASK, once, with one retry on a malformed answer.
+ *  4. VALIDATE against the pack. Hallucinated ids dropped, unlicensed reels downgraded, caps
+ *     applied. This never fails the run.
+ *  5. WRITE via `writeProposedPlan` (items first, status flip last), then notify.
+ *
+ * ── Nothing may be left in `planning` ──
+ * A plan stuck in `planning` is two bugs at once: no card appears, and `(routine_id, plan_date)`
+ * UNIQUE means no retry can claim the day either. So every exit path here — success, thin day,
+ * model failure, unexpected throw — moves the plan out of `planning`, and the cron's reaper exists
+ * for the case where the process itself dies before it can.
+ */
+
+export type MorningRunOutcome =
+  | 'proposed'
+  | 'empty'
+  | 'already_planned'
+  | 'failed'
+  | 'skipped_paused'
+
+export interface MorningRunResult {
+  outcome: MorningRunOutcome
+  planId?: string
+  planDate?: string
+  summary: Record<string, unknown>
+}
+
+/**
+ * The seams a test replaces. Production passes none of these.
+ *
+ * Two, not ten: the model call and the pack. Everything else in this file is a store function that
+ * already has a fake (`__tests__/fake-supabase.ts`), and a seam per collaborator would let a test
+ * pass against a pipeline that never called the real ones.
+ */
+export interface MorningRunDeps {
+  assemblePack?: typeof assembleMorningPack
+  callModel?: (systemPrompt: string, userPrompt: string) => Promise<string>
+}
+
+export interface RunMorningPlanInput {
+  routine: EditorialRoutineRow
+  now: Date
+  deps?: MorningRunDeps
+}
+
+export async function runMorningPlan(
+  client: SupabaseClient,
+  input: RunMorningPlanInput,
+): Promise<MorningRunResult> {
+  const { routine, now, deps } = input
+
+  // A routine paused or archived between `listActiveRoutines` and this call must not plan a day.
+  // The list is read once per sweep and a client may pause at 08:30:20; re-reading the status the
+  // caller already has is cheap next to a card the client explicitly turned off.
+  if (routine.status !== 'active') {
+    return { outcome: 'skipped_paused', summary: { status: routine.status } }
+  }
+
+  const planDate = localDateFor(routine, now)
+  const deadlineAt = deadlineAtFor(routine, planDate)
+  if (!deadlineAt) {
+    // No deadline means the sweep would never confirm the card, so the day would sit unanswered
+    // forever. Refusing to claim is the safe direction: nothing is written and the routine's
+    // `deadline_time` can be fixed before tomorrow.
+    console.error('[morning-run] routine has an unreadable deadline_time; not claiming a day', {
+      routineId: routine.id,
+      deadlineTime: routine.deadline_time,
+    })
+    return {
+      outcome: 'failed',
+      planDate,
+      summary: { reason: 'unreadable_deadline_time' },
+    }
+  }
+
+  const claim = await claimPlanForDate(client, { routine, planDate, deadlineAt })
+  if (!claim.claimed) {
+    return {
+      outcome: 'already_planned',
+      planId: claim.existing.id,
+      planDate,
+      summary: { status: claim.existing.status, attempt: claim.existing.attempt },
+    }
+  }
+
+  const plan = claim.plan
+  const runId = (
+    await startRoutineRun(client, {
+      routineId: routine.id,
+      workspaceId: routine.client_workspace_id,
+      planId: plan.id,
+      kind: 'morning',
+      summary: { plan_date: planDate, attempt: plan.attempt, reclaimed: claim.reclaimed },
+    })
+  )?.id
+
+  try {
+    return await planTheDay(client, {
+      routine,
+      now,
+      plan: { id: plan.id, date: planDate, attempt: plan.attempt },
+      runId,
+      deps,
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error('[morning-run] threw while planning', {
+      routineId: routine.id,
+      planId: plan.id,
+      error: message,
+    })
+
+    // The plan is moved out of `planning` FIRST. If this process dies during the notification, the
+    // reaper's job is already done and tomorrow's claim can reclaim the day.
+    await markPlanFailed(client, plan.id, message).catch((markError) => {
+      console.error('[morning-run] could not even mark the plan failed', {
+        planId: plan.id,
+        error: markError instanceof Error ? markError.message : String(markError),
+      })
+    })
+    await finishRoutineRun(client, runId, { status: 'failed', error: message })
+    await notifyRoutine(client, {
+      ownerUserId: routine.owner_user_id,
+      // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
+      // small lie that teaches a client to stop reading the bell.
+      type: 'system',
+      title: 'Today\'s plan could not be prepared',
+      message:
+        'Something went wrong putting this morning\'s card together, so there is nothing to '
+        + 'approve yet. We will try again tomorrow morning.',
+      href: hrefFor(routine),
+      planId: plan.id,
+    })
+
+    return { outcome: 'failed', planId: plan.id, planDate, summary: { error: message } }
+  }
+}
+
+interface PlanTheDayInput {
+  routine: EditorialRoutineRow
+  now: Date
+  plan: { id: string; date: string; attempt: number }
+  runId: string | undefined
+  deps?: MorningRunDeps
+}
+
+async function planTheDay(
+  client: SupabaseClient,
+  input: PlanTheDayInput,
+): Promise<MorningRunResult> {
+  const { routine, now, plan, runId, deps } = input
+
+  const pack = await (deps?.assemblePack ?? assembleMorningPack)(client, {
+    routine,
+    planDate: plan.date,
+    now,
+    planId: plan.id,
+    attempt: plan.attempt,
+  })
+
+  const thinness = assessPackThinness(pack)
+  if (thinness.thin) {
+    // Short-circuit BEFORE the model call. `thin_day_reason` distinguishes "we could not read your
+    // feeds" from "nothing met the bar" because the card shows a different screen for each, and
+    // collapsing them reports our outage to a client as an editorial judgement.
+    await markPlanEmpty(client, plan.id, thinness.sentence ?? 'Nothing to plan today.')
+    // The SENTENCE is what the client reads, but it is prose. `thin_reason` is the machine-readable
+    // half, so the card can pick its screen (add a feed / we could not read them / a quiet day)
+    // without matching on English.
+    // ENG-556 — `buildPlanContext`, not a second hand-written literal. The inline object this
+    // replaced recorded `candidate_count` (so the receipt rendered) but none of `feeds_read`,
+    // `unsearched_platforms` or `candidates_capped` — so on a broken-feeds morning the card said
+    // "every feed failed its last fetch" above a receipt that could not name one of them. The
+    // thin-day screens are exactly the mornings this block was built for.
+    await recordThinDayContext(
+      client,
+      plan.id,
+      {
+        ...buildPackContext(pack),
+        // No model was called on this branch, so no model is claimed on the row.
+        model: undefined,
+        // 0 by definition on this branch: `assessPackThinness` is thin only with no candidates.
+        candidate_count: 0,
+        thin_reason: thinness.reason,
+      },
+      [],
+    )
+    await finishRoutineRun(client, runId, {
+      status: 'succeeded',
+      summary: {
+        outcome: 'empty',
+        thin_reason: thinness.reason,
+        feed_health: pack.feedHealth,
+        scan_summaries: pack.scanSummaries,
+      },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls },
+    })
+    await notifyRoutine(client, {
+      ownerUserId: routine.owner_user_id,
+      type: 'morning_card_ready',
+      title: 'Nothing to post today',
+      message: thinness.sentence ?? 'Nothing met the bar today.',
+      href: hrefFor(routine),
+      planId: plan.id,
+    })
+    return {
+      outcome: 'empty',
+      planId: plan.id,
+      planDate: plan.date,
+      summary: { thin_reason: thinness.reason, credits: pack.creditsCharged },
+    }
+  }
+
+  const asked = await askTheModel(pack, deps)
+  if (!asked.ok) {
+    await markPlanFailed(client, plan.id, asked.reason)
+    await finishRoutineRun(client, runId, {
+      status: 'failed',
+      error: asked.reason,
+      summary: { outcome: 'failed', attempts: asked.attempts, scan_summaries: pack.scanSummaries },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
+    })
+    await notifyRoutine(client, {
+      ownerUserId: routine.owner_user_id,
+      // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
+      // small lie that teaches a client to stop reading the bell.
+      type: 'system',
+      title: 'Today\'s plan could not be prepared',
+      message:
+        'We read your sources this morning but could not turn them into a plan you could approve. '
+        + 'Nothing was posted, and we will try again tomorrow.',
+      href: hrefFor(routine),
+      planId: plan.id,
+    })
+    return {
+      outcome: 'failed',
+      planId: plan.id,
+      planDate: plan.date,
+      summary: { reason: asked.reason, attempts: asked.attempts },
+    }
+  }
+
+  const validated = validateMorningPlan(pack, asked.response, routine)
+  const context = buildPlanContext(pack, validated, asked.attempts)
+
+  if (validated.thinDay || validated.picks.length === 0) {
+    /**
+     * The model looked and said no, or everything it proposed was dropped by the validator.
+     *
+     * The plan goes STRAIGHT from `planning` to `empty` and writes no item rows at all. Routing a
+     * quiet day through `writeProposedPlan` to get its rejections onto the card would flip the plan
+     * to `proposed` first, and `plan-store.ts` orders its writes items-first precisely so a client
+     * never opens a proposal with no picks in it and is asked to approve it — even for the
+     * milliseconds before a second write corrected it. So what was looked at rides in `context`
+     * instead, which the quiet-day screen reads.
+     */
+    await markPlanEmpty(
+      client,
+      plan.id,
+      validated.thinDayReason ?? 'Nothing met the bar today.',
+    )
+    await recordThinDayContext(
+      client,
+      plan.id,
+      { ...context, thin_reason: 'model_declined' },
+      validated.rejected.map((item) => ({
+        headline: item.headline,
+        gate: item.rejection_gate,
+        reason: item.rejection_reason,
+      })),
+    )
+    await finishRoutineRun(client, runId, {
+      status: 'succeeded',
+      summary: {
+        outcome: 'empty',
+        thin_reason: 'model_declined',
+        validator_notes: validated.notes,
+        scan_summaries: pack.scanSummaries,
+      },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
+    })
+    await notifyRoutine(client, {
+      ownerUserId: routine.owner_user_id,
+      type: 'morning_card_ready',
+      title: 'Nothing to post today',
+      message: validated.thinDayReason ?? 'Nothing met the bar today.',
+      href: hrefFor(routine),
+      planId: plan.id,
+    })
+    return {
+      outcome: 'empty',
+      planId: plan.id,
+      planDate: plan.date,
+      summary: { thin_reason: 'model_declined', credits: pack.creditsCharged },
+    }
+  }
+
+  const written = await writeProposedPlan(client, plan.id, {
+    picks: validated.picks,
+    backups: validated.backups,
+    rejected: validated.rejected,
+    parked: validated.parked,
+    thinDay: false,
+    thinDayReason: null,
+    context,
+  })
+
+  if (!written.written) {
+    // The plan left `planning` while we were writing — the reaper failed it, or a second run got
+    // there. `writeProposedPlan` has already deleted the items it inserted, so there is nothing to
+    // clean up and nothing to say to the client that the other writer will not say.
+    await finishRoutineRun(client, runId, {
+      status: 'skipped',
+      summary: { outcome: 'lost_the_propose', reason: written.reason },
+    })
+    return {
+      outcome: 'already_planned',
+      planId: plan.id,
+      planDate: plan.date,
+      summary: { reason: written.reason },
+    }
+  }
+
+  await finishRoutineRun(client, runId, {
+    status: 'succeeded',
+    summary: {
+      outcome: 'proposed',
+      picks: validated.picks.length,
+      backups: validated.backups.length,
+      rejected: validated.rejected.length,
+      parked: validated.parked.length,
+      validator_notes: validated.notes,
+      scan_summaries: pack.scanSummaries,
+    },
+    cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
+  })
+
+  await notifyRoutine(client, {
+    ownerUserId: routine.owner_user_id,
+    type: 'morning_card_ready',
+    title: `Today's plan is ready — ${validated.picks.length} to approve`,
+    message: plainSummary(validated),
+    href: hrefFor(routine),
+    planId: plan.id,
+  })
+
+  return {
+    outcome: 'proposed',
+    planId: plan.id,
+    planDate: plan.date,
+    summary: {
+      picks: validated.picks.length,
+      backups: validated.backups.length,
+      credits: pack.creditsCharged,
+    },
+  }
+}
+
+type AskResult =
+  | { ok: true; response: MorningResponse; attempts: number }
+  | { ok: false; reason: string; attempts: number }
+
+/**
+ * The one model call, with ONE retry.
+ *
+ * The retry appends OUR OWN validator's messages verbatim rather than a paraphrase: a model cannot
+ * fix what it is told imprecisely. One retry and no more — a second identical rejection is not a
+ * transient fault, and a third completion costs the morning without changing the answer.
+ */
+async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<AskResult> {
+  /**
+   * `callOpenRouterWithFinishReason`, not `callOpenRouter` — ENG-555 review.
+   *
+   * Raising `MORNING_MAX_TOKENS` to 16,000 was meant to keep a reasoning model from running out
+   * mid-answer. It does not make running out VISIBLE: `callOpenRouter` discards `finish_reason`, so
+   * an exhausted budget returns empty or truncated content, fails the schema, and is reported as
+   * "the model's answer did not match the required shape" — then RETRIED with zod path errors
+   * telling the model to fix fields it never reached, a second full-price call that cannot succeed
+   * for the same reason.
+   *
+   * That is the exact trap `grounded-judge.ts` documents twice and the reason it uses this variant.
+   * A budget exhaustion is now named as one, in the run row and in the retry.
+   */
+  const call =
+    deps?.callModel
+    ?? (async (systemPrompt: string, userPrompt: string) => {
+      const completion = await callOpenRouterWithFinishReason(systemPrompt, userPrompt, {
+        model: MORNING_MODEL,
+        temperature: MORNING_TEMPERATURE,
+        maxTokens: MORNING_MAX_TOKENS,
+        timeout: MORNING_TIMEOUT_MS,
+        responseFormat: { type: 'json_object' },
+        // ENG-552 follow-up — the 2026-09-08 outage. Unbounded, this model's thinking ate 15,331 of
+        // the 16,000-token budget and every routine failed all three attempts on a truncated
+        // answer. Bounding it is the whole fix; see MORNING_REASONING.
+        reasoning: MORNING_REASONING,
+        // ENG-555 review — `callOpenRouter` defaults to THREE retries and retries any error whose
+        // message does not name OpenRouter, which an `AbortSignal.timeout` TimeoutError does not.
+        // Left at the default, one morning could spend 3 x the per-fetch budget x the two attempts
+        // below, inside a 300 s route. A blind retry of a timeout is not the useful retry anyway —
+        // the loop below is, because it knows what was wrong with the answer.
+        maxRetries: MORNING_VENDOR_RETRIES,
+        // ENG-571 — the usage meter's job tag, so this call's cost and duration are attributable.
+        tag: 'editorial.morning-card',
+      })
+
+      if (completion.finishReason === 'length') {
+        // Thrown rather than returned as content: the loop below treats a throw as a vendor
+        // failure and stops, which is right. Retrying an exhausted budget with "your answer was
+        // rejected" spends a second call on the same wall.
+        throw new Error(
+          `the model ran out of its ${MORNING_MAX_TOKENS}-token budget before finishing its answer`,
+        )
+      }
+      return completion.content
+    })
+
+  let retryErrors: string[] | undefined
+  let lastReason = 'the model produced no usable answer'
+
+  for (let attempt = 1; attempt <= MORNING_MODEL_ATTEMPTS; attempt += 1) {
+    let raw: string
+    try {
+      raw = await call(MORNING_SYSTEM_PROMPT, buildMorningUserPrompt(pack, { retryErrors }))
+    } catch (error) {
+      // A vendor failure is not a schema failure, and retrying it with "your last answer was
+      // rejected" would be a lie. Report it as it is.
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, reason: `the model call failed: ${message}`, attempts: attempt }
+    }
+
+    /**
+     * ⚠ `parseAIResponse` does NOT return null for prose. Its third layer runs `jsonrepair`, which
+     * turns `I am afraid I cannot do that.` into the JSON STRING `"I am afraid I cannot do that."` —
+     * a successful parse of a value that is not an object. Testing only for null therefore made
+     * this branch unreachable and reported a refusal as a schema mismatch, which is a less useful
+     * sentence in the run row and a less useful instruction in the retry. So the check is "did we
+     * get a JSON OBJECT", not "did we get anything".
+     */
+    const parsed = parseAIResponse<unknown>(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      lastReason = 'the model did not return a JSON object'
+      retryErrors = [
+        'Your last answer was not a JSON object. Return one JSON object and nothing else — no '
+        + 'prose, no apology, no array.',
+      ]
+      continue
+    }
+
+    const checked = morningResponseSchema.safeParse(parsed)
+    if (checked.success) return { ok: true, response: checked.data, attempts: attempt }
+
+    lastReason = 'the model\'s answer did not match the required shape'
+    retryErrors = checked.error.issues
+      .slice(0, 20)
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+  }
+
+  return { ok: false, reason: lastReason, attempts: 2 }
+}
+
+/**
+ * Everything `daily_plans.context` records about the PACK — what the run looked at.
+ *
+ * ⚠ ONE producer, deliberately. The thin-day short-circuit used to build its own inline literal,
+ * and it drifted: it set `candidate_count` (so the receipt rendered) but none of `feeds_read`,
+ * `unsearched_platforms` or `candidates_capped` — so on a broken-feeds morning the card said "every
+ * feed failed its last fetch" above a "what we looked at" block that could not name one of them.
+ * Those are the exact mornings the receipt was built for. A second copy is how that happens again.
+ */
+function buildPackContext(pack: MorningPack): PlanContext {
+  return {
+    weekday: pack.calendar.weekday,
+    is_weekend: pack.calendar.isWeekend,
+    holiday_note: pack.calendar.holidayNote ?? undefined,
+    scan_summaries: pack.scanSummaries,
+    candidate_count: pack.candidates.length,
+    feed_article_count: pack.candidates.length,
+    // ENG-556 — the research receipt. Recorded on the PLAN rather than re-derived by the card,
+    // because it is a statement about one morning: the feeds may be edited an hour later and the
+    // card would then explain today's picks with tomorrow's settings. `planContextSchema` is
+    // `.loose()`, so these ride along without a schema change.
+    feeds_read: pack.feedsRead,
+    unsearched_platforms: pack.unsearchedPlatforms,
+    candidates_capped: pack.candidatesCapped,
+    model: MORNING_MODEL,
+    credits_charged: pack.creditsCharged,
+    // `.loose()` on `planContextSchema` keeps these: they are the run's own working, not columns.
+    lead_count: pack.leads.length,
+    footage_count: pack.footage.length,
+    feed_health: pack.feedHealth,
+    video_allowed: pack.videoAllowed,
+    max_pieces: pack.maxPieces,
+  }
+}
+
+/** What the run saw, for `daily_plans.context`. Argued with later, so it records inputs not opinions. */
+function buildPlanContext(
+  pack: MorningPack,
+  validated: ValidatedPlan,
+  modelAttempts: number,
+): PlanContext {
+  return {
+    ...buildPackContext(pack),
+    model_attempts: modelAttempts,
+    validator_notes: validated.notes,
+  }
+}
+
+/**
+ * A quiet day still records what it looked at — in `context`, not in item rows.
+ *
+ * `markPlanEmpty` has already moved the plan out of `planning`, so this is a plain patch of one
+ * jsonb column on a row nothing else is racing for. It MERGES onto whatever the claim and this run
+ * already put there; replacing the object would drop `timezone_requested`, which is the only record
+ * of a routine whose zone fell back to UTC.
+ *
+ * Best-effort: the day is already correctly marked empty and the client already has the sentence
+ * that matters. Losing the list of passed-over stories costs the quiet-day screen its detail, not
+ * its meaning.
+ */
+async function recordThinDayContext(
+  client: SupabaseClient,
+  planId: string,
+  context: PlanContext,
+  passedOver: { headline: string; gate: string | null | undefined; reason: string | null | undefined }[],
+): Promise<void> {
+  const { data, error: readError } = await client
+    .from('daily_plans')
+    .select('context')
+    .eq('id', planId)
+    .maybeSingle()
+
+  if (readError) {
+    console.error('[morning-run] could not read the plan context to record a thin day', {
+      planId,
+      error: readError.message,
+    })
+    return
+  }
+
+  const stored = ((data as { context?: unknown } | null)?.context ?? {}) as Record<string, unknown>
+
+  const { error } = await client
+    .from('daily_plans')
+    .update({ context: { ...stored, ...context, passed_over: passedOver } })
+    .eq('id', planId)
+
+  if (error) {
+    console.error('[morning-run] could not record the thin day\'s context', {
+      planId,
+      error: error.message,
+    })
+  }
+}
+
+/** The Today card's deep link. One shape, so the bell and the notification cannot disagree. */
+function hrefFor(routine: EditorialRoutineRow): string {
+  return `/w/${routine.client_workspace_id}/today`
+}
+
+/** The bell's line. Plain English, no counts a client has to decode. */
+function plainSummary(validated: ValidatedPlan): string {
+  const held = validated.picks.filter((pick) => pick.risk_flag).length
+  const base =
+    validated.picks.length === 1
+      ? 'One piece is proposed for today.'
+      : `${validated.picks.length} pieces are proposed for today.`
+  const risky =
+    held > 0
+      ? ` ${held === 1 ? 'One needs' : `${held} need`} a look before it goes out.`
+      : ''
+  return `${base}${risky} Open the card to keep, swap or drop them.`
+}
+
+export { hrefFor as morningCardHref }

@@ -52,27 +52,53 @@ describe('ENG-275 — the free-form writer reads the judge’s evidence', () => 
     expect(body).toMatch(/MAX_MULTI_SOURCE_BODY_LENGTH\)/)
   })
 
-  it('BOTH text branches interpolate it — fixing only the sampled one leaves the other fabricating', () => {
+  it('BOTH text branches feed it in — fixing only the sampled one leaves the other fabricating', () => {
     // The free-form and legacy spec-table paths had the identical divergence, and the claim check
     // judges both their outputs the same way. The audit happened to sample free-form runs; that is
     // not a reason to fix only that branch.
-    // Mutation that kills this: dropping `${verifiedEvidence}` from either template.
-    const uses = body.match(/\$\{verifiedEvidence\}/g) ?? []
-    expect(uses.length).toBe(2)
+    //
+    // ENG-549 — both branches now build their prompt from `buildWriterPromptSpine`, so instead of
+    // two templates that must each remember `${verifiedEvidence}`, there are two CALLS that must
+    // each pass it and one interpolation. That is the same invariant made structural: a branch
+    // cannot omit an argument the type system requires.
+    const spineCalls = body.match(/buildWriterPromptSpine\(\{/g) ?? []
+    expect(spineCalls.length, 'both text branches build from the spine').toBe(2)
+
+    // Scoped to the text INSIDE each `buildWriterPromptSpine({ … })`, not the whole function.
+    // A file-wide match would let one branch drop the argument while any unrelated object literal
+    // elsewhere kept the count at 2 — and would red on an unrelated `verifiedEvidence,` line.
+    const callBodies = [...body.matchAll(/buildWriterPromptSpine\(\{([\s\S]*?)\n {6}\}\)/g)].map((m) => m[1])
+    expect(callBodies.length, 'both spine calls parsed').toBe(2)
+    for (const [i, call] of callBodies.entries()) {
+      expect(
+        /^\s*verifiedEvidence,\s*$/m.test(call),
+        `spine call ${i + 1} does not pass verifiedEvidence`,
+      ).toBe(true)
+    }
+
     // …and it is built ONCE, above the branch, not copied into each.
     expect((body.match(/const verifiedEvidence =/g) ?? []).length).toBe(1)
+
+    // …and the spine interpolates it exactly once, so neither branch can render without it.
+    const spine = readFileSync(join(process.cwd(), 'src/lib/content/writer-prompt-spine.ts'), 'utf8')
+    expect((spine.match(/\$\{verifiedEvidence\}/g) ?? []).length).toBe(1)
   })
 
   it('actually interpolates the block into the prompt — merged is not shipped', () => {
     // The ENG-233 failure mode: the capability lands and does not act. Building `verifiedEvidence`
-    // and forgetting `${verifiedEvidence}` would pass every assertion above and change nothing.
+    // and never rendering it would pass every assertion above and change nothing.
+    //
+    // ENG-549 — built in the pipeline, rendered in the spine, so the check spans both files.
     expect(body).toMatch(/const verifiedEvidence =/)
-    expect(body).toMatch(/\$\{verifiedEvidence\}/)
-    // …and it must sit inside the free-form branch's own template, ahead of the lens block.
-    const built = body.indexOf('const verifiedEvidence =')
-    const used = body.indexOf('${verifiedEvidence}')
-    expect(built).toBeGreaterThan(-1)
-    expect(used).toBeGreaterThan(built)
+
+    const spine = readFileSync(join(process.cwd(), 'src/lib/content/writer-prompt-spine.ts'), 'utf8')
+    expect(spine).toMatch(/\$\{verifiedEvidence\}/)
+
+    // …and it must sit ahead of the lens block in the rendered prompt, as it did in the template.
+    const used = spine.indexOf('${verifiedEvidence}')
+    const lens = spine.indexOf('buildLensPromptBlock(lensMarkdown, writerConstraints)')
+    expect(used).toBeGreaterThan(-1)
+    expect(lens).toBeGreaterThan(used)
   })
 
   it('emits nothing when there are no verified excerpts', () => {

@@ -1,0 +1,174 @@
+/**
+ * ENG-535 — the ffmpeg argv and the probe parser, tested separately from executing anything.
+ *
+ * These are the settings that fail silently: a missing `+faststart` stalls Instagram's fetch on the
+ * moov atom, a pixel format other than `yuv420p` produces a file that plays in VLC and not on a
+ * phone, no `-maxrate` sails a 30 s reel past the storage bucket's 50 MB limit, and a probe that
+ * reports the STORED frame size classifies every phone-shot portrait clip as landscape.
+ */
+import { describe, expect, it } from 'vitest'
+import { REEL_HEIGHT, REEL_WIDTH, reelBandHeight } from '../reel-geometry'
+import {
+  OUTPUT_FPS,
+  OUTPUT_BUFSIZE,
+  OUTPUT_MAX_BITRATE,
+  PILLARBOX_COLOR,
+  buildFfmpegArgs,
+  parseProbeOutput,
+} from '../compose-seventy-thirty'
+
+const BAND = reelBandHeight(0.65)
+const base = {
+  clipPath: '/tmp/clip.mp4',
+  stillPath: '/tmp/still.png',
+  outPath: '/tmp/out.mp4',
+  durationSeconds: 24,
+  bandHeight: BAND,
+}
+
+/** Read one flag's value out of the argv — the args are a list, not a string, by design. */
+function flag(args: string[], name: string): string | undefined {
+  const index = args.indexOf(name)
+  return index >= 0 ? args[index + 1] : undefined
+}
+
+describe('buildFfmpegArgs', () => {
+  it('uses the band height it was GIVEN, never a second derivation', () => {
+    // The still is painted at one band height; re-deriving `round(1920 * ratio)` here is one
+    // rounding change away from a one-pixel seam nobody can find.
+    const odd = buildFfmpegArgs({ ...base, bandHeight: 1234, clipAspect: 1.777 })
+    expect(odd.geometry.bandHeight).toBe(1234)
+    expect(odd.geometry.clipBandHeight).toBe(REEL_HEIGHT - 1234)
+    expect(flag(odd.args, '-filter_complex')).toContain(`pad=${REEL_WIDTH}:${REEL_HEIGHT}:0:1234`)
+  })
+
+  it('cover-fits and centre-crops a landscape clip into the bottom band — no bars', () => {
+    const { args, geometry } = buildFfmpegArgs({ ...base, clipAspect: 16 / 9 })
+    const filter = flag(args, '-filter_complex')!
+    expect(filter).toContain(`scale=${REEL_WIDTH}:${geometry.clipBandHeight}:force_original_aspect_ratio=increase`)
+    expect(filter).toContain(`crop=${REEL_WIDTH}:${geometry.clipBandHeight}`)
+    // The pad that positions the clip is the ONLY pad on a landscape source.
+    expect(filter.match(/pad=/g)).toHaveLength(1)
+  })
+
+  it('fits a portrait clip by height and pillarboxes it on the ground colour', () => {
+    const { args, geometry } = buildFfmpegArgs({ ...base, clipAspect: 9 / 16 })
+    const filter = flag(args, '-filter_complex')!
+    expect(filter).toContain(`scale=-2:${geometry.clipBandHeight}`)
+    expect(filter).toContain(`pad=${REEL_WIDTH}:${geometry.clipBandHeight}:(ow-iw)/2:0:color=${PILLARBOX_COLOR}`)
+    expect(filter).not.toContain('force_original_aspect_ratio')
+  })
+
+  it('uses a workspace ground colour for both pads when one is given', () => {
+    const { args } = buildFfmpegArgs({ ...base, clipAspect: 9 / 16, groundColor: '#101820' })
+    const filter = flag(args, '-filter_complex')!
+    expect(filter).toContain('color=0x101820')
+    expect(filter).not.toContain(PILLARBOX_COLOR)
+  })
+
+  it('overlays the still across the whole frame, holding its single frame', () => {
+    const { args } = buildFfmpegArgs({ ...base, clipAspect: 1.5 })
+    expect(flag(args, '-filter_complex')).toContain('[bg][1:v]overlay=0:0:eof_action=repeat')
+  })
+
+  it('trims to the requested duration', () => {
+    const { args } = buildFfmpegArgs({ ...base, durationSeconds: 18.5, clipAspect: 1.777 })
+    expect(flag(args, '-t')).toBe('18.5')
+  })
+
+  it('encodes what a phone and Instagram can both play', () => {
+    const { args } = buildFfmpegArgs({ ...base, clipAspect: 1.777 })
+    expect(flag(args, '-c:v')).toBe('libx264')
+    expect(flag(args, '-pix_fmt')).toBe('yuv420p')
+    expect(flag(args, '-r')).toBe(String(OUTPUT_FPS))
+    expect(flag(args, '-c:a')).toBe('aac')
+    expect(flag(args, '-movflags')).toBe('+faststart')
+  })
+
+  it('caps the bitrate so a high-motion reel stays under the bucket limit', () => {
+    // 30s at 8 Mbit/s is ~30MB; the ai_videos bucket refuses over 50MB server-side, as a vendor
+    // error rather than a sentence anyone can act on.
+    const { args } = buildFfmpegArgs({ ...base, clipAspect: 1.777 })
+    expect(flag(args, '-maxrate')).toBe(OUTPUT_MAX_BITRATE)
+    expect(flag(args, '-bufsize')).toBe(OUTPUT_BUFSIZE)
+  })
+
+  it('keeps the clip\'s audio, optionally, so a silent source still composes', () => {
+    expect(buildFfmpegArgs({ ...base, clipAspect: 1.777 }).args).toContain('0:a?')
+  })
+
+  it('passes paths as argv entries, never interpolated into a command string', () => {
+    const nasty = "/tmp/a b; rm -rf ~/'.mp4"
+    const { args } = buildFfmpegArgs({ ...base, clipPath: nasty, clipAspect: 1.777 })
+    expect(args).toContain(nasty)
+    expect(args[args.indexOf('-i') + 1]).toBe(nasty)
+    expect(args.at(-1)).toBe(base.outPath)
+  })
+})
+
+describe('parseProbeOutput', () => {
+  // Real ffmpeg 6.0 banner text, from `ffmpeg -i` on a composed reel.
+  const banner = `Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '/tmp/out.mp4':
+  Duration: 00:00:24.03, start: 0.000000, bitrate: 1580 kb/s
+  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, progressive), 1080x1920 [SAR 1:1 DAR 9:16], 1448 kb/s, 30 fps, 30 tbr, 15360 tbn (default)
+  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, mono, fltp, 128 kb/s (default)`
+
+  it('reads duration, dimensions and the audio stream', () => {
+    const probed = parseProbeOutput(banner)
+    expect(probed.durationSeconds).toBeCloseTo(24.03, 2)
+    expect(probed.width).toBe(1080)
+    expect(probed.height).toBe(1920)
+    expect(probed.hasAudio).toBe(true)
+    expect(probed.rotationDegrees).toBeNull()
+  })
+
+  it('SWAPS the axes for a phone-portrait clip\'s rotation side-data', () => {
+    // A phone records a LANDSCAPE frame plus "rotate 90°". Reading the stored size classifies it
+    // landscape, cover-crops it into a 1.6:1 band, and decapitates whoever is talking — while the
+    // output still comes out upright, so it reads as bad framing rather than a parsing miss.
+    const phone = `  Duration: 00:00:19.02, start: 0.000000, bitrate: 12000 kb/s
+  Stream #0:0[0x1](und): Video: h264 (avc1 / 0x31637661), yuv420p(tv), 1920x1080, 11800 kb/s, 30 fps
+      Side data:
+        displaymatrix: rotation of -90.00 degrees`
+    const probed = parseProbeOutput(phone)
+    expect(probed.rotationDegrees).toBe(-90)
+    expect(probed.width).toBe(1080)
+    expect(probed.height).toBe(1920)
+    // …and that is what makes the compositor take the portrait branch.
+    expect((probed.width! / probed.height!) < 1).toBe(true)
+  })
+
+  it('swaps for 270 too, and leaves 180 alone', () => {
+    const make = (deg: number) => `  Stream #0:0: Video: h264, yuv420p, 1920x1080, 30 fps
+        displaymatrix: rotation of ${deg}.00 degrees`
+    expect(parseProbeOutput(make(270)).width).toBe(1080)
+    expect(parseProbeOutput(make(90)).width).toBe(1080)
+    expect(parseProbeOutput(make(180)).width).toBe(1920)
+    expect(parseProbeOutput(make(0)).width).toBe(1920)
+  })
+
+  it('reports no audio for a silent file rather than guessing', () => {
+    const silent = banner.split('\n').filter((line) => !line.includes('Audio:')).join('\n')
+    expect(parseProbeOutput(silent).hasAudio).toBe(false)
+  })
+
+  it('returns nulls for output that carries nothing — the refusal case', () => {
+    // ENOENT, a timeout, and a PNG handed in as a clip all arrive here as unparseable text. All
+    // three MUST come back as nulls, because `composeSeventyThirty` refuses on a null duration —
+    // treating "no duration" as "carry on" is what let a 3-second clip past a 10-second floor.
+    for (const text of [
+      'ffmpeg: No such file or directory',
+      '',
+      `Input #0, png_pipe, from '/tmp/still.png':\n  Stream #0:0: Video: png, rgba(pc), 1080x1920, 25 tbr`,
+    ]) {
+      const probed = parseProbeOutput(text)
+      expect(probed.durationSeconds).toBeNull()
+    }
+    // The PNG case is the subtle one: it HAS dimensions and no duration, so only the duration
+    // check stands between it and a composed "reel" made of one still frame.
+    const png = parseProbeOutput(`Input #0, png_pipe, from '/tmp/still.png':
+  Stream #0:0: Video: png, rgba(pc), 1080x1920, 25 tbr, 25 tbn`)
+    expect(png.width).toBe(1080)
+    expect(png.durationSeconds).toBeNull()
+  })
+})

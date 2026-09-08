@@ -1,0 +1,223 @@
+import { createHash } from 'node:crypto'
+import sharp from 'sharp'
+
+import {
+  callOpenRouterVision,
+  GEMINI_FLASH_LATEST_MODEL,
+  parseAIResponse,
+} from '@/lib/ai/openrouter'
+
+/**
+ * Destroy every human likeness in a STYLE/LAYOUT reference before it reaches an image model.
+ *
+ * ENG-422, reproduced on prod run 86c897a4 (2026-08-30): a Daman Markets webinar promo carrying
+ * Habib Akiki's face was passed as a `style` reference to `generateAiSlideImage`. The model drew a
+ * studio portrait OF HIM, that portrait was then filed as the slide's `content` reference, and the
+ * whole-slide prompt — which hard-requires preserving a CONTENT face exactly — faithfully rendered
+ * him onto a Malaysian refugee-policy story whose own body copy names a different person.
+ *
+ * The prompt already forbids reusing a reference's people. That instruction was never the operative
+ * rule at the seam where it mattered: by the final render the face was labelled CONTENT, and CONTENT
+ * is protected. The only place the likeness can actually be stopped is BEFORE the model sees it.
+ *
+ * This is the same rule ENG-409 already states over `personFreeGroundingCandidates` in
+ * `render-html-carousel.ts` — "handing a real face to an image model is asking it to reproduce a
+ * likeness". That filter was applied to researched photographs and not to brand references, which
+ * travel to the same `generateGraphicImage` call. This closes that half.
+ *
+ * Mosaic rather than blur or crop, deliberately:
+ *   - crop destroys the composition the reference exists to teach;
+ *   - a generative model can reconstruct a plausible face out of a blur;
+ *   - a mosaic removes the identity signal while leaving the subject's placement and scale intact,
+ *     so the reference still says "portrait here, this big" without saying whose.
+ */
+
+export interface ReferenceFaceBox {
+  /** Normalized 0..1, relative to the reference's own width/height. */
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface MaskedReference {
+  bytes: Buffer
+  mimeType: string
+  facesDetected: number
+  facesMasked: number
+  /** Vision was asked and could not answer. See the fail-open note on {@link maskReferenceFaces}. */
+  detectionFailed?: true
+}
+
+/** Blocks across the longest edge of a masked region. Low on purpose — this is not pixelation for
+ *  taste, it is identity destruction, and 6 blocks cannot carry a recognizable face. */
+const MOSAIC_BLOCKS = 6
+
+/** Vision boxes are approximate. Grow each one before masking so a tight box does not leave a
+ *  recognizable jaw, hairline or ear outside the mosaic. */
+const BOX_PADDING = 0.12
+
+/** Detection is a small structured read, not a generation. Kept well under the reference-fetch
+ *  budget so a slow vision call cannot dominate an image generation. */
+const DETECTION_TIMEOUT_MS = 20_000
+
+const DETECTION_PROMPT = `You locate human faces in an image.
+
+Return ONLY JSON: {"faces":[{"x":0.0,"y":0.0,"width":0.0,"height":0.0}]}
+
+Rules:
+- One entry per visible human face, including partial, blurred, small and background faces.
+- Coordinates are fractions of the image width/height, origin top-left. x/y is the top-left corner.
+- Cover the whole head — hair, jaw and ears — not just the eyes-to-chin area.
+- Include faces in logos, illustrations, drawings and photographs of screens.
+- Do NOT include: hands, bodies without a visible face, statues, or abstract shapes.
+- If there are no human faces, return {"faces":[]}.`
+
+/**
+ * Detections are memoized by content hash, and in-flight lookups are shared.
+ *
+ * A carousel renders its slides concurrently and every slide carries the SAME style reference, so
+ * without this a five-slide render pays for five identical vision calls that all start before any
+ * of them finishes. Process-local and unbounded by design: it lives for one render, not one deploy.
+ */
+const detectionCache = new Map<string, Promise<ReferenceFaceBox[]>>()
+
+/** Test seam. Production never clears this — the process is the lifetime. */
+export function __resetReferenceFaceCache(): void {
+  detectionCache.clear()
+}
+
+function isUsableBox(box: unknown): box is ReferenceFaceBox {
+  if (!box || typeof box !== 'object') return false
+  const { x, y, width, height } = box as Record<string, unknown>
+  return [x, y, width, height].every((v) => typeof v === 'number' && Number.isFinite(v))
+    && (width as number) > 0 && (height as number) > 0
+    && (x as number) < 1 && (y as number) < 1
+    && (x as number) + (width as number) > 0 && (y as number) + (height as number) > 0
+}
+
+export async function detectReferenceFaces(
+  bytes: Buffer,
+  mimeType: string,
+): Promise<ReferenceFaceBox[]> {
+  const key = createHash('sha256').update(bytes).digest('hex')
+  const cached = detectionCache.get(key)
+  if (cached) return cached
+
+  const pending = (async () => {
+    const raw = await callOpenRouterVision(
+      DETECTION_PROMPT,
+      [{ base64: bytes.toString('base64'), mimeType }],
+      'List every human face in this image.',
+      {
+        model: GEMINI_FLASH_LATEST_MODEL,
+        temperature: 0,
+        maxTokens: 1024,
+        timeout: DETECTION_TIMEOUT_MS,
+      },
+    )
+    const parsed = parseAIResponse(raw) as { faces?: unknown } | null
+    const faces = Array.isArray(parsed?.faces) ? parsed.faces : []
+    return faces.filter(isUsableBox)
+  })()
+
+  // Cache the PROMISE so concurrent slides share one call, but do not cache a failure — a transient
+  // vision outage must not disable masking for the rest of the process.
+  detectionCache.set(key, pending)
+  pending.catch(() => detectionCache.delete(key))
+  return pending
+}
+
+/**
+ * Re-encode the masked result, and do NOT default to PNG.
+ *
+ * Measured on the ENG-422 reference: a 549 KB source JPEG came back as a 4,319 KB PNG — 7.9x, and
+ * 5.7 MB once base64'd, over the ~4.5 MB a provider will accept. A mosaiced photograph has nothing
+ * lossless left worth preserving, so the only reason to emit PNG is transparency.
+ */
+async function encodeMasked(
+  pipeline: sharp.Sharp,
+  hasAlpha: boolean,
+): Promise<{ bytes: Buffer; mimeType: string }> {
+  return hasAlpha
+    ? { bytes: await pipeline.png().toBuffer(), mimeType: 'image/png' }
+    : { bytes: await pipeline.jpeg({ quality: 88, mozjpeg: true }).toBuffer(), mimeType: 'image/jpeg' }
+}
+
+export async function mosaicFaces(
+  bytes: Buffer,
+  boxes: ReferenceFaceBox[],
+  mimeType = 'image/png',
+): Promise<{ bytes: Buffer; mimeType: string }> {
+  if (boxes.length === 0) return { bytes, mimeType }
+  const meta = await sharp(bytes).metadata()
+  const imageWidth = meta.width ?? 0
+  const imageHeight = meta.height ?? 0
+  if (imageWidth < 2 || imageHeight < 2) return { bytes, mimeType }
+
+  const composites: sharp.OverlayOptions[] = []
+  for (const box of boxes) {
+    const padX = box.width * BOX_PADDING
+    const padY = box.height * BOX_PADDING
+    const left = Math.max(0, Math.round((box.x - padX) * imageWidth))
+    const top = Math.max(0, Math.round((box.y - padY) * imageHeight))
+    const width = Math.min(imageWidth - left, Math.round((box.width + padX * 2) * imageWidth))
+    const height = Math.min(imageHeight - top, Math.round((box.height + padY * 2) * imageHeight))
+    if (width < 2 || height < 2) continue
+
+    // Average down to a handful of cells, then blow those cells back up with no interpolation.
+    //
+    // TWO pipelines, not two chained `.resize()` calls: sharp REPLACES a pipeline's resize options
+    // when resize is called again, so chaining silently drops the downscale and returns the region
+    // at its original detail. That failure is invisible — the reference still gets composited and
+    // the trace still reports `faces_masked`, while an untouched face goes to the model.
+    const cells = await sharp(bytes)
+      .extract({ left, top, width, height })
+      .resize(MOSAIC_BLOCKS, MOSAIC_BLOCKS, { fit: 'fill' })
+      .png()
+      .toBuffer()
+    // `nearest` on the way back up, or sharp interpolates the cells into a blur.
+    const region = await sharp(cells)
+      .resize(width, height, { fit: 'fill', kernel: 'nearest' })
+      .png()
+      .toBuffer()
+    composites.push({ input: region, left, top })
+  }
+  if (composites.length === 0) return { bytes, mimeType }
+  return encodeMasked(sharp(bytes).composite(composites), Boolean(meta.hasAlpha))
+}
+
+/**
+ * Detect and mosaic every face in one reference.
+ *
+ * FAILS OPEN, and says so. When vision cannot answer, the reference is passed through unmasked with
+ * `detectionFailed` set rather than being dropped. Dropping would take every image generation down
+ * with an OpenRouter hiccup, and the pass-through is no worse than the behaviour this replaces —
+ * which never masked anything. The flag exists so "we did not check" is never mistaken for "there
+ * was no face"; it is recorded on the reference trace, not inferred from a zero count.
+ */
+export async function maskReferenceFaces(
+  bytes: Buffer,
+  mimeType: string,
+): Promise<MaskedReference> {
+  let boxes: ReferenceFaceBox[]
+  try {
+    boxes = await detectReferenceFaces(bytes, mimeType)
+  } catch {
+    return { bytes, mimeType, facesDetected: 0, facesMasked: 0, detectionFailed: true }
+  }
+  if (boxes.length === 0) return { bytes, mimeType, facesDetected: 0, facesMasked: 0 }
+
+  try {
+    const masked = await mosaicFaces(bytes, boxes, mimeType)
+    const changed = masked.bytes !== bytes
+    return {
+      bytes: masked.bytes,
+      mimeType: masked.mimeType,
+      facesDetected: boxes.length,
+      facesMasked: changed ? boxes.length : 0,
+    }
+  } catch {
+    return { bytes, mimeType, facesDetected: boxes.length, facesMasked: 0, detectionFailed: true }
+  }
+}

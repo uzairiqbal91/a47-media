@@ -40,6 +40,7 @@ import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { StudioVoiceSelection } from '@/lib/ai/voice-clones'
 import { voiceCloneConfigFromStoredRow } from '@/lib/ai/tts-provider'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 
@@ -150,6 +151,24 @@ function normalizeGenerationRequest(body: unknown): NormalizedGenerationRequest 
     generationId: typeof body.generationId === 'string' ? body.generationId : randomUUID(),
     legacyWithoutId: body.generationId === undefined,
   }
+}
+
+/**
+ * Who may synthesise with a cloned voice: the person who made it, or anyone who can reach the
+ * client workspace that owns it.
+ *
+ * Note this decides ACCESS only. The charge still lands on the caller (`user.id`) — a teammate
+ * previewing a client's voice spends their own credits, which is what the button on the Brand
+ * Setup screen tells them.
+ */
+async function mayUseClone(
+  clone: { publisher_id?: string | null; client_workspace_id?: string | null },
+  actorUserId: string,
+): Promise<boolean> {
+  if (clone.publisher_id === actorUserId) return true
+  if (!clone.client_workspace_id) return false
+  const access = await resolveWorkspaceActor(clone.client_workspace_id, actorUserId)
+  return access.ok
 }
 
 function generationFingerprint(text: string, selection: StudioVoiceSelection) {
@@ -335,17 +354,23 @@ export async function POST(request: NextRequest) {
       voiceId = stockVoice.id
       voiceLabel = stockVoice.label
     } else {
+      // ENG-481 PR 2 — a clone now has two possible owners. `publisher_id` is whoever recorded and
+      // paid for it; `client_workspace_id` is the CLIENT whose voice it is. Brand Setup lets any
+      // teammate hear a client's voice read a line, so the fence cannot be the creator alone —
+      // otherwise the voice Ken recorded is unplayable by everyone else on the account. The
+      // lifecycle arms stay in the query; ownership is decided below, so a caller-supplied id
+      // never joins a PostgREST filter string.
       const { data: clone, error: cloneError } = await serviceClient
         .from('cloned_voices')
-        .select('id, name, dashscope_voice_id, dashscope_model, provider_adapter')
+        .select('id, name, publisher_id, client_workspace_id, dashscope_voice_id, dashscope_model, provider_adapter')
         .eq('id', selection.cloneId)
-        .eq('publisher_id', user.id)
         .eq('status', 'ready')
         .not('dashscope_voice_id', 'is', null)
         .maybeSingle()
       const cloneVoice = voiceCloneConfigFromStoredRow(clone)
-      if (cloneError || !clone || !cloneVoice) {
-        if (cloneError) console.error('[ai-voice] owned clone lookup failed')
+      if (cloneError || !clone || !cloneVoice || !(await mayUseClone(clone, user.id))) {
+        if (cloneError) console.error('[ai-voice] clone lookup failed')
+        // Same 404 whether it is missing or not theirs: distinguishing them confirms an id exists.
         return NextResponse.json({ error: CLONE_UNAVAILABLE_ERROR }, { status: 404 })
       }
       resolvedVoice = cloneVoice
@@ -652,6 +677,7 @@ export async function GET() {
       // Belt-and-braces alongside RLS, matching the ai-avatars read path: the
       // filter is what keeps this correct if the policy is ever loosened.
       .eq('publisher_id', user.id)
+      .neq('status', 'failed')
       .order('created_at', { ascending: false })
       .limit(HISTORY_PAGE_SIZE)
     if (error) {

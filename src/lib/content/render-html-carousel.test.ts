@@ -9,7 +9,11 @@ import {
   selectCarouselSlideArchetype,
   unresolvedCarouselPhotoReason,
 } from './render-html-carousel'
-import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  referenceLedStyleProfile,
+  type CarouselStyleProfile,
+} from './carousel-style-profile'
 
 describe('buildAiImagePrompt', () => {
   it('uses the unmatched slide copy and reserves the HTML/CSS text region', () => {
@@ -201,6 +205,64 @@ describe('slide url contracts — position-aligned out, compacted to the DB', ()
     expect(SOURCE).toContain("contentAssetModel: 'gpt-image-2'")
     expect(SOURCE).toContain("contentAssetFallbackModels: ['seedream']")
     expect(SOURCE).toContain('fallbackModels: options.contentAssetFallbackModels')
+  })
+})
+
+/**
+ * ENG-476 — a slide with no real photograph is drawn as an ILLUSTRATION, not a fake photograph.
+ *
+ * When the matcher finds no photograph for a slide, the pipeline generates one. Until now it asked
+ * for "a text-free editorial news photograph", so the gap was filled with synthetic photorealism —
+ * generic AI stock at best, and at worst a fabricated depiction of a real event. On prod run
+ * b832690f the copy said "a green Ford Ranger" and the generated photograph showed a green SALOON
+ * CAR, directly beneath the reporting that names a pickup.
+ *
+ * Measured on that same slide, one variable changed: the photograph register drew a saloon car
+ * twice; the illustration register drew the pickup, with the cable coils the story describes. So
+ * illustration is not a concession — it was both more honest AND more accurate.
+ *
+ * Published newsroom policy points the same way. Deutsche Welle, VG and the Denver Post all refuse
+ * to generate photorealistic imagery while permitting illustration; AP requires AI imagery to be
+ * labelled and never presented as documentary evidence.
+ *
+ * A real photograph is untouched by any of this. The register only decides what a GENERATED image
+ * looks like, and generation only happens when the search for a real one came back empty.
+ */
+describe('buildAiImagePrompt — a generated image is an illustration, never a photograph', () => {
+  const base = {
+    position: 2,
+    total: 5,
+    articleTitle: 'Shots fired in car chase with cable thieves',
+    headline: 'Pursuit began on Kesas Highway',
+    body: 'Officers spotted suspected cable thieves in a green Ford Ranger.',
+    brandContext: 'Deep navy with gold accents.',
+  }
+
+  it('asks for an illustration and never for a photograph', () => {
+    const prompt = buildAiImagePrompt(base)
+
+    expect(prompt).toContain('ILLUSTRATION')
+    expect(prompt).toContain('not a photograph')
+    // The photograph lead is REPLACED. Leaving it in to be outvoted by a later line is how the
+    // register became whatever the model felt like — one slide came back photorealistic and another
+    // as flat silhouettes from this same function.
+    expect(prompt).not.toContain('editorial news photograph')
+  })
+
+  it('states the visual language rather than only forbidding photorealism', () => {
+    const prompt = buildAiImagePrompt(base)
+    expect(prompt).toContain('Flat vector-style shapes')
+    expect(prompt).toContain('no photorealistic texture')
+  })
+
+  it('still carries the slide copy, the text region and the identity policy', () => {
+    const prompt = buildAiImagePrompt({ ...base, protectedPersonNames: ['Fadil Marsus'] })
+
+    expect(prompt).toContain('Slide headline: Pursuit began on Kesas Highway')
+    expect(prompt).toContain('Slide meaning: Officers spotted suspected cable thieves')
+    expect(prompt).toContain('lower HTML/CSS text panel')
+    expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
+    expect(prompt).not.toContain('Fadil')
   })
 })
 
@@ -501,33 +563,52 @@ describe("an attachment silences the brand's saved LOOK but keeps its skeleton",
    */
   const source = readFileSync(resolve(__dirname, 'render-html-carousel.ts'), 'utf8')
 
+  /**
+   * These read the RULE, not the file it happens to live in. They used to slice the helper out of
+   * this module's source; when the helper moved to `carousel-style-profile.ts` (its only dependency
+   * is `DEFAULT_CAROUSEL_STYLE_PROFILE`, and the copy pipeline needs it without importing `sharp`),
+   * two of them failed on an empty slice and the third — a `not.toContain` — started passing
+   * against nothing at all. A behavioural assertion cannot rot that way.
+   */
+  const brandProfile: CarouselStyleProfile = {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    colors: { background: '#586435', foreground: '#ffffff', accent: '#000000' },
+    referenceSequence: [{ position: 1, archetypeId: 'brand-cover', slideClass: 'content' as const }],
+    slideArchetypes: [
+      { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0], id: 'brand-cover' },
+    ],
+    middle: {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle,
+      copyCapacity: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.middle.copyCapacity, bodyMaxWords: 30 },
+    },
+  }
+
   it('swaps the brand profile for the neutral one when a reference is attached', () => {
+    // The seam itself still lives here, and still gates on the sanitised attachment list.
     expect(source).toContain('referenceLedStyleProfile(brandStyleProfile)')
-    const helper = source.slice(
-      source.indexOf('function referenceLedStyleProfile('),
-      source.indexOf('export function buildAiReferencePayload('),
+    expect(source).toMatch(
+      /adHocReferences\.length > 0\s*\?\s*referenceLedStyleProfile\(brandStyleProfile\)\s*:\s*brandStyleProfile/,
     )
-    expect(helper).toContain('DEFAULT_CAROUSEL_STYLE_PROFILE')
+    // The olive green that painted over the operator's bright reference on staging 2026-08-30.
+    expect(referenceLedStyleProfile(brandProfile).colors)
+      .toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.colors)
   })
 
   it('carries the copy capacity across — the skeleton is not thrown away with the look', () => {
-    const helper = source.slice(
-      source.indexOf('function referenceLedStyleProfile('),
-      source.indexOf('export function buildAiReferencePayload('),
-    )
-    expect(helper).toContain('copyCapacity')
+    expect(referenceLedStyleProfile(brandProfile).middle.copyCapacity.bodyMaxWords).toBe(30)
   })
 
   it('does NOT carry the brand deck mapping across', () => {
     // referenceSequence / slideArchetypes anchor slides onto the brand's own reference deck.
     // Keeping them while rendering from a different reference is how one carousel wore two
     // different brand templates.
-    const helper = source.slice(
-      source.indexOf('function referenceLedStyleProfile('),
-      source.indexOf('export function buildAiReferencePayload('),
+    const swapped = referenceLedStyleProfile(brandProfile)
+    expect(swapped.referenceSequence).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.referenceSequence)
+    expect(swapped.slideArchetypes).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes)
+    expect(swapped.referenceSequence).not.toContainEqual(
+      expect.objectContaining({ archetypeId: 'brand-cover' }),
     )
-    expect(helper).not.toContain('referenceSequence')
-    expect(helper).not.toContain('slideArchetypes')
+    expect(swapped.slideArchetypes.map((a) => a.id)).not.toContain('brand-cover')
   })
 
   it('tells the prompt this render is reference-led, at both construction sites', () => {

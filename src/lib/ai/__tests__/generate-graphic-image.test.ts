@@ -32,6 +32,18 @@ vi.mock('@/lib/ai/seedream', async (orig) => {
   return { ...actual, generateSingleImage: (...a: unknown[]) => seedreamMock(...a) }
 })
 
+const maskMock = vi.fn()
+vi.mock('@/lib/ai/mask-reference-faces', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/mask-reference-faces')>()
+  return { ...actual, maskReferenceFaces: (...a: unknown[]) => maskMock(...a) }
+})
+
+const describeMock = vi.fn()
+vi.mock('@/lib/ai/describe-style-reference', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/describe-style-reference')>()
+  return { ...actual, describeStyleReference: (...a: unknown[]) => describeMock(...a) }
+})
+
 const safeFetchMock = vi.fn()
 vi.mock('@/lib/net/safe-fetch', async (orig) => {
   const actual = await orig<typeof import('@/lib/net/safe-fetch')>()
@@ -57,6 +69,13 @@ beforeEach(() => {
   imageGenMock.mockResolvedValue(imageOk())
   geminiImageGenMock.mockResolvedValue(imageOk())
   seedreamMock.mockResolvedValue({ tempUrl: 'https://cdn.example/out.png' })
+  maskMock.mockImplementation(async (bytes: Buffer, mimeType: string) =>
+    ({ bytes, mimeType, facesDetected: 0, facesMasked: 0 }))
+  describeMock.mockResolvedValue({
+    summary: 'STYLE, DESCRIBED — this is what to take from the STYLE reference:\n- Palette: #E8452C',
+    palette: ['#E8452C'], typography: '', composition: '', treatment: '',
+    excludedSubjects: ['Petronas Towers'],
+  })
   safeFetchMock.mockImplementation(async () =>
     new Response(new Uint8Array(Buffer.from(PNG_B64, 'base64')) as unknown as BodyInit, {
       headers: { 'content-type': 'image/png' },
@@ -274,7 +293,16 @@ describe('the style reference reaches whichever rung runs', () => {
     expect(opts.referenceImageBase64s).toBeUndefined()
   })
 
-  it('Seedream gets reference URLs, not base64 — its own contract', async () => {
+  /**
+   * ENG-422. Seedream used to receive `refUrls` verbatim and let BytePlus fetch them, which meant
+   * this rung never ran `inlineReferences` and therefore never ran face masking. The carousel's
+   * Stage-1 content asset is pinned to Seedream, so the step that DRAWS the photograph was the one
+   * step with no protection.
+   *
+   * BytePlus accepts a `data:` URI in the same field (probed 2026-08-31, Lite, 697 KB, 25.7s), so
+   * the rung now carries the same masked bytes as every other. The original URLs must NOT appear.
+   */
+  it('Seedream receives the masked bytes as data URIs, never the original URLs', async () => {
     imageGenMock.mockRejectedValue(new Error('gateway down'))
     geminiImageGenMock.mockRejectedValue(new Error('Gemini unavailable'))
     const result = await generateGraphicImage({
@@ -282,13 +310,45 @@ describe('the style reference reaches whichever rung runs', () => {
       referenceImageUrls: refs,
       referenceLabels: ['content'],
     })
-    expect(seedreamMock.mock.calls[0][4]).toEqual(refs)
+
+    const sent = seedreamMock.mock.calls[0][4] as string[]
+    expect(sent).toHaveLength(1)
+    expect(sent[0].startsWith('data:image/')).toBe(true)
+    expect(sent).not.toContain(refs[0])
     expect(result.referenceTrace).toEqual([expect.objectContaining({
       index: 0,
       label: 'content',
       host: 'storage.example',
-      status: 'submitted_by_url',
+      status: 'loaded',
     })])
+  })
+
+  /**
+   * The defect this closes is not "Seedream is unmasked" but "masking depends on which provider
+   * answered". A ladder that falls through mid-render must not quietly drop the safeguard, and it
+   * fails over precisely when the system is under load.
+   */
+  it('a fallback from GPT to Seedream still masks the style reference', async () => {
+    maskMock.mockResolvedValue({
+      bytes: Buffer.from('masked-style-bytes'),
+      mimeType: 'image/jpeg',
+      facesDetected: 1,
+      facesMasked: 1,
+    })
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    geminiImageGenMock.mockRejectedValue(new Error('Gemini unavailable'))
+
+    const result = await generateGraphicImage({
+      prompt: 'a doodle',
+      referenceImageUrls: refs,
+      referenceLabels: ['style'],
+    })
+
+    expect(result.model).toBe('seedream')
+    expect(maskMock).toHaveBeenCalledTimes(1)
+    const sent = seedreamMock.mock.calls[0][4] as string[]
+    expect(sent[0]).toBe(`data:image/jpeg;base64,${Buffer.from('masked-style-bytes').toString('base64')}`)
+    expect(result.referenceTrace[0]).toMatchObject({ facesMasked: 1, status: 'loaded' })
   })
 })
 
@@ -354,5 +414,142 @@ describe('the ladder cannot outlive its caller', () => {
       generateGraphicImage({ prompt: 'a doodle', budgetMs: 21_000 }),
     ).rejects.toThrow(/out of time budget/)
     expect(seedreamMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-422 — the role gate on face masking.
+ *
+ * Reproduced on prod run 86c897a4: a brand style reference carrying a real person's face was handed
+ * to this function, the model drew that person, and the resulting portrait was promoted to the next
+ * stage's CONTENT slot where the prompt hard-requires preserving a face exactly. The likeness can
+ * only be stopped here, before the model sees it.
+ *
+ * Both directions are asserted. Masking a `content` reference would be its own defect — it would
+ * destroy the story subject the caller is asking to preserve — so "does not mask" is a real
+ * requirement, not the absence of one.
+ */
+describe('ENG-422 — faces are masked out of style references only', () => {
+  it('masks a style reference and records the count on the trace', async () => {
+    maskMock.mockResolvedValue({
+      bytes: Buffer.from('masked-bytes'),
+      mimeType: 'image/png',
+      facesDetected: 2,
+      facesMasked: 2,
+    })
+    const result = await generateGraphicImage({
+      prompt: 'a doodle',
+      referenceImageUrls: ['https://cdn.example/brand.png'],
+      referenceLabels: ['style'],
+    })
+    expect(maskMock).toHaveBeenCalledTimes(1)
+    expect(result.referenceTrace[0]).toMatchObject({
+      label: 'style', status: 'loaded', facesDetected: 2, facesMasked: 2,
+    })
+    expect(result.referenceTrace[0].faceScanFailed).toBeUndefined()
+  })
+
+  it('leaves a content reference alone — masking the story subject would be the bug', async () => {
+    const result = await generateGraphicImage({
+      prompt: 'a doodle',
+      referenceImageUrls: ['https://cdn.example/subject.png'],
+      referenceLabels: ['content'],
+    })
+    expect(maskMock).not.toHaveBeenCalled()
+    expect(result.referenceTrace[0].facesMasked).toBeUndefined()
+  })
+
+  it('leaves a logo and an unlabelled reference alone', async () => {
+    await generateGraphicImage({
+      prompt: 'a doodle',
+      referenceImageUrls: ['https://cdn.example/logo.png', 'https://cdn.example/adhoc.png'],
+      referenceLabels: ['logo'],
+    })
+    expect(maskMock).not.toHaveBeenCalled()
+  })
+
+  it('flags an unchecked reference instead of letting a zero count imply "no face"', async () => {
+    maskMock.mockResolvedValue({
+      bytes: Buffer.from('unchanged'),
+      mimeType: 'image/png',
+      facesDetected: 0,
+      facesMasked: 0,
+      detectionFailed: true,
+    })
+    const result = await generateGraphicImage({
+      prompt: 'a doodle',
+      referenceImageUrls: ['https://cdn.example/brand.png'],
+      referenceLabels: ['style'],
+    })
+    expect(result.referenceTrace[0].faceScanFailed).toBe(true)
+  })
+})
+
+
+/**
+ * ENG-527 — a STYLE reference must contribute visual language, never subject matter.
+ *
+ * Reproduced 2026-09-04: a Merdeka collage attached as the style reference for a story about an
+ * American UFC fighter put Kuala Lumpur landmarks onto the slide in 5 of 6 generations. Describing
+ * the reference in words is only worth anything if the description actually reaches the model, and
+ * a wiring that silently does nothing looks identical to one that works.
+ */
+describe('ENG-527 — the style description reaches the model, and only when asked', () => {
+  const withStyleRef = {
+    prompt: 'draw a slide',
+    referenceImageUrls: ['https://cdn.example/style.png'],
+    referenceLabels: ['style'],
+  }
+
+  it('does NOT describe by default — every other caller is unchanged', async () => {
+    await generateGraphicImage(withStyleRef)
+    expect(describeMock).not.toHaveBeenCalled()
+    expect(imageGenMock.mock.calls[0][0]).toBe('draw a slide')
+  })
+
+  it('appends the description to the prompt the model receives', async () => {
+    await generateGraphicImage({ ...withStyleRef, describeStyleReferences: true })
+    const sent = imageGenMock.mock.calls[0][0] as string
+    expect(sent).toContain('draw a slide')
+    expect(sent).toContain('STYLE, DESCRIBED')
+    expect(sent).toContain('#E8452C')
+    // The caller keeps the last word on structure: the description follows, never precedes.
+    expect(sent.indexOf('draw a slide')).toBeLessThan(sent.indexOf('STYLE, DESCRIBED'))
+  })
+
+  it('describes only style/layout roles, never content or logo', async () => {
+    await generateGraphicImage({
+      prompt: 'draw a slide',
+      referenceImageUrls: ['https://cdn.example/content.png', 'https://cdn.example/logo.png'],
+      referenceLabels: ['content', 'logo'],
+      describeStyleReferences: true,
+    })
+    expect(describeMock).not.toHaveBeenCalled()
+  })
+
+  it('records on the trace that the reference was described', async () => {
+    const r = await generateGraphicImage({ ...withStyleRef, describeStyleReferences: true })
+    expect(r.referenceTrace[0]).toMatchObject({ label: 'style', styleDescribed: true })
+  })
+
+  it('carries on undescribed when the describer fails, and says so on the trace', async () => {
+    describeMock.mockResolvedValue({
+      summary: '', palette: [], typography: '', composition: '', treatment: '',
+      excludedSubjects: [], descriptionFailed: true,
+    })
+    const r = await generateGraphicImage({ ...withStyleRef, describeStyleReferences: true })
+    expect(imageGenMock.mock.calls[0][0]).toBe('draw a slide')
+    expect(r.referenceTrace[0]).toMatchObject({ styleDescribed: false, styleDescriptionFailed: true })
+  })
+
+  it('sends the SAME described prompt to a fallback rung as to the primary', async () => {
+    imageGenMock.mockRejectedValueOnce(new Error('gpt down'))
+    await generateGraphicImage({
+      ...withStyleRef,
+      model: 'gpt-image-2',
+      fallbackModels: ['nano-banana-pro'],
+      describeStyleReferences: true,
+    })
+    expect(geminiImageGenMock.mock.calls[0][0]).toContain('STYLE, DESCRIBED')
   })
 })

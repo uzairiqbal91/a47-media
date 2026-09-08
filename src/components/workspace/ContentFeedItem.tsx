@@ -4,6 +4,62 @@ import React from 'react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
+
+/**
+ * What the empty picture slot SAYS — ENG-475.
+ *
+ * The slot itself is unchanged; only its label is. Before this, a carousel with no pictures showed
+ * its format name whether it was two minutes into a healthy render, twenty minutes into a slow one,
+ * or permanently dead — three states, one word, and the operator's only recourse was a reload.
+ *
+ * The format name stays the fallback for everything else on the feed, and for a carousel whose
+ * state has not been answered yet. Silence about a state we do not know is honest; the bug was
+ * silence about states we did.
+ */
+export function renderPlaceholderLabel(
+  item: Pick<FeedItem, 'hasCarousel' | 'renderState'>,
+  fallback: string,
+): { label: string; failed: boolean } {
+  const chip = renderStateChip(item)
+  return chip ? { label: chip.label, failed: chip.failed } : { label: fallback, failed: false }
+}
+
+/**
+ * The render state as a CHIP, shown beside the format badge whether or not there is a thumbnail.
+ *
+ * The picture slot alone was not enough, and the reason is easy to miss: a carousel mid-render
+ * usually DOES have a thumbnail. The feed's chain falls back to the scraped article image, so the
+ * card draws that photo, takes the image branch, and the placeholder label — the only thing saying
+ * a render was happening — never rendered at all. The operator saw a finished-looking card with
+ * someone else's photo on it and no indication anything was still running.
+ *
+ * So the state lives in the badge row, which always renders. The placeholder keeps the same words
+ * for the case where there is genuinely nothing to show.
+ *
+ * Returns null when there is nothing to say: a non-carousel, a state not yet answered, or a
+ * finished render. A chip on a finished piece is noise, and noise is what gets ignored.
+ */
+export function renderStateChip(
+  item: Pick<FeedItem, 'hasCarousel' | 'renderState'>,
+): { label: string; failed: boolean } | null {
+  const state = item.renderState
+  if (!item.hasCarousel || !state) return null
+  if (state.state === 'rendering') {
+    // "3/5" only when the structure declared a count. A bare "Drawing" beats an invented
+    // denominator — a wrong number reads as progress that is not happening.
+    //
+    // "0 of 5" wrapped to two lines and pushed the whole card header down, so the count is written
+    // as a fraction and the chip is `whitespace-nowrap` at both render sites.
+    const progress =
+      state.expectedSlides && state.expectedSlides > 0
+        ? ` ${state.renderedSlides}/${state.expectedSlides}`
+        : ''
+    return { label: `Drawing${progress}`, failed: false }
+  }
+  if (state.state === 'failed') return { label: 'Render failed', failed: true }
+  return null
+}
 
 export interface FeedItem {
   id: string
@@ -15,6 +71,14 @@ export interface FeedItem {
   format: string
   formatName: string
   reviewStatus: string
+  /**
+   * ENG-552 item 3 — LIVE on a social account, which `reviewStatus` does not say.
+   *
+   * `null` means "not checked on this request", not "no". Only the Published filter resolves it, so
+   * the ordinary feed renders `reviewStatus` exactly as before rather than claiming a piece is
+   * unpublished on the strength of a lookup that never ran.
+   */
+  sociallyPublished?: boolean | null
   reviewedBy: string | null
   reviewedAt: string | null
   rejectionReason: string | null
@@ -31,6 +95,12 @@ export interface FeedItem {
   videoStatus?: string | null
   /** Feed triage (U14/R21): true when this draft was produced by an automation run. */
   fromAutomation?: boolean
+  /**
+   * ENG-497 — the chat session whose run produced this piece, or null for a piece with no
+   * conversation behind it (an unattended automation). Read by the Chat+Feed panel to mark the
+   * pieces the open chat made; the Content Library has no chat to compare against and ignores it.
+   */
+  conversationId?: string | null
   /** Who produced this piece (R4) — the run's publisher. Null when unresolvable (deleted
    *  account, legacy row): the card then renders without a creator label. */
   creator?: { id: string; name: string; avatarUrl: string | null } | null
@@ -42,6 +112,18 @@ export interface FeedItem {
   graphicStatus?: string | null
   /** Why the render failed, shown on the failed card so the operator knows what to do next. */
   graphicError?: string | null
+  /**
+   * ENG-475 — what `content_render_variants` says about this CAROUSEL's pictures.
+   *
+   * The sibling of `graphicStatus`, for the format that never had one. A graphic's queue state was
+   * always readable from `runs.status`; a carousel's never was, because a carousel run flips
+   * straight to `completed` and renders afterwards. So the card inferred "still rendering" from
+   * "carousel with no images" plus a clock, and could not tell a slow render from a dead one.
+   *
+   * Undefined until the poll answers, which is NOT the same as "no render": an undefined state
+   * draws exactly the placeholder it drew before.
+   */
+  renderState?: FeedRenderStatus
   /** ENG-179 R9: the social caption. Present from the moment the copy lands, before any picture. */
   caption?: string | null
   /**
@@ -106,6 +188,14 @@ interface ContentFeedItemProps {
   isActioning?: boolean
   /** 'list' = horizontal row (default); 'grid' = vertical card with the thumbnail on top. */
   variant?: 'list' | 'grid'
+  /**
+   * ENG-497 — this piece came out of the chat open beside the feed.
+   *
+   * Passed rather than derived from `item.conversationId` because only the caller knows which chat
+   * is open, and the Content Library has no chat at all. A card must never claim "this chat" on a
+   * surface where there isn't one.
+   */
+  fromThisChat?: boolean
   /** ENG-179 R7: re-enqueue a failed graphic's render. */
   onRetryGraphic?: (id: string) => void
   /** True while THIS card's retry request is in flight — the control disables so a double-click
@@ -378,7 +468,11 @@ function ItemActions({
           Approve
         </Button>
       )}
-      {item.reviewStatus === 'approved' && onPublish && (
+      {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. A routine-published piece
+          stays `approved` in the column, so the card said "Published" (from `displayStatus`) with a
+          live Publish button beside it — and pressing it would have flipped `review_status` to
+          `published`, creating the third writer for one fact that this unit exists to avoid. */}
+      {item.reviewStatus === 'approved' && item.sociallyPublished !== true && onPublish && (
         <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
           Publish
         </Button>
@@ -391,6 +485,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   item,
   workspaceId,
   regulated,
+  fromThisChat,
   onApprove,
   onReject,
   onPublish,
@@ -402,8 +497,13 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
-  const statusLabel = STATUS_LABELS[item.reviewStatus] ?? STATUS_LABELS.draft
-  const borderStyle = BORDER_STYLES[item.reviewStatus] ?? ''
+  // ENG-552 item 3. No social publish surface writes `review_status = 'published'` — a piece the
+  // routine posted to Instagram stays `approved`, and the card said "Approved" while it was live on
+  // the client's account. The decision was not to start flipping that column (it would be a THIRD
+  // writer for one fact), so the CARD reads the social record instead.
+  const displayStatus = item.sociallyPublished === true ? 'published' : item.reviewStatus
+  const statusLabel = STATUS_LABELS[displayStatus] ?? STATUS_LABELS.draft
+  const borderStyle = BORDER_STYLES[displayStatus] ?? ''
   const graphicState = onRetryGraphic ? (
     <GraphicRenderState item={item} onRetry={onRetryGraphic} retrying={!!isRetryingGraphic} />
   ) : null
@@ -418,6 +518,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
       <div
         className={cn(
           'bg-card rounded-2xl border border-black/10 overflow-hidden flex flex-col transition-all hover:border-black/20',
+          fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
           borderStyle
         )}
       >
@@ -427,9 +528,19 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <img src={item.thumbnailUrl} alt="" loading="lazy" className="w-full aspect-[4/3] object-cover" />
           ) : (
             <div className="w-full aspect-[4/3] bg-muted flex items-center justify-center">
-              <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">
-                {badge.label}
-              </span>
+              {(() => {
+                const slot = renderPlaceholderLabel(item, badge.label)
+                return (
+                  <span
+                    className={cn(
+                      'text-[11px] font-medium uppercase tracking-wide',
+                      slot.failed ? 'text-destructive' : 'text-muted-foreground',
+                    )}
+                  >
+                    {slot.label}
+                  </span>
+                )
+              })()}
             </div>
           )}
           <div className="p-3">
@@ -437,6 +548,27 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
               <span className={cn('inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold', badge.className)}>
                 {badge.label}
               </span>
+              {(() => {
+                const chip = renderStateChip(item)
+                if (!chip) return null
+                return (
+                  <span
+                    className={cn(
+                      'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
+                      chip.failed
+                        ? 'bg-destructive/10 text-destructive'
+                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                    )}
+                  >
+                    {chip.label}
+                  </span>
+                )
+              })()}
+              {fromThisChat && (
+                <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/15 text-primary">
+                  From this chat
+                </span>
+              )}
               {item.fromAutomation && (
                 <span
                   className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
@@ -473,6 +605,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
     <div
       className={cn(
         'bg-card rounded-2xl border border-black/10 p-4 transition-all',
+        fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
         borderStyle
       )}
     >
@@ -494,10 +627,20 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
           />
         ) : (
-          <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
-            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">
-              {badge.label}
-            </span>
+          <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center p-1">
+            {(() => {
+              const slot = renderPlaceholderLabel(item, badge.label)
+              return (
+                <span
+                  className={cn(
+                    'text-[10px] font-medium uppercase tracking-wide text-center leading-tight',
+                    slot.failed ? 'text-destructive' : 'text-muted-foreground',
+                  )}
+                >
+                  {slot.label}
+                </span>
+              )
+            })()}
           </div>
         )}
 
@@ -511,6 +654,27 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           >
             {badge.label}
           </span>
+          {(() => {
+            const chip = renderStateChip(item)
+            if (!chip) return null
+            return (
+              <span
+                className={cn(
+                  'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
+                  chip.failed
+                    ? 'bg-destructive/10 text-destructive'
+                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                )}
+              >
+                {chip.label}
+              </span>
+            )
+          })()}
+          {fromThisChat && (
+            <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/15 text-primary">
+              From this chat
+            </span>
+          )}
           {item.fromAutomation && (
             <span
               className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"

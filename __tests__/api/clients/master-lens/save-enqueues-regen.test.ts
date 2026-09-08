@@ -134,15 +134,28 @@ describe('a Master Lens save enqueues the lens-saved workflow', () => {
     })
   })
 
-  it('carries the workspace liveness read BEFORE any write', async () => {
-    // The workflow promotes first, and promotion writes `onboarding_status`. Re-reading that
-    // column inside the workflow to decide whether to promote is the unsatisfiable-gate shape.
+  it('ENG-481 round 2: a LIVE save is a held draft — no carry of is_definitive, and NO rebuild', async () => {
+    // Andre, after editing a live client's voice and watching the rules change before he had run
+    // the review: "if I have not done the Lens review, then nothing should change." The liveness
+    // is still read from the session row BEFORE any write (the ENG-238 shape), and now decides
+    // two things: the RPC does not carry `is_definitive`, and nothing is enqueued — promotion and
+    // the rebuild happen when the review is applied or a staffer applies without one.
     arrange('onboarded')
 
     await POST(buildRequest({ master_lens_md: FULL_MD, expected_version: 7 }), PARAMS)
 
+    expect(vi.mocked(saveMasterLens).mock.calls[0][1]).toMatchObject({ carryDefinitive: false })
+    expect(enqueueGuidelineRegen).not.toHaveBeenCalled()
+  })
+
+  it('an onboarding save still carries is_definitive and still rebuilds', async () => {
+    arrange('onboarding')
+
+    await POST(buildRequest({ master_lens_md: FULL_MD, expected_version: 7 }), PARAMS)
+
+    expect(vi.mocked(saveMasterLens).mock.calls[0][1]).toMatchObject({ carryDefinitive: true })
     expect(vi.mocked(enqueueGuidelineRegen).mock.calls[0][0]).toMatchObject({
-      savedFromLiveWorkspace: true,
+      savedFromLiveWorkspace: false,
     })
   })
 

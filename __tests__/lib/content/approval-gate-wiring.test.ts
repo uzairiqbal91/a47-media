@@ -94,8 +94,14 @@ import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
  * Post for Me route and satisfies the LinkedIn image routes.
  */
 /** Every route the behavioral cases below actually drive. */
+// ENG-536 — `/api/social/post` is still driven behaviourally below, but the file that submits to
+// Post for Me is now `src/lib/social/publish-headless.ts`: the route authenticates and delegates
+// the whole gate stack so the ENG-529 daily-routine cron can run the identical stack with no
+// browser session. Discovery follows the `createPost` call, so this list names the file that makes
+// it. The behavioural test still enters through the route, which is what proves the delegation
+// carries the approval gate rather than dropping it.
 const COVERED_ROUTES = [
-  'social/post/route.ts',
+  'src/lib/social/publish-headless.ts',
   'linkedin/post-text/route.ts',
   'linkedin/post-image/route.ts',
   'linkedin/post-multi-image/route.ts',
@@ -257,12 +263,20 @@ describe('the behavioral suite covers every platform-submitting route', () => {
         return e.name === 'route.ts' ? [full] : []
       })
 
-    const discovered = walk(API_ROOT)
+    // A submitter no longer has to be a route file — see the note on COVERED_ROUTES.
+    const LIBRARY_SUBMITTERS = [path.join(process.cwd(), 'src/lib/social/publish-headless.ts')]
+
+    const discovered = [...walk(API_ROOT), ...LIBRARY_SUBMITTERS]
       .filter((f) => {
         const src = fs.readFileSync(f, 'utf8')
         return MARKERS.some((m) => m.test(src))
       })
-      .map((f) => path.relative(API_ROOT, f).replace(/\\/g, '/'))
+      .map((f) =>
+        (f.startsWith(API_ROOT)
+          ? path.relative(API_ROOT, f)
+          : path.relative(process.cwd(), f)
+        ).replace(/\\/g, '/'),
+      )
       .sort()
 
     expect(discovered).toEqual(COVERED_ROUTES.slice().sort())

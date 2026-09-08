@@ -1,0 +1,38 @@
+import { canonicalizeLibraryTimestamp } from './query'
+import type { MediaLibraryItem, MediaMetadata, MediaType } from './types'
+import { getStockVoice, getVoiceModel } from '@/lib/ai/ai-voice-models'
+import { VOICE_CLONE_MODEL_BY_ADAPTER } from '@/lib/ai/voice-clones'
+
+const title = (value: unknown, fallback: string) => {
+  const text = typeof value === 'string' && value.trim() ? value.trim() : fallback
+  return text.length > 78 ? `${text.slice(0, 77)}…` : text
+}
+const base = (type: MediaType, row: Record<string, unknown>, metadata: MediaMetadata | null, fallback: string, mediaUrl: string | null): MediaLibraryItem => ({
+  key: `${type}:${row.id}`, id: String(row.id), type, title: title(metadata?.display_name, fallback),
+  createdAt: canonicalizeLibraryTimestamp(String(row.created_at)) ?? String(row.created_at), status: String(row.status), refunded: row.credits_refunded === true,
+  isFavorite: metadata?.is_favorite === true, mediaUrl, durationSeconds: typeof row.duration_sec === 'number' ? row.duration_sec : null,
+  prompt: typeof row.prompt === 'string' ? row.prompt : typeof row.input_text === 'string' ? row.input_text : null,
+  model: typeof row.model === 'string' ? row.model : null,
+})
+export const normalizeImage = (row: Record<string, unknown>, metadata: MediaMetadata | null) => base('image', row, metadata, String(row.prompt ?? 'Untitled image'), typeof row.image_url === 'string' ? row.image_url : null)
+export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMetadata | null) => ({ ...base('video', row, metadata, String(row.prompt ?? 'Untitled video'), typeof row.video_url === 'string' ? row.video_url : null), provider: typeof row.provider === 'string' ? row.provider : null, queuePosition: typeof row.queue_position === 'number' ? row.queue_position : null, errorMessage: typeof row.error_message === 'string' ? row.error_message : null, negativePrompt: typeof row.negative_prompt === 'string' ? row.negative_prompt : null, videoOptions: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : null })
+export const normalizeVoice = (row: Record<string, unknown>, metadata: MediaMetadata | null, signedUrl: string | null) => {
+  const item = base('voice', row, metadata, String(row.input_text ?? 'Untitled voiceover'), signedUrl)
+  const modelId = typeof row.model === 'string' ? row.model : ''
+  const voiceId = typeof row.voice_id === 'string' ? row.voice_id : ''
+  const configuredModel = getVoiceModel(modelId)
+  const isCloneModel = Object.values(VOICE_CLONE_MODEL_BY_ADAPTER).includes(modelId as (typeof VOICE_CLONE_MODEL_BY_ADAPTER)[keyof typeof VOICE_CLONE_MODEL_BY_ADAPTER])
+  const savedVoiceLabel = typeof row.voice_label === 'string' && row.voice_label.trim() ? row.voice_label.trim() : null
+
+  return {
+    ...item,
+    errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
+    modelLabel: configuredModel?.name ?? (isCloneModel ? 'Qwen Voice Clone' : 'Voice model'),
+    provider: configuredModel?.provider ?? (isCloneModel ? 'qwen' : null),
+    voiceLabel: savedVoiceLabel ?? getStockVoice(modelId, voiceId)?.label ?? 'Legacy voice',
+  }
+}
+export const mergeMediaItems = (items: MediaLibraryItem[], sort: 'newest' | 'oldest' = 'newest') => [...items].sort((a, b) => {
+  const date = a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+  return sort === 'newest' ? -date : date
+})

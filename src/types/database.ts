@@ -32,7 +32,7 @@ export interface UserPreferences {
  * A `social_connections` row.
  *
  * Client surfaces select only the public columns (see use-social-connections.ts
- * and IntegrationsTab.tsx), so the server-only fields are optional here rather
+ * and WorkspaceConnectors.tsx), so the server-only fields are optional here rather
  * than forcing every browser query to over-select. `postforme_account_id` in
  * particular is a provider identifier that must not reach the browser.
  */
@@ -86,6 +86,7 @@ export interface CreditTransaction {
   stripe_payment_id: string | null
   balance_after: number
   created_at: string
+  media_request_id?: string | null
 }
 
 export interface Lens {
@@ -806,12 +807,38 @@ export interface AutomationWithRelations extends Automation {
 // NOTIFICATION TYPE DEFINITIONS
 // ============================================
 
-export type NotificationType = 'automation_complete' | 'automation_failed' | 'system'
+/**
+ * ⚠ Mirrors the `notifications_type_check` CHECK constraint. The four `morning_card_*` /
+ * `weekly_review_ready` types were added by `supabase/migrations/20260905_01_editorial_routines.sql`
+ * (ENG-531); a type present here but absent from that constraint is rejected at insert with 23514,
+ * and `notifyRoutine` is best-effort and swallows its own errors — so the notification would simply
+ * never appear and nothing would say why.
+ */
+export type NotificationType =
+  | 'automation_complete'
+  | 'automation_failed'
+  | 'system'
+  /** ENG-529 U1: the morning card is live and answerable. Deep link in `preview_data.href`. */
+  | 'morning_card_ready'
+  /** The day's decisions are locked — by the client, or by the 11:00 silence sweep. */
+  | 'morning_card_confirmed'
+  /** At least one effective piece was HELD rather than queued (risk flag on silence, or the cap). */
+  | 'morning_card_held'
+  | 'weekly_review_ready'
 
 export interface NotificationPreview {
   article_title?: string
   format?: string
   content_preview?: string
+  /**
+   * ENG-529 U1: the in-product deep link the notification bell renders — e.g. `/w/<ws>/today`.
+   * Declared here rather than cast at the render site, because the bell is the ONLY delivery
+   * channel the morning card has (D7: no WhatsApp, no email) and a link nothing can read is a card
+   * nobody opens.
+   */
+  href?: string
+  /** The `daily_plans` row this notification is about, so a surface need not parse `href`. */
+  plan_id?: string | null
 }
 
 export interface Notification {
@@ -994,6 +1021,404 @@ export interface CarouselTemplate {
   layer_config?: Record<string, any>
   updated_at?: string
 }
+
+// ============================================
+// DAILY EDITORIAL ROUTINE (ENG-529 U1 / ENG-531)
+// ============================================
+
+/**
+ * Hand-authored rather than generated: `supabase/migrations/20260905_01_editorial_routines.sql`
+ * has not been applied yet, so the generated `Database` block below does not know these tables.
+ * When it is applied and the types are regenerated these can be checked against it — the column
+ * names and nullability here are taken from that migration line by line.
+ *
+ * The jsonb columns are typed as `Json` here and given their real shapes by the zod schemas in
+ * `src/lib/editorial/types.ts`. Two reasons, not one: a structural type on a jsonb column is a
+ * claim about data that was written months ago by an older version of the code, and — the sharper
+ * one — a reader that declares a SUBSET shape and then hands the row to a consumer expecting the
+ * whole thing fails at the consumer, not at the read. Parse at the boundary; do not annotate.
+ *
+ * Insert/Update follow the generated convention: optional means "the database has a default or the
+ * column is nullable", required means the insert must carry it.
+ */
+
+export type RoutineStatusValue = 'active' | 'paused' | 'archived'
+export type DailyPlanStatusValue =
+  | 'planning'
+  | 'proposed'
+  | 'confirmed'
+  | 'executing'
+  | 'completed'
+  | 'cancelled'
+  | 'empty'
+  | 'failed'
+export type DailyPlanItemKindValue = 'pick' | 'backup' | 'rejected' | 'parked'
+export type DailyPlanItemDecisionValue = 'keep' | 'swap' | 'drop'
+export type DailyPlanItemExecutionStatusValue =
+  | 'pending'
+  | 'held'
+  | 'queued'
+  | 'making'
+  | 'made'
+  | 'scheduled'
+  | 'publishing'
+  | 'published'
+  | 'failed'
+  | 'cancelled'
+export type DailyPlanItemBucketValue =
+  | 'daily_brief'
+  | 'gcc_hustle'
+  | 'global_footprint'
+  | 'local_flavor'
+export type DailyPlanItemFormatValue = 'carousel' | 'single_card' | 'clip_reel' | 'video_brief'
+export type DailyPlanEventActorKindValue = 'human' | 'system' | 'silence'
+
+/**
+ * ENG-560 — deliberately NOT `DailyPlanEventActorKindValue`.
+ *
+ * A routine's settings are never changed by the 11:00 silence sweep, so `silence` is not a value
+ * this column can honestly hold. Reusing the plan-event union would make the impossible value
+ * type-check.
+ */
+export type EditorialRoutineEventActorKindValue = 'human' | 'system'
+export type DailyPlanConfirmationKindValue = 'human' | 'silence'
+export type EditorialRoutineRunKindValue =
+  | 'morning'
+  | 'execution'
+  | 'deadline_sweep'
+  | 'publish'
+  | 'weekly_review'
+export type EditorialRoutineRunStatusValue = 'running' | 'succeeded' | 'failed' | 'skipped'
+
+/** `editorial_routines` — one per workspace (UNIQUE `client_workspace_id`). */
+export interface EditorialRoutineRow {
+  id: string
+  client_workspace_id: string
+  /** The workspace's `created_by` at creation. Attribution and the notification target; not authz. */
+  owner_user_id: string
+  status: RoutineStatusValue
+  timezone: string
+  /** Postgres `time`, read back as `HH:MM:SS`. */
+  morning_time: string
+  deadline_time: string
+  slot_times: string[]
+  max_pieces: number
+  silence_cap: number
+  publish_enabled: boolean
+  platforms: string[]
+  scan_platforms: string[]
+  format_preferences: Json
+  off_limits: Json
+  cleared_footage_accounts: Json
+  weekend_max_pieces: number
+  paused_at: string | null
+  paused_by: string | null
+  pause_reason: string | null
+  created_by: string | null
+  updated_by: string | null
+  created_at: string
+  updated_at: string
+  last_morning_run_date: string | null
+  last_weekly_review_week: string | null
+}
+
+export interface EditorialRoutineInsert {
+  id?: string
+  client_workspace_id: string
+  owner_user_id: string
+  status?: RoutineStatusValue
+  timezone?: string
+  morning_time?: string
+  deadline_time?: string
+  slot_times?: string[]
+  max_pieces?: number
+  silence_cap?: number
+  publish_enabled?: boolean
+  platforms?: string[]
+  scan_platforms?: string[]
+  format_preferences?: Json
+  off_limits?: Json
+  cleared_footage_accounts?: Json
+  weekend_max_pieces?: number
+  paused_at?: string | null
+  paused_by?: string | null
+  pause_reason?: string | null
+  created_by?: string | null
+  updated_by?: string | null
+  created_at?: string
+  updated_at?: string
+  last_morning_run_date?: string | null
+  last_weekly_review_week?: string | null
+}
+
+export type EditorialRoutineUpdate = Partial<EditorialRoutineInsert>
+
+/** `daily_plans` — one per routine per local date. `(routine_id, plan_date)` UNIQUE is the claim. */
+export interface DailyPlanRow {
+  id: string
+  routine_id: string
+  client_workspace_id: string
+  /** The LOCAL date in `timezone`, never a UTC date. */
+  plan_date: string
+  timezone: string
+  status: DailyPlanStatusValue
+  /** How many times a morning run has claimed this day. A crashed run is reclaimable up to 3. */
+  attempt: number
+  thin_day: boolean
+  thin_day_reason: string | null
+  confirmation_kind: DailyPlanConfirmationKindValue | null
+  confirmed_by: string | null
+  confirmed_at: string | null
+  deadline_at: string
+  proposed_at: string | null
+  completed_at: string | null
+  context: Json
+  failure_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface DailyPlanInsert {
+  id?: string
+  routine_id: string
+  client_workspace_id: string
+  plan_date: string
+  timezone: string
+  status?: DailyPlanStatusValue
+  attempt?: number
+  thin_day?: boolean
+  thin_day_reason?: string | null
+  confirmation_kind?: DailyPlanConfirmationKindValue | null
+  confirmed_by?: string | null
+  confirmed_at?: string | null
+  deadline_at: string
+  proposed_at?: string | null
+  completed_at?: string | null
+  context?: Json
+  failure_reason?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export type DailyPlanUpdate = Partial<DailyPlanInsert>
+
+/** `daily_plan_items` — one line on the card: a pick, a backup, a rejection, or a parked story. */
+export interface DailyPlanItemRow {
+  id: string
+  plan_id: string
+  client_workspace_id: string
+  kind: DailyPlanItemKindValue
+  /** Ordering within a kind. NOT unique: a swapped-in backup inherits its pick's position. */
+  position: number
+  headline: string
+  angle: string | null
+  bucket: DailyPlanItemBucketValue | null
+  format: DailyPlanItemFormatValue | null
+  slide_count: number | null
+  slot_time: string | null
+  slot_at: string | null
+  sources: Json
+  reason: string
+  scores: Json | null
+  risk_flag: boolean
+  risk_note: string | null
+  material: Json
+  rejection_gate: string | null
+  rejection_reason: string | null
+  /** NULL means "not answered"; confirmation treats it as `keep`. */
+  decision: DailyPlanItemDecisionValue | null
+  swapped_with_item_id: string | null
+  swapped_from_item_id: string | null
+  decided_by: string | null
+  decided_at: string | null
+  auto_approved: boolean
+  execution_status: DailyPlanItemExecutionStatusValue
+  held_reason: string | null
+  content_output_id: string | null
+  /** Not a foreign key: a pruned task row must not delete the plan item's history. */
+  agent_task_id: string | null
+  format_delivered: string | null
+  made_at: string | null
+  publish_scheduled_at: string | null
+  published_at: string | null
+  /**
+   * `content_output_posts.id`. TEXT, not uuid: Post for Me's own identifiers are prefixed strings
+   * (`sp_...`), and a uuid column would reject the settlement write outright.
+   */
+  post_id: string | null
+  published_url: string | null
+  failure_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface DailyPlanItemInsert {
+  id?: string
+  plan_id: string
+  client_workspace_id: string
+  kind: DailyPlanItemKindValue
+  position: number
+  headline: string
+  angle?: string | null
+  bucket?: DailyPlanItemBucketValue | null
+  format?: DailyPlanItemFormatValue | null
+  slide_count?: number | null
+  slot_time?: string | null
+  slot_at?: string | null
+  sources?: Json
+  reason: string
+  scores?: Json | null
+  risk_flag?: boolean
+  risk_note?: string | null
+  material?: Json
+  rejection_gate?: string | null
+  rejection_reason?: string | null
+  decision?: DailyPlanItemDecisionValue | null
+  swapped_with_item_id?: string | null
+  swapped_from_item_id?: string | null
+  decided_by?: string | null
+  decided_at?: string | null
+  auto_approved?: boolean
+  execution_status?: DailyPlanItemExecutionStatusValue
+  held_reason?: string | null
+  content_output_id?: string | null
+  agent_task_id?: string | null
+  format_delivered?: string | null
+  made_at?: string | null
+  publish_scheduled_at?: string | null
+  published_at?: string | null
+  post_id?: string | null
+  published_url?: string | null
+  failure_reason?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export type DailyPlanItemUpdate = Partial<DailyPlanItemInsert>
+
+/** `daily_plan_events` — the append-only audit trail. */
+export interface DailyPlanEventRow {
+  id: string
+  plan_id: string
+  item_id: string | null
+  client_workspace_id: string
+  /** No CHECK on this column: later units add event kinds. The vocabulary is PLAN_EVENT_TYPES. */
+  event_type: string
+  /** `silence` is its own actor and must never be folded into `system`. */
+  actor_kind: DailyPlanEventActorKindValue
+  actor_user_id: string | null
+  payload: Json
+  created_at: string
+}
+
+export interface DailyPlanEventInsert {
+  id?: string
+  plan_id: string
+  item_id?: string | null
+  client_workspace_id: string
+  event_type: string
+  actor_kind: DailyPlanEventActorKindValue
+  actor_user_id?: string | null
+  payload?: Json
+  created_at?: string
+}
+
+export type DailyPlanEventUpdate = Partial<DailyPlanEventInsert>
+
+/** `editorial_routine_runs` — what each cron did, with its cost. */
+export interface EditorialRoutineRunRow {
+  id: string
+  routine_id: string
+  client_workspace_id: string
+  plan_id: string | null
+  kind: EditorialRoutineRunKindValue
+  status: EditorialRoutineRunStatusValue
+  started_at: string
+  finished_at: string | null
+  summary: Json
+  error: string | null
+  cost: Json | null
+}
+
+export interface EditorialRoutineRunInsert {
+  id?: string
+  routine_id: string
+  client_workspace_id: string
+  plan_id?: string | null
+  kind: EditorialRoutineRunKindValue
+  status?: EditorialRoutineRunStatusValue
+  started_at?: string
+  finished_at?: string | null
+  summary?: Json
+  error?: string | null
+  cost?: Json | null
+}
+
+export type EditorialRoutineRunUpdate = Partial<EditorialRoutineRunInsert>
+
+/** `editorial_weekly_reviews` — one cumulative report per routine per Monday-starting week. */
+export interface EditorialWeeklyReviewRow {
+  id: string
+  routine_id: string
+  client_workspace_id: string
+  /** MONDAY. `weekStartFor` in `src/lib/editorial/time.ts` is the one place that derives it. */
+  week_start: string
+  generated_at: string
+  report: Json
+  created_at: string
+}
+
+export interface EditorialWeeklyReviewInsert {
+  id?: string
+  routine_id: string
+  client_workspace_id: string
+  week_start: string
+  generated_at?: string
+  report: Json
+  created_at?: string
+}
+
+export type EditorialWeeklyReviewUpdate = Partial<EditorialWeeklyReviewInsert>
+
+/**
+ * `editorial_routine_events` — ENG-560. One row per SETTING changed, not per save.
+ *
+ * `before`/`after` are `Json` because the settings they hold are a number (`max_pieces`), a string
+ * (`deadline_time`), an array (`slot_times`) and a boolean (one `off_limits` key). Parsed at the
+ * boundary by zod in `src/lib/editorial/types.ts`, per this block's rule: do not annotate jsonb.
+ */
+export interface EditorialRoutineEventRow {
+  id: string
+  routine_id: string
+  client_workspace_id: string
+  /** No CHECK on this column, deliberately. The vocabulary is ROUTINE_EVENT_TYPES. */
+  event_type: string
+  /** The setting's name, dotted for a key inside a merged jsonb column. Null for a whole-row event. */
+  field: string | null
+  before: Json | null
+  after: Json | null
+  /** No `silence`: the 11:00 sweep confirms plans, it never edits a routine. */
+  actor_kind: EditorialRoutineEventActorKindValue
+  actor_user_id: string | null
+  payload: Json
+  created_at: string
+}
+
+export interface EditorialRoutineEventInsert {
+  id?: string
+  routine_id: string
+  client_workspace_id: string
+  event_type: string
+  field?: string | null
+  before?: Json | null
+  after?: Json | null
+  actor_kind: EditorialRoutineEventActorKindValue
+  actor_user_id?: string | null
+  payload?: Json
+  created_at?: string
+}
+
+export type EditorialRoutineEventUpdate = Partial<EditorialRoutineEventInsert>
 
 
 // Generated from the migrated a47_integration_test public schema via postgres-meta.
@@ -1635,6 +2060,7 @@ export type Database = {
           id: string
           image_url: string | null
           model: string
+          media_request_id: string | null
           negative_prompt: string | null
           prompt: string
           publisher_id: string
@@ -1653,6 +2079,7 @@ export type Database = {
           id?: string
           image_url?: string | null
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           prompt: string
           publisher_id: string
@@ -1671,6 +2098,7 @@ export type Database = {
           id?: string
           image_url?: string | null
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           prompt?: string
           publisher_id?: string
@@ -1683,72 +2111,66 @@ export type Database = {
         }
         Relationships: []
       }
-      ai_voice_generations: {
+      media_asset_metadata: {
         Row: {
-          audio_url: string | null
-          char_count: number
-          completed_at: string | null
-          created_at: string
-          credits_charged: number
-          credits_refunded: boolean
-          duration_sec: number | null
-          error_code: string | null
-          error_message: string | null
           id: string
-          input_text: string
-          model: string
           publisher_id: string
-          request_fingerprint: string | null
-          status: string
-          storage_path: string | null
+          media_type: string
+          generation_id: string
+          display_name: string | null
+          is_favorite: boolean
+          created_at: string
           updated_at: string
-          voice_id: string
-          voice_label: string | null
-          word_count: number
         }
         Insert: {
-          audio_url?: string | null
-          char_count: number
-          completed_at?: string | null
-          created_at?: string
-          credits_charged?: number
-          credits_refunded?: boolean
-          duration_sec?: number | null
-          error_code?: string | null
-          error_message?: string | null
           id?: string
-          input_text: string
-          model: string
           publisher_id: string
-          request_fingerprint?: string | null
-          status?: string
-          storage_path?: string | null
+          media_type: string
+          generation_id: string
+          display_name?: string | null
+          is_favorite?: boolean
+          created_at?: string
           updated_at?: string
-          voice_id: string
-          voice_label?: string | null
-          word_count: number
         }
         Update: {
-          audio_url?: string | null
-          char_count?: number
-          completed_at?: string | null
-          created_at?: string
-          credits_charged?: number
-          credits_refunded?: boolean
-          duration_sec?: number | null
-          error_code?: string | null
-          error_message?: string | null
           id?: string
-          input_text?: string
-          model?: string
           publisher_id?: string
-          request_fingerprint?: string | null
-          status?: string
-          storage_path?: string | null
+          media_type?: string
+          generation_id?: string
+          display_name?: string | null
+          is_favorite?: boolean
+          created_at?: string
           updated_at?: string
-          voice_id?: string
-          voice_label?: string | null
-          word_count?: number
+        }
+        Relationships: []
+      }
+      media_generation_requests: {
+        Row: {
+          created_at: string
+          id: string
+          kind: string
+          negative_prompt: string | null
+          prompt: string
+          publisher_id: string
+          settings: Json
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: string
+          negative_prompt?: string | null
+          prompt: string
+          publisher_id: string
+          settings?: Json
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: string
+          negative_prompt?: string | null
+          prompt?: string
+          publisher_id?: string
+          settings?: Json
         }
         Relationships: []
       }
@@ -1768,6 +2190,7 @@ export type Database = {
           gen_retry_count: number
           id: string
           model: string
+          media_request_id: string | null
           negative_prompt: string | null
           options: Json
           parent_video_id: string | null
@@ -1801,6 +2224,7 @@ export type Database = {
           gen_retry_count?: number
           id?: string
           model: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           options?: Json
           parent_video_id?: string | null
@@ -1834,6 +2258,7 @@ export type Database = {
           gen_retry_count?: number
           id?: string
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           options?: Json
           parent_video_id?: string | null
@@ -3366,6 +3791,7 @@ export type Database = {
           dedupe_id: string | null
           description: string | null
           id: string
+          media_request_id: string | null
           publisher_id: string
           related_run_id: string | null
           stripe_payment_id: string | null
@@ -3379,6 +3805,7 @@ export type Database = {
           dedupe_id?: string | null
           description?: string | null
           id?: string
+          media_request_id?: string | null
           publisher_id: string
           related_run_id?: string | null
           stripe_payment_id?: string | null
@@ -3392,6 +3819,7 @@ export type Database = {
           dedupe_id?: string | null
           description?: string | null
           id?: string
+          media_request_id?: string | null
           publisher_id?: string
           related_run_id?: string | null
           stripe_payment_id?: string | null
@@ -4377,6 +4805,7 @@ export type Database = {
           bio: string | null
           brand_synthesis: Json | null
           created_at: string | null
+          creator_onboarding_completed_at: string | null
           default_format: string | null
           default_lens_id: string | null
           display_name: string | null
@@ -4386,6 +4815,7 @@ export type Database = {
           is_staff: boolean
           name: string | null
           phone: string | null
+          preferred_creation_mode: string | null
           timezone: string | null
           updated_at: string | null
         }
@@ -4395,6 +4825,7 @@ export type Database = {
           bio?: string | null
           brand_synthesis?: Json | null
           created_at?: string | null
+          creator_onboarding_completed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
@@ -4404,6 +4835,7 @@ export type Database = {
           is_staff?: boolean
           name?: string | null
           phone?: string | null
+          preferred_creation_mode?: string | null
           timezone?: string | null
           updated_at?: string | null
         }
@@ -4413,6 +4845,7 @@ export type Database = {
           bio?: string | null
           brand_synthesis?: Json | null
           created_at?: string | null
+          creator_onboarding_completed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
@@ -4422,6 +4855,7 @@ export type Database = {
           is_staff?: boolean
           name?: string | null
           phone?: string | null
+          preferred_creation_mode?: string | null
           timezone?: string | null
           updated_at?: string | null
         }
@@ -6024,6 +6458,70 @@ export type Database = {
           },
         ]
       }
+      workspace_feed_sources: {
+        Row: {
+          client_workspace_id: string
+          created_at: string
+          created_by: string | null
+          credibility: number
+          enabled: boolean
+          feed_url: string
+          homepage_url: string | null
+          id: string
+          jurisdiction: string
+          last_fetch_error: string | null
+          last_fetch_status: string | null
+          last_fetched_at: string | null
+          name: string
+          source_slug: string
+          tier: string
+          updated_at: string
+        }
+        Insert: {
+          client_workspace_id: string
+          created_at?: string
+          created_by?: string | null
+          credibility?: number
+          enabled?: boolean
+          feed_url: string
+          homepage_url?: string | null
+          id?: string
+          jurisdiction?: string
+          last_fetch_error?: string | null
+          last_fetch_status?: string | null
+          last_fetched_at?: string | null
+          name: string
+          source_slug: string
+          tier?: string
+          updated_at?: string
+        }
+        Update: {
+          client_workspace_id?: string
+          created_at?: string
+          created_by?: string | null
+          credibility?: number
+          enabled?: boolean
+          feed_url?: string
+          homepage_url?: string | null
+          id?: string
+          jurisdiction?: string
+          last_fetch_error?: string | null
+          last_fetch_status?: string | null
+          last_fetched_at?: string | null
+          name?: string
+          source_slug?: string
+          tier?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "workspace_feed_sources_client_workspace_id_fkey"
+            columns: ["client_workspace_id"]
+            referencedRelation: "client_workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       credits_with_user: {
@@ -6191,6 +6689,7 @@ export type Database = {
           p_amount: number
           p_dedupe_id?: string
           p_description?: string
+          p_media_request_id?: string
           p_publisher_id: string
           p_related_id?: string
         }
@@ -6457,6 +6956,7 @@ export type Database = {
         Args: {
           p_amount: number
           p_description?: string
+          p_media_request_id?: string
           p_publisher_id: string
           p_related_id?: string
           p_video_gen_id?: string

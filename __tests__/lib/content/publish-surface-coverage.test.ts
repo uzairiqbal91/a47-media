@@ -556,6 +556,123 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
   })
 })
 
+// ── social/post — the composer's "Include sources" opt-out, and the regulated carve-out ──
+// The box ships UNCHECKED, so `includeSources: false` is the common case: the operator publishes a
+// caption with no citation block appended. Two things must hold, and neither is visible from
+// `applyCaptionSources`' own unit tests, because the carve-out lives at THIS call site (only the
+// route has a database client to ask whether the client is regulated).
+//
+//   1. A literal `false` actually omits the block — otherwise the checkbox is decorative.
+//   2. A REGULATED client ignores it. Their publishes answer to a jurisdiction A47 does not get to
+//      waive from a compose box, and an operator ticking a box is not the independent approval that
+//      cleared the piece. If this carve-out is ever dropped, the failure is silent and shippable —
+//      uncited regulated posts, indistinguishable from correct ones after the fact.
+//
+// The observable is the caption handed to `assertPublishAllowed`, which is by construction the text
+// that ships (the route passes the same `captionToPublish` to the poster) and is reached before the
+// claim short-circuits the request.
+describe('social/post — "Include sources" opt-out (ENG-90 / operator choice)', () => {
+  const WS = 'ws-regulated-or-not'
+
+  function optOutReq(body: Record<string, unknown>) {
+    return new NextRequest('http://localhost/api/social/post', {
+      method: 'POST',
+      body: JSON.stringify({ contentOutputId: 'co', platform: 'instagram', payload: { caption: 'A caption.' }, ...body }),
+    })
+  }
+
+  // Same graphic::Infographic run as above, but WITH a connected account — the opt-out is applied
+  // before the connection lookup, and a 400 there would stop the request short of the observable.
+  function connectedService() {
+    return {
+      from: (table: string) => {
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.eq = () => b
+        b.is = () => b
+        const row =
+          table === 'runs'
+            ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } }
+            : table === 'social_connections'
+              ? { postforme_account_id: 'pfm-1' }
+              : null
+        b.single = async () => ({ data: row, error: null })
+        b.maybeSingle = async () => ({ data: row, error: null })
+        b.update = () => b
+        return b
+      },
+    }
+  }
+
+  const SOURCED_OUTPUT = {
+    id: 'co',
+    run_id: 'run-1',
+    client_workspace_id: WS,
+    content_class: 'factual',
+    research_derived: true,
+    sources: SOURCES,
+    generated_image_urls: ['https://cdn.example/a.png'],
+  }
+
+  /** The caption the route committed to publishing, as handed to the compliance pre-screen. */
+  function shippedCaption() {
+    return String(vi.mocked(assertPublishAllowed).mock.calls[0]?.[3] ?? '')
+  }
+
+  beforeEach(() => {
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue(SOURCED_OUTPUT as never)
+    vi.mocked(createServiceClient).mockResolvedValue(connectedService() as never)
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      workspaceId: WS,
+      workspace: { onboarding_status: 'onboarded' },
+    } as never)
+    vi.mocked(isRegulatedWorkspace).mockResolvedValue(false as never)
+  })
+
+  it('omits the sources block when the operator leaves the box unchecked', async () => {
+    await socialPost(optOutReq({ includeSources: false }))
+
+    expect(assertPublishAllowed).toHaveBeenCalledTimes(1)
+    expect(shippedCaption()).toBe('A caption.')
+    expect(shippedCaption()).not.toContain('reuters.com')
+    // The claim double returns false, so the request stops at 409 and nothing is submitted.
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
+  it('ships the sources ANYWAY for a regulated client, whatever the box says', async () => {
+    vi.mocked(isRegulatedWorkspace).mockResolvedValue(true as never)
+
+    await socialPost(optOutReq({ includeSources: false }))
+
+    expect(assertPublishAllowed).toHaveBeenCalledTimes(1)
+    expect(shippedCaption()).toContain('Sources:')
+    expect(shippedCaption()).toContain('reuters.com')
+  })
+
+  it('appends the sources when the caller never mentions the flag (unchanged API behavior)', async () => {
+    await socialPost(optOutReq({}))
+
+    expect(assertPublishAllowed).toHaveBeenCalledTimes(1)
+    expect(shippedCaption()).toContain('reuters.com')
+  })
+
+  it('does NOT let the opt-out unblock a piece the gate refuses (factual_unverified stays 422)', async () => {
+    // The opt-out changes what the caption SAYS. It must never turn unpublishable content into
+    // publishable content — the tempting, wrong implementation is an early return above the gate.
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+      ...SOURCED_OUTPUT,
+      content_class: 'factual_unverified',
+    } as never)
+
+    const res = await socialPost(optOutReq({ includeSources: false }))
+
+    expect(res.status).toBe(422)
+    expect(assertPublishAllowed).not.toHaveBeenCalled()
+    expect(createPost).not.toHaveBeenCalled()
+  })
+})
+
 // ── content-feed/[id]/publish (8th surface): internal dry-run publish that flips review_status ──
 // Not a platform-submitting route (so it sits outside the structural discovery set below), but it
 // writes review_status='published'. A factual_unverified / post-migration-NULL piece must be refused
@@ -575,7 +692,10 @@ describe('content-feed/[id]/publish — source gate (internal publish)', () => {
     return { svc: { from } as never, updateEq }
   }
 
-  const cfReq = () => new NextRequest('http://localhost/api/content-feed/co/publish', { method: 'POST' })
+  const cfReq = () => new NextRequest('http://localhost/api/content-feed/co/publish', {
+    method: 'POST',
+    body: JSON.stringify({ confirm_internal_only: true }),
+  })
   const params = { params: Promise.resolve({ id: 'co' }) }
 
   beforeEach(() => {
@@ -676,20 +796,36 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
     return out
   }
 
-  const routeFiles = walkRoutes(API_ROOT)
-  const platformRoutes = routeFiles.filter((f) => {
+  // ENG-536 — a submitter no longer has to be a route. `/api/social/post` handed its whole gate
+  // stack, its connection lookup and its `createPost` call to `publishContentOutputHeadless`, so
+  // that the ENG-529 daily-routine cron can run the identical stack without a browser session.
+  // Scanning only `src/app/api/**` after that move would have quietly dropped a submitting surface
+  // from discovery — the gate assertions below would still pass, over a set that no longer contains
+  // the file that talks to Post for Me. So the scan covers the LIBRARY submitters too, and the
+  // expected list names them by their repo-relative path.
+  const LIBRARY_SUBMITTERS = [path.join(process.cwd(), 'src', 'lib', 'social', 'publish-headless.ts')]
+
+  const candidateFiles = [...walkRoutes(API_ROOT), ...LIBRARY_SUBMITTERS]
+  const platformRoutes = candidateFiles.filter((f) => {
     const src = fs.readFileSync(f, 'utf8')
     return PLATFORM_SUBMIT_MARKERS.some((m) => m.re.test(src))
   })
 
+  /** Route files stay named relative to the API root; library files, relative to the repo. */
+  function label(file: string): string {
+    return file.startsWith(API_ROOT)
+      ? path.relative(API_ROOT, file).replace(/\\/g, '/')
+      : path.relative(process.cwd(), file).replace(/\\/g, '/')
+  }
+
   it('discovers the known platform-submitting surfaces (guards against the discovery silently matching nothing)', () => {
-    const rel = platformRoutes.map((f) => path.relative(API_ROOT, f).replace(/\\/g, '/')).sort()
+    const rel = platformRoutes.map(label).sort()
     expect(rel).toEqual(
       [
         'linkedin/post-image/route.ts',
         'linkedin/post-multi-image/route.ts',
         'linkedin/post-text/route.ts',
-        'social/post/route.ts',
+        'src/lib/social/publish-headless.ts',
         'social/wordpress/publish/route.ts',
         'x/post/route.ts',
       ].sort(),
@@ -698,7 +834,7 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   it('every platform-submitting route references the source gate', () => {
     const offenders = platformRoutes.filter((f) => !GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
-    expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+    expect(offenders.map(label)).toEqual([])
   })
 
   // The editorial approval gate has the same "one unguarded surface defeats it"
@@ -720,7 +856,7 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   it('every platform-submitting route wires the editorial approval gate', () => {
     const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
-    expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+    expect(offenders.map(label)).toEqual([])
   })
 })
 

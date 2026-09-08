@@ -122,7 +122,7 @@ describe('AE5 — validateYouTubeUrl', () => {
   it('a non-YouTube host is refused through the tool with NO charge and NO vendor call', async () => {
     const res = await executeAgentTool('watch_video', { url: 'https://vimeo.com/12345' }, WS, USER, currentClient)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Only YouTube/)
+    expect(res.error).toMatch(/Only YouTube, TikTok and Instagram/)
     expect(callLog).toHaveLength(0) // never metered
     expect(videoMock).not.toHaveBeenCalled() // never reached Gemini
   })
@@ -181,7 +181,9 @@ describe('metering', () => {
   })
 
   it('a private/unavailable video (upstream 404) is a clean error and refunds', async () => {
-    videoMock.mockRejectedValueOnce(new Error('Video API error 404: no allowed providers / not found'))
+    // A 404 about the VIDEO, not the dead-pin "No allowed providers" shape (that one falls back
+    // to the older model instead — see watch-video-bytes.test.ts).
+    videoMock.mockRejectedValueOnce(new Error('Video API error 404: video not found'))
     const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/private' }, WS, USER, currentClient)
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/private|removed|region-locked|could not be read/i)
@@ -210,9 +212,56 @@ describe('splitAnalysis', () => {
   })
 
   it('a malformed reply with no sentinel keeps everything as the breakdown (no data loss)', () => {
-    const { transcript, breakdown } = splitAnalysis('the model rambled with no headings')
+    const { transcript, breakdown, onScreenText } = splitAnalysis('the model rambled with no headings')
     expect(transcript).toBe('')
     expect(breakdown).toBe('the model rambled with no headings')
+    expect(onScreenText).toBe('')
+  })
+
+  /**
+   * ENG-577 — the three-way split. A silent video cites from `onScreenText`, so the section has to
+   * come back as the poster's words ALONE: the breakdown's style description sits under its own
+   * sub-heading and must not leak in, or our reading of a font becomes a cited claim.
+   */
+  it('pulls the verbatim on-screen words out, without the breakdown style prose', () => {
+    const raw = [
+      '## TRANSCRIPT',
+      '(no spoken words)',
+      '',
+      '## ON-SCREEN TEXT',
+      'Tucking them in',
+      'Making breakfast',
+      '',
+      '## BREAKDOWN',
+      '**Hook:** a penguin',
+      '**On-screen text style:** bold white sans-serif, centred',
+    ].join('\n')
+    const { transcript, onScreenText, breakdown } = splitAnalysis(raw)
+    expect(transcript).toBe('(no spoken words)')
+    expect(onScreenText).toBe('Tucking them in\nMaking breakfast')
+    expect(onScreenText).not.toContain('sans-serif')
+    expect(breakdown).toContain('**On-screen text style:**')
+    expect(breakdown).not.toContain('Tucking them in')
+  })
+
+  it('reads "(none)" as no on-screen words at all, in either spelling', () => {
+    for (const spelling of ['(none)', 'none', 'None.', '(None)']) {
+      const raw = `## TRANSCRIPT\nhi\n\n## ON-SCREEN TEXT\n${spelling}\n\n## BREAKDOWN\n**Hook:** x`
+      expect(splitAnalysis(raw).onScreenText).toBe('')
+    }
+  })
+
+  /**
+   * Every reply recorded before this section existed, and every durable replay of one. The
+   * transcript/breakdown split must be byte-for-byte what it was, and the missing section must read
+   * as "we do not have these words" rather than "the video showed none".
+   */
+  it('an older two-section reply splits exactly as before, with no on-screen text', () => {
+    const { transcript, breakdown, onScreenText } =
+      splitAnalysis('## TRANSCRIPT\nshe says the fee drops\n\n## BREAKDOWN\n**Hook:** x')
+    expect(transcript).toBe('she says the fee drops')
+    expect(breakdown).toBe('## BREAKDOWN\n**Hook:** x')
+    expect(onScreenText).toBe('')
   })
 
   it('through the tool, a malformed reply still succeeds with the analysis preserved', async () => {

@@ -72,7 +72,7 @@ describe('R7 — the phone branch opens on results, not on the form', () => {
     setViewport(true)
     render(<AiVideoStudio initialVideos={[processing]} maxConcurrent={2} />)
 
-    expect(screen.getByText('My videos')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Creations' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Generate' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create video' })).toBeInTheDocument()
   })
@@ -94,7 +94,7 @@ describe('R10 — per-card processing state survives the restructure', () => {
     const { container } = render(<AiVideoStudio initialVideos={[processing]} maxConcurrent={2} />)
 
     expect(container.querySelector('[data-processing]')).not.toBeNull()
-    expect(screen.getByText('A newsroom at dawn')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open video: A newsroom at dawn' })).toBeInTheDocument()
   })
 })
 
@@ -124,7 +124,7 @@ describe('AE2 / AE6 — what the creation sheet does with a submit result', () =
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     // …and the results view already shows it, with no further navigation step.
-    expect(screen.getByText('a newsroom')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open video: a newsroom' })).toBeInTheDocument()
   })
 
   it('keeps the sheet open with the reason inside it on a refusal', async () => {

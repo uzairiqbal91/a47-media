@@ -382,7 +382,13 @@ describe('buildFeedCardsForWorkspace', () => {
       expect(gteColumns).not.toContain('published_at')
     })
 
-    it('orders freshest-first with undated rows last rather than excluding them', async () => {
+    it('orders by created_at so the row cap does not cut the UNDATED rows first', async () => {
+      // The cap and the ordering are one mechanism, not two. `published_at DESC NULLS LAST` put
+      // every undated row at the very back of the result — harmless only while the whole window
+      // fitted inside MAX_BUILD_ARTICLES. ENG-551 removed that slack (ingest every 30 minutes plus
+      // each client's own feeds), and once the LIMIT bites, "sorts last" IS "excluded". MEED
+      // publishes no <pubDate>, so the old ordering turned "this source has no dates" into "this
+      // source is never built from" — exactly what the created_at WINDOW was written to prevent.
       const { client, filters } = makeClient([article({ id: 'a1', cluster_id: 'c1' })])
 
       await buildFeedCardsForWorkspace(client as never, {
@@ -391,9 +397,35 @@ describe('buildFeedCardsForWorkspace', () => {
         forDate: DAY,
       })
 
-      const order = filters.order.find(([col]) => col === 'published_at')
-      expect(order).toBeDefined()
-      expect(order?.[1]).toMatchObject({ ascending: false, nullsFirst: false })
+      const orderColumns = filters.order.map(([col]) => col)
+      // created_at is NOT NULL, so it ranks dated and undated rows on one scale.
+      expect(orderColumns).toContain('created_at')
+      const createdOrder = filters.order.find(([col]) => col === 'created_at')
+      expect(createdOrder?.[1]).toMatchObject({ ascending: false })
+      // published_at must not be the sort key: it is the nullable column, and sorting on it is what
+      // sent an entire source to the tail.
+      expect(orderColumns).not.toContain('published_at')
+    })
+
+    it('keeps building undated rows even when the result fills the cap', async () => {
+      // The end-to-end statement of the same property: a run whose read comes back full still
+      // mints a card for a dateless article, rather than that article being the one the cap ate.
+      const rows = [
+        article({ id: 'meed-1', cluster_id: 'c-meed', title: 'EGA restoration reaches 25%', published_at: null }),
+        ...Array.from({ length: 5 }, (_, i) =>
+          article({ id: `dated-${i}`, cluster_id: `c-${i}`, title: `Dated story ${i}` }),
+        ),
+      ]
+      const { client, store } = makeClient(rows)
+
+      const result = await buildFeedCardsForWorkspace(client as never, {
+        workspaceId: WS,
+        jurisdiction: 'AE-CMA',
+        forDate: DAY,
+      })
+
+      expect(result.written).toBe(6)
+      expect(Array.from(store.values()).map((r) => r.cluster_id)).toContain('c-meed')
     })
 
     it('mints a card for an article with NO published_at (the MEED case)', async () => {

@@ -1,0 +1,729 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import {
+  AudioLines,
+  Copy,
+  Download,
+  Heart,
+  Pencil,
+  RotateCcw,
+  Video,
+  WandSparkles,
+  X,
+} from "lucide-react";
+import {
+  copyToClipboard,
+  downloadFile,
+  formatElapsed,
+} from "@/components/ai-videos/utils";
+import { GenerationStatePanel } from "@/components/shared/GenerationStatePanel";
+import {
+  PreviewActionButton,
+  PreviewDeleteControl,
+  PreviewDialogShell,
+  type PreviewDialogShellProps,
+} from "@/components/shared/PreviewDialogShell";
+import { ProviderMark } from "@/components/shared/ProviderMark";
+import { videoModelDisplay } from "@/lib/ai/ai-video-models";
+import { categorizeVideoError } from "@/lib/ai/video-error-categories";
+import type { MediaLibraryItem } from "@/lib/media-library/types";
+import { cn } from "@/lib/utils";
+
+export type VideoPreviewItem = Omit<MediaLibraryItem, "type"> & {
+  type: "video";
+};
+
+export type VideoPreviewDialogProps = {
+  open: boolean;
+  item: VideoPreviewItem;
+  onOpenChange: (open: boolean) => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
+  onUpdate: (
+    item: VideoPreviewItem,
+    update: { title?: string; isFavorite?: boolean },
+  ) => Promise<void>;
+  onDelete: (item: VideoPreviewItem) => Promise<void>;
+  onCancel: (item: VideoPreviewItem) => Promise<void>;
+  onPrefill: (item: VideoPreviewItem) => void | Promise<void>;
+  onCloseAutoFocus?: PreviewDialogShellProps["onCloseAutoFocus"];
+};
+
+type ReferenceKind = "image" | "video" | "audio";
+
+type VideoReference = {
+  kind: ReferenceKind;
+  label: string;
+  url: string;
+};
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+function referenceKind(value: unknown): ReferenceKind {
+  return value === "video" || value === "audio" ? value : "image";
+}
+
+function optionText(
+  options: Record<string, unknown> | null | undefined,
+  keys: string[],
+): string | null {
+  for (const key of keys) {
+    const value = nonEmptyString(options?.[key]);
+    if (value) return value;
+  }
+  return null;
+}
+
+function videoReferences(
+  options: Record<string, unknown> | null | undefined,
+): VideoReference[] {
+  if (!options) return [];
+
+  const references: VideoReference[] = [];
+  const urls = new Set<string>();
+  const add = (kind: ReferenceKind, label: string, value: unknown) => {
+    const url = nonEmptyString(value);
+    if (!url || urls.has(url)) return;
+    urls.add(url);
+    references.push({ kind, label, url });
+  };
+
+  add(
+    "image",
+    "First frame",
+    options.firstFrameUrl ?? options.referenceImageUrl,
+  );
+  add("image", "Last frame", options.lastFrameUrl);
+  add("image", "Input image", options.imgUrl ?? options.img_url);
+
+  if (Array.isArray(options.media)) {
+    options.media.forEach((value, index) => {
+      if (!value || typeof value !== "object") return;
+      const media = value as Record<string, unknown>;
+      add(
+        referenceKind(media.type),
+        nonEmptyString(media.name) ?? `Reference ${index + 1}`,
+        media.url,
+      );
+    });
+  }
+
+  if (Array.isArray(options.referenceImageUrls)) {
+    options.referenceImageUrls.forEach((url, index) => {
+      add("image", `Style reference ${index + 1}`, url);
+    });
+  }
+
+  if (Array.isArray(options.referenceUrls)) {
+    options.referenceUrls.forEach((url, index) => {
+      add("image", `Gemini reference ${index + 1}`, url);
+    });
+  }
+
+  add("video", "Edit video", options.editVideoUrl);
+  add("audio", "Custom audio", options.audioUrl);
+
+  add("video", "Motion reference", options.motionVideoUrl);
+  add("image", "Appearance reference", options.motionImageUrl);
+
+  if (Array.isArray(options.references)) {
+    options.references.forEach((value, index) => {
+      if (!value || typeof value !== "object") return;
+      const reference = value as Record<string, unknown>;
+      const kind = referenceKind(reference.type);
+      const role = nonEmptyString(reference.role);
+      const fallbackLabel =
+        role === "first_frame"
+          ? "First frame"
+          : role === "last_frame"
+            ? "Last frame"
+            : `${kind === "image" ? "Image" : kind === "video" ? "Video" : "Audio"} reference ${index + 1}`;
+      add(
+        kind,
+        nonEmptyString(reference.fileName) ?? fallbackLabel,
+        reference.url,
+      );
+    });
+  }
+
+  return references;
+}
+
+function durationLabel(item: VideoPreviewItem): string | null {
+  const optionDuration = item.videoOptions?.duration;
+  const seconds =
+    typeof item.durationSeconds === "number"
+      ? item.durationSeconds
+      : typeof optionDuration === "number"
+        ? optionDuration
+        : null;
+  return seconds != null && Number.isFinite(seconds) ? `${seconds}s` : null;
+}
+
+function displayDate(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function displayStatus(value: string): string {
+  const words = value.replace(/[-_]+/g, " ").trim();
+  return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}` : "Unknown";
+}
+
+function callbackMessage(reason: unknown, fallback: string): string {
+  return reason instanceof Error ? reason.message : fallback;
+}
+
+function ReferencePreview({ reference }: { reference: VideoReference }) {
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => setUnavailable(false), [reference.url]);
+
+  const fallback = (
+    <span
+      role="img"
+      aria-label={reference.label}
+      className="flex h-14 w-14 items-center justify-center rounded-[12px] border border-border bg-muted text-muted-foreground"
+    >
+      {reference.kind === "audio" ? (
+        <AudioLines className="h-5 w-5" aria-hidden="true" />
+      ) : (
+        <Video className="h-5 w-5" aria-hidden="true" />
+      )}
+    </span>
+  );
+
+  return (
+    <a
+      href={reference.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex w-16 flex-col items-center gap-1 text-center"
+    >
+      {reference.kind === "image" ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={reference.url}
+          alt={reference.label}
+          loading="lazy"
+          decoding="async"
+          className="h-14 w-14 rounded-[12px] border border-border object-cover"
+        />
+      ) : reference.kind === "video" && !unavailable ? (
+        <video
+          src={reference.url}
+          aria-label={reference.label}
+          muted
+          playsInline
+          preload="metadata"
+          onError={() => setUnavailable(true)}
+          className="h-14 w-14 rounded-[12px] border border-border object-cover"
+        />
+      ) : (
+        fallback
+      )}
+      <span className="line-clamp-2 text-[10px] leading-tight text-muted-foreground">
+        {reference.label}
+      </span>
+    </a>
+  );
+}
+
+export function VideoPreviewDialog({
+  open,
+  item,
+  onOpenChange,
+  onPrevious,
+  onNext,
+  onUpdate,
+  onDelete,
+  onCancel,
+  onPrefill,
+  onCloseAutoFocus,
+}: VideoPreviewDialogProps) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(item.title);
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [favorite, setFavorite] = useState(item.isFavorite);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [prefilling, setPrefilling] = useState(false);
+  const [elapsed, setElapsed] = useState("");
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savingTitleRef = useRef(false);
+  const skipBlurRef = useRef(false);
+  const prefillingRef = useRef(false);
+
+  useEffect(() => {
+    setEditing(false);
+    setTitle(item.title);
+    setTitleError(null);
+    setFavorite(item.isFavorite);
+    setActionError(null);
+    setCopied(false);
+    setCancelling(false);
+    setPrefilling(false);
+    prefillingRef.current = false;
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+  }, [item.isFavorite, item.key, item.title]);
+
+  const processing = ["pending", "processing", "downloading"].includes(
+    item.status,
+  );
+  const failed = item.status === "failed";
+  const cancelled = item.status === "cancelled";
+  const completed = item.status === "completed" || item.status === "ready";
+
+  useEffect(() => {
+    if (!processing) {
+      setElapsed("");
+      return;
+    }
+    const update = () => setElapsed(formatElapsed(item.createdAt));
+    update();
+    const interval = setInterval(update, 1_000);
+    return () => clearInterval(interval);
+  }, [item.createdAt, processing]);
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
+
+  const cancelEditing = () => {
+    skipBlurRef.current = true;
+    setEditing(false);
+    setTitle(item.title);
+    setTitleError(null);
+  };
+
+  const saveTitle = async () => {
+    if (skipBlurRef.current) {
+      skipBlurRef.current = false;
+      return;
+    }
+    if (savingTitleRef.current) return;
+    const trimmed = title.trim();
+    if (!trimmed) {
+      setTitleError("A title is required.");
+      return;
+    }
+    if (trimmed.length > 120) {
+      setTitleError("Titles can be up to 120 characters.");
+      return;
+    }
+    if (trimmed === item.title) {
+      setEditing(false);
+      return;
+    }
+
+    savingTitleRef.current = true;
+    setActionError(null);
+    try {
+      await onUpdate(item, { title: trimmed });
+      setTitle(trimmed);
+      setTitleError(null);
+      setEditing(false);
+    } catch (reason) {
+      setTitle(item.title);
+      setActionError(callbackMessage(reason, "Could not save title."));
+    } finally {
+      savingTitleRef.current = false;
+    }
+  };
+
+  const toggleFavorite = async () => {
+    const previous = favorite;
+    const next = !previous;
+    setFavorite(next);
+    setActionError(null);
+    try {
+      await onUpdate(item, { isFavorite: next });
+    } catch (reason) {
+      setFavorite(previous);
+      setActionError(callbackMessage(reason, "Could not save favourite."));
+    }
+  };
+
+  const copyPrompt = async () => {
+    setActionError(null);
+    try {
+      await copyToClipboard(item.prompt ?? "");
+      setCopied(true);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopied(false), 2_000);
+    } catch (reason) {
+      setActionError(callbackMessage(reason, "Could not copy prompt."));
+    }
+  };
+
+  const cancelGeneration = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    setActionError(null);
+    try {
+      await onCancel(item);
+    } catch (reason) {
+      setActionError(
+        callbackMessage(reason, "Could not cancel this generation."),
+      );
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handlePrefill = async () => {
+    if (prefillingRef.current) return;
+    prefillingRef.current = true;
+    setPrefilling(true);
+    setActionError(null);
+    try {
+      await onPrefill(item);
+    } catch (reason) {
+      setActionError(
+        callbackMessage(reason, "Could not prepare this video."),
+      );
+    } finally {
+      prefillingRef.current = false;
+      setPrefilling(false);
+    }
+  };
+
+  const deleteVideo = async () => {
+    setActionError(null);
+    await onDelete(item);
+    onOpenChange(false);
+  };
+
+  const model = item.model ? videoModelDisplay(item.model) : null;
+  const modelLabel = model?.label ?? item.model;
+  const modelProvider =
+    model && "provider" in model ? model.provider : item.provider;
+  const resolution = optionText(item.videoOptions, [
+    "resolution",
+    "outputResolution",
+  ]);
+  const ratio = optionText(item.videoOptions, [
+    "ratio",
+    "aspectRatio",
+    "aspect_ratio",
+  ]);
+  const duration = durationLabel(item);
+  const references = videoReferences(item.videoOptions);
+  const categorizedError = failed
+    ? categorizeVideoError(item.errorMessage, item.model ?? undefined)
+    : null;
+
+  const titleContent = editing ? (
+    <div>
+      <DialogPrimitive.Title className="sr-only !font-sans">
+        {title}
+      </DialogPrimitive.Title>
+      <label className="sr-only" htmlFor="video-preview-title">
+        Creation title
+      </label>
+      <input
+        id="video-preview-title"
+        aria-label="Creation title"
+        value={title}
+        autoFocus
+        onChange={(event) => {
+          setTitle(event.target.value);
+          setTitleError(null);
+        }}
+        onBlur={() => void saveTitle()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") void saveTitle();
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            cancelEditing();
+          }
+        }}
+        className="min-h-11 w-full rounded-[14px] border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      />
+      {titleError && (
+        <p className="mt-2 text-sm text-destructive">{titleError}</p>
+      )}
+    </div>
+  ) : (
+    <div className="flex min-w-0 items-center gap-1">
+      <DialogPrimitive.Title className="min-w-0 truncate !font-sans text-2xl font-semibold tracking-[-0.02em]">
+        {title}
+      </DialogPrimitive.Title>
+      <button
+        type="button"
+        aria-label="Rename creation"
+        onClick={() => {
+          skipBlurRef.current = false;
+          setEditing(true);
+        }}
+        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Pencil className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </div>
+  );
+
+  const media = (
+    <div
+      data-testid="video-preview-media"
+      className="relative flex aspect-video max-h-full w-full max-w-5xl items-center justify-center overflow-hidden rounded-[22px] bg-black"
+    >
+      {completed && item.mediaUrl ? (
+        <video
+          src={item.mediaUrl}
+          poster={item.posterUrl ?? undefined}
+          aria-label={`Play ${title}`}
+          controls
+          autoPlay
+          playsInline
+          preload="auto"
+          className="h-full w-full object-contain"
+        />
+      ) : (
+        <div className="flex h-full w-full items-stretch [&>[role]]:flex-1">
+          <GenerationStatePanel
+            status={item.status}
+            errorMessage={
+              categorizedError
+                ? `${categorizedError.label}. ${categorizedError.suggestion}`
+                : undefined
+            }
+          />
+        </div>
+      )}
+      {processing && (item.queuePosition != null || elapsed) && (
+        <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-wrap justify-center gap-x-3 gap-y-1 rounded-full bg-card/90 px-4 py-2 text-xs text-muted-foreground shadow-sm backdrop-blur-sm">
+          {item.queuePosition != null && item.status === "pending" && (
+            <span>Position {item.queuePosition} in queue</span>
+          )}
+          {elapsed && <span>Elapsed {elapsed}</span>}
+        </div>
+      )}
+    </div>
+  );
+
+  const copyAction = {
+    label: copied ? "Copied" : "Copy prompt",
+    icon: Copy,
+    onSelect: () => void copyPrompt(),
+  };
+
+  const actions = (
+    <div
+      data-testid="video-preview-actions"
+      className="mt-6 border-t border-border/70 pt-5"
+    >
+      {completed && item.mediaUrl && (
+        <PreviewActionButton
+          action={{
+            label: "Download",
+            icon: Download,
+            onSelect: () =>
+              void downloadFile(
+                item.mediaUrl!,
+                `ai-video-${item.id.slice(0, 8)}.mp4`,
+              ),
+          }}
+          variant="default"
+        />
+      )}
+      {completed && (
+        <div className={cn(item.mediaUrl && "mt-2")}>
+          <PreviewActionButton
+            action={{
+              label: "Refine video",
+              icon: WandSparkles,
+              onSelect: () => void handlePrefill(),
+              disabled: prefilling,
+            }}
+            variant="outline"
+          />
+        </div>
+      )}
+      {(failed || cancelled) && (
+        <PreviewActionButton
+          action={{
+            label: failed ? "Try again" : "Create again",
+            icon: RotateCcw,
+            onSelect: () => void handlePrefill(),
+            disabled: prefilling,
+          }}
+          variant="default"
+        />
+      )}
+      <div className={cn(!processing && "mt-2")}>
+        <PreviewActionButton action={copyAction} variant="outline" />
+      </div>
+      {processing && (
+        <div className="mt-2">
+          <PreviewActionButton
+            action={{
+              label: "Cancel generation",
+              icon: X,
+              onSelect: () => void cancelGeneration(),
+              disabled: cancelling,
+            }}
+            variant="outline"
+          />
+        </div>
+      )}
+      {!processing && (
+        <PreviewDeleteControl
+          identityKey={item.key}
+          noun="video"
+          onDelete={deleteVideo}
+          onErrorChange={setActionError}
+        />
+      )}
+    </div>
+  );
+
+  const details = (
+    <>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {titleContent}
+          <p className="mt-1 text-sm text-muted-foreground">
+            {displayDate(item.createdAt)} · {displayStatus(item.status)}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label={`Favourite ${title}`}
+            aria-pressed={favorite}
+            onClick={() => void toggleFavorite()}
+            className={cn(
+              "inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              favorite && "text-primary",
+            )}
+          >
+            <Heart
+              className={cn("h-5 w-5", favorite && "fill-current")}
+              aria-hidden="true"
+            />
+          </button>
+          <DialogPrimitive.Close
+            aria-label="Close video preview"
+            className="hidden h-11 w-11 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </DialogPrimitive.Close>
+        </div>
+      </div>
+
+      <section className="mt-6">
+        <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+          Prompt
+        </h2>
+        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">
+          {item.prompt ?? "No prompt available."}
+        </p>
+      </section>
+
+      {item.negativePrompt && (
+        <section className="mt-5">
+          <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            Negative prompt
+          </h2>
+          <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">
+            {item.negativePrompt}
+          </p>
+        </section>
+      )}
+
+      {(modelLabel || resolution || ratio || duration) && (
+        <dl className="mt-5 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-border/70 pt-5 text-xs">
+          {modelLabel && (
+            <div>
+              <dt className="text-muted-foreground">Model</dt>
+              <dd className="mt-2 flex items-center gap-2 font-medium text-foreground">
+                {modelProvider && (
+                  <ProviderMark
+                    provider={modelProvider}
+                    className="rounded-[10px]"
+                  />
+                )}
+                <span>{modelLabel}</span>
+              </dd>
+            </div>
+          )}
+          {resolution && (
+            <div>
+              <dt className="text-muted-foreground">Resolution</dt>
+              <dd className="mt-1 font-medium text-foreground">{resolution}</dd>
+            </div>
+          )}
+          {ratio && (
+            <div>
+              <dt className="text-muted-foreground">Aspect ratio</dt>
+              <dd className="mt-1 font-medium text-foreground">{ratio}</dd>
+            </div>
+          )}
+          {duration && (
+            <div>
+              <dt className="text-muted-foreground">Duration</dt>
+              <dd className="mt-1 font-medium text-foreground">{duration}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+
+      {references.length > 0 && (
+        <section className="mt-5 border-t border-border/70 pt-5">
+          <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            References
+          </h2>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {references.map((reference) => (
+              <ReferencePreview key={reference.url} reference={reference} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {actionError && (
+        <p
+          role="alert"
+          className="mt-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
+        >
+          {actionError}
+        </p>
+      )}
+
+      {actions}
+    </>
+  );
+
+  return (
+    <PreviewDialogShell
+      open={open}
+      identityKey={item.key}
+      title={title}
+      mediaLabel="Video viewer"
+      detailsLabel="Video details"
+      media={media}
+      details={details}
+      onOpenChange={onOpenChange}
+      onPrevious={onPrevious}
+      onNext={onNext}
+      previousLabel="Previous creation"
+      nextLabel="Next creation"
+      onCloseAutoFocus={onCloseAutoFocus}
+      onEscapeKeyDown={(event) => {
+        if (editing) {
+          event.preventDefault();
+          cancelEditing();
+        }
+      }}
+    />
+  );
+}

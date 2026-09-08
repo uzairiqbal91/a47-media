@@ -291,7 +291,7 @@ Three behavioural rules travel with it. It is **recomputed at publish, never tru
 ### Brand kit
 The per-workspace record of how a client's content should look and sound in production — its Visual identity, reference imagery, watermark, video and voice configuration. One per workspace, and the artifact every generated image and video is branded from.
 
-It is the counterpart to the Master Lens rather than a part of it: the lens says how the client writes, the brand kit says how the client's output looks. Unlike the lens and the Editorial guideline, it carries no approval step and no confirmation marker, so a value corrected by hand has nothing recording that a human chose it — the next ingest overwrites the whole record with what it observes.
+It is the counterpart to the Master Lens rather than a part of it: the lens says how the client writes, the brand kit says how the client's output looks. Unlike the lens and the Editorial guideline, it carries no approval step and no confirmation marker, so a value corrected by hand has nothing recording that a human chose it — re-running the ingest overwrites the fields it derives with what it observes, and cannot tell a human's correction from a stale inference.
 
 ### Visual identity
 The description of a client's visual style — palette, typography, composition, photography style, mood, recurring subjects — derived by a vision pass over the client's own published imagery and held on the Brand kit.
@@ -335,6 +335,13 @@ The insert-only record of publish-gate refusals — one row per refusal from the
 It is observability, never authority: exactly one writer, zero gate readers (the advisory-column rule above, enforced by test), and the write is best-effort — a failed log write must never change the publish response it describes.
 
 ## Research pipeline
+
+### Workspace feed source
+A news feed one client workspace subscribes to, unioned into the existing feed-ingest cron rather than fetched by anything of its own. It is a subscription, not a store: articles land in the global `feed_articles` table, which deliberately carries no workspace column, and what makes a row *this* workspace's candidate is its **source slug** — a pure, deterministic function of the feed URL, identical in every workspace that subscribes to the same feed. Two workspaces on one feed therefore share one fetch and one set of rows; had the slug been per-workspace, the second workspace's insert would be swallowed by the article table's uniqueness on source URL and its morning run would report an empty day beside a feed list claiming perfect health.
+
+Each source also carries a **jurisdiction tag**, which is a pool boundary rather than a label: the idea-card builder selects candidates by that tag, and every UAE workspace — regulated ones included — resolves to `UAE`, so a global wire tagged `UAE` would drop stories with no local nexus into every workspace's pool. Global feeds are tagged `GLOBAL`, which matches no workspace, and the routine reaches them by source slug instead.
+
+A saved feed has been fetched and parsed, never merely reached: a 200 response carrying an HTML page is refused at the moment it is added, because the client is told they subscribed. Each fetch stamps every row sharing that URL with what happened, including the item count on success — "ok" alone cannot distinguish a feed carrying twenty stories from one that has quietly gone empty. Disabling a feed changes what that workspace reads, not what the platform ingests; removing one drops the subscription while leaving the already-ingested articles, which may be another workspace's candidates and are the evidence behind anything already planned from them.
 
 ### Widening ladder
 The research search-and-verify loop that starts at the operator's requested recency window and widens it rung by rung until verified sources appear or the rungs run out. Every rung verifies its candidates under one shared byte-and-time budget, and the ladder stops early when that budget is spent. An early stop is a statement about the run's budget, never about the topic — it must surface as a retryable outage, not as the editorial verdict that no reliable sources exist.
@@ -423,8 +430,36 @@ The compare-and-swap by which exactly one of several concurrent handlers takes o
 
 The claim must move the generation to a state it was not already in; swapping a state onto itself always "succeeds" and so grants every racer ownership at once. What the intermediate state is named does not matter and has changed over time — that it is *distinct* is the whole mechanism. Winning the claim proves only ownership: it says nothing about whether the completion work then succeeded, so a claim is never sufficient licence for an irreversible follow-on action such as spending the generation's one Credit refund (see Cap-and-reconcile).
 
+### Attempt clock
+The timestamp a queued job's age is measured from, reset each time the job is attempted rather than
+fixed at the row's creation. Any pass that reclaims stalled work — a stale sweep, a recovery scan, a
+reaper — has to age the *current attempt* against this, never the row's birth.
+
+The distinction is not bookkeeping. A job that retries or re-routes to a fallback is, against its
+creation time, instantly older than any reasonable staleness bound — so a recovery pass measuring
+from birth would treat a render that just started as abandoned, and fail-and-refund live work. The
+same clock is what separates queue wait from execution time when either is being measured, which is
+why it is stamped at admission rather than at submission.
+
 ### Provider concurrency ceiling
 Each video provider's own bound on simultaneous in-flight work, which the Drain and submit-time admission count per provider — one provider's activity never consumes another's headroom, because the ceilings differ by orders of magnitude (hundreds for one provider, single digits for a prepaid package on another). A single global counter cannot express both: it either over-admits into the small ceiling or starves everyone behind the saturated one.
+
+A ceiling is an **acceptance** number, not a throughput promise, and reading it as the latter is the
+recurring mistake. A provider that admits fifty submissions may run them through far fewer workers, so
+completions trickle out a couple at a time while every slot is legitimately occupied — which looks
+exactly like a local queue that is failing to parallelise. Before concluding the platform is the
+bottleneck, establish which side is holding the work: our own in-flight count against the provider's,
+measured at the same moment.
+
+### Sibling endpoint
+A second endpoint offered by a provider we already call, which shares that provider's client, runner, cost model and name prefix — and does **not** share its input schema.
+
+Distinct from a **Structural twin**, and the two are easy to confuse because both are "the other one". A twin is a second site of *ours* where a known invariant must also hold, so the fix is to apply the rule again. A sibling endpoint is a second contract of *theirs*, where the rule itself differs: the field that drives one endpoint may be meaningless to the other, and the provider is under no obligation to say so. Everything at the call site — one client, one helper, one cost cap, eight shared characters of name — argues that they are interchangeable, and nothing in a type system contradicts it, because the payload handed to a provider is an untyped bag by necessity. Before writing a new call, read an existing call site of the exact endpoint being called: where one exists, the input shape is a fact to copy rather than a decision to make.
+
+### Billed empty run
+A provider run that reports success, is charged for, and returns nothing.
+
+It is a third outcome, not a variant of the other two, and collapsing it into either is the failure it is named for. A failed run says the work did not happen and can be retried; an honestly empty result says the world had nothing to offer and is editorial information. This one says we paid to ask a question the provider could not understand — most often because the request named something the endpoint does not accept — and it is indistinguishable from the honest empty at every point a human would look: no error, no alert, a well-formed response, and a cost ledger that is correct precisely because the charge was real. On an unattended path the tell is not any single run but the rate: a charged call that yields nothing on every subject, every day, is reporting a broken request rather than a quiet world.
 
 Crossing a ceiling is not necessarily a rejection at submit: a provider may ACCEPT the work (a success response) and kill it asynchronously as over-limit. That failure classifies as retryable infrastructure, never a generation failure — the work returns to pending with its Credit charge held and its provider task identity cleared so the Drain resubmits it, and the user never sees a refusal for work that was simply queued too eagerly.
 
@@ -467,10 +502,19 @@ Whether a request is strict-frame is a property of the **payload**, never of the
 
 ## Voice cloning
 
-### Voice clone
-A publisher's own voice, enrolled with the speech provider from a single short sample and then usable anywhere a stock voice is. Distinct from a stock voice in that it belongs to one publisher, costs credits to create as well as to use, and can fail for reasons a stock voice cannot — the provider may refuse the enrollment, lose the voice, or leave it deploying indefinitely.
+### Brand voice
+The single voice a client's content is read in — every video voiceover and every audio piece alike. It is either a stock voice from the catalogue or that client's own **Voice clone**, and a workspace has at most one.
 
-A clone is addressed by a provider-side identity that is not the name the publisher typed, paired with the model it was enrolled against. A clone whose stored pairing no longer binds is not "no clone" — it is a clone that can no longer be reached. On the automation paths that substitute a stock voice, the result is a wrong-voice narration rather than an error; on a direct request it surfaces as the voice being unavailable. Because the quieter of those two is the default, the unbindable case has to announce itself rather than relying on the substitution being noticed.
+There is deliberately no precedence between the two kinds: choosing either *replaces* the other, so no piece can ever be read by a voice the operator did not last choose. Two rules follow from that. A clone that is not yet ready is not the brand voice — generation falls through to the stock narrator rather than failing the piece. And having no brand voice means *nobody chose one*, not *silence*: each output still has a house default to fall back on, which is why an unset brand voice is invisible in the result and has to be reported as unset on the setup surface instead.
+
+Because the voice is stored alongside a client's other video settings but owned by neither the operator's screen nor any one control, only an explicit choice may move it; a surface that merely carries the current value must never be able to change it by re-sending what it last saw.
+
+### Voice clone
+A cloned voice, enrolled with the speech provider from a single short sample and then usable anywhere a stock voice is. Distinct from a stock voice in that it belongs to someone rather than to the catalogue, costs credits to create as well as to use, and can fail for reasons a stock voice cannot — the provider may refuse the enrollment, lose the voice, or leave it deploying indefinitely.
+
+A clone has two owners, and they answer different questions. Its **creator** is whoever recorded it and whose credits paid for it — that is who a refund returns to, and it never changes. Its **client** is the workspace whose voice it actually is, and may be absent for a voice someone cloned for themselves. Anyone who can reach that client's workspace may use, hear, rename or delete the voice, because a client's voice cannot belong to whichever staff member happened to press record; destroying the workspace releases the voice rather than destroying it, since the creator was charged for it.
+
+A clone is addressed by a provider-side identity that is not the name the creator typed, paired with the model it was enrolled against. A clone whose stored pairing no longer binds is not "no clone" — it is a clone that can no longer be reached. On the automation paths that substitute a stock voice, the result is a wrong-voice narration rather than an error; on a direct request it surfaces as the voice being unavailable. Because the quieter of those two is the default, the unbindable case has to announce itself rather than relying on the substitution being noticed.
 
 ### Clone reservation
 The credit hold taken when a clone enrollment begins, later either committed (the enrollment succeeded) or released back to the balance (it did not). Distinct from a **Credit deduction**, which charges upfront and reverses through a **Credit refund**: a reservation is not yet a charge, so releasing one is not a refund and does not consume the generation's single refund guard.
@@ -556,6 +600,11 @@ The final assembly step shared by every Reel format: rather than rendering on a 
 
 ## Database
 
+### Wholesale write
+A write that replaces an entire JSON column with the object the caller sent, rather than merging the fields it named into what is already stored.
+
+It is a reasonable default — it keeps stored objects minimal and avoids explicit nulls every reader would have to special-case — but it makes the *sender* responsible for every field in the column, including ones it does not display and cannot edit. That responsibility is unenforceable the moment two surfaces write the same column: each holds a copy from the moment it loaded, and neither is told when the other saves. A copy that has gone stale is then written back faithfully, which silently reverts whatever the other surface just set. The protection is not asking every sender to carry the whole object correctly, but denying them the chance: the server keeps the fields a caller does not own, and a field with more than one interested writer gets its own dedicated way to be changed, so an omitted or stale value can fail to update something but never overwrite it.
+
 ### Schema baseline
 A verified snapshot of the production database's schema, restored to stand up a real Postgres for testing. It is deliberately **not** a migration: it already contains everything the historical migration deltas did, so replaying those deltas on top of it fails. New migrations stack on top of it by date; the historical ones become archival.
 
@@ -593,10 +642,79 @@ One end-to-end generation job for a single piece of content: source article → 
 
 The exception is a post-step that produces the piece itself rather than decorating it: where the artifact *is* the output, the run stays in flight until that artifact lands, and completes only once it does. Such a run is not merely uncompleted, it is owed work, so it carries a status naming what it waits for and something outside the original request must be able to finish or fail it (the Reaper). The distinction to hold is decorative versus constitutive, not "post-step versus not" — reading it as the latter either completes a piece that does not exist yet, or strands one that does.
 
+### Daily plan
+The durable row a client's editorial routine writes each morning: the day's picks with their reasons, formats and slot times, the stories passed over with the gate each failed, and a set of researched backups the client may swap in. How many of each it carries is a setting, not a property of the plan. It is the contract between three separate pieces of work that never share a process — the unattended morning run that writes it, the card the client answers, and the execution run that makes and publishes what was decided — which is why its whole lifecycle has to be readable from the row alone rather than inferred from an agent task's status.
+
+Its statuses distinguish outcomes that look alike from outside: **empty** is a thin day, a real editorial result, while **failed** means the morning run broke and nobody was told what today's plan was. Confirmation carries the same distinction — a plan confirmed by **silence** at the deadline is a day that went out unread, recorded as such per piece, and is not the same event as one a person confirmed.
+
+### Candidate
+A story from an ingested feed that the morning run may pick, and that a published piece may cite as its source.
+
+A pick must *be* a candidate — nothing else carries an identity the plan's validator accepts as a source. So a morning holding **Leads** but no candidates is not a quiet news day, it is an input failure, and asking a model to choose from it buys a refusal it could have predicted. Distinguishing the two is what keeps "we could not read your sources" from reaching a client as "nothing was worth posting".
+
+### Lead
+A signal about what an audience is engaging with — a trending topic, or a post by an account the client watches — which may steer *which* candidate gets picked and can never be a pick's source.
+*Avoid:* chatter
+
+The guarantee is structural rather than instructed: a lead carries no identity the validator would accept, so nothing depends on a prompt asking nicely, and a second kind of lead inherits the guarantee by taking the same shape. It is also why leads do not count toward whether a morning has enough to decide on — a signal that cannot satisfy the decision is not substance for it. Leads are attributed to the account that *owns* a post, never the one that was queried; a platform surfaces collaborations and reposts under the account you asked about, so the two are different claims.
+
+### Cleared account
+A social account a client has named on their routine, carrying two independent permissions: whether we may read it for story ideas, and whether we may cut clips from it.
+
+Being on the list is not itself clearance for either. The two are granted separately and neither implies the other — reading an account cleared only for clips spends a vendor call nobody asked for, and cutting from one cleared only for reading is a licence claim nobody made. An account named before the permissions were split is treated as granting both. "This client watches nobody", "they named accounts but none for ideas", and "we could not read the saved list at all" are three different facts, and only the first is theirs to act on.
+
+### Effective pick
+The pieces a daily plan will actually make: picks the client kept or left unanswered, plus any backup swapped in for a pick, at the position it inherited. An unanswered pick counts as kept because the routine's default is action — if nobody opens the card, the day still happens. Dropped picks, the picks a swap replaced, un-swapped backups, and the passed-over stories are all excluded. It answers what was *decided*, never what happened afterwards, so it reads no execution state; a decided piece can still be **held** rather than queued when the cap on what silence may publish is spent, or when it was risk-flagged and *nobody looked at it* — a pick the client explicitly kept, or a backup they swapped in, has been considered by a person and goes out even under a silent confirmation.
+
+### Execution run
+The unattended agent turn that makes ONE piece a daily plan already decided on. It is dispatched by the editorial sweep at most one at a time per workspace — the three durable compute slots are shared with live chat — and it carries a standing order naming the exact format, headline, angle and source URLs, with an instruction to stop and say why rather than substitute any of them. Its idempotency key is derived from the plan item, so a re-dispatch after a crash is handed the turn that already exists rather than generating the piece a second time.
+
+What makes it different from the morning run is where the human sits. The morning run asks nothing because it writes a row for a person to answer; the execution run asks nothing because that answer has already been given, hours earlier, on the card. It never publishes: a piece is made, format-checked, approved from the recorded decision, and only then handed to the publisher at its slot time.
+
+### Silence confirm
+A day's picks locked in by the deadline passing rather than by anyone answering. It is recorded as its own kind of confirmation — never folded into a human one, and never attributed to a person — because the whole point of separating them is being able to count later how often nobody looked.
+
+It reverses a product rule ("a human always approves") and is only defensible with the narrowings it was bought with: a risk-flagged pick nobody touched is **held** rather than published, silence may publish no more than a stated daily cap, and a **paused** routine confirms nothing at all — which is what makes "I am away this week" a different state from "I did not open the card". The approval it produces is stamped from the decision recorded on the plan row, never by the agent judging its own output, and it locks *which stories run* rather than declaring any piece good: every gate that judges the piece itself runs afterwards, unchanged.
+
+### In-flight piece
+A piece whose publish has already left the building: the post row is claimed and the provider may have accepted it, so what happens next is the provider's answer and not ours to decide. It is neither finished nor stoppable.
+
+That makes it the one thing a pause cannot take back. Stopping a day cancels every piece it can, leaves this one alone, and says so — recording it as cancelled would be a false record while the post goes live, and it would also strand the submission, since only an in-flight piece is ever settled. "Nothing more will happen" and "something is already happening and only the provider can say what" are different states, and collapsing them is how a client's card and their account start disagreeing.
+
+### Format fallback
+A piece made in a different format from the one its plan named, with the swap recorded and shown to the client. Today it happens when a short clip cannot be licensed, fetched or assembled: the pick is not dropped and the client is not left with a gap, so the piece is made as a carousel instead.
+
+The plan keeps saying what was PLANNED and a separate field records what was DELIVERED, because the two disagreeing is the fact worth having. That is the difference between a fallback and the silent substitution it exists to prevent — a piece delivered in a format nobody chose, with nothing anywhere saying so, is indistinguishable from the plan having asked for it.
+
 ### Content output
 The produced piece a Run yields — its copy, caption, and the metadata describing any media attached to it. It is what the feed displays and what every publishing surface reads, and for non-regulated content it also carries the approval state the publish gate checks.
 
 A run may accumulate several outputs across regenerations, of which exactly one is current; readers resolve the current one rather than the newest row, and writers that attach media or move approval state must target that same one. Where the media is constitutive rather than decorative, the output lands *before* the media does — so an output existing is not evidence that the piece is finished, and treating the two as equivalent is what lets a run report success with nothing to show.
+
+### Pre-pass
+A cheap call made *before* the main generation call, whose output is folded into that call's prompt — a
+classifier deciding whether research is worth doing, a vision read of an attached image, a web lookup
+for facts the model would not know. The inverse of **Best-effort**, which runs after the thing it
+decorates and may fail without cost: a pre-pass runs first, and several may run concurrently before
+the main call begins.
+
+Its contract is to degrade to *nothing* rather than to fail. A pre-pass that errors, times out or
+returns an unusable answer contributes empty context and the main call proceeds without it, so the
+visible result is a blander output rather than an error — which means a pre-pass that has silently
+stopped working looks exactly like one that correctly decided it had nothing to add. Anything gating
+a pre-pass therefore needs its own measurement, because a gate stuck closed and a gate working
+perfectly produce the same logs.
+
+### Prompt guide asset
+A block of prompt text kept as a file and read at run time rather than compiled into the code, so a
+model's instructions can be edited without a deployment. Each one belongs to a specific generation
+target, and the instructions a model actually receives are assembled from it.
+
+Two consequences follow, and both have caught people. Editing one changes model behaviour, not
+documentation — every byte is in the live system prompt, so it is code that happens to be prose. And
+because it is resolved by path at run time, moving or deleting one breaks generation in a way no type
+check or test import will catch, which is why the project treats their location as a standing
+invariant rather than a convention.
 
 ### Best-effort
 A decorative step that runs after the thing it decorates is already committed, and whose contract is that failing costs only itself. A best-effort step never blocks the write it follows, never fails the Run, and leaves the artifact exactly as it found it — so illustration, media linking, and archival cleanup are best-effort, while a step the piece is meaningless without is constitutive and is not.
@@ -652,6 +770,46 @@ a fresh measurement taken at display time, which would describe whatever the tex
 A length band derived from the target and offered to an operator who has none saved, rendered as visibly provisional. It is deliberately **tighter than the range the writer's prompt states**, because a prompt range is generous on purpose — nothing counts the result — while this seeds a rule that is counted. It enforces nothing and writes nothing until the operator applies and confirms it, at which point it becomes the real confirmation-attributed band. Confirming one arms a counted rule — a breaching piece is saved, is not refused, and carries a recorded flag for a human — which is why the confirm surface states that consequence rather than treating the click as bookkeeping. A workspace that has confirmed no band is not measured for length at all, so confirming is what brings the client's pieces into the count.
 
 A client's own stated limits outrank it: where the client wrote a cap in their own guideline, that prefills the fields and no suggestion is offered.
+
+### Measured job
+A text-generation job whose model was chosen by replaying its own real production inputs against
+candidate models and comparing the results, and which therefore names that model at its own call
+site. Most other jobs name none and take the platform's shared default — not as a decision, but as
+the absence of one. Some name a model with no measurement behind it, which is the weaker case this
+term exists to separate out: naming is not measuring.
+
+The distinction is what makes a model change safe to reason about. A measured job's choice is scoped
+to the job it was measured on, so it carries the evidence that selected it and the conditions that
+would reverse it; changing it affects that job alone. The shared default is therefore never the place
+to record a choice: editing it moves every unmeasured job at once, on evidence gathered from none of
+them. The same trap sits one level down, in any model constant several jobs read and in any options
+object several branches share — a measurement covering some readers of a symbol does not license
+editing the symbol.
+
+Being measured is not the same as being settled. A job can be measured, moved, and still rest on
+weaker evidence than it looks — a human check that failed to reproduce the automated one, for
+instance — so a measured job records what would justify reverting it, not merely what justified the
+move. Distinct from the **Video model registry** and **Image model registry**, which declare the
+models a publisher may *choose between*; a measured job's model is an internal routing decision no
+publisher sees.
+
+## Carousel rendering & QA
+
+### QA snapshot
+The record a carousel render writes about itself: how many slides it produced against how many were expected, a plain-language summary for the operator, and the coded findings a reviewer or a gate should act on. It is written by the render, never by the surface that displays it, and it is what the approval gate reads to decide whether a piece may be approved and published.
+
+Evidence is not uniform across render strategies, and nothing may assume it is. A Layered render measures its own output and can report per-slide detail; a Whole-slide render has nothing to measure and reports only the shared summary. A reader that demands the richer shape therefore answers "no evidence" for a render that produced perfectly good evidence of the other kind. That answer is indistinguishable at the gate from "not rendered yet", so the piece is blocked with no remedy — re-rendering runs the same strategy and writes the same shape. A gate reader that can answer nothing for more than one reason has to say which reason, and a reader widened to accept a second shape has to widen every consumer's expectations in the same change, or the surfaces that display the evidence start reaching for fields that are no longer there.
+
+### Whole-slide render
+A carousel render in which a model draws each finished slide as one image, following a selected reference for its look. No text exists as a separate object, so nothing about the slide's typography or copy placement can be measured afterwards: its evidence extends only to whether every slide was produced, and the visual check stays a human one. Contrast Layered render.
+
+### Layered render
+A carousel render in which the system places headline, body and imagery into a template itself and composites the result. Because it owns the layout it can measure it, so font resolution, image fit, and whether required copy stayed inside its safe region all become recorded findings. Contrast Whole-slide render.
+
+### Hard blocker
+A coded finding in a QA snapshot that refuses approval and publication outright, as distinct from the majority of findings, which ask a human to look. Membership is fixed by an explicit list of codes rather than inferred from severity wording, so a newly introduced finding is advisory until it is deliberately promoted. Distinct from the compliance gate's Advisory check, which scans regulated copy for prohibited phrases and binds nothing on its own.
+
+A hard blocker is only as strong as the strategy that can produce it. Findings drawn from layout measurement cannot arise from a Whole-slide render, so for that strategy the gate reduces to "every slide was produced under a snapshot version we understand" — which is the whole of what that strategy can evidence. Reading a passing gate as a measured layout is the characteristic error. It follows that a test which hands a blocking code to a fixture proves the list still blocks and proves nothing about whether that code can ever occur on the path being gated.
 
 ## Prompt safety
 
@@ -824,13 +982,15 @@ The tenth cause is unlike the rest in *when* it arrives. The other nine are pres
 
 The eleventh cause is a property of neither the guard nor its runner, but of the **probe's sampling frame** — and it is the one that survives the discipline built for the other ten. A **Mutation probe** is only as good as the population it plants from, and when the planted changes are drawn from the subject's own visible domain, passing proves the subject sees what it was written to see and nothing about what it was never built to notice. This bites hardest where the guard is an *instrument* rather than a test — a comparator, extractor or scorer whose output licenses a decision — because the same author usually writes the matchers and the plants, reasoning from one list both times. The signature is a clean sweep alongside a result that reads as agreement, where the agreement is really an empty comparison: a dimension that never matched anything compares equal to itself for any input. It is invisible to a probe (every plant genuinely discriminated correct from broken) and to a review of the checks (each one is real). What finds it is asking where the plant list came from, and deriving a second list from what the *downstream consumer* reads rather than from what the instrument extracts; what bounds it is reporting per-dimension coverage, so an untested dimension reads as untested rather than as clean.
 
-The enumerated causes are all properties of a *test*, of the runner reporting on tests, or of the probe used to validate one, and the count above should be read as scoped to those — not as the whole of guard vacuity. Logic **in production** goes vacuous by mechanisms none of them describes, and there are at least two, told apart by what the emptied logic does instead of what it should.
+The enumerated causes are all properties of a *test*, of the runner reporting on tests, or of the probe used to validate one, and the count above should be read as scoped to those — not as the whole of guard vacuity. Logic **in production** goes vacuous by mechanisms none of them describes, and there are at least three, told apart by what the emptied logic does instead of what it should.
 
 The first **permits**: a runtime conditional whose predicate reads state an earlier step in the same request has already overwritten, so no input can satisfy it and the branch it guards runs every time. The second **scrambles**: an ordering rule — a comparator, a cap, a top-N, a deduplication key — keyed on a field no production path ever writes. Every comparison then comes out equal, the sort becomes the identity function, and a documented "keep the most recent" degrades to "keep whatever order the collection happened to be in", while the cap still returns the right *number* of items and any overflow note it prints is still accurate.
 
 Both invert the usual signature. A vacuous test reports green while catching nothing; vacuous production logic silently permits or silently reorders, and either reads from the outside exactly like the feature working. Both are invisible to a mutation probe pointed at the test suite, and invisible to single-file review — in the first case because the conditional and its predicate are each individually correct and only their ordering is wrong, in the second because the comparator is correct and it is the *absence of a writer for its key*, in another module entirely, that empties it. The second is the quieter: the first at least produces side effects someone can go looking for, while the second leaves behind only a selection nobody recorded.
 
-What finds the first is asking whether an input exists, at that point in the request, that would make the condition false — and whether deleting the guard entirely would change any observable behavior. What finds the second is a different question, and not one about the logic at all: does any production path write the field this rule reads, or is every value it compares the fallback?
+The third also **permits**, but for a reason the first does not cover and a different question finds. Its predicate reads a correct, freshly computed value; what is wrong is the *shape* it tests for. A guard against nothing — an emptiness or falsiness check — is only a valid test for absence when the producer is obliged to produce emptiness. Where the producer instead reports absence as content, the value that means nothing is never the value that *is* nothing, and the branch never runs. The obligation lives outside the type system and usually outside the file: a storage default that makes a column non-empty, a schema default that fills a field, or a prompt instructing a model to say in words that it found nothing. A type checker cannot see it, because every spelling of the report is a valid instance of the declared type, and the guard reads as correct in isolation — it is only wrong once the producing contract is in view. This one is the most durable of the three, because a comment above such a guard naming the exact risk it fails to prevent reads to every later reviewer as evidence the risk was handled.
+
+What finds the first is asking whether an input exists, at that point in the request, that would make the condition false — and whether deleting the guard entirely would change any observable behavior. What finds the second is a different question, and not one about the logic at all: does any production path write the field this rule reads, or is every value it compares the fallback? What finds the third is going to the producer and reading what it emits for the absent case — the default, the schema, or the prompt — rather than reasoning about the guard, and then checking whether any recorded sample of that producer's real output is already in the repository saying otherwise. Where the producer is a model, the recorded samples are the evidence: pinning the exact wording a prompt asks for is necessary but not sufficient, because a model paraphrases what it was asked to write, so the guard must accept the family of phrasings and be paired with a negative case proving it does not refuse genuine content.
 
 A twelfth cause belongs to the test family but is the only member whose *detectability* is governed from outside it — by a **production component's declared failure posture consuming the suite's error channel**. Where a component is deliberately built to *fail open* — to keep, mark, degrade, or return a neutral value when its dependency does not answer — an unreachable dependency and a clean verdict become the same observable. A suite that never doubled that dependency then exercises the component's degraded path on every run while asserting the outcomes of its healthy one, and stays green for a reason no assertion states. The usual alarm for a missing double is a red test or a hang; this family removes that alarm by construction, which inverts the normal intuition: **the more carefully a component is designed to degrade gracefully, the more silently its absence passes.** The gap itself is an ordinary missing double, which is why it stays inside the test family; what is novel is that reading the suite cannot reveal it, because a suite that legitimately does not mock a module looks identical. It is invisible to a **Mutation probe** aimed at the component, because the mutation is absorbed by the same fail-open branch the suite was already taking, and it is invisible to the diff-first sweep, which asks whether the new line has a test at all and is answered truthfully with yes — by the component's own unit suite, while a different suite runs it inert. What finds it is asking, for each newly added component, what its existing callers' tests would assert if its dependency were removed entirely — and treating "the same thing" as the finding. What prevents it is asserting on the *degradation record* the component already writes: a fail-open component that records why it opened turns a silent absence into a value a test can pin, which is the same rule as preferring an explicit flag over an inferred absence.
 
@@ -839,6 +999,8 @@ A thirteenth cause inverts the shape the other twelve share. Each of those is a 
 A fourteenth cause shares the thirteenth's shape — it binds completely — and differs in *where its expected value came from*. An expectation transcribed from a run of the code, rather than derived from a requirement, describes the behaviour it found and calls it correct. Such a check is not hollow at all; it is maximally binding, and repairing the defect it encodes turns it **red**, so every technique that ends by asking whether something reddened endorses it. It is the only cause whose signature inverts from inside the family: the others report green while catching nothing, and this one reports green while catching the wrong thing. What finds it is asking where the expected value came from — a requirement, or a run of the code — and reading a test name as a claim about the user rather than about the code, since "clean state", "resets" or "starts fresh" asserted after a failure all assert that the user loses their work, and belong checked against what the product told the user would happen.
 
 The tautology cause has a form that reading genuinely cannot reach. Where both sides are the same named value, sameness is visible on the line; where one value is *derived* from another, the two sides can be different operations that undo each other, and the assertion still collapses to a constant with nothing on the line to show it. Round-tripping a derivation against its own inverse proves the pair is self-consistent, which it is whether or not either half is correct — so for a derived value, assert that the derivation *responds* to its input, and assert the external constraint the derivation was meant to satisfy against a separately named bound. A guard of this shape is also the one most likely to carry a docstring claiming the protections it lacks, because its author reasoned about the intent rather than the algebra.
+
+A fifteenth cause sits between the thirteenth and the fourteenth and is caught by neither. Like the thirteenth, the artifact crosses into something this project does not own; unlike it, the outside party does not refuse the artifact — it accepts it, charges for it, and answers with nothing, so there is no refusal for a check aimed at authority to go looking for. Like the fourteenth, the expected value was transcribed from the code rather than derived from a requirement, and repairing the defect turns the check red; unlike it, the assertion is an ordinary computed payload rather than a claim about what a screen shows after a failure. What is peculiar to this one is *readership*: the value under assertion is the request handed to a **double**, and a double is not an authority. It agrees with whatever was written, so the check can only report that the code and its author are consistent with each other. Doubling the boundary is right — nobody wants a test suite spending money — but the cost is that the input channel loses its only independent reader. What finds it is asking who else ever reads this value, and treating "the mock I read it back from" as the finding. Two repairs: name the confusion, by pairing the positive assertion with one that denies the plausible-but-wrong alternative — a **Sibling endpoint**'s field, an older version's parameter — since only the negative could have failed on the day the mistake was made; and keep any helper that *builds* the value under test real rather than stubbed, since stubbing it turns the assertion into a test of the stub.
 
 A **Mutation probe** catches the first three, because each has a test to revert and watch. The fourth splits: where a test exists but is unfalsifiable the probe catches it, and where the double leaves a path unreachable no test was ever written, so only the inverse sweep — start from the change's defensive lines, ask which test names each one — finds it. The fifth is that sweep's alone. The sixth, seventh and eighth are the probe's, but only when the mutation is aimed at the specific branch, derived value, or code path the check names rather than at the mechanism as a whole. The ninth defeats the probe outright, because the probe reads the runner's output to decide whether a mutation was caught. The tenth evades both, because the guard is sound when written and the edit that empties it lands in a different file — the sweep never opens the check, and a probe run before the rename correctly reports it healthy; what finds it is grepping the *old* spelling across the test tree at the moment of the rename, and treating a surviving hit inside a negative or index-based assertion as a live silent failure. The eleventh defeats the probe in a way none of the others do — not by removing the evidence or by arriving late, but by being *upstream* of it: the probe faithfully reports that every plant was caught, and the plants were the wrong population. A probe cannot audit its own sampling frame, so the check has to come from outside it.
 
@@ -990,6 +1152,13 @@ Two things soften the rule, and mistaking either for "functions are fine here" i
 
 The boundary is easy to miss because nothing local announces it: it is invisible to the type system, and a suite that substitutes the runtime never exercises it. A value that cannot cross also fails invisibly — the step never starts, the turn retries the identical payload on a lengthening backoff, and no trace of the attempt reaches the database, so the failure presents as a turn that is merely slow.
 
+### Bundle boundary
+The build-time edge between the code compiled into the durable runtime — which has no Node.js built-ins available, nor any package depending on them — and the code that runtime reaches only while executing.
+
+Not to be confused with the **Step boundary**, despite both dividing the same runtime: that one governs what may *cross* at execution time when a turn suspends, this one governs what may be *compiled in* at all. The unit the compiler follows is the module-level import edge, not the symbol, so importing a single constant admits everything its module imports, transitively — a value's own purity buys nothing if its home is impure. A static import crosses the boundary; a dynamic one does not, which makes dynamic import the sanctioned way for the durable runtime to reach privileged work rather than a stylistic preference. The consequence for where code lives: a value shared across the boundary belongs in a module importable from the *most constrained* side, with the privileged half given its own file — placing it where it logically belongs instead is what drags the impure graph across.
+
+A violation is invisible to every local signal except one. The import is legal to the type system, which has no notion of compilation targets, and it is legal to a test suite, which runs where those modules resolve normally — so type checking and a full green suite both pass on a tree that cannot be built. Only a production build reproduces it, and it does so as a hard failure naming the offending package rather than the edge that admitted it, leaving the chain to be traced by hand.
+
 ### Turn stream
 The ordered, replayable record of what a turn emitted for an operator to watch, distinct from the durable record of what the turn actually did. A turn outliving a single request is ordinary rather than exceptional, so the panel watching it reattaches and resumes from a position in the stream instead of holding one connection open for the turn's whole life.
 
@@ -1083,3 +1252,7 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 - **Research provenance** and the **Claim check** answer different questions about the same sources: provenance asks whether the sources are *attached*, the claim check asks whether they *support what was written*. A piece can satisfy one and fail the other.
 - A **Fact diff** and the **Claim check** observe the same body at different moments and on different evidence: the diff sees only a transform's input and output, so it can say a figure appeared from nowhere; the claim check sees the **Cited set**'s **Verified excerpt**s, so it can say whether a figure is supported. Clearing the diff is not evidence of grounding, and a transform that preserves every number can still have been ungrounded before it ran.
 - A **Mutation probe** and a **Live control** answer opposite halves of "is this evidence?": the probe changes our own source to prove one of our tests would notice a regression, while the control changes nothing and proves the external failure the fix was written for is still reproducible today. A fixed-path run that passes without a control cannot distinguish a working fix from a dependency that quietly stopped refusing.
+
+## Flagged ambiguities
+
+- "brand voice" named two different things: the **Brand voice** entry here (which voice reads the client's content aloud) and the House Lens's *Brand Voice & Personality* section (prose about how the client writes). Both keep the English name; the narration one is carried on the wire as `narration_voice` so the two never collide in a search.

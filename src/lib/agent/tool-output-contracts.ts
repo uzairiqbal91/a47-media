@@ -7,6 +7,10 @@ import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { MAX_LINKS_PER_TOPIC, MAX_SCAN_TOPICS, SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
+// From `tool-costs.ts`, NOT from `ingest/instagram-account-posts.ts` — this module is compiled into
+// the workflow bundle and that one reaches `./apify` and `node:crypto`. See ENG-577 there.
+import { ACCOUNT_POST_CAPTION_CHARS, ACCOUNT_POSTS_MAX } from '@/lib/agent/tool-costs'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -164,6 +168,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     queuedWork: z.literal('graphic_image').optional(),
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
+    // ENG-548 — the requested length REPLACED one the client confirmed. Declared here for the same
+    // reason the queued markers above are: this schema strips what it does not declare, so omitting
+    // it would delete the notice before the model ever saw it.
+    lengthOverride: z.object({
+      requested: z.number(),
+      confirmedBand: z.string().max(200),
+    }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
     // ENG-217 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Finalize emits this when
@@ -283,6 +294,21 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     path: z.string(),
     bytes: z.number().int().nonnegative(),
     note: z.string(),
+    // ENG-176 B emitted this and both layers stripped it; declared now, with the ENG-567 fields, in
+    // BOTH halves or the model sees none of them. All optional: a single image carries none.
+    resolved_from_post: z.string().optional(),
+    caption: z.string().optional(),
+    author: z.string().optional(),
+    slide_count: z.number().int().positive().optional(),
+    slides: z.array(z.object({
+      index: z.number().int().positive(),
+      on_screen_text: z.string(),
+      description: z.string(),
+    })).optional(),
+    narrative: z.string().optional(),
+    style: z.string().optional(),
+    video_slides: z.array(z.number().int().positive()).optional(),
+    unread_slides: z.array(z.number().int().positive()).optional(),
   })),
   read_attachment: outputSchema(z.object({
     description: z.string(),
@@ -292,8 +318,74 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   watch_video: outputSchema(z.object({
     transcript: z.string(),
     breakdown: z.string(),
+    // ENG-577 — optional for the same reason the ENG-83 fields below are: a durable replay of a
+    // result recorded before this section existed carries none.
+    on_screen_text: z.string().optional(),
     source_url: z.string(),
+    // ENG-83 — declared HERE and in the safe half below, or the model sees neither. Optional because
+    // a durable replay of a version-1 result carries none of them.
+    platform: z.enum(['youtube', 'tiktok', 'instagram', 'upload']).optional(),
+    author: z.string().optional(),
+    caption: z.string().optional(),
+    duration_seconds: z.number().int().nonnegative().optional(),
     model: z.string(),
+    note: z.string(),
+  })),
+  /**
+   * ENG-482 — note what is NOT here: no `article_id`, no `source_urls`, no `sources`. The scan is
+   * structurally incapable of being handed to generation as if it were research, which is the
+   * property the issue asks for. `discussion_links` is chatter and is named so it cannot be
+   * mistaken for the source list every other tool calls `source_urls`.
+   */
+  scan_trending: outputSchema(z.object({
+    status: z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable']),
+    platform: z.enum(SCAN_PLATFORMS),
+    platform_label: z.string(),
+    window_hours: z.number(),
+    window_enforced: z.boolean(),
+    topics: z.array(z.object({
+      rank: z.number(),
+      topic: z.string(),
+      why_trending: z.string(),
+      traction: z.string(),
+      discussion_links: z.array(z.string()),
+    })),
+    unreadable_reason: z.string().optional(),
+    discarded_uncorroborated: z.number().optional(),
+    // ENG-482 follow-up — the beat block. Declared in BOTH layers or the model never sees it.
+    subject_scanned: z.string(),
+    subject_source: z.enum(['operator', 'workspace_beat']),
+    beat: z.string().nullable(),
+    off_beat: z.boolean(),
+    note: z.string(),
+  })),
+  /**
+   * ENG-577 — same absence as `scan_trending` above, and for the same reason: no `article_id`, no
+   * `source_urls`, no `sources`. A listing of somebody's posts is chatter, and the shape is what
+   * makes that true rather than a sentence asking nicely.
+   *
+   * `likes` and `comments` are NULLABLE on purpose. Instagram does not always report them, and a
+   * null that gets rendered as 0 becomes a factual claim about an account's engagement that nobody
+   * measured — so the absence survives all the way to the model, which is told to say so.
+   */
+  read_social_account: outputSchema(z.object({
+    platform: z.literal('instagram'),
+    account: z.string(),
+    window_hours: z.number(),
+    status: z.enum(['ok', 'nothing_in_window', 'unavailable', 'indeterminate', 'not_configured']),
+    ranked_by: z.literal('likes'),
+    posts_returned: z.number(),
+    posts: z.array(z.object({
+      rank: z.number(),
+      account: z.string(),
+      owner_confirmed: z.boolean(),
+      post_url: z.string(),
+      posted_at: z.string().nullable(),
+      post_type: z.string().nullable(),
+      likes: z.number().nullable(),
+      comments: z.number().nullable(),
+      caption: z.string(),
+    })),
     note: z.string(),
   })),
   remember_desk_habit: outputSchema(z.object({
@@ -612,6 +704,15 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     queuedWork: safeOptional(safeValue(z.literal('graphic_image'))),
     status: safeOptional(safeValue(z.literal('queued'))),
     note: safeOptional(safeText),
+    // ENG-548 — declared HERE TOO, for the reason stated four lines up. It was declared only in
+    // TOOL_OUTPUT_SCHEMAS at first, and this layer duly deleted it: the operator still got the
+    // `note` (declared in both) but the model never saw the FIELD. That is the wrong half to lose —
+    // the field exists precisely because a model compresses a two-part result into the shape it
+    // already knows, and prose is the part that gets compressed away.
+    lengthOverride: safeOptional(safeObject({
+      requested: safeCount,
+      confirmedBand: safeStatus,
+    })),
     carouselStyleContract: safeOptional(safeObject({
       slideCount: safeCount,
       requestedSlideCount: safeCount,
@@ -768,6 +869,20 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     path: safeUrl,
     bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
     note: safeText,
+    /** ENG-567 — the strict twin of the carousel fields above. */
+    resolved_from_post: safeOptional(safeUrl),
+    caption: safeOptional(safeText),
+    author: safeOptional(safeStatus),
+    slide_count: safeOptional(safeValue(z.number().int().positive().max(20))),
+    slides: safeOptional(safeArray(safeObject({
+      index: safeValue(z.number().int().positive().max(20)),
+      on_screen_text: safeText,
+      description: safeText,
+    }), 20)),
+    narrative: safeOptional(safeText),
+    style: safeOptional(safeText),
+    video_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
+    unread_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
   })),
   read_attachment: safeOutputContract(safeObject({
     description: safeText,
@@ -778,7 +893,65 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     transcript: safeText,
     breakdown: safeText,
     source_url: safeUrl,
+    /** ENG-83 — the strict twin of the four fields above. */
+    platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram', 'upload']))),
+    author: safeOptional(safeStatus),
+    caption: safeOptional(safeText),
+    /** ENG-577 — declared in BOTH layers or the model never sees it. */
+    on_screen_text: safeOptional(safeText),
+    duration_seconds: safeOptional(safeValue(z.number().int().nonnegative().max(24 * 3600))),
     model: safeStatus,
+    note: safeText,
+  })),
+  /** ENG-482 — the strict twin of the loose shape above. Both layers or the model sees neither. */
+  scan_trending: safeOutputContract(safeObject({
+    status: safeValue(z.enum(['found', 'nothing_found', 'uncorroborated', 'no_subject', 'platform_unreadable'])),
+    platform: safeValue(z.enum(SCAN_PLATFORMS)),
+    platform_label: safeString(40),
+    window_hours: safeCount,
+    window_enforced: safeBoolean,
+    topics: safeArray(safeObject({
+      rank: safeCount,
+      topic: safeString(200),
+      why_trending: safeString(500),
+      traction: safeString(200),
+      discussion_links: safeArray(safeUrl, MAX_LINKS_PER_TOPIC),
+    }), MAX_SCAN_TOPICS),
+    unreadable_reason: safeOptional(safeText),
+    discarded_uncorroborated: safeOptional(safeCount),
+    // 400, not 200: on a generic ask this field carries the BEAT, capped at BEAT_MAX_CHARS = 400.
+    // `safeString(200)` silently `slice`d it mid-word, so the model was shown a fragment of the
+    // subject it searched while the adjacent `beat` field showed the full string — two contradictory
+    // values in one result, with nothing raising an error.
+    subject_scanned: safeString(400),
+    subject_source: safeValue(z.enum(['operator', 'workspace_beat'])),
+    beat: safeNullable(safeString(400)),
+    off_beat: safeBoolean,
+    note: safeText,
+  })),
+  /** ENG-577 — the strict twin of the loose shape above. Both layers or the model sees neither. */
+  read_social_account: safeOutputContract(safeObject({
+    platform: safeValue(z.literal('instagram')),
+    account: safeString(120),
+    window_hours: safeCount,
+    status: safeValue(
+      z.enum(['ok', 'nothing_in_window', 'unavailable', 'indeterminate', 'not_configured']),
+    ),
+    ranked_by: safeValue(z.literal('likes')),
+    posts_returned: safeCount,
+    posts: safeArray(safeObject({
+      rank: safeCount,
+      account: safeString(120),
+      owner_confirmed: safeBoolean,
+      post_url: safeUrl,
+      posted_at: safeNullable(safeString(40)),
+      post_type: safeNullable(safeString(40)),
+      // `safeNullable`, never `safeCount` alone: an unreported like count must reach the model as
+      // null. Coercing it to 0 would rank a post nobody measured against posts that were.
+      likes: safeNullable(safeCount),
+      comments: safeNullable(safeCount),
+      caption: safeString(ACCOUNT_POST_CAPTION_CHARS),
+    }), ACCOUNT_POSTS_MAX),
     note: safeText,
   })),
   remember_desk_habit: safeOutputContract(safeObject({

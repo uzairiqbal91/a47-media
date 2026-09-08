@@ -2,6 +2,13 @@ import type { z } from 'zod'
 
 export const EXPECTED_AGENT_TOOLS = [
   'research_topic',
+  // ENG-482 — DISCOVERY, and deliberately not research. Returns topic strings the operator picks
+  // from; `research_topic` is still the only thing that can turn one into something citable.
+  'scan_trending',
+  // ENG-577 — DISCOVERY too, and the sibling `scan_trending` could never be: a scan reads what a
+  // platform is discussing, this reads what ONE named account actually posted. Same posture —
+  // chatter, ranked, never citable.
+  'read_social_account',
   'search_articles',
   'generate_full_pipeline',
   'edit_carousel_image',

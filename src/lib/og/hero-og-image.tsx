@@ -1,10 +1,10 @@
 import { ImageResponse } from 'next/og'
 
 // Shared Open Graph card for a47media.com — a faithful recreation of the
-// homepage hero: rust-accented Fraunces headline + the live "A47 WIRE" card
+// homepage hero: rust-accented editorial headline + the live "A47 WIRE" card
 // (one signal → verified, multi-format story) inside a newspaper masthead
 // (nameplate + Scotch rule + folio). Fonts, copy, and the editorial palette
-// mirror the live site. Per the design tokens and component contract
+// mirror the live marketing site.
 //
 // Rendered by BOTH the marketing route (src/app/(marketing)/opengraph-image.tsx)
 // and the app-wide root route (src/app/opengraph-image.tsx) so the social card
@@ -33,11 +33,11 @@ const RUST = '#B8451E'
 const TEAL = '#0E4A5C'
 const CALLOUT = '#F4F1EA'
 const SANS = 'Inter, system-ui, sans-serif'
-const SERIF = 'Fraunces, Georgia, serif'
+const DISPLAY = 'Newsreader, Georgia, serif'
 
 export async function renderHeroOgImage(): Promise<ImageResponse> {
-  const [fraunces, inter400, inter600] = await Promise.all([
-    loadGoogleFont('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500&display=swap'),
+  const [newsreader, inter400, inter600] = await Promise.all([
+    loadGoogleFont('https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&display=swap'),
     loadGoogleFont('https://fonts.googleapis.com/css2?family=Inter:wght@400&display=swap'),
     loadGoogleFont('https://fonts.googleapis.com/css2?family=Inter:wght@600&display=swap'),
   ])
@@ -56,7 +56,7 @@ export async function renderHeroOgImage(): Promise<ImageResponse> {
           flexDirection: 'column',
           padding: '44px 64px',
           background: BG,
-          fontFamily: SERIF,
+          fontFamily: DISPLAY,
           color: INK,
         }}
       >
@@ -178,7 +178,7 @@ export async function renderHeroOgImage(): Promise<ImageResponse> {
 
                 {/* story headline */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ display: 'flex', fontFamily: SERIF, fontWeight: 500, fontSize: 23, lineHeight: 1.18, color: INK }}>
+                  <div style={{ display: 'flex', fontFamily: DISPLAY, fontWeight: 500, fontSize: 23, lineHeight: 1.18, color: INK }}>
                     Central bank holds rates as inflation cools
                   </div>
                   <span style={{ fontFamily: SANS, fontWeight: 400, fontSize: 13, color: MUTED }}>
@@ -279,7 +279,7 @@ export async function renderHeroOgImage(): Promise<ImageResponse> {
     {
       ...OG_SIZE,
       fonts: [
-        fraunces && { name: 'Fraunces', data: fraunces, style: 'normal' as const, weight: 500 as const },
+        newsreader && { name: 'Newsreader', data: newsreader, style: 'normal' as const, weight: 500 as const },
         inter400 && { name: 'Inter', data: inter400, style: 'normal' as const, weight: 400 as const },
         inter600 && { name: 'Inter', data: inter600, style: 'normal' as const, weight: 600 as const },
       ].filter((f): f is NonNullable<typeof f> => Boolean(f)),
@@ -311,7 +311,7 @@ function ProofChip({
         ...style,
       }}
     >
-      <span style={{ fontFamily: SERIF, fontWeight: 500, fontSize: 17, color: INK }}>{value}</span>
+      <span style={{ fontFamily: DISPLAY, fontWeight: 500, fontSize: 17, color: INK }}>{value}</span>
       <span style={{ fontFamily: SANS, fontWeight: 400, fontSize: 13, color: MUTED }}>{label}</span>
     </div>
   )

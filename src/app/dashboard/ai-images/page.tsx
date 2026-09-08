@@ -2,7 +2,9 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
+import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
+import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 
 export const metadata = {
   title: 'AI Images | A47 Media Workbench',
@@ -17,21 +19,33 @@ export default async function AiImagesPage() {
     .from('ai_image_generations')
     .select('*')
     .eq('publisher_id', user.id)
+    .neq('status', 'failed')
     .is('deleted_at', null)
     .is('source', null) // Story Studio keyframes/references live in their own project view
     .order('created_at', { ascending: false })
     .limit(50)
+
+  const imageRows = (images ?? []) as AiImageGeneration[]
+  const imageIds = imageRows.map(image => image.id)
+  const { data: metadataRows } = imageIds.length
+    ? await (supabase.from('media_asset_metadata' as never) as any)
+      .select('generation_id,display_name,is_favorite')
+      .eq('publisher_id', user.id)
+      .eq('media_type', 'image')
+      .in('generation_id', imageIds)
+    : { data: [] }
 
   // No extra scroll wrapper here — the other five studio pages have none, and this one's
   // `flex-1 overflow-auto` div was inert anyway (`<main>` is not a flex container, so
   // `flex-1` did nothing, and an auto-height box never overflows itself). Keeping it
   // would have put a second scroll container between `<main>` and the phone layout.
   return (
-    <>
+    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
+      <CreationModeNav />
       <LowCreditBanner />
       <AiImageStudio
-        initialImages={(images ?? []) as AiImageGeneration[]}
+        initialImages={mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[])}
       />
-    </>
+    </div>
   )
 }

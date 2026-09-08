@@ -1,0 +1,166 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { CREATOR_ONBOARDING_PREFILL_STORAGE_KEY } from '@/lib/onboarding/creator-onboarding'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+
+vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 10 }) }))
+vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
+vi.mock('./VideoHistoryList', () => ({
+  VideoHistoryList: ({ videos, onPrefill, onUpdateMetadata }: {
+    videos: AiVideoGeneration[]
+    onPrefill: (video: AiVideoGeneration) => void
+    onUpdateMetadata: (video: AiVideoGeneration, update: { title?: string; isFavorite?: boolean }) => void
+  }) => videos[0] ? (
+    <div>
+      <button onClick={() => onPrefill(videos[0])}>Prefill selected video</button>
+      <button onClick={() => onUpdateMetadata(videos[0], { title: 'Renamed cut', isFavorite: true })}>Update selected video</button>
+      <output data-testid="video-metadata">{JSON.stringify({ title: videos[0].display_name, favorite: videos[0].is_favorite })}</output>
+    </div>
+  ) : null,
+}))
+vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
+vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData }: { prefillData: unknown }) => <output data-testid="video-prefill">{JSON.stringify(prefillData)}</output> }))
+
+import { AiVideoStudio } from './AiVideoStudio'
+import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+
+describe('AiVideoStudio creation prefill', () => {
+  beforeEach(() => sessionStorage.clear())
+
+  it('consumes a safe refined-video prefill with original model, settings, and negative prompt', async () => {
+    saveCreationPrefill({ mode: 'video', prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p', firstFrameUrl: 'https://unsafe.example/frame.png' } })
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+    expect(JSON.parse(await screen.findByTestId('video-prefill').then(node => node.textContent ?? '{}'))).toEqual({ prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p' } })
+  })
+
+  it('imports an inspiration reference and restores it as a visible Seedance reference image', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/inspiration.webp' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiVideoStudio
+      initialVideos={[]}
+      maxConcurrent={2}
+      initialDraft={{ mode: 'video', prompt: 'A moving variation', referenceUrl: '/inspiration/images/monumental-gateway.webp' }}
+    />)
+
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: 'A moving variation',
+      options: {
+        references: [{
+          type: 'image',
+          role: 'reference_image',
+          url: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/inspiration.webp',
+          fileName: 'inspiration-reference.webp',
+        }],
+      },
+    }))
+  })
+
+  it('imports a selected creation and restores it as the visible first frame', async () => {
+    const sourceImageId = '44444444-4444-4444-8444-444444444444'
+    sessionStorage.setItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY, JSON.stringify({
+      draft: { mode: 'video', prompt: 'Animate this scene', sourceImageId },
+      expiresAt: Date.now() + 60_000,
+    }))
+    const uploadedUrl = 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/source.webp'
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ url: uploadedUrl }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: 'Animate this scene',
+      options: {
+        references: [{
+          type: 'image',
+          role: 'first_frame',
+          url: uploadedUrl,
+          fileName: 'source-image.webp',
+        }],
+      },
+    }))
+    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/upload-frame', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ sourceImageId }),
+    }))
+  })
+
+  it('uses the same two-container desktop hierarchy as AI Images', () => {
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+
+    const creationControls = screen.getByRole('region', { name: 'Video creation controls' })
+    expect(creationControls).toBeInTheDocument()
+    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Create video' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Video creations library' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Creations' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Sort videos' })).toHaveTextContent('Newest')
+    expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText(/credits$/i)).not.toBeInTheDocument()
+  })
+
+  it('prefills the ordinary form with sanitized original settings', async () => {
+    const user = userEvent.setup()
+    const video = {
+      id: 'video-1', publisher_id: 'publisher-1', prompt: 'Original prompt', model: 'seedance-2-0',
+      negative_prompt: 'No text', options: { ratio: '9:16', duration: 8, firstFrameUrl: 'https://unsafe.example/frame.png' },
+      status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+      credit_cost: 10, credits_refunded: false, storage_provider: 'supabase',
+    } as AiVideoGeneration
+    render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
+
+    await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
+
+    expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: 'Original prompt', model: 'seedance-2-0', negativePrompt: 'No text', options: { ratio: '9:16', duration: 8 },
+    })
+  })
+
+  it('persists rename and favourite metadata and updates the source collection', async () => {
+    const user = userEvent.setup()
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ metadata: { displayName: 'Renamed cut', isFavorite: true } }),
+    })
+    vi.stubGlobal('fetch', fetch)
+    const video = {
+      id: 'video-1', publisher_id: 'publisher-1', prompt: 'Original prompt', model: 'seedance-2-0',
+      options: {}, status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+      credit_cost: 10, credits_refunded: false, storage_provider: 'supabase',
+    } as AiVideoGeneration
+    render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
+
+    await user.click(screen.getByRole('button', { name: 'Update selected video' }))
+
+    await waitFor(() => expect(screen.getByTestId('video-metadata')).toHaveTextContent('Renamed cut'))
+    expect(fetch).toHaveBeenCalledWith('/api/media-library/video/video-1/metadata', expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ displayName: 'Renamed cut', isFavorite: true }),
+    }))
+    expect(screen.getByTestId('video-metadata')).toHaveTextContent('"favorite":true')
+  })
+
+  it('preserves rename and favourite metadata when polling replaces a generation row', async () => {
+    const polledVideo = {
+      id: 'video-1', publisher_id: 'publisher-1', prompt: 'Original prompt', model: 'seedance-2-0',
+      options: {}, status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:01:00Z',
+      credit_cost: 10, credits_refunded: false, storage_provider: 'supabase', video_url: 'https://media.example/final.mp4',
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => polledVideo }))
+    const processingVideo = {
+      ...polledVideo,
+      status: 'processing',
+      video_url: null,
+      display_name: 'Renamed cut',
+      is_favorite: true,
+    } as AiVideoGeneration
+
+    render(<AiVideoStudio initialVideos={[processingVideo]} maxConcurrent={2} />)
+
+    await waitFor(() => expect(screen.getByTestId('video-metadata')).toHaveTextContent('Renamed cut'))
+    expect(screen.getByTestId('video-metadata')).toHaveTextContent('"favorite":true')
+  })
+})

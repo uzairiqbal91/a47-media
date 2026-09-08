@@ -64,6 +64,10 @@ vi.mock('@/lib/ai/dashscope-tts', () => ({
   }),
   isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
 }))
+const mockResolveWorkspaceActor = vi.fn()
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: (...args: unknown[]) => mockResolveWorkspaceActor(...args),
+}))
 vi.mock('@/lib/ai/voice-clone-storage', () => ({
   deleteVoiceCloneSample: (...args: unknown[]) => mockDeleteSample(...args),
   PRIVATE_VOICE_CLONE_BUCKET: 'voice-clone-samples',
@@ -215,5 +219,76 @@ describe('DELETE /api/voices/:id', () => {
     // returns a 400 that is not VoiceNotFound, so the route 502s forever and the row never leaves
     // `deleting`: the clone becomes undeletable and the provider voice is never removed.
     expect(deleteAdapters).toEqual([adapter])
+  })
+})
+
+
+/**
+ * ENG-481 PR 2 round 2 — a client's voice belongs to the client, so anyone who can reach that
+ * workspace can remove it. Deleting a voice destroys it at the provider and deletes the recording,
+ * so the widening is worth pinning from both sides.
+ */
+describe('DELETE — a clone owned by a client workspace', () => {
+  const COLLEAGUE = '22222222-2222-2222-2222-222222222222'
+  const WORKSPACE = '33333333-3333-3333-3333-333333333333'
+
+  /** A voice a COLLEAGUE recorded for this client: their id on it, not the caller's. */
+  const workspaceClone = () => row({
+    publisher_id: COLLEAGUE,
+    client_workspace_id: WORKSPACE,
+    ref_audio_path: `${COLLEAGUE}/clones/clone-1/original.mp3`,
+  })
+
+  beforeEach(() => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
+    mockResolveWorkspaceActor.mockResolvedValue({ ok: true })
+  })
+
+  it('lets a teammate delete it, authorized against the workspace that owns it', async () => {
+    rows.set('clone-1', workspaceClone())
+    const response = await DELETE(request, context())
+    expect(response.status).toBe(200)
+    expect(mockResolveWorkspaceActor).toHaveBeenCalledWith(WORKSPACE, USER_ID)
+    expect(rows.has('clone-1')).toBe(false)
+  })
+
+  it('deletes the recording under the CREATOR’s prefix, not the caller’s', async () => {
+    // The quarantine guard compares the path to whoever recorded it. Comparing it to the caller
+    // would refuse every workspace clone a colleague made — the delete would 502 forever.
+    rows.set('clone-1', workspaceClone())
+    await DELETE(request, context())
+    expect(mockDeleteSample).toHaveBeenCalledWith('voice-clone-samples', `${COLLEAGUE}/clones/clone-1/original.mp3`)
+  })
+
+  it('refuses someone who cannot reach the workspace, and reports it as missing', async () => {
+    mockResolveWorkspaceActor.mockResolvedValue({ ok: false, status: 403, error: 'Forbidden' })
+    rows.set('clone-1', workspaceClone())
+    const response = await DELETE(request, context())
+    // 404, not 403: confirming the id exists would leak it to anyone who guesses one.
+    expect(response.status).toBe(404)
+    expect(rows.has('clone-1')).toBe(true)
+    expect(mockDeleteProvider).not.toHaveBeenCalled()
+    expect(mockDeleteSample).not.toHaveBeenCalled()
+  })
+
+  it('never consults the workspace for a clone that has none', async () => {
+    rows.set('clone-1', row({ publisher_id: COLLEAGUE, client_workspace_id: null }))
+    expect((await DELETE(request, context())).status).toBe(404)
+    expect(mockResolveWorkspaceActor).not.toHaveBeenCalled()
+  })
+
+  it('checks the billing row against the payer, not the person deleting', async () => {
+    rows.set('clone-1', row({
+      publisher_id: COLLEAGUE,
+      client_workspace_id: WORKSPACE,
+      ref_audio_path: `${COLLEAGUE}/clones/clone-1/original.mp3`,
+      voice_clone_billing_id: 'billing-1',
+    }))
+    billingRows.set('billing-1', { id: 'billing-1', publisher_id: COLLEAGUE, status: 'reserved' })
+    const response = await DELETE(request, context())
+    // The colleague's reserved billing must still block the delete; keying the lookup on the
+    // caller would have found no row and let it through.
+    expect(response.status).toBe(409)
+    expect(rows.has('clone-1')).toBe(true)
   })
 })

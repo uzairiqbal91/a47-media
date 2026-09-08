@@ -115,22 +115,35 @@ describe('recordPublishRefusal — the single writer', () => {
  * (or a ninth surface) and not logging it — which is exactly what this catches.
  */
 describe('AE9 — every refusing surface records its refusal', () => {
-  const SITES: { file: string; surface: string; gates: string[] }[] = [
-    { file: 'src/app/api/content-feed/[id]/publish/route.ts', surface: 'content_feed', gates: ['sources', 'claim_check'] },
-    { file: 'src/app/api/social/wordpress/publish/route.ts', surface: 'wordpress', gates: ['sources'] },
-    { file: 'src/lib/agent/agent-tools.ts', surface: 'agent_publish_content', gates: ['sources', 'claim_check'] },
-    { file: 'src/app/api/social/post/route.ts', surface: 'social_post', gates: ['sources'] },
-    { file: 'src/app/api/x/post/route.ts', surface: 'x_post', gates: ['sources'] },
-    { file: 'src/app/api/linkedin/post-text/route.ts', surface: 'linkedin_post_text', gates: ['sources'] },
-    { file: 'src/app/api/linkedin/post-image/route.ts', surface: 'linkedin_post_image', gates: ['sources'] },
-    { file: 'src/app/api/linkedin/post-multi-image/route.ts', surface: 'linkedin_post_multi_image', gates: ['sources'] },
+  // ENG-536 — a FILE can now carry more than one surface. `/api/social/post` handed its whole gate
+  // stack to `publishContentOutputHeadless`, and that one function is also what the agent's
+  // `publish_content` dispatch and the ENG-529 daily-routine cron publish through — so three of the
+  // nine surfaces are written from `src/lib/social/publish-headless.ts`. Keying this list on
+  // `surfaces[]` rather than one string is what stops the union check double-counting the file, and
+  // what keeps the count below honest.
+  const SITES: { file: string; surfaces: string[]; gates: string[] }[] = [
+    { file: 'src/app/api/content-feed/[id]/publish/route.ts', surfaces: ['content_feed'], gates: ['sources', 'claim_check'] },
+    { file: 'src/app/api/social/wordpress/publish/route.ts', surfaces: ['wordpress'], gates: ['sources'] },
+    { file: 'src/lib/agent/agent-tools.ts', surfaces: ['agent_publish_content'], gates: ['sources', 'claim_check'] },
+    {
+      file: 'src/lib/social/publish-headless.ts',
+      surfaces: ['social_post', 'agent_publish_content', 'daily_routine'],
+      gates: ['sources', 'claim_check'],
+    },
+    { file: 'src/app/api/x/post/route.ts', surfaces: ['x_post'], gates: ['sources'] },
+    { file: 'src/app/api/linkedin/post-text/route.ts', surfaces: ['linkedin_post_text'], gates: ['sources'] },
+    { file: 'src/app/api/linkedin/post-image/route.ts', surfaces: ['linkedin_post_image'], gates: ['sources'] },
+    { file: 'src/app/api/linkedin/post-multi-image/route.ts', surfaces: ['linkedin_post_multi_image'], gates: ['sources'] },
   ]
 
   for (const site of SITES) {
-    it(`${site.surface} calls the writer with gate(s) ${site.gates.join(' + ')}`, () => {
+    it(`${site.surfaces.join(' + ')} calls the writer with gate(s) ${site.gates.join(' + ')}`, () => {
       const src = readFileSync(join(process.cwd(), site.file), 'utf8')
       expect(src).toContain('recordPublishRefusal')
-      expect(src).toContain(`surface: '${site.surface}'`)
+      // The surface is a literal in the file that writes it. A file that RESOLVES the surface
+      // through a map imported from somewhere else would satisfy nothing here, which is the point:
+      // the name and the write have to be readable together.
+      for (const surface of site.surfaces) expect(src).toMatch(new RegExp(`'${surface}'`))
       for (const gate of site.gates) expect(src).toContain(`gate: '${gate}'`)
     })
   }
@@ -138,7 +151,8 @@ describe('AE9 — every refusing surface records its refusal', () => {
   it('every refusing surface in the writer’s union is wired — no surface declared but unused', () => {
     const writer = readFileSync(join(process.cwd(), 'src/lib/content/publish-refusals.ts'), 'utf8')
     const declared = [...writer.matchAll(/^\s*\| '([a-z_]+)'$/gm)].map((m) => m[1])
-    expect(declared.sort()).toEqual(SITES.map((s) => s.surface).sort())
+    const wired = [...new Set(SITES.flatMap((s) => s.surfaces))]
+    expect(declared.sort()).toEqual(wired.sort())
   })
 
   it('the writer is called on the refusing arm only — never before the gate decides', () => {
@@ -148,7 +162,7 @@ describe('AE9 — every refusing surface records its refusal', () => {
     // two of these branches carry a page of comment between the condition and the call.
     const GATE_CONDITION = /(sourced\.blocked|gateReason|sourceGate|!override\.allowed|!claim\.ok)/
     let checked = 0
-    for (const site of SITES) {
+    for (const site of new Map(SITES.map((s) => [s.file, s])).values()) {
       const lines = readFileSync(join(process.cwd(), site.file), 'utf8').split('\n')
       lines.forEach((line, index) => {
         if (!line.includes('recordPublishRefusal(') || line.trimStart().startsWith('import')) return
@@ -161,8 +175,10 @@ describe('AE9 — every refusing surface records its refusal', () => {
         expect(enclosingIf, `${site.file}:${index + 1}`).toMatch(GATE_CONDITION)
       })
     }
-    // Non-vacuity: ten refusal sites across eight files (two of them refuse on two gates).
-    expect(checked).toBe(10)
+    // Non-vacuity: eleven refusal sites across eight files (three of them refuse on two gates).
+    // MEASURED by running this, not by arithmetic: `/api/social/post` lost its one site to
+    // `publish-headless.ts`, which refuses on both gates.
+    expect(checked).toBe(11)
   })
 })
 

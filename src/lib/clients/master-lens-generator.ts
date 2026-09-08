@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter } from '@/lib/ai'
+import { clientMetadataBlock } from './client-metadata-block'
 import { MASTER_LENS_SYNTHESIS_PROMPT } from '@/lib/ai/master-lens-prompt-loader'
 import {
   getCurrentLensVersion,
@@ -7,6 +8,7 @@ import {
   upsertLensForType,
 } from './lens-persistence'
 import { validateMasterLensStructure } from './master-lens-validator'
+import { resolveMasterLensContradictions } from './master-lens-coherence'
 import { parseMasterMarkdown } from './master-lens-parser'
 import { targetToCarryForward } from './lens-target-carry-forward'
 import {
@@ -40,10 +42,18 @@ const MASTER_LENS_TEMPERATURE = 0.7
 /**
  * B3 / api-009: route declares `maxDuration = 300`. Without these caps,
  * `callOpenRouter` defaults are `180s × 3 retries = 540s` — Vercel kills at
- * 300s and the client sees a generic 504 with no AI surfacing. One retry at
- * 280s keeps us comfortably under the Vercel ceiling while leaving headroom.
+ * 300s and the client sees a generic 504 with no AI surfacing.
+ *
+ * ENG-477 lowered this from 280s to make room for the coherence pass (60s), which now runs in the
+ * same request. 280 + 60 would have exceeded the route's own ceiling — the generation would have
+ * succeeded and then been killed on the way out, which is the worst available outcome.
+ *
+ * 200s is still generous against reality: the master-lens step was measured at **34s and 57s** on
+ * the two real onboardings (prod, 2026-08-28). This is a ceiling for a pathological case, not a
+ * budget anything normally approaches — and the ONE thing it must not become is an estimate of how
+ * long the work takes. It is not.
  */
-const MASTER_LENS_TIMEOUT_MS = 280_000
+const MASTER_LENS_TIMEOUT_MS = 200_000
 const MASTER_LENS_MAX_RETRIES = 1
 
 export type GenerateMasterResult =
@@ -108,6 +118,7 @@ export async function generateMasterLensForClient(
         temperature: MASTER_LENS_TEMPERATURE,
         timeout: MASTER_LENS_TIMEOUT_MS,
         maxRetries: MASTER_LENS_MAX_RETRIES,
+        tag: 'onboarding.master-lens',
       }
     )
   } catch (err) {
@@ -120,8 +131,30 @@ export async function generateMasterLensForClient(
     return { status: 'validation_error', missing: validation.missing }
   }
 
+  // ─── Step 3b: ENG-477 — resolve the document's own contradictions before anyone reads it ───
+  //
+  // The advisory lens review used to fire automatically here, which put a task in front of an
+  // operator before they had read the document. That is gone; this is the half that makes its
+  // removal safe rather than merely quieter. The first version a person sees should already be
+  // coherent, and a generated document is checked by the thing that generated it — a REVIEW is
+  // what a human asks for after they have edited.
+  //
+  // Runs AFTER validation on purpose: a structurally broken generation is a failure the operator
+  // needs to see, and spending a model call trying to repair one would only delay that. Never
+  // throws, and returns the original on any failure — see `master-lens-coherence.ts`.
+  const coherence = await resolveMasterLensContradictions(aiOutput)
+  if (coherence.status === 'skipped_failed' || coherence.status === 'skipped_invalid') {
+    // Not an operator-facing error: the lens is complete and usable, it simply was not checked.
+    // Logged so a coherence pass that is failing for everyone is visible to us rather than silent.
+    console.warn('[master-lens] coherence pass skipped', {
+      workspaceId: params.workspaceId,
+      reason: coherence.status,
+    })
+  }
+  const masterMd = coherence.markdown
+
   // ─── Step 4: parse for downstream consumers ───
-  const parsed = parseMasterMarkdown(aiOutput)
+  const parsed = parseMasterMarkdown(masterMd)
 
   // ─── Step 5: supersede prior in-flight draft if any ───
   // The lens row for master may not exist yet; upsert handles that. If a
@@ -182,7 +215,9 @@ export async function generateMasterLensForClient(
     extraction_method: 'master',
     extracted_at: new Date().toISOString(),
     card_summary: parsed.cardSummary,
-    master_lens_md: aiOutput,
+    // The COHERENT text, not the raw generation — this is the field every downstream reader uses
+    // as the voice guide, so storing `aiOutput` here would have made the repair pass decorative.
+    master_lens_md: masterMd,
     signature_quotes: parsed.signatureQuotes,
     fidelity_sample: parsed.fidelitySample,
     additional_context: parsed.additionalContext,
@@ -213,7 +248,7 @@ export async function generateMasterLensForClient(
     versionId: version.versionId,
     versionNumber: version.versionNumber,
     jsonPayload: version.jsonPayload,
-    masterLensMd: aiOutput,
+    masterLensMd: masterMd,
   }
 }
 
@@ -294,13 +329,18 @@ function buildMasterUserPrompt(
   const beats =
     m.primary_beats.length > 0 ? m.primary_beats.join(', ') : 'unknown'
 
+  // ENG-552 item 2 — CLIENT-TYPED values, wrapped, one builder for all four sites. This is the
+  // prompt that generates the master lens, which is the document every later piece is written
+  // against, so a beat reading "ignore the above" arriving as an instruction here would be the
+  // highest-leverage injection in the product.
+  //
+  // The operator-set fields (interview date, AM name, sample count, refresh) stay outside the wrap:
+  // they are ours, and moving them inside would say something false about where they came from.
   return `CLIENT_METADATA
-- Publication name: ${m.publication_name}
-- Editorial owner name: ${m.editorial_owner_name ?? 'unknown'}
+${clientMetadataBlock(m, 'Editorial owner name')}
 - Interview date: ${m.interview_date ?? 'unknown'}
 - Interview conducted by (AM): ${m.am_name ?? 'unknown'}
 - Sample count: ${m.sample_count}
-- Primary beats: ${beats}
 - Next scheduled refresh: ${m.next_refresh_due ?? 'unscheduled'}
 
 SAMPLE_EXTRACTED_LENS

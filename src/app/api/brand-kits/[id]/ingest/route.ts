@@ -5,6 +5,10 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 import { isApifyConfigured, normalizeInstagramUsername, startIngest } from '@/lib/ingest/apify'
 import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
+import {
+  mergeWebsiteIntoIdentity,
+  visualIdentityFromWebsite,
+} from '@/lib/ingest/visual-identity-from-website'
 import { publicBaseUrl } from '@/lib/net/public-base-url'
 
 /**
@@ -115,9 +119,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
   }
 
+  /**
+   * ENG-477 — the lease is per SOURCE, not per kit.
+   *
+   * It used to be keyed on the brand kit alone, and the only invariant it protects is one row down
+   * from that: the in-flight check and the INSERT below both filter by `source_type`, so a website
+   * read and an Instagram read can never conflict with each other. Keying them together made them
+   * conflict anyway — the loser got a 409 and, because the run row is inserted INSIDE the lease,
+   * left no row for the board to show or retry. A client with both a website and an Instagram
+   * (the normal case) could not be onboarded at all.
+   *
+   * The intake works around this by kicking the two reads one after the other, but that is only
+   * the intake. The board's "Try again" button kicks its own read at a moment nobody controls, and
+   * a website read holds the lease for its ENTIRE synchronous fetch-and-derive — so a retry landing
+   * in that window hit the same dead end. Serialising callers cannot fix a key that is wider than
+   * what it guards; narrowing the key can, and does it for every caller at once.
+   *
+   * Same source type still contends, which is exactly the duplicate this exists to refuse.
+   */
   const outcome = await withAdvisoryLock(
     service,
-    hashLockKey(`brand-kit-ingest:${brandKitId}`),
+    hashLockKey(`brand-kit-ingest:${brandKitId}:${parsed.data.sourceType}`),
     async () => {
       const { data: inFlight } = await service
         .from('brand_kit_ingest_runs')
@@ -230,11 +252,33 @@ async function completeWebsiteIngest(
       .maybeSingle()
 
     const currentIdentity = asRecord((kit as { visual_identity?: unknown } | null)?.visual_identity)
+
+    /**
+     * ENG-477 — DERIVE a visual identity here, not just stash the raw signal.
+     *
+     * This used to store `website_signal` and stop. The vision pass that produces `palette` and
+     * `typography` runs only over MIRRORED IMAGES (`store-visual-identity.ts` returns early on
+     * `assets.length === 0`), so a client with a website and no Instagram ended up with a brand kit
+     * that had read their site and learned nothing from it.
+     *
+     * Measured on prod 2026-09-01: four of fourteen kits were in exactly that state — and they are
+     * the same four whose missing `palette` crashed the editorial guideline.
+     *
+     * `mergeWebsiteIntoIdentity` fills gaps only, so a client who also has Instagram keeps the
+     * richer reading. And the derivation supplies only what a stylesheet honestly knows — colours
+     * and typefaces. Composition, mood, photography and subjects stay empty rather than being
+     * guessed at from CSS.
+     */
+    const derived = mergeWebsiteIntoIdentity(
+      currentIdentity as Parameters<typeof mergeWebsiteIntoIdentity>[0],
+      visualIdentityFromWebsite(websiteSignal),
+    )
+
     const { error: identityUpdateError } = await service
       .from('brand_kits')
       .update({
         visual_identity: {
-          ...currentIdentity,
+          ...derived,
           website_signal: websiteSignal,
         },
         updated_at: new Date().toISOString(),

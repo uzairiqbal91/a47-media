@@ -1,0 +1,97 @@
+/**
+ * ENG-548 — a machine-readable marker that a requested length REPLACED one the client confirmed.
+ *
+ * ─── WHY THIS IS A FIELD AND NOT A SENTENCE ───
+ *
+ * Same lesson as `graphic-queued-honesty.ts` beside it, and the ENG-176 round-2 finding behind it:
+ * a model compresses a two-part result into the shape it already knows. "Generated a 400-word
+ * article" is that shape, and the fact that 400 displaced a length the client agreed to is exactly
+ * the half that gets compressed away. A field survives; a clause in prose does not.
+ *
+ * ─── WHY IT EXISTS AT ALL ───
+ *
+ * `buildPrompt` resolves the writer's length as `operatorWords ? … : lensBand`, so any number the
+ * agent supplies short-circuits a band the client confirmed. Measured on Daman Markets: a target on
+ * 185 of 187 runs, 82 of them below the client's confirmed 600-word minimum, and their confirmed
+ * 600-800 band reached the writer twice. Nothing anywhere said so.
+ *
+ * The override still stands — an operator asking for a short piece is a real need, and this is not
+ * a block. It is the end of the silence.
+ *
+ * ⚠ Both output-contract layers STRIP undeclared keys, so this shape and
+ * `tool-output-contracts.ts` must move together or the agent never sees the notice.
+ */
+export interface LengthOverride {
+  readonly requested: number
+  readonly confirmedMin: number | null
+  readonly confirmedMax: number | null
+}
+
+export type LengthOverrideFields = {
+  lengthOverride: {
+    requested: number
+    confirmedBand: string
+  }
+  note: string
+}
+
+/** "600-800 words", or an open-ended band when the client confirmed only one side. */
+export function describeBand(min: number | null, max: number | null): string {
+  if (min != null && max != null) return `${min}-${max} words`
+  if (min != null) return `at least ${min} words`
+  if (max != null) return `at most ${max} words`
+  return 'no confirmed band'
+}
+
+export function lengthOverrideNote(override: LengthOverride): string {
+  const band = describeBand(override.confirmedMin, override.confirmedMax)
+  return (
+    `The length used was ${override.requested} words, which REPLACED this publication's confirmed `
+    + `length of ${band}. That is allowed, and the piece was written at ${override.requested}. `
+    + `Tell the operator plainly that the client's agreed length was not used, and what it is. `
+    + `Do not present ${override.requested} words as the publication's own standard, and do not `
+    + `omit this because the piece came out fine.`
+  )
+}
+
+/**
+ * Pull the override out of a STORED receipt (`content_outputs.constraint_receipt`).
+ *
+ * The durable chat handler has a row, not a `ContentResult` — and live chat runs through that
+ * handler, not through `executeGenerateFullPipeline`. Reading the receipt is what lets both
+ * producers emit the same notice from the same fact instead of computing it twice.
+ *
+ * Reads the STRUCTURED field, never `arrivals[].detail`: that string is for a human reading the
+ * row, and a notice built by regexing prose breaks the first time the wording changes.
+ */
+export function lengthOverrideFromReceipt(receipt: unknown): LengthOverride | undefined {
+  if (!receipt || typeof receipt !== 'object') return undefined
+  const value = (receipt as { lengthOverride?: unknown }).lengthOverride
+  if (!value || typeof value !== 'object') return undefined
+  const { requested, confirmedMin, confirmedMax } = value as Record<string, unknown>
+  if (typeof requested !== 'number') return undefined
+  return {
+    requested,
+    confirmedMin: typeof confirmedMin === 'number' ? confirmedMin : null,
+    confirmedMax: typeof confirmedMax === 'number' ? confirmedMax : null,
+  }
+}
+
+/**
+ * The fields to merge into the pipeline tool's result.
+ *
+ * Returns nothing when there was no confirmed band to override — a workspace that agreed no length
+ * has had nothing replaced, and announcing an "override" there would train the operator to ignore
+ * the notice on the runs where it matters.
+ */
+export function lengthOverrideFields(override: LengthOverride | undefined): LengthOverrideFields | Record<string, never> {
+  if (!override) return {}
+  if (override.confirmedMin == null && override.confirmedMax == null) return {}
+  return {
+    lengthOverride: {
+      requested: override.requested,
+      confirmedBand: describeBand(override.confirmedMin, override.confirmedMax),
+    },
+    note: lengthOverrideNote(override),
+  }
+}

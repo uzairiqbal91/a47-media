@@ -15,6 +15,7 @@
  *   POST /v1/social-accounts/:id/disconnect → disconnect account
  *   POST /v1/social-posts                  → create post
  *   GET  /v1/social-posts/:id              → get post status
+ *   GET  /v1/social-posts?external_id=…    → find posts by OUR correlation id (ENG-536)
  *   POST /v1/webhooks                      → register webhook
  *   GET  /v1/webhooks                      → list webhooks
  *
@@ -132,8 +133,11 @@ export async function getAuthUrl(params: AuthUrlParams): Promise<AuthUrlResponse
 export interface SocialAccount {
   id: string
   platform: string
-  platform_user_id: string | null
-  platform_username: string | null
+  platform_user_id?: string | null
+  platform_username?: string | null
+  /** Current Post for Me field names; the platform_* aliases remain for older responses. */
+  user_id?: string | null
+  username?: string | null
   status: string
   /**
    * Optional external identifier we supplied at auth-url creation
@@ -244,6 +248,8 @@ export interface SocialPost {
   status: string
   social_accounts: string[]
   results?: PostResult[]
+  /** OUR correlation id — we send `content_outputs.id` here on every create. */
+  external_id?: string | null
 }
 
 /** Create a social post via Post for Me. */
@@ -254,6 +260,31 @@ export async function createPost(params: CreatePostParams): Promise<SocialPost> 
 /** Get the status of a post by ID. */
 export async function getPost(postId: string): Promise<SocialPost> {
   return request<SocialPost>('GET', `/social-posts/${postId}`)
+}
+
+/**
+ * Find posts by OUR `external_id` — the answer to "did that submission land?" (ENG-536).
+ *
+ * A `createPost` whose response is lost leaves us with no provider post id, so the only handle we
+ * still hold is the `external_id` we sent, which is the `content_outputs.id`. Without this lookup an
+ * indeterminate submission can never be resolved: the poll cron keys on the provider id we do not
+ * have, and the only alternative is to guess — either mark it failed (and re-arm a second live post)
+ * or leave it forever.
+ *
+ * THE FILTER IS RE-APPLIED CLIENT-SIDE, deliberately. Post for Me's list endpoints take
+ * `external_id` (see {@link listAccounts}), but a server that IGNORED an unknown query parameter
+ * would hand back somebody else's posts and this function's caller would adopt one — binding a
+ * client's content_output row to a stranger's post id and settling it from the wrong submission.
+ * Verifying the field we filtered on turns that failure into "found nothing", which is the safe
+ * answer: the caller then waits rather than acting.
+ */
+export async function findPostsByExternalId(
+  externalId: string,
+  limit = 10,
+): Promise<SocialPost[]> {
+  const params = new URLSearchParams({ external_id: externalId, limit: String(limit) })
+  const result = await request<PaginatedResponse<SocialPost>>('GET', `/social-posts?${params.toString()}`)
+  return (result.data ?? []).filter((post) => post.external_id === externalId)
 }
 
 // ─── Webhooks ────────────────────────────────────────────────

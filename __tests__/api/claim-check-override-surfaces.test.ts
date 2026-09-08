@@ -141,7 +141,10 @@ describe('content-feed/[id]/publish — operator override', () => {
   const req = (payload?: unknown) =>
     new NextRequest(`http://localhost/api/content-feed/${CO}/publish`, {
       method: 'POST',
-      ...(payload ? { body: JSON.stringify(payload) } : {}),
+      body: JSON.stringify({
+        confirm_internal_only: true,
+        ...(payload && typeof payload === 'object' ? payload : {}),
+      }),
     })
 
   it('a completed adverse verdict returns an OVERRIDABLE refusal carrying the reason and body hash', async () => {

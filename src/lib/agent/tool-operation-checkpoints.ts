@@ -9,6 +9,15 @@ import type { AgentToolName } from './tool-registry-types'
 const checkpointId = z.string().trim().min(1).max(500)
 const checkpointIdList = z.array(checkpointId).max(100)
 const researchPosture = z.enum(['evergreen', 'current_news'])
+/**
+ * ENG-578 — why this is a bounded STRING and not `z.enum(['social_only'])`.
+ *
+ * `social_only` is the only reason today. An enum would be tighter and would recreate the very bug
+ * this field is being added to fix: the next reason anyone adds becomes an undeclared value that a
+ * `.strict()` parse rejects, failing a paid operation whose work already succeeded. A checkpoint is
+ * a durable identity record, not a place to re-litigate a vocabulary the publish gate already owns.
+ */
+const unverifiedReason = z.string().trim().min(1).max(200)
 const carouselQaSummaryCheckpoint = z.object({
   status: z.enum(['rendering', 'pass', 'needs_review', 'failed', 'unknown']),
   renderedCount: z.number().int().min(0).max(30),
@@ -37,6 +46,24 @@ export const INTENTIONAL_CHECKPOINT_STRIP_KEYS: ReadonlySet<string> = new Set([
   'isCarousel',
   'isAudio',
   'isGraphicQueued',
+  // ENG-548/549 — the length-override notice. Carried on the operation output so the chat layer can
+  // announce it, and DELIBERATELY not in the checkpoint: `finalize` re-reads it from the stored
+  // receipt, which is the single source of truth. Undeclared, it logged "unexpected checkpoint
+  // fields stripped … possible provider leak" on exactly the runs the feature exists to surface —
+  // defeating the mechanism that keeps that warning meaningful.
+  'lengthOverride',
+  // ENG-549 review round 4 — `lengthOverride`'s sibling, and it was stripped for the same reason on
+  // MORE runs: `pipeline.ts` emits it whenever a §15 verdict exists. Declaring one and not the other
+  // left the warning firing on every enforced article, which is how a leak warning stops meaning
+  // anything. `finalize` reads the verdict from the stored row, so neither belongs in a checkpoint.
+  'guideline',
+  //
+  // ⚠ `note` was here for one round and is deliberately NOT. `lengthOverrideFields` does return a
+  // `note` beside the object — but into the tool RESULT payload, which never passes through the
+  // checkpoint projection that reports stripped keys. It was added because a fabricated fixture key
+  // made the guard fail, i.e. to satisfy an invention. Declaring the most generic key name in the
+  // codebase would have silenced the ENG-218 leak warning for `note` across every operation, for a
+  // leak that cannot happen. A strip-list entry must name a key some operation really returns.
 ])
 
 const pipelineCheckpoint = <T extends z.ZodRawShape>(shape: T) => z.object(shape)
@@ -104,6 +131,15 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       sourceQuality: sourceQualityReportSchema.optional(),
       /** The run's searched-slot target, carried so the replayed note can size "thin" correctly. */
       searchFillTarget: z.number().int().min(0).max(50).optional(),
+      // ENG-578 — DECLARED HERE OR THE OPERATION DIES. `research` emits this whenever the cited set
+      // is social-only, and this schema is `.strict()`: an undeclared key is not stripped, it is a
+      // rejection (`INVALID_HANDLER_RESULT`) that fails an operation whose real work already
+      // succeeded and was paid for. ENG-568 added the emit on both halves of the durable path and
+      // added it to neither schema, so from that deploy EVERY piece sourced only to a pasted video
+      // — the exact case ENG-568 exists to serve — killed its own turn. Measured in production
+      // 2026-09-08: the article row was written at 22:33:48.15 and the operation was marked failed
+      // 250ms later. This is the same trap the `recency` note above describes, sprung.
+      unverifiedReason: unverifiedReason.optional(),
     }).strict(),
     persist_article: z.object({
       articleId: checkpointId,
@@ -111,7 +147,22 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       recency: recencyWindowReportSchema.optional(),
       sourceQuality: sourceQualityReportSchema.optional(),
       searchFillTarget: z.number().int().min(0).max(50).optional(),
+      /** ENG-578 — the twin of the field above; `persistArticle` writes it onto its own checkpoint. */
+      unverifiedReason: unverifiedReason.optional(),
     }).strict(),
+  },
+  /**
+   * ENG-482 — an inspection, exactly like `read_image_url` and `watch_video`: a PAID vendor read
+   * that persists nothing. It gets a durable operation anyway, and for their reason rather than for
+   * persistence — the charge is taken before the vendor call, so a replay that could not tell
+   * whether the search already ran would charge the operator twice for one question.
+   */
+  scan_trending: {
+    scan_social: z.object({ completed: z.literal(true) }).strict(),
+  },
+  /** ENG-577 — the same inspection shape, for the same charge-before-the-call reason. */
+  read_social_account: {
+    read_account_posts: z.object({ completed: z.literal(true) }).strict(),
   },
   search_articles: {},
   generate_full_pipeline: {

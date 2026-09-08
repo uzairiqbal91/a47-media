@@ -11,6 +11,8 @@ import {
   resolveArticleTextTitle,
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
+import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
+import { CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
@@ -200,6 +202,9 @@ export async function GET(
     fmt?.spec_name ?? '',
     outputDetails,
   )
+  // Parsed ONCE: three call sites each ran the full zod schema and, on an `ai_reference` row,
+  // the summary schema after it — six parses of a snapshot that can hold 30 slides per load.
+  const carouselQa = readCarouselQaFromCarouselCopy(row.carousel_copy)
   let renderVariants = await listCarouselRenderVariants(service, row.id as string).catch((variantError) => {
     console.error('[content-feed detail] render variants query failed:', variantError)
     return [] as CarouselRenderVariant[]
@@ -212,17 +217,47 @@ export async function GET(
       runId: row.run_id as string,
       clientWorkspaceId: row.client_workspace_id as string,
       method: 'html_css',
-      status: readCarouselQaFromCarouselCopy(row.carousel_copy)?.status === 'failed' ? 'failed' : 'needs_review',
+      status: carouselQa?.status === 'failed' ? 'failed' : 'needs_review',
       attemptNumber: 0,
       isSelected: true,
       imageUrls: legacyUrls,
-      qaSnapshot: readCarouselQaFromCarouselCopy(row.carousel_copy) as unknown as Record<string, unknown> | null,
+      qaSnapshot: carouselQa as unknown as Record<string, unknown> | null,
       renderMetadata: { renderer: 'html_css', legacy: true, expected_count: legacyUrls.length },
       model: null,
       promptVersion: null,
       createdAt: '',
       updatedAt: '',
     }]
+  }
+
+  /**
+   * ENG-475 — the run, for the window BEFORE any variant row exists.
+   *
+   * The feed card already reads this; the open piece did not, and passed `null` where the run
+   * belongs. With no variants and no run the derivation can only answer `unknown`, so a carousel
+   * whose render had not yet written its first variant row drew a grey "Slide 1 — no image" frame
+   * under no banner — the card said "Drawing" and the piece behind it said nothing, which is the
+   * same two-surfaces-disagreeing bug this ticket set out to remove.
+   *
+   * The age is measured HERE, against the server's own clock, exactly as the feed's poll measures
+   * it. A skewed browser clock must not be able to bring a failure verdict forward.
+   */
+  let runInFlight = false
+  if (typeof row.run_id === 'string') {
+    const { data: runRow, error: runError } = await service
+      .from('runs')
+      .select('status')
+      .eq('id', row.run_id)
+      .maybeSingle()
+    if (runError) {
+      console.error('[content-feed detail] run status query failed:', runError.message)
+    }
+    runInFlight = typeof runRow?.status === 'string' && IN_FLIGHT_RUN_STATUSES.has(runRow.status)
+  }
+  const rowCreatedAtMs = typeof row.created_at === 'string' ? Date.parse(row.created_at) : Number.NaN
+  const renderRun = {
+    inFlight: runInFlight,
+    rowAgeMs: Number.isNaN(rowCreatedAtMs) ? null : Date.now() - rowCreatedAtMs,
   }
 
   // A failed query here is indistinguishable from "nothing connected / nothing
@@ -299,6 +334,18 @@ export async function GET(
     ? await isRegulatedWorkspace(service, row.client_workspace_id)
     : false
 
+  // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it, so
+  // the media branch below rendered every one of them "Untitled" in the panel.
+  //
+  // Scoped to that one kind ON PURPOSE. Letting every non-text format prefer a generated title
+  // would change what a carousel or an audio piece shows, and `non-text detail title fallback` in
+  // `regulated-caption.test.ts` pins that legacy behaviour deliberately — including the case where
+  // a nested `content.content.title` exists and is still ignored.
+  const reelTitle = (row.content as { kind?: unknown; title?: unknown } | null)?.kind === CLIP_REEL_KIND
+    && typeof (row.content as { title?: unknown }).title === 'string'
+    && (row.content as { title: string }).title.trim()
+    ? (row.content as { title: string }).title
+    : null
   const title = fmt?.format === 'text'
     ? resolveArticleTextTitle({
         modality: fmt.format,
@@ -306,7 +353,7 @@ export async function GET(
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
         sourceTitle: news?.title ?? null,
       })
-    : news?.title ?? 'Untitled'
+    : reelTitle ?? news?.title ?? 'Untitled'
 
   return NextResponse.json({
     id: row.id,
@@ -319,9 +366,10 @@ export async function GET(
     rejectionReason: row.rejection_reason ?? null,
     content: row.content ?? null,
     carouselCopy: row.carousel_copy ?? null,
-    carouselQa: readCarouselQaFromCarouselCopy(row.carousel_copy),
+    carouselQa,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
+    renderRun,
     infographicImage: row.infographic_image ?? null,
     heroImage: row.hero_image ?? null,
     audioFile,

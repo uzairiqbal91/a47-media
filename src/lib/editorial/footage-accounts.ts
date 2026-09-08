@@ -1,0 +1,133 @@
+/**
+ * ENG-538 (ENG-529 U7) — reading and stamping `editorial_routines.cleared_footage_accounts`.
+ *
+ * ── Why this list gets its own module, and why the read is lenient ──
+ * `cleared_footage_accounts` is the ONE jsonb column on the routine that `upsertRoutine` replaces
+ * WHOLESALE rather than merging — deliberately, because "remove the account whose permission
+ * lapsed" has to be expressible and a merge can only ever add. That makes every read of it on the
+ * way to a write a data-loss risk: whatever the form ends up holding IS the new list.
+ *
+ * The first version of this read was `clearedFootageAccountsSchema.safeParse(stored)` with `[]` on
+ * failure, and a test caught what that means. One entry the schema will not accept — an `added_by`
+ * that is not an RFC-4122 UUID, a legacy row written before a field existed — makes the WHOLE list
+ * fail, the settings screen opens with no accounts, and the next save deletes every §8 licence
+ * record the workspace had. Silently, with a green tick, from a client who only opened the settings.
+ *
+ * So the read is per-entry and salvaging: an entry that parses is kept as it is, and an entry that
+ * fails only on its bookkeeping still names a handle somebody cleared, so its handle and permission
+ * note survive with the stamps dropped to null. `added_by: null` is an honest statement — "we no
+ * longer have a valid record of who claimed this" — where carrying the current actor forward would
+ * be a false one, and where dropping the row would be the deletion this exists to prevent.
+ *
+ * PURE: `types.ts` (zod only). Both the wizard's draft builder and the server's save read it.
+ */
+
+import { clearedFootageAccountSchema, type ClearedFootageAccount } from './types'
+
+/** `@handle`, lowercase, no URL. The compositor matches footage against this exact string. */
+export function normalizeFootageHandle(raw: string): string {
+  const withoutHost = raw
+    .trim()
+    .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '')
+    .replace(/\/+$/, '')
+  const bare = withoutHost.replace(/^@+/, '').trim().toLowerCase()
+  if (!bare) return ''
+  return `@${bare.slice(0, 60)}`
+}
+
+/**
+ * Read the stored list without letting one bad entry delete the rest. Never throws.
+ *
+ * @see the module docblock for what a strict whole-list parse costs here.
+ */
+export function readStoredFootageAccounts(value: unknown): ClearedFootageAccount[] {
+  if (!Array.isArray(value)) return []
+
+  const out: ClearedFootageAccount[] = []
+  for (const raw of value) {
+    const parsed = clearedFootageAccountSchema.safeParse(raw)
+    if (parsed.success) {
+      out.push(parsed.data)
+      continue
+    }
+    const salvaged = salvageFootageAccount(raw)
+    if (salvaged) out.push(salvaged)
+  }
+  return out
+}
+
+/** The handle and the note, with the stamps dropped. Null when there is not even a handle. */
+function salvageFootageAccount(raw: unknown): ClearedFootageAccount | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const handle = typeof record.handle === 'string' ? record.handle.trim() : ''
+  if (!handle) return null
+  return {
+    platform: 'instagram',
+    handle: handle.slice(0, 200),
+    permission_note:
+      typeof record.permission_note === 'string' && record.permission_note.trim()
+        ? record.permission_note.slice(0, 2000)
+        : undefined,
+    // ENG-557. `!== false`, not `=== true`: an entry written before these fields existed has
+    // neither key, and it was on this list back when membership WAS clip clearance. Reading a
+    // missing key as `false` would revoke a licence nobody revoked, on a row we are salvaging
+    // precisely because we are trying not to lose anything.
+    read_for_ideas: record.read_for_ideas !== false,
+    clips_allowed: record.clips_allowed !== false,
+    // Nulled, not guessed. Claiming the current actor cleared an account they have never seen is
+    // the one thing this record must not do.
+    added_by: null,
+    added_at: typeof record.added_at === 'string' ? record.added_at : undefined,
+  }
+}
+
+/**
+ * Stamp `added_by`/`added_at` from the VERIFIED actor, preserving the stamps already recorded.
+ *
+ * Never from the request body: this list is the §8 licence record — "who claimed we have permission
+ * to use this account's footage, and when" — and a stamp the client can send proves nothing. An
+ * account already on the stored list keeps its ORIGINAL stamp, so re-saving the interview does not
+ * rewrite history to whoever opened the settings last.
+ *
+ * Handles are normalised and de-duplicated on the way in, so the same account typed as `@x`, `x` and
+ * `instagram.com/x` is one entry rather than three, and one of them silently newer than the others.
+ */
+export function stampClearedFootageAccounts(
+  incoming: readonly {
+    handle: string
+    permission_note?: string | null
+    read_for_ideas?: boolean
+    clips_allowed?: boolean
+  }[],
+  stored: readonly ClearedFootageAccount[],
+  actorUserId: string,
+  now: Date,
+): ClearedFootageAccount[] {
+  const priorByHandle = new Map<string, ClearedFootageAccount>()
+  for (const account of stored) priorByHandle.set(normalizeFootageHandle(account.handle), account)
+
+  const seen = new Set<string>()
+  const out: ClearedFootageAccount[] = []
+  for (const entry of incoming) {
+    const handle = normalizeFootageHandle(entry.handle)
+    if (!handle || seen.has(handle)) continue
+    seen.add(handle)
+    const prior = priorByHandle.get(handle)
+    out.push({
+      platform: 'instagram',
+      handle,
+      permission_note: entry.permission_note?.trim() || undefined,
+      // ENG-557 — the CLIENT's answer wins where they gave one, and a form that predates the ticks
+      // falls back to the prior entry rather than to a default, so an unrelated save cannot flip a
+      // permission the client never touched.
+      read_for_ideas: entry.read_for_ideas ?? prior?.read_for_ideas ?? true,
+      clips_allowed: entry.clips_allowed ?? prior?.clips_allowed ?? true,
+      // A salvaged prior carries `added_by: null`, and `?? actorUserId` would quietly turn that
+      // "we do not know" into "this person said so". `prior` existing at all is the test.
+      added_by: prior ? prior.added_by ?? null : actorUserId,
+      added_at: prior?.added_at ?? now.toISOString(),
+    })
+  }
+  return out
+}

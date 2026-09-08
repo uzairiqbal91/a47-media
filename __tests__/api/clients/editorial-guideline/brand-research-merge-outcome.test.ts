@@ -47,6 +47,27 @@ vi.mock('@/lib/clients/guideline-research', () => ({
     payload: { ...payload, merged: true },
     wroteFields: ['section_17.competitors'],
   })),
+  // ENG-477 leg 4. Present and inert: this file is about the COMPETITOR merge's outcome, and an
+  // export the route imports but the mock omits resolves `undefined` — which the leg's own
+  // try/catch then swallows, quietly disabling the thing under test in a file that would still
+  // pass. The sweep's real behaviour lives in `editorial-context-merge.test.ts`.
+  mergeEditorialContextIntoGuideline: vi.fn((payload) => ({ payload, wroteFields: [] })),
+}))
+// ENG-477 — leg 4's engine, stubbed. Unmocked it reaches the real `searchWeb`, which is a network
+// client: the searches "succeeded" with empty results and put $0.06 of phantom spend on this file's
+// cost assertions. A unit test about a merge outcome must not be able to make an outbound call.
+vi.mock('@/lib/clients/editorial-context-engine', () => ({
+  runEditorialContextResearch: vi.fn(async () => ({
+    findings: { tierOneSources: [], reviewNamedEntities: [], reviewKeywords: [] },
+    sources: [],
+    costUsd: 0,
+    searchesRun: 0,
+    capped: false,
+    droppedForNoSource: 0,
+  })),
+}))
+vi.mock('@/lib/lens/lens-parser', () => ({
+  parseMarkdownToLensData: vi.fn(() => ({ topics_covered: 'AI infrastructure' })),
 }))
 vi.mock('@/lib/clients/brand-research-engine', () => ({
   runBrandDeepResearch: vi.fn(async () => ({
@@ -79,6 +100,14 @@ vi.mock('@/lib/clients/guideline-regeneration', () => ({
 }))
 vi.mock('@/lib/clients/lens-persistence', () => ({
   getMasterLensMarkdown: vi.fn(() => '# Lens'),
+  // Read by `readClientBeat`, which feeds leg 4's queries. Omitting it made that read throw into
+  // the leg's catch — harmless here, and exactly the shape that hides a broken read in production.
+  getCurrentLensVersion: vi.fn(async () => ({
+    lensId: 'lens-1',
+    versionId: 'lv-1',
+    versionNumber: 1,
+    jsonPayload: { master_lens_md: '# Lens' },
+  })),
 }))
 vi.mock('@/lib/api/advisory-lock', () => ({
   hashLockKey: (s: string) => s,
@@ -88,6 +117,7 @@ vi.mock('@/lib/api/advisory-lock', () => ({
   })),
 }))
 
+import { runEditorialContextResearch } from '@/lib/clients/editorial-context-engine'
 import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
 import { getCurrentGuidelineVersion } from '@/lib/clients/editorial-guideline-persistence'
@@ -244,6 +274,49 @@ describe('brand-research background merge — never blinds a live client', () =>
 
     expect(captured.runUpdate!.status).toBe('completed')
     expect(captured.runUpdate!.error).toBeNull()
+  })
+
+  /**
+   * ENG-477 — one button, one cost.
+   *
+   * The Refresh is now three sweeps behind one press. An operator who sees the competitor sweep's
+   * spend with the other two invisible behind it cannot tell what a click costs, which is the whole
+   * reason the run row totals them rather than recording the leg it is named for.
+   */
+  it('totals EVERY leg’s spend onto the one run row', async () => {
+    vi.mocked(runEditorialContextResearch).mockResolvedValueOnce({
+      findings: { tierOneSources: [], reviewNamedEntities: [], reviewKeywords: [] },
+      sources: [],
+      costUsd: 0.07,
+      searchesRun: 3,
+      capped: false,
+      droppedForNoSource: 0,
+    })
+    mockGuideline(false)
+    const captured: Captured = {}
+    await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+    // 0.05 from the competitor sweep + 0.07 from the editorial-context sweep. Floating-point
+    // addition, so compared with a tolerance rather than by identity.
+    expect(captured.runUpdate!.cost_usd).toBeCloseTo(0.12, 5)
+  })
+
+  it('records a leg’s spend even when that leg found nothing to merge', async () => {
+    // The searches ran. Reporting only what got written would under-report a sweep that came back
+    // empty — the most common outcome for a client whose fields are already confirmed.
+    vi.mocked(runEditorialContextResearch).mockResolvedValueOnce({
+      findings: { tierOneSources: [], reviewNamedEntities: [], reviewKeywords: [] },
+      sources: [],
+      costUsd: 0.06,
+      searchesRun: 3,
+      capped: false,
+      droppedForNoSource: 0,
+    })
+    mockGuideline(false)
+    const captured: Captured = {}
+    await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+    expect(captured.runUpdate!.cost_usd).toBeCloseTo(0.11, 5)
   })
 
   it('marks the run FAILED (merge_superseded) when the CAS misses — never a silent success', async () => {

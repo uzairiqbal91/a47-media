@@ -1,0 +1,461 @@
+import { isSocialHost } from '@/lib/net/social-hosts'
+
+import type { MorningCandidate, MorningFootageCandidate, MorningPack } from './morning-pack'
+import {
+  DEFAULT_SLIDES,
+  MAX_PARKED,
+  MAX_REJECTED,
+  MAX_SLIDES,
+  MIN_SLIDES,
+  VIDEO_FORMATS,
+  type MorningPick,
+  type MorningResponse,
+} from './morning-prompt'
+import { MAX_BACKUPS } from './types'
+import type { ItemFormat, PlanItemDraft, PlanSource } from './types'
+
+/**
+ * ENG-532 (ENG-529 U2) — the HARD validator. What the model said, checked against what we read.
+ *
+ * ── Why "the schema parsed" is not enough ──
+ * `morningResponseSchema` proves the answer is well-SHAPED. It cannot prove the answer is TRUE of
+ * this morning: that `c7` is a story we actually have, that the URL attached to it is the one the
+ * feed carried rather than a social link the model remembered, that a clip_reel has a licensed clip
+ * behind it, that four picks did not arrive on a routine capped at three. Every one of those is a
+ * cross-check against the pack, and every one of them has a safe direction that is NOT "reject the
+ * morning": a hallucinated id is DROPPED, an unlicensed clip is DOWNGRADED, an over-long list is
+ * TRUNCATED. A day with two good picks beats a failed run.
+ *
+ * ── What can still fail the run ──
+ * Nothing here. This function always returns a plan; if every pick was dropped it returns an empty
+ * one and the run reports a thin day. Failing is `morning-run.ts`'s decision, taken when the model
+ * could not produce a parseable answer at all.
+ *
+ * ── Everything it changed, it says ──
+ * `notes` is the audit trail of the validator's own edits, written to `plan.context` so a pick that
+ * arrived as a reel and shipped as a carousel can be explained afterwards rather than merely
+ * observed.
+ *
+ * PURE. No client, no clock beyond what it is given, no imports that reach Node — so the whole
+ * rule set is testable against a hand-built pack.
+ */
+
+export interface ValidatedPlan {
+  picks: PlanItemDraft[]
+  backups: PlanItemDraft[]
+  rejected: PlanItemDraft[]
+  parked: PlanItemDraft[]
+  thinDay: boolean
+  thinDayReason: string | null
+  /** Every correction this validator made, in the order it made them. */
+  notes: string[]
+}
+
+/**
+ * The one place a candidate becomes an item's sources.
+ *
+ * ⚠ The social-host check is here rather than in the prompt because a rule the model is asked to
+ * follow is a rule that is followed most of the time. `SOCIAL_HOST_SUFFIXES` marks a host as LESS
+ * trusted, and a candidate that somehow arrived on one — a feed that syndicates Reddit threads,
+ * say — contributes NO source rather than a social one. An item with no source is visible on the
+ * card; an item citing a tweet is a published lie.
+ */
+export function sourcesForCandidate(candidate: MorningCandidate): PlanSource[] {
+  if (!candidate.url || isSocialHost(candidate.url)) return []
+  return [
+    {
+      title: candidate.title,
+      url: candidate.url,
+      publisher: candidate.publisher,
+      published_at: candidate.publishedAt,
+      // The pack's ids come from `feed_articles.id`, which is a uuid. Anything else (a future pack
+      // built from research rows) is carried as null rather than written into a uuid column.
+      feed_article_id: isUuid(candidate.feedArticleId) ? candidate.feedArticleId : null,
+    },
+  ]
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function isUuid(value: string | null): value is string {
+  return typeof value === 'string' && UUID_RE.test(value)
+}
+
+/**
+ * Check a model response against the pack and turn it into `PlanItemDraft`s.
+ *
+ * The order of the passes is load-bearing:
+ *   1. drop picks whose `candidate_id` is not in the pack (a hallucination cannot be repaired);
+ *   2. drop picks that duplicate an earlier pick's candidate (the same story twice is one story);
+ *   3. downgrade video formats that are not allowed or not backed by a licensed clip;
+ *   4. truncate to the day's cap — AFTER the drops, so a dropped pick does not cost a real one;
+ *   5. keep at most one video slot — after the downgrades, so a downgraded reel does not consume it;
+ *   6. assign slot times in position order, utility/service picks first.
+ */
+export function validateMorningPlan(
+  pack: MorningPack,
+  response: MorningResponse,
+  routine: { slot_times?: readonly string[] | null },
+): ValidatedPlan {
+  const notes: string[] = []
+  const byId = new Map(pack.candidates.map((candidate) => [candidate.id, candidate]))
+  const footageById = new Map(pack.footage.map((clip) => [clip.id, clip]))
+
+  if (response.thin_day) {
+    // A model-declared thin day is honoured, but its REJECTIONS are still kept: the card's whole
+    // claim on a quiet morning is "here is what we looked at and why none of it made it".
+    return {
+      picks: [],
+      backups: [],
+      rejected: rejectionDrafts(response, byId, notes),
+      parked: parkedDrafts(response, byId, notes),
+      thinDay: true,
+      thinDayReason:
+        response.thin_day_reason?.trim()
+        || 'Nothing published in the last 48 hours cleared the bar today.',
+      notes,
+    }
+  }
+
+  /**
+   * ENG-555 — a story the model ALSO rejected is never proposed, as a pick OR as a backup.
+   *
+   * `picks` and `backups` share the `seen` set, so one candidate cannot be both. `rejected` is a
+   * SEPARATE array built by `rejectionDrafts`, which consults nothing — so a model that
+   * contradicted itself, naming a story under a failed gate and proposing it anyway, produced both
+   * rows.
+   *
+   * ⚠ THE PICK CASE IS THE WORSE ONE, and the first version of this guard only covered backups.
+   * A backup needs a human tap to go anywhere. A PICK goes out on silence: `decideConfirmation`
+   * auto-approves an unanswered card at the deadline, so a story the run itself refused on brand
+   * safety could publish to a client's Instagram account while the same story sat under "Passed
+   * over" saying it failed G4. The reasoning that justified the guard — raising the target is the
+   * pressure that makes a model reach back into the pile — applies at least as hard to picks, which
+   * were never the slot under pressure and were never checked.
+   *
+   * It fails CLOSED: the rejection wins. "This failed G4" and "I would publish this" are
+   * contradictory claims about one story, and there is only one safe way to resolve them.
+   *
+   * One Map, not a Set plus a `.find`: the gate is wanted wherever membership is, and two derived
+   * structures over the same array is two things to keep in step.
+   */
+  const rejectedGates = new Map(
+    response.rejected.map((entry) => [entry.candidate_id, entry.gate] as const),
+  )
+
+  const dropContradicted = (
+    entries: MorningPick[],
+    kind: 'pick' | 'backup',
+  ): MorningPick[] =>
+    entries.filter((entry) => {
+      if (!rejectedGates.has(entry.candidate_id)) return true
+      notes.push(
+        `dropped a ${kind} the run also rejected at ${rejectedGates.get(entry.candidate_id) ?? 'a gate'}: "${entry.headline}"`,
+      )
+      return false
+    })
+
+  const seen = new Set<string>()
+  const picks: ResolvedPick[] = []
+  for (const pick of dropContradicted(response.picks, 'pick')) {
+    const resolved = resolvePick(pick, byId, footageById, pack, seen, notes, 'pick')
+    if (resolved) picks.push(resolved)
+  }
+
+  const backups: ResolvedPick[] = []
+  for (const backup of dropContradicted(response.backups, 'backup')) {
+    const resolved = resolvePick(backup, byId, footageById, pack, seen, notes, 'backup')
+    if (resolved) backups.push(resolved)
+  }
+
+  // 4. The day's cap. `pack.maxPieces` is already the weekend number on a weekend
+  //    (`maxPiecesForDay`), so there is one cap here and not two that can disagree.
+  const capped = picks.slice(0, pack.maxPieces)
+  if (picks.length > capped.length) {
+    notes.push(
+      `dropped ${picks.length - capped.length} pick(s) over the day's cap of ${pack.maxPieces}`,
+    )
+  }
+
+  // 5. Exactly one video slot in the whole day (playbook §2.3). Applied AFTER the downgrades so a
+  //    reel that lost its licence does not still occupy the slot it was downgraded out of.
+  let videoTaken = false
+  for (const entry of capped) {
+    if (!isVideoFormat(entry.format)) continue
+    if (!videoTaken) {
+      videoTaken = true
+      continue
+    }
+    notes.push(
+      `"${entry.headline}" was a second ${entry.format} — the day has one video slot, so it is a carousel`,
+    )
+    downgradeToCarousel(entry, 'the day already has its one video slot')
+  }
+
+  assignSlots(capped, routine.slot_times ?? [], notes)
+
+  return {
+    picks: capped.map(toDraft),
+    backups: backups.slice(0, MAX_BACKUPS).map(toDraft),
+    rejected: rejectionDrafts(response, byId, notes),
+    parked: parkedDrafts(response, byId, notes),
+    thinDay: capped.length === 0,
+    thinDayReason:
+      capped.length === 0
+        ? 'Nothing that came back this morning could be turned into a piece we would stand behind.'
+        : null,
+    notes,
+  }
+}
+
+interface ResolvedPick {
+  candidate: MorningCandidate
+  headline: string
+  angle: string | null
+  bucket: PlanItemDraft['bucket']
+  format: ItemFormat
+  slideCount: number | null
+  reason: string
+  scores: MorningPick['scores']
+  riskFlag: boolean
+  riskNotes: string[]
+  footage: MorningFootageCandidate | null
+  footageStatus: 'none' | 'candidate' | 'unlicensed'
+  slotTime: string | null
+}
+
+function isVideoFormat(format: ItemFormat): boolean {
+  return (VIDEO_FORMATS as readonly string[]).includes(format)
+}
+
+function downgradeToCarousel(entry: ResolvedPick, why: string): void {
+  entry.format = 'carousel'
+  entry.slideCount = entry.slideCount ?? DEFAULT_SLIDES
+  entry.footage = null
+  entry.riskFlag = true
+  entry.riskNotes.push(`Planned as a video but made as a carousel: ${why}.`)
+}
+
+/**
+ * One pick, checked. Returns `null` when it cannot be salvaged — which is only ever an id we do not
+ * have, or a story already taken.
+ */
+function resolvePick(
+  pick: MorningPick,
+  byId: Map<string, MorningCandidate>,
+  footageById: Map<string, MorningFootageCandidate>,
+  pack: MorningPack,
+  seen: Set<string>,
+  notes: string[],
+  kind: 'pick' | 'backup',
+): ResolvedPick | null {
+  const candidate = byId.get(pick.candidate_id)
+  if (!candidate) {
+    // 1. A hallucinated id. There is no repair: we do not have the story, so we cannot source it,
+    //    and proposing an unsourced headline is exactly the failure the gates exist to prevent.
+    notes.push(`dropped a ${kind} naming candidate "${pick.candidate_id}", which is not in the pack`)
+    return null
+  }
+  if (seen.has(candidate.id)) {
+    notes.push(`dropped a duplicate ${kind} for candidate ${candidate.id}`)
+    return null
+  }
+  seen.add(candidate.id)
+
+  const entry: ResolvedPick = {
+    candidate,
+    headline: pick.headline.trim(),
+    angle: pick.angle?.trim() || null,
+    bucket: pick.bucket,
+    format: pick.format,
+    slideCount: clampSlides(pick.slide_count),
+    reason: pick.reason.trim(),
+    scores: pick.scores,
+    riskFlag: pick.risk_flag,
+    riskNotes: pick.risk_note?.trim() ? [pick.risk_note.trim()] : [],
+    footage: null,
+    footageStatus: 'none',
+    slotTime: null,
+  }
+
+  // 3a. A regulated workspace cannot publish ANY video: the compliance gate fails closed with
+  //     `regulated_video_unsupported` at submit AND at approve. Proposing one costs a footage fetch
+  //     and a compose for a piece that can never go out, so it is downgraded here rather than
+  //     discovered at 13:00.
+  if (isVideoFormat(entry.format) && !pack.videoAllowed) {
+    notes.push(`"${entry.headline}" was a ${entry.format} on a regulated workspace — downgraded`)
+    downgradeToCarousel(entry, 'video is not available for regulated workspaces')
+    return entry
+  }
+
+  if (entry.format === 'clip_reel') {
+    const clip = pick.footage_candidate_id ? footageById.get(pick.footage_candidate_id) : undefined
+    if (!clip) {
+      // 3b. A reel with no clip behind it. The playbook's hard limit is "never use a clip without a
+      //     recorded licence"; a reel that names no clip has not even reached that question.
+      notes.push(`"${entry.headline}" was a clip_reel with no footage candidate — downgraded`)
+      downgradeToCarousel(entry, 'no licensed clip was available this morning')
+      return entry
+    }
+    if (!clip.cleared) {
+      // 3c. A clip whose account is no longer on the routine's cleared list. `unlicensed` is
+      //     recorded on the item so the card can say WHY the reel became a carousel — "we have a
+      //     clip" and "we may use this clip" are different facts.
+      notes.push(`"${entry.headline}" named footage from an uncleared account — downgraded`)
+      downgradeToCarousel(entry, 'the clip\'s account is not on the cleared-footage list')
+      entry.footageStatus = 'unlicensed'
+      entry.footage = clip
+      return entry
+    }
+    entry.footage = clip
+    entry.footageStatus = 'candidate'
+  }
+
+  if (entry.format === 'carousel') entry.slideCount = entry.slideCount ?? DEFAULT_SLIDES
+
+  return entry
+}
+
+function clampSlides(raw: number | undefined): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null
+  return Math.min(MAX_SLIDES, Math.max(MIN_SLIDES, Math.round(raw)))
+}
+
+/**
+ * Slot times, in position order, SERVICE FIRST.
+ *
+ * §2.3: "service information that applies tomorrow is scheduled today, early", and the day's early
+ * slot is the one people read on their way to work. `daily_brief` is the utility bucket, so it
+ * takes the first slot; everything else keeps its proposed order behind it. A pick beyond the last
+ * configured slot gets no slot time at all rather than sharing one — two pieces on one slot is a
+ * double post, and the card showing "no time yet" is the honest state.
+ */
+function assignSlots(picks: ResolvedPick[], slotTimes: readonly string[], notes: string[]): void {
+  const ordered = [...picks].sort((a, b) => bucketRank(a) - bucketRank(b))
+  ordered.forEach((pick, index) => {
+    pick.slotTime = slotTimes[index] ?? null
+  })
+  const unslotted = ordered.length - slotTimes.length
+  if (unslotted > 0) {
+    notes.push(
+      `${unslotted} pick(s) have no slot time: the routine has ${slotTimes.length} slot(s) configured`,
+    )
+  }
+}
+
+/** Stable: only `daily_brief` moves, and equal ranks keep their proposed order. */
+function bucketRank(pick: ResolvedPick): number {
+  return pick.bucket === 'daily_brief' ? 0 : 1
+}
+
+function toDraft(entry: ResolvedPick): PlanItemDraft {
+  return {
+    headline: entry.headline,
+    angle: entry.angle,
+    bucket: entry.bucket,
+    format: entry.format,
+    slide_count: entry.slideCount,
+    slot_time: entry.slotTime,
+    sources: sourcesForCandidate(entry.candidate),
+    reason: entry.reason,
+    scores: {
+      ...entry.scores,
+      total:
+        entry.scores.p1
+        + entry.scores.p2
+        + entry.scores.p3
+        + entry.scores.p4
+        + entry.scores.p5
+        + entry.scores.p6
+        + entry.scores.p7,
+    },
+    risk_flag: entry.riskFlag,
+    risk_note: entry.riskNotes.length > 0 ? entry.riskNotes.join(' ') : null,
+    material: {
+      footage: {
+        status: entry.footageStatus,
+        source_post_url: entry.footage?.postUrl ?? null,
+        source_account: entry.footage?.account ?? null,
+        credit_line: entry.footage ? `Clip: @${entry.footage.account}` : null,
+        clip_url: null,
+        clip_storage_path: null,
+        licence_note: null,
+        supplied_by: null,
+        supplied_at: null,
+      },
+    },
+    rejection_gate: null,
+    rejection_reason: null,
+  }
+}
+
+/**
+ * The rejections, as items.
+ *
+ * A rejection naming an unknown candidate is dropped for the same reason a pick is: the card would
+ * show a story we never had, next to a gate it never failed. The cap is applied last so real
+ * rejections are not lost to phantom ones.
+ */
+function rejectionDrafts(
+  response: MorningResponse,
+  byId: Map<string, MorningCandidate>,
+  notes: string[],
+): PlanItemDraft[] {
+  const drafts: PlanItemDraft[] = []
+  for (const rejection of response.rejected) {
+    const candidate = byId.get(rejection.candidate_id)
+    if (!candidate) {
+      notes.push(`dropped a rejection naming candidate "${rejection.candidate_id}", not in the pack`)
+      continue
+    }
+    drafts.push({
+      headline: candidate.title.slice(0, 500),
+      angle: null,
+      bucket: null,
+      format: null,
+      slide_count: null,
+      slot_time: null,
+      sources: sourcesForCandidate(candidate),
+      reason: rejection.reason.trim(),
+      scores: null,
+      risk_flag: false,
+      risk_note: null,
+      material: {},
+      rejection_gate: rejection.gate,
+      rejection_reason: rejection.reason.trim(),
+    })
+  }
+  return drafts.slice(0, MAX_REJECTED)
+}
+
+function parkedDrafts(
+  response: MorningResponse,
+  byId: Map<string, MorningCandidate>,
+  notes: string[],
+): PlanItemDraft[] {
+  const drafts: PlanItemDraft[] = []
+  for (const parked of response.parked) {
+    const candidate = byId.get(parked.candidate_id)
+    if (!candidate) {
+      notes.push(`dropped a parked story naming candidate "${parked.candidate_id}", not in the pack`)
+      continue
+    }
+    drafts.push({
+      headline: candidate.title.slice(0, 500),
+      angle: parked.target_day ? `Target day: ${parked.target_day}` : null,
+      bucket: null,
+      format: null,
+      slide_count: null,
+      slot_time: null,
+      sources: sourcesForCandidate(candidate),
+      reason: parked.reason.trim(),
+      scores: null,
+      risk_flag: false,
+      risk_note: null,
+      material: {},
+      rejection_gate: null,
+      rejection_reason: null,
+    })
+  }
+  return drafts.slice(0, MAX_PARKED)
+}

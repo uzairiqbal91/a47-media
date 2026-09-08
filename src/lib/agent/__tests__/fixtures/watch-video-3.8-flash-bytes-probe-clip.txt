@@ -1,0 +1,9 @@
+## TRANSCRIPT
+(no spoken words)
+
+## BREAKDOWN
+**Hook:** A vibrant vertical color-bar test pattern accompanied by a continuous high-pitched audio test tone immediately signals a technical diagnostic or broadcast calibration sequence.
+**Pacing:** A continuous single synthetic clip without cuts; animated geometric overlays and running timecode counters provide rapid, rhythmic frame-by-frame visual movement.
+**On-screen text:** "A47 PROBE S" in clean white sans-serif across the upper-center; running digital timecode and frame counter inside a red box in the top-left corner (e.g., "00:00:00.458"); and an enlarged running timecode readout centered horizontally in a dark grey rectangular box near the bottom.
+**Composition:** Flat graphic layout structured by six bold vertical color bars (red, green, yellow, blue, magenta, cyan). Animated vector lines, moving grey geometric shapes (rectangles, crosses, squares), and dotted pixel grids travel across the screen to test rendering, motion sync, and color fidelity.
+**Overall:** A technical broadcast diagnostic video and audio sync test pattern. The most repeatable technique is using high-contrast primary color blocks paired with dynamic frame-accurate timecode overlays for synchronization and calibration purposes.

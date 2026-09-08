@@ -22,6 +22,7 @@ import {
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { createOperatorVideoReader } from '@/lib/agent/operator-video-source'
 import { isSourceClass } from '@/lib/content/sources'
 import { MAX_CITED_SOURCES } from '@/lib/content/source-budget'
 import {
@@ -75,10 +76,14 @@ import {
   isGraphicImageStillOutstanding,
 } from '@/lib/agent/graphic-queued-honesty'
 import {
+  lengthOverrideFields,
+  lengthOverrideFromReceipt,
+} from '@/lib/agent/length-override-notice'
+import {
   carouselQaHasHardBlocker,
-  carouselQaSummarySchema,
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
+  readCarouselQaSummary,
   summarizeCarouselQa,
   type CarouselQaSummary,
 } from '@/lib/content/carousel-qa-snapshot'
@@ -225,6 +230,15 @@ export interface ContentEffectCapabilities {
     sourceQuality: SourceQualityReport
     /** ENG-276 — the run's searched-slot target, so the rebuilt note can size "thin" correctly. */
     searchFillTarget: number
+    /**
+     * ENG-176 U8 / ENG-568 — why this cited set cannot be called verified, when it cannot.
+     *
+     * Carried through the checkpoint rather than re-derived, for the same reason as the window
+     * report: `persistArticle` is a separate durable operation, and on a replay the verification
+     * that produced this judgement ran long ago. The model must relay it before it describes the
+     * piece, and the two prompt rules that say so were unreachable on this runtime without it.
+     */
+    unverifiedReason?: string
   }>
   persistArticle: (
     input: {
@@ -244,6 +258,8 @@ export interface ContentEffectCapabilities {
       sourceQuality?: SourceQualityReport
       /** ENG-276 — the run's searched-slot target, so a replayed note sizes "thin" correctly. */
       searchFillTarget?: number
+      /** ENG-176 U8 / ENG-568 — threaded from the `research` checkpoint; see its declaration. */
+      unverifiedReason?: string
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
@@ -254,6 +270,7 @@ export interface ContentEffectCapabilities {
       recency?: RecencyWindowReport
       sourceQuality?: SourceQualityReport
       searchFillTarget?: number
+      unverifiedReason?: string
     }
     result: unknown
   }>
@@ -832,6 +849,15 @@ async function prepareInputFromArgs(
     articleNewsId: article.articleNewsId,
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
+    // ENG-534 — the task-grained pointer from this turn to the piece it is about to make, stamped
+    // onto `runs.metadata.agent_task_id`. The conversation id beside it CANNOT do this job: a
+    // conversation holds many turns and one turn can generate more than once, so it answers "which
+    // chat" and never "which turn". The daily routine's settlement watch has to know which turn's
+    // output to enforce a format on and stamp an approval onto.
+    //
+    // ⚠ The SECOND producer is `runFullPipeline` in `src/lib/agent/agent-tools.ts`. Both must pass
+    // it or the piece is untraceable from whichever path was missed.
+    agentTaskId: context.task.id,
     adHocReferences,
     language,
     client,
@@ -1071,6 +1097,16 @@ export function createContentEffectHandlers(
           searchFillTarget: typeof research.searchFillTarget === 'number'
             ? research.searchFillTarget
             : undefined,
+          // ENG-578 — THREADED, not re-derived. `persistArticle` already knew how to emit
+          // `unverified_reason` (ENG-568) and was never handed one on this path: the field was
+          // written onto the `research` checkpoint and then simply not read back out here, so the
+          // durable runtime — the one that serves live chat — still told nobody that a piece cannot
+          // be published. Optional on the way through for the same reason `recency` is: a checkpoint
+          // written before the field existed must still persist its article rather than throw.
+          unverifiedReason: typeof research.unverifiedReason === 'string'
+            && research.unverifiedReason.trim().length > 0
+            ? research.unverifiedReason
+            : undefined,
           client,
           context,
         })
@@ -1232,6 +1268,17 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
     async finalize(input) {
       // Include runs.status — the generate-content checkpoint strips `isGraphicQueued`, so
       // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
+      // ENG-548 — `constraint_receipt` is selected in a SECOND, TOLERATED read, not added to the
+      // select below.
+      //
+      // Adding it there was the first attempt and it is a trap: only `data` is destructured, so a
+      // PostgREST "column does not exist" (merge-then-apply, the order R14/KTD4 says this code must
+      // survive) yields `output = null` SILENTLY. Then `runStatus` is null,
+      // `isGraphicImageStillOutstanding(null)` is false, and the ENG-217 queued-graphic honesty
+      // markers vanish — the model reports a queued graphic as created, which is the exact incident
+      // those markers exist to prevent. The title and format degrade to 'Article'/'Content' too.
+      //
+      // An observability column must not be able to do that. Its own read fails on its own.
       const { data: output } = await input.client
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
@@ -1241,6 +1288,22 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .eq('is_current', true)
         .single()
       const outputRecord = output as Record<string, unknown> | null
+
+      // `.single()`, matching every other read in this handler: the row was just written, so it
+      // exists, and any error is tolerated below rather than thrown.
+      const receiptRead = await input.client
+        .from('content_outputs')
+        .select('constraint_receipt')
+        .eq('id', input.contentOutputId)
+        .single()
+      if (receiptRead.error) {
+        // Never fatal, and never silent: the notice is missing, the article is not.
+        console.warn('[content.finalize] constraint receipt unreadable — no length-override notice', {
+          contentOutputId: input.contentOutputId,
+          error: receiptRead.error.message,
+        })
+      }
+      const storedReceipt = (receiptRead.data as { constraint_receipt?: unknown } | null)?.constraint_receipt
       const run = Array.isArray(outputRecord?.runs)
         ? outputRecord?.runs[0]
         : outputRecord?.runs
@@ -1274,10 +1337,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         const renderCheckpoint = await input.context.effects.getPriorCheckpoint('render-carousel')
         const checkpointQa = renderCheckpoint.qa
         if (checkpointQa) {
-          const parsed = carouselQaSummarySchema.safeParse(checkpointQa)
-          if (parsed.success) {
-            qaSummary = parsed.data
-          }
+          // ENG-526 — the THIRD spelling of this projection, and the one PR #791 missed. Parsing
+          // `carouselQaSummarySchema` directly here skipped the version guard the other two got,
+          // so a checkpoint stamped with a version we do not understand would have been read under
+          // v1 semantics instead of refused.
+          qaSummary = readCarouselQaSummary(checkpointQa) ?? undefined
         }
       } catch {
         // Unit-test stubs omit `effects`; fall through to carousel_copy / synthetic paths.
@@ -1321,6 +1385,16 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             reviewStatus: 'pending_review' as const,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
+            // ENG-548 — and for the SAME reason the graphic markers sit here. Live chat is
+            // external_effect → this finalize, so a notice wired only into
+            // `executeGenerateFullPipeline` never reaches a chat user. That is exactly what
+            // happened: the receipt recorded the override, the operator was told nothing, and the
+            // smoke test caught it. `graphic-queued-honesty.ts` warns in its own header that this
+            // result has TWO producers which must emit the same shape.
+            //
+            // BEFORE the graphic fields: both set `note`, and if a run somehow produced both, the
+            // queued-graphic honesty note is the more urgent one to survive.
+            ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
             // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
             // Without these markers the model reports a queued graphic as created (ENG-217).
             ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),
@@ -1370,6 +1444,19 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           forcedNews: detection.timeWordsPresent,
           now,
         },
+        // ENG-568 — the DURABLE twin of the inline producer's reader. Both must supply one, or a
+        // pasted video is citable in one runtime and refused in the other depending on which served
+        // the turn. Keyed on the effect's own idempotency key, so a replay recomputes the same
+        // per-video dedupe id and cannot double-charge.
+        videoReader: createOperatorVideoReader({
+          serviceClient: input.client,
+          workspaceId: input.context.workspaceId,
+          actorUserId: input.context.actorUserId,
+          idempotencyKey: input.context.effect.providerIdempotencyKey,
+          // The turn's shared video budget, the same field `watch_video` increments. `turnState` is
+          // saved after this handler returns, so the increment persists for the rest of the turn.
+          turnUrls: turnState.urls,
+        }),
       })
       if (!result.ok) {
         for (const url of input.sourceUrls) {
@@ -1389,7 +1476,20 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         )
         throw new Error(result.error)
       }
-      turnState.research.outcome = result.article.sources.length > 0 ? 'factual' : 'unverified'
+      // ENG-176 U8 / ENG-568 — the DURABLE twin of the inline producer's rule, which this half was
+      // missing entirely. A social-only or video-only cited set is `factual_unverified`, and the
+      // agent MEDIA path (`generate_video`) reads this per-turn outcome rather than recomputing
+      // from the persisted sources the way the text pipeline does. An unconditional 'factual' here
+      // published "paste a video, now make me a reel about it" as VERIFIED FACT — exactly the gate
+      // D10 exists to hold, bypassed on the surface where the operator is least likely to re-read
+      // the sources, and this handler is the one that runs in live chat.
+      //
+      // 'factual' is sticky in reverse for the same reason it is sticky forward: an earlier,
+      // properly corroborated research this turn must not be downgraded by a later social-only one,
+      // because a media write may reuse the earlier `article_id`.
+      const socialOnly = result.article.unverified_reason === 'social_only'
+      if (result.article.sources.length > 0 && !socialOnly) turnState.research.outcome = 'factual'
+      else if (turnState.research.outcome !== 'factual') turnState.research.outcome = 'unverified'
       // ENG-334 — the production half of the identity record (the local executor in `agent-tools.ts`
       // does the same beside its own outcome write). Only the ok path reaches here; every failure
       // branch above returns without a `news` row, so there is nothing to record and no rescue to
@@ -1427,6 +1527,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         recency: result.article.recency,
         sourceQuality: result.article.source_quality,
         searchFillTarget: result.article.search_fill_target,
+        ...(result.article.unverified_reason ? { unverifiedReason: result.article.unverified_reason } : {}),
       }
     },
     async persistArticle(input) {
@@ -1448,6 +1549,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...(input.recency ? { recency: input.recency } : {}),
           ...(input.sourceQuality ? { sourceQuality: input.sourceQuality } : {}),
           ...(input.searchFillTarget === undefined ? {} : { searchFillTarget: input.searchFillTarget }),
+          ...(input.unverifiedReason ? { unverifiedReason: input.unverifiedReason } : {}),
         },
         result: {
           success: true,
@@ -1471,6 +1573,12 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             ...(input.sourceQuality
               ? sourceQualityFields(input.sourceQuality, input.searchFillTarget ?? MAX_CITED_SOURCES)
               : {}),
+            // ENG-176 U8 / ENG-568 — DURABLE/INLINE PARITY. The inline producer has emitted this
+            // since U8; this half never did, so on the runtime that actually serves live chat the
+            // operator was never told a piece cannot be published, and the prompt rules that depend
+            // on the field could not fire. Named exactly as the inline path names it, because both
+            // contract layers already admit it and the UI already reads it.
+            ...(input.unverifiedReason ? { unverified_reason: input.unverifiedReason } : {}),
           },
         },
       }

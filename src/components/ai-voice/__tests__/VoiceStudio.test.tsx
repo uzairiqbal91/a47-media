@@ -1,14 +1,18 @@
+import { VOICE_CLONE_COST } from '@/lib/ai/voice-clones'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VoiceStudio } from '../VoiceStudio'
 import {
   calculateVoiceCreditCost,
+  countWords,
   DASHSCOPE_FLASH_TTS_MODEL,
   ILMU_TTS_MODEL,
+  type AiVoiceGeneration,
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
 import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 const creditState = vi.hoisted(() => ({ balance: null as number | null }))
@@ -64,26 +68,34 @@ const READY_CLONE: StudioClonedVoice = {
 
 function studio(
   clones: StudioClonedVoice[] = [],
-  initialGenerations = [],
+  initialGenerations: AiVoiceGeneration[] = [],
   stockVoices: VoiceWithSample[] = VOICES,
 ) {
   return <VoiceStudio stockVoices={stockVoices} initialClones={clones} initialGenerations={initialGenerations} />
 }
 
-function setup(initialGenerations = [], clones: StudioClonedVoice[] = [], stockVoices: VoiceWithSample[] = VOICES) {
+function setup(initialGenerations: AiVoiceGeneration[] = [], clones: StudioClonedVoice[] = [], stockVoices: VoiceWithSample[] = VOICES) {
   return render(studio(clones, initialGenerations, stockVoices))
 }
 
 const scriptBox = () => screen.getByPlaceholderText(/paste or write the script/i)
 const generateButton = () => screen.getByRole('button', { name: /generate voiceover/i })
+const voicePickerSurface = () => viewportState.isPhone
+  ? screen.queryByRole('region', { name: 'Choose a voice' })
+  : screen.queryByRole('dialog', { name: 'Choose a voice' })
 async function openVoicePicker(tab?: 'My voices' | 'Stock voices') {
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Choose a voice' })).not.toBeInTheDocument())
+  await waitFor(() => expect(voicePickerSurface()).not.toBeInTheDocument())
   await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
+  await waitFor(() => expect(voicePickerSurface()).toBeVisible())
   if (tab) await userEvent.click(screen.getByRole('tab', { name: tab }))
 }
 async function closeVoicePicker() {
-  await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Choose a voice' })).not.toBeInTheDocument())
+  if (viewportState.isPhone) {
+    await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
+  } else {
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+  }
+  await waitFor(() => expect(voicePickerSurface()).not.toBeInTheDocument())
 }
 
 function lastGenerationRequest() {
@@ -106,23 +118,35 @@ describe('VoiceStudio', () => {
     }))
   })
 
-  it('separates the desktop composer from the voiceover library', () => {
+  it('uses the shared two-container desktop hierarchy and creations toolbar', () => {
     setup()
 
-    expect(screen.getByRole('complementary', { name: 'New voiceover' })).toBeVisible()
-    expect(screen.getByRole('region', { name: 'My voiceovers' })).toBeVisible()
+    const creationControls = screen.getByRole('region', { name: 'Voice creation controls' })
+    expect(creationControls).toBeVisible()
+    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Create voiceover' })).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Voice creations library' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Creations' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Sort voiceovers' })).toHaveTextContent('Newest')
   })
 
   it('keeps voice cloning inside the selected-voice picker', async () => {
     setup()
 
-    expect(screen.queryByRole('region', { name: 'Choose a voice' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Choose a voice' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /choose voice.*female 1 selected/i }))
 
-    expect(screen.getByRole('region', { name: 'Choose a voice' })).toBeVisible()
+    const pickerDialog = screen.getByRole('dialog', { name: 'Choose a voice' })
+    expect(pickerDialog).toBeVisible()
     expect(screen.getByRole('tab', { name: 'My voices' })).toBeVisible()
     expect(screen.getByRole('tab', { name: 'Stock voices' })).toBeVisible()
     expect(screen.getByRole('button', { name: /new voice clone/i })).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
+
+    expect(screen.getByRole('dialog', { name: 'Clone your voice' })).toBe(pickerDialog)
+    expect(screen.getByRole('button', { name: /back to choose a voice/i })).toBeVisible()
+    expect(screen.queryByRole('dialog', { name: 'Choose a voice' })).not.toBeInTheDocument()
   })
 
   it('groups metadata-rich stock voices and submits the selected provider model', async () => {
@@ -248,6 +272,54 @@ describe('VoiceStudio', () => {
     expect(scriptBox()).toBeVisible()
   })
 
+  it('uses the same task-first creation heading as the other studios', () => {
+    setup()
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Create voiceover' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'AI Voice' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+  })
+
+  it('sorts voiceover creations without changing the stored generation order', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    })
+    const generation = (id: string, inputText: string, createdAt: string): AiVoiceGeneration => ({
+      id,
+      model: ILMU_TTS_MODEL,
+      voice_id: 'voice_1',
+      voice_label: 'Female 1',
+      input_text: inputText,
+      word_count: 2,
+      char_count: inputText.length,
+      credits_charged: 1,
+      credits_refunded: false,
+      status: 'completed',
+      audio_format: 'mp3',
+      duration_sec: 2,
+      error_code: null,
+      error_message: null,
+      created_at: createdAt,
+      completed_at: createdAt,
+      audioUrl: 'https://signed.example/audio.mp3',
+    })
+    setup([
+      generation('new', 'Newest voiceover', '2026-08-24T10:00:00.000Z'),
+      generation('old', 'Oldest voiceover', '2026-08-20T10:00:00.000Z'),
+    ])
+
+    const visibleScripts = () => within(screen.getByRole('list'))
+      .getAllByRole('listitem')
+      .map((item) => item.querySelector('p')?.textContent)
+    expect(visibleScripts()).toEqual(['Newest voiceover', 'Oldest voiceover'])
+
+    screen.getByRole('combobox', { name: 'Sort voiceovers' }).focus()
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+
+    expect(visibleScripts()).toEqual(['Oldest voiceover', 'Newest voiceover'])
+  })
+
   // Covers R5: displayed cost matches calculateVoiceCreditCost and updates live
   it('shows the credit cost from the shared cost function as the text changes', () => {
     setup()
@@ -261,6 +333,15 @@ describe('VoiceStudio', () => {
   it('disables submit when the script is empty', () => {
     setup()
     expect(generateButton()).toBeDisabled()
+  })
+
+  it('consumes a matching one-use voice draft into the script field', async () => {
+    saveCreationPrefill({ mode: 'voice', script: 'A ready-to-record introduction.' })
+
+    setup()
+
+    await waitFor(() => expect(scriptBox()).toHaveValue('A ready-to-record introduction.'))
+    expect(sessionStorage.getItem('a47.creator-creation-prefill')).toBeNull()
   })
 
   it('disables submit over the character cap and names the reason', () => {
@@ -674,7 +755,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
     expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation|usually ready/i)
@@ -720,7 +801,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     await waitFor(() => expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/still being prepared/i))
     expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/selected automatically when ready/i)
@@ -744,7 +825,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeEnabled()
@@ -771,10 +852,10 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
 
     expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Choose a voice' })).toBeVisible()
+    expect(screen.getByRole('dialog', { name: 'Choose a voice' })).toBeVisible()
     expect(screen.getByRole('tab', { name: 'My voices' })).toHaveAttribute('aria-selected', 'true')
     const pendingCard = document.querySelector(`[data-clone-id="${cloneId}"]`)
     expect(pendingCard).toBeVisible()
@@ -818,7 +899,7 @@ describe('VoiceStudio', () => {
     expect(listCalls).toBe(2)
     resolveSecond?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'Newest' }] }) })
     await openVoicePicker('My voices')
-    await waitFor(() => expect(screen.getByText('Newest')).toBeVisible())
+    await waitFor(() => expect(within(voicePickerSurface()!).getByText('Newest')).toBeVisible())
     await waitFor(() => expect(listCalls).toBe(2))
     expect(screen.queryByText('First')).not.toBeInTheDocument()
     await closeVoicePicker()
@@ -853,7 +934,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
     await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`create “maya” — ${VOICE_CLONE_COST} credits`, 'i') }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument())
     expect(listCalls).toBe(1)
   })
@@ -906,8 +987,16 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
     const busy = await screen.findByRole('button', { name: /generating/i })
     expect(busy).toHaveAttribute('aria-busy', 'true')
 
-    release({ ok: false, status: 500, json: async () => ({ error: 'nope' }) })
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    release({
+      ok: false,
+      status: 502,
+      json: async () => ({ error: 'The voice provider could not generate this voiceover. Your credits have been refunded.' }),
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The voice provider could not generate this voiceover. Your credits have been refunded.',
+    )
+    expect(screen.getByRole('dialog', { name: 'New voiceover' })).toBeVisible()
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it('leaves the voice picker fully operable — label and sample are separate controls', async () => {

@@ -2,17 +2,22 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
-import { Zap } from 'lucide-react'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
-import { VideoRefinementChat } from './VideoRefinementChat'
+import {
+  CreationResultsToolbar,
+  type CreationResultSort,
+  type CreationResultView,
+} from '@/components/creation/CreationResultsToolbar'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
-import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
-import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
+import { consumeCreationPrefill, importCreationReference, importInspirationReference, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
+import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 
 export interface SubmitFormData {
   prompt: string
@@ -43,25 +48,26 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
 interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
   initialHasMore?: boolean
+  initialTotalCount?: number
   maxConcurrent: number
+  initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
 }
 
-const creditFormatter = new Intl.NumberFormat(
-  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
-)
-
-export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcurrent }: AiVideoStudioProps) {
-  const { balance: displayCredits } = useCreditBalance()
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [hasMore, setHasMore] = useState(initialHasMore)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
   const [serverVideoCount, setServerVideoCount] = useState(initialVideos.length)
+  const [totalVideoCount, setTotalVideoCount] = useState(initialTotalCount)
+  const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
+  const [resultView, setResultView] = useState<CreationResultView>('grid')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isImportingReference, setIsImportingReference] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
-  const [isRefining, setIsRefining] = useState(false)
-  const [refinementVideo, setRefinementVideo] = useState<AiVideoGeneration | null>(null)
+  const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
+  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   // Derive available slots from local video state — always in sync
   const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
   const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
@@ -71,6 +77,61 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   // Ref to form handle for focusing prompt textarea on retry
   const formRef = useRef<VideoGeneratorFormHandle>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
+  const prefillAutoOpenedRef = useRef(false)
+
+  useEffect(() => {
+    const draft = sanitizeVideoCreationPrefill(initialDraft ?? consumeCreationPrefill('video'))
+    if (!draft) return
+    const prefill = {
+      prompt: draft.prompt,
+      model: draft.model,
+      negativePrompt: draft.negativePrompt,
+      options: draft.options ?? {},
+    }
+    setCreationPrefill(prefill)
+    setHasInitialCreationPrefill(true)
+    if (!draft.referenceUrl && !draft.sourceImageId) return
+
+    let cancelled = false
+    setIsImportingReference(true)
+    const sourceIsCreation = Boolean(draft.sourceImageId)
+    const importReference = draft.sourceImageId
+      ? importCreationReference(draft.sourceImageId, '/api/ai-videos/upload-frame')
+      : importInspirationReference(draft.referenceUrl!, '/api/ai-videos/upload-frame')
+    void importReference
+      .then((url) => {
+        if (!cancelled) {
+          setCreationPrefill({
+            ...prefill,
+            options: {
+              ...prefill.options,
+              references: [{
+                type: 'image',
+                role: sourceIsCreation ? 'first_frame' : 'reference_image',
+                url,
+                fileName: sourceIsCreation ? 'source-image.webp' : 'inspiration-reference.webp',
+              }],
+            },
+          })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) toast.error(draft.sourceImageId
+          ? 'Could not attach the selected image as the first frame. Please try again.'
+          : 'Could not import the inspiration reference. Please try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setIsImportingReference(false)
+      })
+
+    return () => { cancelled = true }
+  }, [initialDraft])
+
+  useEffect(() => {
+    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
+    prefillAutoOpenedRef.current = true
+    setIsCreateOpen(true)
+  }, [hasInitialCreationPrefill, isPhone])
 
   async function pollJob(id: string) {
     const controller = new AbortController()
@@ -93,7 +154,22 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
 
           if (res.ok) {
             const video: AiVideoGeneration = await res.json()
-            setVideos(prev => prev.map(v => v.id === id ? video : v))
+            if (video.status === 'failed') {
+              const error = categorizeVideoError(video.error_message, video.model)
+              const refund = video.credits_refunded && video.credit_cost > 0
+                ? ` Your ${video.credit_cost} credits were refunded.`
+                : ''
+              setVideos(prev => prev.filter(v => v.id !== id))
+              setServerVideoCount(prev => Math.max(0, prev - 1))
+              setTotalVideoCount(prev => Math.max(0, prev - 1))
+              toast.error(error.label, { description: `${error.suggestion}${refund}` })
+            } else {
+              setVideos(prev => prev.map(v => v.id === id ? {
+                ...video,
+                display_name: v.display_name,
+                is_favorite: v.is_favorite,
+              } : v))
+            }
 
             if (['completed', 'failed', 'cancelled'].includes(video.status)) break
           }
@@ -156,6 +232,35 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     setIsSubmitting(true)
     setRetryData(null)
 
+    // Show the existing processing animation as soon as the operator submits. The POST can
+    // take several seconds before it returns its persistent ids, which previously left the
+    // creations panel empty during that interval.
+    const requestedQuantity = Number(formData.options.quantity)
+    const quantity = Number.isInteger(requestedQuantity) && requestedQuantity > 0 ? requestedQuantity : 1
+    const now = new Date().toISOString()
+    const optimisticVideos: AiVideoGeneration[] = Array.from({ length: quantity }, (_, index) => ({
+      id: `optimistic-${Date.now()}-${index}`,
+      publisher_id: '',
+      status: 'processing' as const,
+      prompt: formData.prompt,
+      negative_prompt: formData.negativePrompt || null,
+      model: formData.model,
+      options: formData.options,
+      created_at: now,
+      updated_at: now,
+      credit_cost: 0,
+      credits_refunded: false,
+      storage_provider: 'supabase',
+    }))
+    const optimisticIds = new Set(optimisticVideos.map(video => video.id))
+    const removeOptimisticVideos = () => {
+      setVideos(previous => previous.filter(video => !optimisticIds.has(video.id)))
+      setTotalVideoCount(previous => Math.max(0, previous - optimisticVideos.length))
+    }
+
+    setVideos(previous => [...optimisticVideos, ...previous])
+    setTotalVideoCount(previous => previous + optimisticVideos.length)
+
     try {
       const res = await fetch('/api/ai-videos', {
         method: 'POST',
@@ -168,6 +273,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
 
       if (res.status === 402) {
         const { error, required } = await res.json()
+        removeOptimisticVideos()
         return submitRefused(
           error ?? 'Insufficient credits',
           required ? `This generation requires ${required} credits.` : undefined
@@ -176,6 +282,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
 
       if (res.status === 429) {
         const { error } = await res.json().catch(() => ({ error: 'Too many requests' }))
+        removeOptimisticVideos()
         return submitRefused(
           error ?? 'Too many requests',
           'Check your active videos in the gallery above.'
@@ -183,6 +290,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       }
 
       if (res.status === 413) {
+        removeOptimisticVideos()
         return submitRefused(
           'Upload too large',
           'One of your files exceeds the size limit. Compress or resize it and try again.'
@@ -191,16 +299,20 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
 
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Unknown error' }))
+        removeOptimisticVideos()
         return submitRefused(error ?? 'Failed to start generation')
       }
 
       const body = await res.json()
       // API returns { ids: string[] } for quantity>=1; accept legacy { id: string } too
       const ids: string[] = body.ids ?? (body.id ? [body.id] : [])
+      if (ids.length === 0) {
+        removeOptimisticVideos()
+        return submitRefused('The video service did not confirm this generation.')
+      }
 
-      // Optimistic update — prepend shimmer rows for all videos in a single state update
-      const now = new Date().toISOString()
-      const optimisticVideos: AiVideoGeneration[] = ids.map(id => ({
+      // Swap the temporary rows for server-backed rows once the job ids arrive.
+      const submittedVideos: AiVideoGeneration[] = ids.map(id => ({
         id,
         publisher_id: '',
         status: 'processing' as const,
@@ -214,19 +326,29 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         credits_refunded: false,
         storage_provider: 'supabase',
       }))
-      setVideos(prev => [...optimisticVideos, ...prev])
+      setVideos(previous => [
+        ...submittedVideos,
+        ...previous.filter(video => !optimisticIds.has(video.id)),
+      ])
+      setTotalVideoCount(previous => previous - optimisticVideos.length + submittedVideos.length)
       ids.forEach(id => pollJob(id))
       // Credit balance updates flow from the Realtime subscription on the credits row.
       return submitAccepted()
+    } catch (error) {
+      console.error('[AiVideoStudio] Submission error:', error)
+      removeOptimisticVideos()
+      return submitRefused(
+        'Could not reach the video service.',
+        'Check your connection and try again.',
+      )
     } finally {
       setIsSubmitting(false)
     }
   }
 
   /**
-   * The submit path for every caller with no creation sheet to render a refusal into —
-   * the desktop left panel, the lightbox's refined re-generate, the refinement chat on
-   * desktop. Rebuilds the exact two-line toast those callers have always shown.
+   * The submit path for callers with no creation sheet to render a refusal into.
+   * Rebuilds the exact two-line toast those callers have always shown.
    */
   // Deliberately not memoised: it closes over `isSubmitting`, and a `useCallback([])`
   // here would freeze that at `false` and let a double-tap submit twice.
@@ -254,20 +376,29 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       } else {
         // Hard-delete: remove from list
         setVideos(prev => prev.filter(v => v.id !== id))
+        setTotalVideoCount(previous => Math.max(0, previous - 1))
       }
     } else {
-      toast.error('Failed to delete video')
+      const body = await res.json().catch(() => ({})) as { error?: string }
+      throw new Error(body.error || 'Failed to delete video')
     }
   }
 
-  const handleRetry = useCallback((video: AiVideoGeneration) => {
-    setRetryData({
+  const handlePreviewPrefill = useCallback((video: AiVideoGeneration) => {
+    const prefill = sanitizeVideoCreationPrefill({
+      mode: 'video',
       prompt: video.prompt,
-      negativePrompt: video.negative_prompt ?? undefined,
       model: video.model,
+      negativePrompt: video.negative_prompt ?? undefined,
       options: video.options,
     })
-    setIsRefining(false)
+    if (!prefill) throw new Error('Could not prepare this video.')
+    setRetryData({
+      prompt: prefill.prompt,
+      negativePrompt: prefill.negativePrompt,
+      model: prefill.model,
+      options: prefill.options ?? {},
+    })
     // On a phone the prefilled form lives in the creation sheet, so retry has to open it —
     // otherwise the prompt is loaded into a form the user cannot see.
     if (isPhone) setIsCreateOpen(true)
@@ -275,27 +406,32 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     setTimeout(() => formRef.current?.focusPrompt(), 50)
   }, [isPhone])
 
-  const handleRefine = useCallback((video: AiVideoGeneration) => {
-    setRefinementVideo(video)
-    setIsRefining(true)
-    // Same reason as retry: on a phone the refinement chat is a sheet, not a side panel.
-    if (isPhone) setIsCreateOpen(true)
-  }, [isPhone])
-
-  function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) {
-    // Raised from inside the lightbox, which covers the whole screen and has no creation
-    // sheet open behind it — so the toast, not the sheet, is where a refusal belongs.
-    submitAndToast(
-      { prompt, model: video.model, options },
-      { parentVideoId: video.id }
-    )
-  }
+  const handleUpdateMetadata = useCallback(async (
+    video: AiVideoGeneration,
+    update: { title?: string; isFavorite?: boolean },
+  ) => {
+    const response = await fetch(`/api/media-library/video/${video.id}/metadata`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite }),
+    })
+    const body = await response.json().catch(() => ({})) as {
+      error?: string
+      metadata?: { displayName?: string; isFavorite?: boolean }
+    }
+    if (!response.ok) throw new Error(body.error || 'Could not save video metadata.')
+    setVideos(previous => previous.map(candidate => candidate.id === video.id ? {
+      ...candidate,
+      display_name: body.metadata?.displayName ?? update.title ?? candidate.display_name,
+      is_favorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.is_favorite,
+    } : candidate))
+  }, [])
 
   async function handleLoadMore() {
     if (isLoadingMore || !hasMore) return
     setIsLoadingMore(true)
     try {
-      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}`)
+      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}&sort=${resultSort}`)
       if (!res.ok) throw new Error('Failed to load more')
       const data = await res.json()
       const newVideos = (data.videos ?? []) as AiVideoGeneration[]
@@ -307,6 +443,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       })
       setHasMore(data.hasMore ?? false)
       setServerVideoCount(prev => prev + newVideos.length)
+      if (typeof data.total === 'number') setTotalVideoCount(data.total)
     } catch {
       toast.error('Failed to load more videos')
     } finally {
@@ -314,50 +451,57 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     }
   }
 
-  function handleRefineComplete(
-    prompt: string,
-    options: Record<string, unknown>,
-    action: 'prefill' | 'generate',
-    /** On a phone the refinement chat lives inside the creation sheet, so its refusals
-     *  render there. Absent on desktop, where `submitAndToast` is the path. */
-    viaSheet?: CreationSubmit
-  ) {
-    if (!refinementVideo) return
+  async function handleSortChange(nextSort: CreationResultSort) {
+    if (nextSort === resultSort || isLoadingMore) return
+    const previousSort = resultSort
+    setResultSort(nextSort)
+    setIsLoadingMore(true)
 
-    if (action === 'prefill') {
-      setRetryData({ prompt, options, model: refinementVideo.model })
-      setIsRefining(false)
-      setRefinementVideo(null)
-      setTimeout(() => formRef.current?.focusPrompt(), 50)
-    } else {
-      const payload = { prompt, model: refinementVideo.model, options }
-      const meta = { parentVideoId: refinementVideo.id }
-      if (viaSheet) {
-        viaSheet(() => submitGeneration(payload, meta))
-      } else {
-        submitAndToast(payload, meta)
-      }
-      setIsRefining(false)
-      setRefinementVideo(null)
+    try {
+      const res = await fetch(`/api/ai-videos?offset=0&sort=${nextSort}`)
+      if (!res.ok) throw new Error('Failed to sort videos')
+      const data = await res.json()
+      const sortedVideos = (data.videos ?? []) as AiVideoGeneration[]
+
+      setVideos(previous => {
+        const activeVideos = previous.filter(video => ['pending', 'processing', 'downloading'].includes(video.status))
+        const activeIds = new Set(activeVideos.map(video => video.id))
+        return [...activeVideos, ...sortedVideos.filter(video => !activeIds.has(video.id))]
+      })
+      setHasMore(data.hasMore ?? false)
+      setServerVideoCount(sortedVideos.length)
+      if (typeof data.total === 'number') setTotalVideoCount(data.total)
+    } catch {
+      setResultSort(previousSort)
+      toast.error('Failed to sort videos')
+    } finally {
+      setIsLoadingMore(false)
     }
   }
-
-  const handleRefineBack = useCallback(() => {
-    setIsRefining(false)
-    setRefinementVideo(null)
-  }, [])
 
   const resultsList = (
     <VideoHistoryList
       videos={videos}
       onDelete={handleDelete}
-      onRetry={handleRetry}
-      onRefine={handleRefine}
-      onSubmitRefined={handleSubmitRefined}
-      availableSlots={availableSlots}
+      onPrefill={handlePreviewPrefill}
+      onUpdateMetadata={handleUpdateMetadata}
+      onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
       hasMore={hasMore}
       isLoadingMore={isLoadingMore}
       onLoadMore={handleLoadMore}
+      view={resultView}
+    />
+  )
+
+  const resultsToolbar = (compact = false) => (
+    <CreationResultsToolbar
+      resultCount={totalVideoCount}
+      itemLabel="video"
+      sort={resultSort}
+      view={resultView}
+      onSortChange={handleSortChange}
+      onViewChange={setResultView}
+      compact={compact}
     />
   )
 
@@ -374,19 +518,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   if (isPhone) {
     return (
       <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
-        {/* No negative margins here. Pulling this header out to the page edge with
-            `-mx-4` is exactly the idiom that produced the split-pane clipping bugs in
-            this component family; the header simply sits inside `<main>`'s padding. */}
-        <div className="sticky top-0 z-10 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
-          <div className="flex items-center gap-3">
-            <h2 className="font-display text-lg font-semibold text-foreground">My videos</h2>
-            {videos.length > 0 && (
-              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                {videos.length}
-              </span>
-            )}
-          </div>
-        </div>
+        <div className="sticky top-0 z-10">{resultsToolbar(true)}</div>
 
         {/* The credit balance moved to the shared mobile header (U4/R21) — it is visible
             before the user opens this page's creation sheet, not only beside its results. */}
@@ -395,108 +527,63 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         <CreationSheet
           open={isCreateOpen}
           onOpenChange={setIsCreateOpen}
-          title={isRefining && refinementVideo ? 'Refine video' : 'New video'}
-          description={
-            isRefining && refinementVideo
-              ? 'Adjust the prompt, then generate again.'
-              : 'Describe the shot you want.'
-          }
+          title="New video"
+          description="Describe the shot you want."
           triggerLabel="Create video"
         >
-          {(submit) =>
-            isRefining && refinementVideo ? (
-              <VideoRefinementChat
-                video={refinementVideo}
-                onComplete={(prompt, options, action) =>
-                  handleRefineComplete(prompt, options, action, submit)
-                }
-                onBack={handleRefineBack}
-                availableSlots={availableSlots}
-              />
-            ) : (
-              <VideoGeneratorForm
-                ref={formRef}
-                onSubmit={(formData) => submit(() => submitGeneration(formData))}
-                isSubmitting={isSubmitting}
-                prefillData={retryData}
-                availableSlots={availableSlots}
-              />
-            )
-          }
+          {(submit) => (
+            <VideoGeneratorForm
+              ref={formRef}
+              onSubmit={(formData) => submit(() => submitGeneration(formData))}
+              isSubmitting={isSubmitting}
+              isImportingReference={isImportingReference}
+              prefillData={retryData ?? creationPrefill}
+              availableSlots={availableSlots}
+            />
+          )}
         </CreationSheet>
       </div>
     )
   }
 
-  // ── DESKTOP: the split-pane, unchanged ──
-  // `hidden lg:flex`, not a bare `flex`: the hook reports desktop for the first render,
-  // so a phone would otherwise PAINT this split-pane — the exact broken layout this work
-  // removes — for however long hydration takes. The class hides it from a phone before
-  // the hook has spoken; `lg:flex` leaves desktop identical.
+  // ── DESKTOP: creation controls + library-first results ──
   return (
-    <div className="hidden lg:flex h-[calc(100vh-105px)] bg-background text-foreground">
-      {/* ── LEFT PANEL ── */}
-      <div className="w-[380px] flex-shrink-0 border-r border-border flex flex-col bg-card">
-        {isRefining && refinementVideo ? (
-          <VideoRefinementChat
-            video={refinementVideo}
-            onComplete={handleRefineComplete}
-            onBack={handleRefineBack}
-            availableSlots={availableSlots}
-          />
-        ) : (
-          <VideoGeneratorForm
-            ref={formRef}
-            onSubmit={submitAndToast}
-            isSubmitting={isSubmitting}
-            prefillData={retryData}
-            availableSlots={availableSlots}
-          />
-        )}
-      </div>
-
-      {/* ── RIGHT GALLERY ── */}
-      <div className="flex-1 flex flex-col min-w-0 relative">
-        {/* Gallery header */}
-        <div className="sticky top-0 z-10 px-6 py-4 border-b border-border bg-background/95 backdrop-blur-sm">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <h2 className="text-lg font-semibold text-foreground font-display">
-                My videos
-              </h2>
-              {videos.length > 0 && (
-                <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
-                  {videos.length}
-                </span>
-              )}
-            </div>
-            <div
-              className="flex items-center gap-1.5 text-sm text-muted-foreground"
-              aria-label={displayCredits === null ? 'Credits loading' : `${displayCredits} credits`}
-            >
-              <Zap className="h-4 w-4 text-primary" />
-              {displayCredits === null ? (
-                <span className="inline-block h-4 w-10 rounded bg-muted animate-pulse" />
-              ) : (
-                <span className="font-medium text-foreground tabular-nums">
-                  {creditFormatter.format(Math.max(0, displayCredits))}
-                </span>
-              )}
-              <span>credits</span>
-            </div>
+    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
+        {/* ── LEFT PANEL ── */}
+        <section aria-label="Video creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
+          <div className="border-b border-border px-6 py-5">
+            <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
+              Create video
+            </h2>
           </div>
-        </div>
+          <div className="min-h-0 flex-1">
+            <VideoGeneratorForm
+              ref={formRef}
+              onSubmit={submitAndToast}
+              isSubmitting={isSubmitting}
+              isImportingReference={isImportingReference}
+              prefillData={retryData ?? creationPrefill}
+              availableSlots={availableSlots}
+            />
+          </div>
+        </section>
 
-        {/* Scrollable gallery */}
-        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-5">
-          {resultsList}
-        </div>
+        {/* ── RIGHT GALLERY ── */}
+        <section aria-label="Video creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
+          {resultsToolbar()}
 
-        <FloatingProcessingIndicator
-          processingCount={activeJobCount}
-          galleryRef={galleryRef}
-          processingSelector="[data-processing]"
-        />
+          {/* Scrollable gallery */}
+          <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
+            {resultsList}
+          </div>
+
+          <FloatingProcessingIndicator
+            processingCount={activeJobCount}
+            galleryRef={galleryRef}
+            processingSelector="[data-processing]"
+          />
+        </section>
       </div>
     </div>
   )

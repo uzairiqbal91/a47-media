@@ -1,0 +1,249 @@
+import { v5 as uuidv5 } from 'uuid'
+
+import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
+import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import type { DailyPlanItemRow } from '@/types/database'
+
+/**
+ * ENG-534 (ENG-529 U4) — the instruction one scheduled piece is made from.
+ *
+ * ── Why this is a SIBLING of `HEADLESS_DIRECTIVE` and not an edit to it ──
+ * `HEADLESS_DIRECTIVE` (`src/lib/automation/agent-runner.ts`) is a scar record: its docblock
+ * documents a nine-hour production outage and the exact clauses that ended it. Editing it to suit a
+ * new caller would put every automation in the product behind this unit's requirements. So this
+ * directive is ADDITIVE — `runWorkspaceAgentTurn` appends the headless one after whatever
+ * instruction it is given, and both arrive together. They do not conflict:
+ *
+ *   * "Produce exactly one on-brand draft … then call complete_task"  → this run wants exactly one
+ *     piece and calls `complete_task`.
+ *   * "Never publish."                                                → this run never publishes;
+ *     publishing happens from the sweep, at the slot time, through `publishContentOutputHeadless`.
+ *   * "call research_topic BEFORE generate"                           → this run says so too, and
+ *     names the exact URLs to research.
+ *   * "If this instruction names no story…"                           → inert: this one always
+ *     names a story, which is the whole point of a plan row.
+ *
+ * ── The one clause that is new, and why it is worded as a REFUSAL ──
+ * "Never substitute a different format." A plan that said `clip_reel` and delivered a carousel with
+ * nothing recording the swap is the exact defect `format_delivered` exists to make visible, and a
+ * model asked for something it cannot make will otherwise make the nearest thing. Told to stop and
+ * say why, it produces a failure the sweep can record; told nothing, it produces a piece the client
+ * never asked for, on their account, at 13:00.
+ *
+ * ── Every client-influenced string is wrapped ──
+ * A headline, an angle and a source list are written by the morning run FROM ingested feed articles
+ * and a trending scan — pages an attacker can author. They ride in `<pick_headline>`,
+ * `<pick_angle>` and `<pick_sources>`, each REGISTERED in `STRIPPED_TAG_NAMES`, which is the half
+ * that stops the text closing its own wrapper. Three slots rather than one block because
+ * `wrapUserContent` truncates at its budget: a 2,000-character angle sharing one budget with the
+ * headline would silently eat the headline the piece is supposed to be about.
+ */
+
+/** The wrapper tags. Exported so the tests can assert each one is registered in the strip list. */
+export const PICK_HEADLINE_TAG = 'pick_headline'
+export const PICK_ANGLE_TAG = 'pick_angle'
+export const PICK_SOURCES_TAG = 'pick_sources'
+
+/**
+ * The hard ceiling on what `create_agent_turn` accepts, from
+ * `createAgentTurnInputSchema` in `src/lib/agent/durable/contracts.ts`
+ * (`.max(10_000, 'Instruction is too long')`).
+ *
+ * Spelled out here because that schema does not export it, and PINNED by
+ * `execution-directive.test.ts`, which pushes a real built instruction through
+ * `parseCreateAgentTurnInput`. A number copied from another file rots; a number a test round-trips
+ * through the real validator cannot.
+ */
+export const AGENT_INSTRUCTION_MAX_CHARS = 10_000
+
+/**
+ * What is left for OUR instruction once the headless directive is appended.
+ *
+ * DERIVED, not guessed. `runWorkspaceAgentTurn` sends `${instruction}\n\n${HEADLESS_DIRECTIVE}` to
+ * the validator, so a change to that directive changes this budget on the same commit. The old
+ * shape of this bug — a constant set to the mean, with the tail truncated — is why the sources are
+ * budgeted individually below rather than being allowed to run to the ceiling.
+ */
+export const EXECUTION_INSTRUCTION_MAX_CHARS =
+  AGENT_INSTRUCTION_MAX_CHARS - HEADLESS_DIRECTIVE.length - 2
+
+/** Per-slot character budgets. Their sum plus the frame must fit {@link EXECUTION_INSTRUCTION_MAX_CHARS}. */
+export const HEADLINE_MAX_CHARS = 400
+export const ANGLE_MAX_CHARS = 1_200
+export const SOURCES_MAX_CHARS = 3_000
+/** How many sources the instruction lists. The writer needs enough to corroborate, not a library. */
+export const MAX_SOURCES_IN_DIRECTIVE = 6
+
+/**
+ * The standing order for an unattended EXECUTION run.
+ *
+ * Read the module docblock before changing a word of it. The bracket-and-square-bracket framing
+ * matches `HEADLESS_DIRECTIVE` on purpose: the two arrive one after the other in the same message,
+ * and a reader (human or model) should be able to see that they are two standing orders and not
+ * one rambling instruction.
+ */
+export const EXECUTION_DIRECTIVE = [
+  '[Automated execution run — no human is watching.',
+  'Produce EXACTLY the one piece described above and nothing else.',
+  'Research it with research_topic using EXACTLY the source URLs listed above and no others —',
+  'do not search for further sources and do not substitute a source you find more convenient.',
+  'Then call generate_full_pipeline for the format named above, then call complete_task.',
+  'Do not publish; publishing happens later and is not yours to do.',
+  'Do not ask questions and do not produce a second piece.',
+  'Never substitute a different format: if the named format cannot be made, stop and say why',
+  'rather than making something else.]',
+].join(' ')
+
+/** The formats the agent can be asked for. `clip_reel` is the compositor's; `video_brief` is a human's. */
+export type ExecutableFormat = 'carousel' | 'single_card'
+
+/**
+ * The format the AGENT is asked to make for an item, or `null` when the agent is not involved.
+ *
+ * ── The invariant this encodes ──
+ * A `clip_reel` item is made INLINE by the compositor and never carries an `agent_task_id`. So a
+ * `clip_reel` item that has one is necessarily the recorded carousel FALLBACK, and the settlement
+ * watch can derive what to enforce from the row alone — no extra column, no `material` write, and
+ * therefore no chance of a stale copy disagreeing with what was actually dispatched.
+ */
+export function agentFormatFor(format: DailyPlanItemRow['format']): ExecutableFormat | null {
+  switch (format) {
+    case 'single_card':
+      return 'single_card'
+    case 'carousel':
+    // The fallback. `format` stays `clip_reel` on the row; `format_delivered` records the carousel.
+    case 'clip_reel':
+      return 'carousel'
+    case 'video_brief':
+      // A produced video is a person's job. Nothing here makes one, and nothing here pretends to.
+      return null
+    default:
+      // A NULL format is a plan row the morning run never finished. The client confirmed a STORY,
+      // not a shape — dropping their pick over a missing enum would be the worse answer — so it is
+      // made as the routine's baseline format and the substitution is RECORDED as a
+      // `format_fallback` event, exactly like the clip-reel one. Never silent.
+      return 'carousel'
+  }
+}
+
+/** How many slides a carousel is asked for, clamped to the renderer's practical range. */
+export function slideCountFor(item: Pick<DailyPlanItemRow, 'slide_count'>, fallback = 7): number {
+  const raw = item.slide_count ?? fallback
+  return Math.min(Math.max(Math.round(raw), 1), 10)
+}
+
+/**
+ * The one sentence that names the format, spelled the way the agent's own tools describe it.
+ *
+ * Exported because the settlement watch's `format_mismatch` message quotes the SAME sentence: what
+ * we asked for and what we complain about not getting must be one string.
+ */
+export function formatSentence(format: ExecutableFormat, slideCount: number): string {
+  return format === 'single_card'
+    ? 'a 2-slide single card'
+    : `a carousel with ${slideCount} slides`
+}
+
+/**
+ * A fixed, arbitrary namespace uuid for the routine's execution turns.
+ *
+ * Fixed and checked in: `uuidv5(itemId, NAMESPACE)` is only idempotent if the namespace is the same
+ * on every deploy, and a namespace read from the environment would give a re-dispatch after a
+ * config change a NEW key — which is a second agent turn, a second generation, and a second charge
+ * for a piece already being made.
+ */
+export const EXECUTION_REQUEST_NAMESPACE = '0f6bd1a0-2e4b-4f0e-9a8d-1c6b7e4a5d31'
+
+/**
+ * The idempotency key for one plan item's execution turn.
+ *
+ * `create_agent_turn` is idempotent on `client_request_id`, so a sweep that dispatched an item and
+ * then died before writing `agent_task_id` re-derives the SAME key on the next tick and is handed
+ * back the task it already created, rather than making a second one. `uuidv5` is what makes the key
+ * derivable from the row instead of stored beside it — the stored copy is the thing that would be
+ * missing in exactly the crash this protects against.
+ */
+export function executionClientRequestId(itemId: string): string {
+  return uuidv5(itemId, EXECUTION_REQUEST_NAMESPACE)
+}
+
+export interface ExecutionInstructionInput {
+  item: Pick<
+    DailyPlanItemRow,
+    'headline' | 'angle' | 'bucket' | 'slide_count' | 'sources' | 'format'
+  >
+  format: ExecutableFormat
+  /** The plain-language note the card will show when this is a recorded fallback, if it is one. */
+  fallbackNote?: string | null
+}
+
+/** One `sources` entry, read defensively — the column is jsonb and a row may predate any schema. */
+function readSources(raw: unknown): { title: string; url: string }[] {
+  if (!Array.isArray(raw)) return []
+  const out: { title: string; url: string }[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const url = (entry as { url?: unknown }).url
+    if (typeof url !== 'string' || !url.trim()) continue
+    const title = (entry as { title?: unknown }).title
+    out.push({ title: typeof title === 'string' ? title.trim() : '', url: url.trim() })
+    if (out.length >= MAX_SOURCES_IN_DIRECTIVE) break
+  }
+  return out
+}
+
+/** The URLs the instruction will name. The dispatcher refuses an item with none. */
+export function directiveSourceUrls(raw: unknown): string[] {
+  return readSources(raw).map((source) => source.url)
+}
+
+/**
+ * Build the message for one piece's execution turn.
+ *
+ * The result does NOT include `HEADLESS_DIRECTIVE` — `runWorkspaceAgentTurn` appends that itself,
+ * and appending it here would send it twice.
+ */
+export function buildExecutionInstruction(input: ExecutionInstructionInput): string {
+  const { item, format } = input
+  const sources = readSources(item.sources)
+  const sourceBlock = sources
+    .map((source, index) => `${index + 1}. ${source.title ? `${source.title} — ` : ''}${source.url}`)
+    .join('\n')
+
+  const lines: string[] = [
+    "Make today's scheduled piece for this client. It is already planned; nothing here is a suggestion.",
+    '',
+    `Format: ${formatSentence(format, slideCountFor(item))}`,
+  ]
+
+  // `bucket` is a CHECK-constrained enum, so it is ours and needs no wrap. It is included because
+  // the four buckets are the playbook's own vocabulary and the brand voice differs across them.
+  if (item.bucket) lines.push(`Bucket: ${item.bucket}`)
+  if (input.fallbackNote) lines.push(`Note: ${input.fallbackNote}`)
+
+  lines.push('', 'Headline:', wrapUserContent(PICK_HEADLINE_TAG, item.headline, HEADLINE_MAX_CHARS))
+
+  if (item.angle && item.angle.trim()) {
+    lines.push('', 'Angle:', wrapUserContent(PICK_ANGLE_TAG, item.angle, ANGLE_MAX_CHARS))
+  }
+
+  lines.push(
+    '',
+    'Sources — research exactly these and no others:',
+    wrapUserContent(PICK_SOURCES_TAG, sourceBlock, SOURCES_MAX_CHARS),
+    '',
+    EXECUTION_DIRECTIVE,
+  )
+
+  const instruction = lines.join('\n')
+
+  // The last resort, and it must never fire: every slot above is budgeted so the sum fits. If it
+  // ever does fire, losing the TAIL would lose the execution directive itself — the clauses that
+  // say "do not publish" and "never substitute a format" — so the trim takes the ANGLE, which is
+  // the one slot the piece can be made without.
+  if (instruction.length <= EXECUTION_INSTRUCTION_MAX_CHARS) return instruction
+  return buildExecutionInstruction({
+    ...input,
+    item: { ...item, angle: null },
+  }).slice(0, EXECUTION_INSTRUCTION_MAX_CHARS)
+}

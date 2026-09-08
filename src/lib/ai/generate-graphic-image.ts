@@ -39,6 +39,8 @@ import { callOpenRouterImageGen, GPT_IMAGE_2_OPENROUTER_MODEL } from './openrout
 import { callGeminiImageGen } from './gemini-image'
 import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
+import { maskReferenceFaces } from './mask-reference-faces'
+import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 
 /** Which model actually produced the bytes. Recorded on the output, never assumed. */
@@ -56,8 +58,18 @@ export interface GraphicImageResult {
     index: number
     label?: string
     host?: string
-    status: 'loaded' | 'submitted_by_url' | 'dropped'
+    status: 'loaded' | 'dropped'
     reason?: 'fetch_failed' | 'unsupported_type' | 'reference_limit'
+    /** ENG-422 face masking. Present only on the roles that are masked — see {@link inlineReferences}. */
+    facesDetected?: number
+    facesMasked?: number
+    /** Vision could not answer, so this reference was passed through UNCHECKED. Never inferred from
+     *  a zero count: "we did not look" and "there was nobody there" must stay distinguishable. */
+    faceScanFailed?: true
+    /** ENG-527 — this reference's style was described in words and carried in the prompt. */
+    styleDescribed?: boolean
+    /** The describer was asked and could not answer; the image travelled undescribed, as before. */
+    styleDescriptionFailed?: true
   }>
 }
 
@@ -83,6 +95,13 @@ export interface GenerateGraphicImageOptions {
   referenceImageUrls?: string[]
   /** Optional role labels aligned with referenceImageUrls (layout/style/content/logo). */
   referenceLabels?: string[]
+  /**
+   * ENG-527 — describe each STYLE/LAYOUT reference in words and carry that description in the prompt.
+   *
+   * Opt-in, because it costs one vision call per distinct reference and only the reference-led
+   * carousel path has the problem it solves. Left off, behaviour is exactly as before.
+   */
+  describeStyleReferences?: boolean
   /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
   /** GPT Image 2 resolution tier. Defaults to 2K; latency-sensitive callers may request 1K. */
@@ -148,6 +167,27 @@ function isModerationRefusal(message: string): boolean {
 }
 
 /**
+ * Bring one reference under the provider byte ceiling, preserving its format where it can.
+ *
+ * Called on BOTH sides of face masking: before, so vision and the mosaic work on a sane image, and
+ * after, because masking re-encodes and can push a reference back over the line.
+ * `Buffer.from` re-wraps sharp's `Buffer<ArrayBufferLike>` as `Buffer<ArrayBuffer>`; the two are
+ * structurally identical at runtime and only the declared backing store differs.
+ */
+async function capReferenceBytes(
+  buf: Buffer,
+  mimeType: string,
+): Promise<{ buf: Buffer; mimeType: string }> {
+  if (buf.length <= MAX_REFERENCE_BYTES) return { buf, mimeType }
+  const resized = sharp(buf).resize(2048, 2048, { fit: 'inside', withoutEnlargement: true })
+  // Keep PNG only where transparency needs it; JPEG is what actually gets a photograph under the cap.
+  const hasAlpha = Boolean((await sharp(buf).metadata()).hasAlpha)
+  return hasAlpha
+    ? { buf: Buffer.from(await resized.png().toBuffer()), mimeType: 'image/png' }
+    : { buf: Buffer.from(await resized.jpeg({ quality: 85, mozjpeg: true }).toBuffer()), mimeType: 'image/jpeg' }
+}
+
+/**
  * Fetch reference images and inline them as base64, downscaling anything over the per-reference cap.
  *
  * Never throws: a reference that cannot be fetched is DROPPED with a warning rather than failing the
@@ -156,10 +196,14 @@ function isModerationRefusal(message: string): boolean {
 async function inlineReferences(
   urls: string[],
   labels: string[],
+  describeStyle = false,
 ): Promise<{
   images: Array<{ base64: string; mimeType: string }>
   trace: GraphicImageResult['referenceTrace']
+  /** ENG-527 — assembled style prose, one entry per described reference. Empty unless asked for. */
+  styleDescriptions: string[]
 }> {
+  const styleDescriptions: string[] = []
   const out: Array<{ base64: string; mimeType: string }> = []
   const trace: GraphicImageResult['referenceTrace'] = []
   const host = (url: string) => {
@@ -176,29 +220,75 @@ async function inlineReferences(
         trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
         continue
       }
-      let buf = Buffer.from(await res.arrayBuffer())
+      // Annotated: sharp hands back `Buffer<ArrayBufferLike>` and the inferred type here would be
+      // the narrower `Buffer<ArrayBuffer>`. Identical at runtime; only the declared store differs.
+      let buf: Buffer = Buffer.from(await res.arrayBuffer())
       let mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim()
       if (!mimeType.startsWith('image/')) {
         trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'unsupported_type' })
         continue
       }
-      if (buf.length > MAX_REFERENCE_BYTES) {
-        // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
-        // costs nothing that matters, and dropping it silently costs the operator their look.
-        // `Buffer.from` re-wraps sharp's `Buffer<ArrayBufferLike>` as `Buffer<ArrayBuffer>`; the two
-        // are structurally identical at runtime and only the declared backing store differs.
-        buf = Buffer.from(
-          await sharp(buf).resize(2048, 2048, { fit: 'inside', withoutEnlargement: true }).png().toBuffer(),
-        )
-        mimeType = 'image/png'
+      // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
+      // costs nothing that matters, and dropping it silently costs the operator their look.
+      ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
+
+      // ENG-422: destroy every human likeness in a STYLE/LAYOUT reference before the model sees it.
+      //
+      // `content` and `logo` are deliberately NOT masked. Content is the story's own subject and the
+      // whole-slide prompt exists to preserve it; masking there would break the thing the caller is
+      // asking for. An UNLABELLED reference is also left alone — AI Image Studio passes images an
+      // operator chose by hand, and silently mosaicing those would be a defect, not a safeguard.
+      //
+      // Runs after the size normalization above so vision and the mosaic both work on the smaller
+      // image. Masking is per-reference; a failure here degrades one reference, never the ladder.
+      const label = labels[index]
+      let faces: { facesDetected: number; facesMasked: number; faceScanFailed?: true } | undefined
+      let styleDescription: { styleDescribed: boolean; styleDescriptionFailed?: true } | undefined
+      if (label === 'style' || label === 'layout') {
+        // ENG-527: describe the reference BEFORE masking, and only when the caller asked.
+        //
+        // Before, because the describer must see the reference as it is: the face is a SUBJECT to
+        // exclude, and a describer shown the mosaic instead would report the mosaic as an image
+        // treatment — teaching the model to draw the very artefact the operator complained about.
+        //
+        // The description and the mask solve two halves of one problem. The mask stops a likeness
+        // reaching the model; the description stops the model treating the rest of the reference's
+        // subject matter — landmarks, objects, scenery — as material for the slide.
+        if (describeStyle) {
+          const described = await describeStyleReference(buf, mimeType)
+          if (described.summary) styleDescriptions.push(described.summary)
+          styleDescription = {
+            styleDescribed: Boolean(described.summary),
+            ...(described.descriptionFailed ? { styleDescriptionFailed: true as const } : {}),
+          }
+        }
+        const masked = await maskReferenceFaces(buf, mimeType)
+        // Re-wrap for the same reason the resize above does: sharp returns `Buffer<ArrayBufferLike>`
+        // and `buf` is declared `Buffer<ArrayBuffer>`. Identical at runtime, different declared store.
+        buf = Buffer.from(masked.bytes)
+        mimeType = masked.mimeType
+        faces = {
+          facesDetected: masked.facesDetected,
+          facesMasked: masked.facesMasked,
+          ...(masked.detectionFailed ? { faceScanFailed: true as const } : {}),
+        }
       }
+
+      // Cap AGAIN after masking, not only before. Masking re-encodes, and a mosaiced 549 KB JPEG
+      // measured 4.3 MB as PNG — past the provider ceiling that the pre-mask check just cleared.
+      // One check either side is the only ordering where neither an oversized source nor an
+      // inflated mask can reach a provider.
+      if (faces && faces.facesMasked > 0) {
+        ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
+      }
+
       out.push({ base64: buf.toString('base64'), mimeType })
-      trace.push({ index, label: labels[index], host: host(url), status: 'loaded' })
+      trace.push({ index, label, host: host(url), status: 'loaded', ...faces, ...styleDescription })
     } catch {
       trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
     }
   }
-  return { images: out, trace: trace.sort((a, b) => a.index - b.index) }
+  return { images: out, trace: trace.sort((a, b) => a.index - b.index), styleDescriptions }
 }
 
 /** One rung. Returns bytes or throws; the ladder decides what a throw means. */
@@ -258,22 +348,61 @@ export async function generateGraphicImage(
   // and it must see the same references the primary saw.
   let inlined: Array<{ base64: string; mimeType: string }> | undefined
   let referenceTrace: GraphicImageResult['referenceTrace'] = []
+  let styleDescriptions: string[] = []
   const references = async () => {
     if (inlined === undefined) {
       const result = refUrls.length
-        ? await inlineReferences(refUrls, referenceLabels)
-        : { images: [], trace: [] }
+        ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true)
+        : { images: [], trace: [], styleDescriptions: [] }
       inlined = result.images
       referenceTrace = result.trace
+      styleDescriptions = result.styleDescriptions
     }
     return inlined.length ? inlined : undefined
+  }
+
+  /**
+   * The prompt the rungs actually send.
+   *
+   * ENG-527 appends the style description AFTER the caller's prompt, so the caller keeps the last
+   * word on structure and the description reads as a further constraint rather than a preamble.
+   * Awaits `references()` because the description is produced while the bytes are inlined — every
+   * rung must therefore resolve its prompt through here, not read the raw option directly, or a
+   * fallback would send a different prompt than the primary did.
+   */
+  const promptFor = async (): Promise<string> => {
+    await references()
+    return styleDescriptions.length
+      ? `${opts.prompt}\n\n${styleDescriptions.join('\n\n')}`
+      : opts.prompt
+  }
+
+  /**
+   * The same masked bytes the GPT and Gemini rungs get, shaped for Seedream.
+   *
+   * BytePlus takes `image: [...]` as URLs, so this rung used to hand over `refUrls` untouched and
+   * let BytePlus fetch them — which meant it never ran `inlineReferences`, and therefore never ran
+   * face masking (ENG-422). A `data:` URI IS a URL, and BytePlus accepts one: probed 2026-08-31,
+   * Seedream Lite accepted a real 697 KB masked reference in 25.7s. Bare base64 is rejected — the
+   * `data:` prefix is load-bearing.
+   *
+   * Costs this rung the download it was written to avoid. Free when it runs as a FALLBACK, since
+   * `references()` already fetched once for the rung above and caches across the ladder; a
+   * Seedream-FIRST caller (the carousel's Stage-1 content asset) pays one fetch per reference.
+   * That is the price of masking not depending on which provider happened to answer.
+   */
+  const seedreamReferences = async (): Promise<string[] | undefined> => {
+    const images = await references()
+    return images?.length
+      ? images.map((image) => `data:${image.mimeType};base64,${image.base64}`)
+      : undefined
   }
 
   const allRungs: Rung[] = [
     {
       model: 'gpt-image-2',
       run: async () => {
-        const { base64Data, mimeType } = await callOpenRouterImageGen(opts.prompt, {
+        const { base64Data, mimeType } = await callOpenRouterImageGen(await promptFor(), {
           model: GPT_IMAGE_2_OPENROUTER_MODEL,
           aspectRatio,
           quality: opts.quality ?? DEFAULT_QUALITY,
@@ -295,7 +424,7 @@ export async function generateGraphicImage(
     {
       model: 'nano-banana-pro',
       run: async () => {
-        const { base64Data, mimeType } = await callGeminiImageGen(opts.prompt, {
+        const { base64Data, mimeType } = await callGeminiImageGen(await promptFor(), {
           aspectRatio,
           referenceImageBase64s: await references(),
           // Seedream still receives at least one viable rung budget after this attempt.
@@ -325,11 +454,11 @@ export async function generateGraphicImage(
         return withDeadline(
           (async () => {
             const { tempUrl } = await generateSingleImage(
-              opts.prompt,
+              await promptFor(),
               seedreamSize,
               false,
               undefined,
-              refUrls.length ? refUrls : undefined,
+              await seedreamReferences(),
             )
             // The download is part of the same budget — a 30s constant could outlive what is left.
             const res = await safeFetch(tempUrl, {
@@ -349,11 +478,11 @@ export async function generateGraphicImage(
         return withDeadline(
           (async () => {
             const { tempUrl } = await generateSingleImage(
-              opts.prompt,
+              await promptFor(),
               seedreamSize,
               false,
               undefined,
-              refUrls.length ? refUrls : undefined,
+              await seedreamReferences(),
               SEEDREAM_PRO_MODEL,
             )
             const res = await safeFetch(tempUrl, {
@@ -389,15 +518,10 @@ export async function generateGraphicImage(
       // Seedream receives the original URLs directly. Its successful trace must describe what that
       // provider actually saw, not the earlier OpenRouter inlining result (which may have dropped a
       // URL that Seedream still accepted).
-      const trace = rung.model === 'seedream' || rung.model === 'seedream-pro'
-        ? refUrls.slice(0, rung.model === 'seedream-pro' ? SEEDREAM_PRO_MAX_REFERENCE_IMAGES : MAX_REFERENCES).map((url, index) => ({
-            index,
-            label: referenceLabels[index],
-            host: (() => { try { return new URL(url).hostname } catch { return undefined } })(),
-            status: 'submitted_by_url' as const,
-          }))
-        : referenceTrace
-      return { bytes, contentType, model: rung.model, fellBackFrom, referenceTrace: trace }
+      // Every rung now inlines the same masked references, so there is one trace rather than a
+      // per-provider reconstruction. The Seedream branch that used to build its own is gone with
+      // the URL passthrough it described.
+      return { bytes, contentType, model: rung.model, fellBackFrom, referenceTrace }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (isModerationRefusal(message)) {

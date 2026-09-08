@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import type { Notification } from '@/types/database'
+import { NotificationIcon, notificationHref } from './notification-presentation'
 
 type NotificationBellProps = {
   userId: string
@@ -216,35 +217,6 @@ export function NotificationBell({ userId }: NotificationBellProps) {
     return `${diffDays}d ago`
   }
 
-  const getNotificationIcon = (type: string) => {
-    switch (type) {
-      case 'automation_complete':
-        return (
-          <div className="w-8 h-8 bg-emerald-100 rounded-full flex items-center justify-center">
-            <svg className="w-4 h-4 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-          </div>
-        )
-      case 'automation_failed':
-        return (
-          <div className="w-8 h-8 bg-destructive/10 rounded-full flex items-center justify-center">
-            <svg className="w-4 h-4 text-destructive" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </div>
-        )
-      default:
-        return (
-          <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
-            <svg className="w-4 h-4 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          </div>
-        )
-    }
-  }
-
   return (
     <div className="relative" ref={dropdownRef}>
       {/* Bell Button */}
@@ -298,22 +270,33 @@ export function NotificationBell({ userId }: NotificationBellProps) {
                   }`}
                 >
                   <div className="flex gap-3">
-                    {getNotificationIcon(notification.type)}
+                    <NotificationIcon type={notification.type} />
                     <div className="flex-1 min-w-0">
-                      <p className={`text-sm ${!notification.is_read ? 'font-semibold' : 'font-medium'} text-foreground`}>
-                        {notification.title}
-                      </p>
-                      <p className="text-sm text-muted-foreground line-clamp-2">
-                        {notification.message}
-                      </p>
-                      {notification.preview_data?.article_title && (
-                        <p className="text-xs text-muted-foreground mt-1 truncate">
-                          &ldquo;{notification.preview_data.article_title}&rdquo;
+                      {/*
+                        ENG-533 — the whole notification body is the LINK when the row carries an
+                        href. The morning card's only delivery channel is this bell (D7: no
+                        WhatsApp, no email), so a card announced here with nothing to tap is a card
+                        nobody opens. A row with no href renders exactly as it always has.
+                      */}
+                      <NotificationBody
+                        href={notificationHref(notification)}
+                        onNavigate={() => setIsOpen(false)}
+                      >
+                        <p className={`text-sm ${!notification.is_read ? 'font-semibold' : 'font-medium'} text-foreground`}>
+                          {notification.title}
                         </p>
-                      )}
-                      <p className="text-xs text-muted-foreground/60 mt-1">
-                        {getTimeAgo(notification.created_at)}
-                      </p>
+                        <p className="text-sm text-muted-foreground line-clamp-2">
+                          {notification.message}
+                        </p>
+                        {notification.preview_data?.article_title && (
+                          <p className="text-xs text-muted-foreground mt-1 truncate">
+                            &ldquo;{notification.preview_data.article_title}&rdquo;
+                          </p>
+                        )}
+                        <p className="text-xs text-muted-foreground/60 mt-1">
+                          {getTimeAgo(notification.created_at)}
+                        </p>
+                      </NotificationBody>
                     </div>
                     <button
                       onClick={() => handleToggleRead(notification.id, notification.is_read)}
@@ -346,5 +329,31 @@ export function NotificationBell({ userId }: NotificationBellProps) {
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * The notification's text, as a link when there is somewhere to go and as a plain block when there
+ * is not.
+ *
+ * Wrapping the whole body rather than appending a "View" affordance: on a phone the tap target for
+ * a notification is the notification, and a 12px link beside it is the control nobody hits. The
+ * dropdown closes on navigation, or the client returns to a menu still hanging over the page they
+ * asked for.
+ */
+function NotificationBody({
+  href,
+  onNavigate,
+  children,
+}: {
+  href: string | null
+  onNavigate: () => void
+  children: React.ReactNode
+}) {
+  if (!href) return <>{children}</>
+  return (
+    <Link href={href} onClick={onNavigate} className="block">
+      {children}
+    </Link>
   )
 }

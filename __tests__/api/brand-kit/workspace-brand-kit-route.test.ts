@@ -51,6 +51,16 @@ function actorClient(captured: { insert?: Record<string, unknown> }, voiceRow: R
         return b
       }
       if (table === 'video_voices') return voiceVoicesBranch(voiceRow)
+      // The studio catalogue arm — the one `BrandVoiceSection` exclusively uses. Without it a
+      // `voice_samples` request falls through to the brand_kits stub and dies on `.in(...)`.
+      if (table === 'voice_samples') {
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.eq = () => b
+        b.in = (_c: string, providers: readonly string[]) => { admittedProviders.push(...providers); return b }
+        b.maybeSingle = () => Promise.resolve({ data: voiceRow, error: null })
+        return b
+      }
       // brand_kits
       return {
         insert(payload: Record<string, unknown>) {
@@ -67,6 +77,9 @@ function actorClient(captured: { insert?: Record<string, unknown> }, voiceRow: R
 }
 
 /** A client whose workspace ALREADY has a kit, capturing the brand_kits.update payload. */
+/** Which providers the studio-catalogue gate admitted — proves the closed set is applied. */
+const admittedProviders: string[] = []
+
 function updateClient(captured: { update?: Record<string, unknown> }, voiceRow: Record<string, unknown> | null = { slug: 'ok' }) {
   return {
     from(table: string) {
@@ -79,8 +92,24 @@ function updateClient(captured: { update?: Record<string, unknown> }, voiceRow: 
         return b
       }
       if (table === 'video_voices') return voiceVoicesBranch(voiceRow)
+      // The studio catalogue arm — the one `BrandVoiceSection` exclusively uses. Without it a
+      // `voice_samples` request falls through to the brand_kits stub and dies on `.in(...)`.
+      if (table === 'voice_samples') {
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.eq = () => b
+        b.in = (_c: string, providers: readonly string[]) => { admittedProviders.push(...providers); return b }
+        b.maybeSingle = () => Promise.resolve({ data: voiceRow, error: null })
+        return b
+      }
       // brand_kits
       return {
+        // ENG-481 PR 2 round 2 — the write READS the stored kit to decide whether a
+        // `video_config` save that names no voice should carry the existing brand voice across.
+        // Nothing stored here, so the assertion below still measures the empty case.
+        select: () => ({
+          eq: () => ({ maybeSingle: () => Promise.resolve({ data: { video_config: {} }, error: null }) }),
+        }),
         update(payload: Record<string, unknown>) {
           captured.update = payload
           return {
@@ -191,26 +220,46 @@ describe('POST workspace brand-kit', () => {
 
     expect(captured.update).toBeDefined()
     expect(captured.update!.video_config).toEqual({
-      voiceSlug: 'ali',
       visualStyle: 'anime',
       preferredModel: 'vaporware-9000',
       // aspectRatio (vertical default) and qualityTier (bad enum) are both absent.
+      // voiceSlug is absent too, and NOT because it was malformed: the voice is no longer part of
+      // video_config's writable surface. It is stored there but changed only through
+      // `brand_voice`, because a slug riding in this blob cannot be told apart from a stale
+      // client copy replaying the voice it cached at mount.
     })
   })
 
-  it('rejects a voiceSlug the operator does not own (system/owned only) — #343 KTD3', async () => {
+  it('rejects a brand voice the operator does not own (system/owned only) — #343 KTD3', async () => {
     const captured: { update?: Record<string, unknown> } = {}
     // video_voices lookup returns no row → the slug is neither a system voice nor operator-owned.
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured, null) } as never)
 
+    // The gate moved with the field: the voice is now set through `brand_voice`, so that is where
+    // ownership is enforced. The guarantee is unchanged.
     const res = await POST(
-      req({ video_config: { voiceSlug: 'someone-elses-private-voice' } }),
+      req({ narration_voice: { slug: 'someone-elses-private-voice', source: 'video_voices' } }),
       { params },
     )
     // The narration read paths dropped their read-time ownership arm on the premise this write gate
     // exists; without it an operator could point client narration at another user's private voice.
     expect(res.status).toBe(400)
     expect(captured.update).toBeUndefined()
+  })
+
+  it('does not let an unowned voice in through video_config instead — #343 KTD3', async () => {
+    // The gate moved to `brand_voice`; this proves the old door is shut rather than unguarded.
+    const captured: { update?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured, null) } as never)
+
+    const res = await POST(
+      req({ video_config: { voiceSlug: 'someone-elses-private-voice', visualStyle: 'anime' } }),
+      { params },
+    )
+
+    // Not a 400 — there is nothing to refuse, because the slug is discarded rather than stored.
+    expect(res.status).toBe(200)
+    expect(captured.update!.video_config).not.toHaveProperty('voiceSlug')
   })
 
   it('stores video_config on CREATE when the workspace has no kit yet', async () => {
@@ -240,5 +289,61 @@ describe('POST workspace brand-kit', () => {
     expect(res.status).toBe(200)
     // aspectRatio 9:16 is the native default → serialized to an empty object (all fields unset).
     expect(captured.update!.video_config).toEqual({})
+  })
+
+  it('carries a stored brand voice through a save that names no voice', async () => {
+    // The other half of the same rule: this write is how the video-settings panel saves, and its
+    // copy of `video_config` goes stale the moment someone picks a voice on the same screen.
+    const captured: { update?: Record<string, unknown> } = {}
+    const client = updateClient(captured)
+    const originalFrom = client.from.bind(client)
+    client.from = (table: string) => {
+      if (table !== 'brand_kits') return originalFrom(table)
+      const branch = originalFrom(table) as Record<string, unknown>
+      branch.select = () => ({
+        eq: () => ({
+          maybeSingle: () => Promise.resolve({
+            data: { video_config: { voiceSlug: 'cherry', voiceSource: 'voice_samples' } },
+            error: null,
+          }),
+        }),
+      })
+      return branch
+    }
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client } as never)
+
+    const res = await POST(req({ video_config: { aspectRatio: '16:9' } }), { params })
+
+    expect(res.status).toBe(200)
+    expect(captured.update!.video_config).toEqual({
+      aspectRatio: '16:9', voiceSlug: 'cherry', voiceSource: 'voice_samples',
+    })
+  })
+})
+
+describe('POST workspace brand-kit — the studio catalogue arm', () => {
+  it('admits only the providers the resolver can serve', async () => {
+    // The code calls this closed set load-bearing: excluding just ILMU would admit any provider
+    // added later, which would store, show as in use, and resolve to nothing.
+    admittedProviders.length = 0
+    const captured: { update?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured) } as never)
+
+    const res = await POST(req({ narration_voice: { slug: 'cherry', source: 'voice_samples' } }), { params })
+
+    expect(res.status).toBe(200)
+    expect(admittedProviders).toEqual(expect.arrayContaining(['dashscope', 'elevenlabs']))
+    expect(admittedProviders).not.toContain('ilmu')
+    expect(captured.update!.video_config).toMatchObject({ voiceSlug: 'cherry', voiceSource: 'voice_samples' })
+  })
+
+  it('refuses a studio slug that is not in the catalogue', async () => {
+    const captured: { update?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured, null) } as never)
+
+    const res = await POST(req({ narration_voice: { slug: 'gone', source: 'voice_samples' } }), { params })
+
+    expect(res.status).toBe(400)
+    expect(captured.update).toBeUndefined()
   })
 })

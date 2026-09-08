@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Loader2, ShieldCheck } from 'lucide-react'
+import { singleDestinationNote } from '@/lib/social/connection-scope'
 
 interface SocialConnectModalProps {
   open: boolean
@@ -82,7 +83,13 @@ export function SocialConnectModal({
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ platform: platformId }),
+        // Record where we are standing. Post for Me's Quickstart mode has ONE
+        // project-level callback URL, so the server cannot know which page
+        // started the flow unless we tell it now.
+        body: JSON.stringify({
+          platform: platformId,
+          returnTo: window.location.pathname + window.location.search,
+        }),
       })
       const data = await res.json()
       if (!res.ok || !data.auth_url) {
@@ -101,7 +108,7 @@ export function SocialConnectModal({
   if (!info) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon} Connect {platform}
@@ -124,7 +131,7 @@ export function SocialConnectModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="theme-creator sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
             {icon}
@@ -145,6 +152,16 @@ export function SocialConnectModal({
               ))}
             </ul>
           </div>
+          {/*
+            Shown BEFORE the redirect, not after. Once the operator is on the provider's consent
+            screen there is no way back to this dialog to explain why "Select All" will be refused.
+          */}
+          {singleDestinationNote(platformId) && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              <p className="font-semibold">Choose one destination on the next screen</p>
+              <p className="mt-1">{singleDestinationNote(platformId)}</p>
+            </div>
+          )}
           <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-lg p-4 flex gap-3">
             <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
             <div>

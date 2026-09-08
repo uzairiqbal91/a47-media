@@ -19,6 +19,8 @@ import {
   SAIRA_700_GZIP_B64,
   SAIRA_800_GZIP_B64,
 } from './fonts/carousel-display-fonts-data'
+import { FRAUNCES_700_GZIP_B64 } from './fonts/fraunces-data'
+import { FRAUNCES_SERIF_FACE } from './carousel-font-registry'
 
 const BEBAS = 'Bebas Neue'
 const SAIRA = 'Saira SemiCondensed'
@@ -39,19 +41,28 @@ export function ensureCarouselDisplayFonts(): void {
     { name: BEBAS, data: decode(BEBAS_400_GZIP_B64), weight: 700 },
     { name: SAIRA, data: decode(SAIRA_700_GZIP_B64), weight: 400 },
     { name: SAIRA, data: decode(SAIRA_800_GZIP_B64), weight: 700 },
+    // ENG-535 — the house serif, as a STATIC instance. ONE weight: the surfaces that ask for a
+    // serif (the carousel heading slot, the 70/30 reel headline) all set it bold, and every
+    // embedded face is a permanent cost in each function that imports the overlay module.
+    { name: FRAUNCES_SERIF_FACE.family, data: decode(FRAUNCES_700_GZIP_B64), weight: 700 },
   ])
   displayFacesRegistered = true
 }
 
 /**
- * Family category → registered face. condensed → Bebas, heavy → Saira; serif/sans/mono →
- * Montserrat. Newsreader-Variable is satori-unparseable (fvar) and must NEVER join the
- * shared overlay cache — serif stays on Montserrat until a static instance ships.
+ * Family category → registered face. condensed → Bebas, heavy → Saira, serif → Fraunces;
+ * sans/mono → Montserrat.
+ *
+ * `Newsreader-Variable.ttf` is still satori-unparseable (fvar) and must NEVER join the shared
+ * overlay cache. The serif slot fell back to Montserrat for exactly that reason — "until a static
+ * instance ships". ENG-535 shipped one, so serif is now a real serif on this path too, and the
+ * carousels that ask for it stop silently getting a sans.
  */
 export function carouselFamilyFor(category: string | undefined): string {
   ensureCarouselDisplayFonts()
   if (category === 'condensed_sans') return BEBAS
   if (category === 'heavy_sans') return SAIRA
+  if (category === 'serif') return FRAUNCES_SERIF_FACE.family
   return OVERLAY_FONT_FAMILY
 }
 

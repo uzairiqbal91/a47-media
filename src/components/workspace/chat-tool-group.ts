@@ -88,6 +88,29 @@ export function sourcesFromToolResult(result: unknown): { url: string }[] {
   return Array.isArray(found) ? (found as { url: string }[]) : []
 }
 
+/**
+ * ENG-482 — the scan's outcome, in the operator's words.
+ *
+ * Reads the same `{ success, data }` envelope as `sourcesFromToolResult`. "Found nothing" and
+ * "cannot be read" are RESULTS, not errors, and the step line has to distinguish them: a scan that
+ * quietly renders as a bare platform name is the silent-empty failure this feature exists to avoid.
+ */
+export function scanStatusFromToolResult(result: unknown): string | undefined {
+  const r = result as { status?: unknown; data?: { status?: unknown; topics?: unknown } } | undefined
+  const status = r?.data?.status ?? r?.status
+  if (status === 'platform_unreadable') return 'cannot be read'
+  if (status === 'no_subject') return 'nothing to scan'
+  if (status === 'nothing_found') return 'nothing found'
+  // Distinct from "nothing found" on purpose: topics existed, none could be evidenced.
+  if (status === 'uncorroborated') return 'found, but unverifiable'
+  if (status === 'found') {
+    const topics = r?.data?.topics
+    const count = Array.isArray(topics) ? topics.length : 0
+    return count === 1 ? '1 lead' : `${count} leads`
+  }
+  return undefined
+}
+
 /** Longest subject shown next to a step label before it is cut — a step is one line, not a blurb. */
 const DETAIL_MAX_CHARS = 60
 
@@ -132,6 +155,28 @@ export function toolStepDetail(toolName: string, args: unknown, result?: unknown
         return hosts.length > 3 ? `${shown} +${hosts.length - 3} more` : shown
       }
       return trim(a.topic)
+    }
+    /**
+     * ENG-482 — the step line must not read like research. Once the scan settles, what the operator
+     * needs to see is the platform and the honest outcome, because "found nothing" and "cannot be
+     * read" are different answers and both are correct results, not failures.
+     */
+    case 'scan_trending': {
+      const platform = trim(a.platform)
+      const status = scanStatusFromToolResult(result)
+      if (!platform) return status
+      return status ? `${platform} · ${status}` : platform
+    }
+    /**
+     * ENG-577 — the account, and the window it actually read. The window is worth the characters:
+     * the operator asked for one number and the server may have clamped it to another, and a step
+     * line showing the request rather than the result is how "the last 24 hours" quietly becomes a
+     * claim about 48.
+     */
+    case 'read_social_account': {
+      const account = trim(a.account)
+      const hours = typeof a.window_hours === 'number' ? `${a.window_hours}h` : undefined
+      return [account, hours].filter(Boolean).join(' · ') || undefined
     }
     case 'search_articles':
       return trim(a.keywords)

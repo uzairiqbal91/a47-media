@@ -69,8 +69,6 @@ figmatic_handover.md
 .claude/worktrees/
 .gstack/
 
-# Infra usage dumps (saved dashboard HTML, billing CSVs) — keep out of git
-docs/Infra-usage/
 
 # Agent tool scratch (per-machine, not project code)
 .compound-engineering/*.local.yaml
@@ -107,6 +105,9 @@ cat-dog-seedream.png
 # Superpowers local artifacts
 .superpowers/
 
+# Local temp files
+.tmp.local/
+
 # ENG-447 U7 — claim-check re-measurement output (a measurement artifact, not source)
 .slop-live-remeasure/
 
@@ -115,6 +116,12 @@ cat-dog-seedream.png
 
 # ENG-391 — A/B result files hold generated CLIENT article bodies; measurements belong in the
 # ticket, the prose does not belong in the repo.
-scripts/test-output/*.json
+# ENG-571 widened this to the whole tree: the model bake-off writes per-job results under
+# `scripts/test-output/bakeoff/`, and those carry real Daman article bodies (the writer and
+# red-line jobs replay them) plus scraped third-party source excerpts. The single-level glob missed
+# every one of them because they sit in a subdirectory.
+scripts/test-output/**
 
-.tmp.local/
+# HyperFrames video renders — generated .mp4/.jpg output plus a local Python venv.
+# Render artifacts, not source; keep them out of the repo.
+hyperframes/

@@ -1,0 +1,28 @@
+/**
+ * `content.kind` markers for agent-written media rows.
+ *
+ * These live here, not beside their writers, because the two sides that need them sit on opposite
+ * sides of the server boundary: `media-bridge.ts` WRITES them and imports `node:crypto` and the
+ * Supabase client, while `feed-image-status.ts` READS them and is deliberately free of server-only
+ * imports so a client component can use it. A marker declared in the writer would drag the writer's
+ * whole graph into a client bundle; a marker duplicated as a literal in the reader is two spellings
+ * of one contract, which is how a feed silently stops recognising a kind.
+ *
+ * `media-bridge.ts` re-exports them so they stay discoverable beside the code that writes them.
+ */
+
+/** Marker so `content_outputs` written by the agent media bridge are identifiable + de-dupable. */
+export const AGENT_MEDIA_CONTENT_KIND = 'agent_media'
+
+/** Marker for the multi-scene storyboard feed item the agent creates for review (U5). */
+export const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
+
+/**
+ * Marker for a "70/30" clip reel (ENG-535).
+ *
+ * A SUB-KIND, deliberately: the row's `modality` stays inside the closed `ContentModality` union as
+ * `'video'` — the posting registry, the publish gate and `categoryForModality` all key off that —
+ * and the kind is where the feed discriminates which sort of agent-media row it is looking at,
+ * exactly as it already does for a storyboard.
+ */
+export const CLIP_REEL_KIND = 'clip_reel'

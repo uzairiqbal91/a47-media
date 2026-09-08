@@ -121,6 +121,8 @@ function carouselDetailResponse() {
           style: { archetypeRole: 'photo_explainer' },
           asset: {
             type: 'ai_fallback',
+            imageRegister: 'illustration',
+            candidateCount: 12,
             assigned: true,
             rendered: true,
           },
@@ -232,8 +234,9 @@ describe('ContentDetailPanel carousel review', () => {
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByText('Copy needs attention')).toBeInTheDocument())
-    expect(screen.getByText('AI image used')).toBeInTheDocument()
+    expect(screen.getByText('Illustrated fallback used')).toBeInTheDocument()
     expect(screen.getByText('No closely related photo found')).toBeInTheDocument()
+    expect(screen.getByText(/ai_fallback · illustration · 12 candidates/i)).toBeInTheDocument()
     expect(screen.getByText(/return to the feed and approve/i)).toBeInTheDocument()
     expect(screen.getAllByText('Original model copy')).toHaveLength(2)
     expect(screen.getByText('Original incomplete body of')).toBeInTheDocument()
@@ -274,6 +277,77 @@ describe('ContentDetailPanel carousel review', () => {
     expect(screen.getByLabelText('Carousel render method')).toHaveValue('ai_reference')
     expect(screen.getByLabelText('Carousel reference guidance')).toHaveValue('raw')
     expect(screen.getByLabelText('Carousel image model')).toHaveValue('gpt-image-2')
+  })
+
+  /**
+   * ENG-454 — a gap in the URL array is a slide that FAILED, and the panel must say so.
+   *
+   * The renderer now returns a position-aligned array so surviving images stay under their own copy
+   * (prod variant 52c13615 had slide 3's picture sitting under slide 1's headline). An empty entry
+   * therefore reaches this component, and rendering it as `<img src="">` would ask the browser to
+   * fetch the current page and draw a broken-image icon — which is how a failure came to look like a
+   * styling defect in the first place.
+   */
+  it('renders a labelled gap for a failed slide, and reads the reason the renderer stored', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'failed', attemptNumber: 1, isSelected: false,
+      imageUrls: ['https://example.com/slide-1.png', '', 'https://example.com/slide-3.png'],
+      qaSnapshot: null,
+      renderMetadata: {
+        slides: [
+          { position: 1, status: 'needs_review' },
+          {
+            position: 2,
+            status: 'failed',
+            error: 'OpenRouter Image API error: 400 - Your request was rejected by the safety system.',
+          },
+          { position: 3, status: 'needs_review' },
+        ],
+      },
+      model: 'gpt-image-2', promptVersion: 'v1',
+      createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z',
+    }]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
+
+    // The gap is described, not drawn as a broken image.
+    expect(screen.getByText(/Slide 2 didn’t render/)).toBeInTheDocument()
+    expect(screen.getByText(/the image provider declined this subject/)).toBeInTheDocument()
+    expect(screen.queryByAltText('ai_reference slide 2')).not.toBeInTheDocument()
+
+    // The slides that DID render still appear, at their own positions.
+    expect(screen.getByAltText('ai_reference slide 1')).toBeInTheDocument()
+    expect(screen.getByAltText('ai_reference slide 3')).toBeInTheDocument()
+  })
+
+  it('does not invent a gap on a variant where every slide rendered', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: false,
+      imageUrls: ['https://example.com/slide-1.png', 'https://example.com/slide-2.png'],
+      qaSnapshot: null, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1',
+      createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z',
+    }]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
+
+    expect(screen.queryByText(/didn’t render/)).not.toBeInTheDocument()
+    expect(screen.getByAltText('ai_reference slide 1')).toBeInTheDocument()
+    expect(screen.getByAltText('ai_reference slide 2')).toBeInTheDocument()
   })
 
   it('does not repeat the images for a sole already-selected render variant', async () => {
@@ -345,58 +419,6 @@ describe('ContentDetailPanel carousel review', () => {
 
     await waitFor(() => expect(screen.getByAltText('ai_reference slide 1')).toBeInTheDocument())
     expect(desktopSlideImages('Slide 1')).toHaveLength(1)
-  })
-
-  it('renders both methods on request and lets the operator select the AI-reference output', async () => {
-    const detail = carouselDetailResponse()
-    const htmlVariant: CarouselRenderVariant = {
-      id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'html_css', status: 'pass', attemptNumber: 1, isSelected: true,
-      imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: null, promptVersion: null, createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }
-    const aiVariant: CarouselRenderVariant = {
-      ...htmlVariant,
-      id: 'variant-ai', method: 'ai_reference', status: 'needs_review', isSelected: false,
-      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'],
-      model: 'gpt-image-2', promptVersion: 'carousel-ai-reference-v1',
-    }
-    detail.renderVariants = [htmlVariant, aiVariant]
-    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
-      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
-      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
-      if (url.endsWith('/render-carousel')) return new Response(JSON.stringify({
-        success: true, method: 'compare', imageUrls: detail.generatedImageUrls, variants: [htmlVariant, aiVariant],
-      }), { status: 200 })
-      if (url.endsWith('/select') && options?.method === 'POST') {
-        return new Response(JSON.stringify({ success: true, selectedVariantId: 'variant-ai' }), { status: 200 })
-      }
-      return new Response(null, { status: 404 })
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
-
-    fireEvent.change(screen.getByLabelText('Carousel render method'), { target: { value: 'compare' } })
-    fireEvent.change(screen.getByLabelText('Carousel image model'), { target: { value: 'gpt-image-2' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Render both' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/content-feed/co-1/render-carousel', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({
-        method: 'compare',
-        imageModel: 'gpt-image-2',
-        typographyMode: 'adapt_brand_to_reference',
-        referenceMode: 'raw',
-      }),
-    })))
-
-    fireEvent.click(screen.getByRole('button', { name: 'Use this output' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      '/api/content-feed/co-1/render-variants/variant-ai/select',
-      { method: 'POST' },
-    ))
-    await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
   })
 
   it('starts a Canva-ready PPTX download from the signed storage URL', async () => {

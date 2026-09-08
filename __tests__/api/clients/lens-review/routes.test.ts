@@ -23,6 +23,9 @@ const mocks = vi.hoisted(() => ({
   recordFindingDecision: vi.fn(),
   findWorkspaceMasterLensId: vi.fn(),
   resolveApprovedLensVersion: vi.fn(),
+  // ENG-477 — the draft path resolves its own version, because `awaiting_promotion` carries
+  // `version: null` by design.
+  getCurrentLensVersion: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -48,6 +51,9 @@ vi.mock('@/lib/clients/lens-review-decisions', async () => {
 vi.mock('@/lib/lens/approved-lens', () => ({
   findWorkspaceMasterLensId: mocks.findWorkspaceMasterLensId,
   resolveApprovedLensVersion: mocks.resolveApprovedLensVersion,
+}))
+vi.mock('@/lib/clients/lens-persistence', () => ({
+  getCurrentLensVersion: mocks.getCurrentLensVersion,
 }))
 
 import { POST as startReview, GET as listReviews } from '@/app/api/clients/[workspaceId]/lens-review/route'
@@ -87,6 +93,7 @@ beforeEach(() => {
     status: 'ok', versionId: 'lv-2', versionNumber: 5, isDefinitive: true, applied: 2,
   })
   mocks.recordFindingDecision.mockResolvedValue({ status: 'ok' })
+  mocks.getCurrentLensVersion.mockResolvedValue(null)
 })
 
 describe('a non-staff caller gets nothing, on every route', () => {
@@ -119,14 +126,111 @@ describe('POST /lens-review — on demand (KTD10)', () => {
     )
   })
 
-  it('refuses an unpromoted lens rather than quietly reviewing the draft', async () => {
-    // The route's contract is "review what the writer reads". For an unpromoted lens that is
-    // nothing, so reviewing the draft would answer a different question under the same label.
+  it('ENG-477: REVIEWS the draft for a workspace still onboarding', async () => {
+    // The old rule refused, on the reasoning that the contract is "review what the writer reads",
+    // and for an unpromoted lens that is nothing.
+    //
+    // That holds for a LIVE workspace and collapses for one being onboarded, where the lens is
+    // unpromoted BY DESIGN — go-live is the last click of the flow. Under the old rule the review
+    // could never run during onboarding at all, and the flow REQUIRES it after an edit before it
+    // will let the operator move on. Reported as a dead end: "there is no way for me to mark the
+    // master lens as definitive at all."
+    mocks.createStaffWorkspaceSession.mockResolvedValue({
+      ok: true,
+      client: {},
+      workspace: { onboarding_status: 'onboarding' },
+    })
     mocks.resolveApprovedLensVersion.mockResolvedValue({ outcome: 'awaiting_promotion', version: null })
+    mocks.getCurrentLensVersion.mockResolvedValue({
+      lensId: 'lens-1',
+      versionId: 'lv-draft',
+      versionNumber: 2,
+      jsonPayload: {},
+    })
+
     const res = await startReview(req(), wsParams)
-    expect(res.status).toBe(409)
-    expect((await res.json()).error).toBe('awaiting_promotion')
-    expect(mocks.enqueueLensReview).not.toHaveBeenCalled()
+
+    expect(res.status).toBe(202)
+    // And it says WHICH document it checked. The contract is kept by being stated accurately.
+    expect((await res.json()).reviewing_draft).toBe(true)
+    expect(mocks.enqueueLensReview).toHaveBeenCalledWith(
+      expect.objectContaining({ lensVersionId: 'lv-draft' }),
+    )
+  })
+
+  it('ENG-481 round 2: on a LIVE workspace with a held draft, reviews the DRAFT and says so', async () => {
+    // A live save is a draft now: the current version is not the definitive one until the review
+    // is applied. Reviewing the definitive row here would check the OLD voice — and the apply
+    // step, which compares against the current version, would answer `lens_changed` forever.
+    mocks.createStaffWorkspaceSession.mockResolvedValue({
+      ok: true,
+      client: {},
+      workspace: { onboarding_status: 'onboarded' },
+    })
+    mocks.resolveApprovedLensVersion.mockResolvedValue({
+      outcome: 'definitive',
+      version: { id: 'lv-1', version_number: 4 },
+    })
+    mocks.getCurrentLensVersion.mockResolvedValue({
+      lensId: 'lens-1',
+      versionId: 'lv-5',
+      versionNumber: 5,
+      jsonPayload: {},
+    })
+
+    const res = await startReview(req(), wsParams)
+
+    expect(res.status).toBe(202)
+    expect((await res.json()).reviewing_draft).toBe(true)
+    expect(mocks.enqueueLensReview).toHaveBeenCalledWith(
+      expect.objectContaining({ lensVersionId: 'lv-5' }),
+    )
+  })
+
+  it('on a LIVE workspace whose current version IS the promoted one, reviews that one, unlabelled', async () => {
+    mocks.createStaffWorkspaceSession.mockResolvedValue({
+      ok: true,
+      client: {},
+      workspace: { onboarding_status: 'onboarded' },
+    })
+    mocks.getCurrentLensVersion.mockResolvedValue({
+      lensId: 'lens-1',
+      versionId: 'lv-1',
+      versionNumber: 4,
+      jsonPayload: {},
+    })
+
+    const res = await startReview(req(), wsParams)
+
+    expect(res.status).toBe(202)
+    expect((await res.json()).reviewing_draft).toBe(false)
+    expect(mocks.enqueueLensReview).toHaveBeenCalledWith(
+      expect.objectContaining({ lensVersionId: 'lv-1' }),
+    )
+  })
+
+  it('a never-promoted lens on a LIVE workspace is reviewed as a draft too — no dead end', async () => {
+    // The former 409 ("mark it Definitive first") pointed at a step the live flow no longer has.
+    mocks.createStaffWorkspaceSession.mockResolvedValue({
+      ok: true,
+      client: {},
+      workspace: { onboarding_status: 'onboarded' },
+    })
+    mocks.resolveApprovedLensVersion.mockResolvedValue({ outcome: 'awaiting_promotion', version: null })
+    mocks.getCurrentLensVersion.mockResolvedValue({
+      lensId: 'lens-1',
+      versionId: 'lv-draft',
+      versionNumber: 2,
+      jsonPayload: {},
+    })
+
+    const res = await startReview(req(), wsParams)
+
+    expect(res.status).toBe(202)
+    expect((await res.json()).reviewing_draft).toBe(true)
+    expect(mocks.enqueueLensReview).toHaveBeenCalledWith(
+      expect.objectContaining({ lensVersionId: 'lv-draft' }),
+    )
   })
 
   it('400s a client with no Master Lens at all', async () => {

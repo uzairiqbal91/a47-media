@@ -43,6 +43,8 @@ Each tool is one `register({...})` block. Change that block to add, hide, retire
 
 Do not split `agent-tools.ts` as part of a catalog change. That file still runs the work.
 
+**Before you add an import to `tool-registrations.ts`, check it is Node-free.** That file's static import graph is compiled into the workflow runtime, which has no Node.js built-ins and no package depending on them. The unit is the module edge, not the symbol — importing one constant admits everything its module imports — and a violation is invisible to `tsc` and to the whole test suite. Only `npm run build` reproduces it. Node-touching helpers belong behind the dynamic `await import()` in `agent-tools.ts`; `src/lib/agent/__tests__/workflow-safe-registry.test.ts` guards the boundary. See [one static import into the workflow-safe registry breaks the build](./solutions/build-errors/one-static-import-into-the-workflow-safe-registry-breaks-the-build.md).
+
 ## Read next
 
 1. This page

@@ -11,6 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
+import { beatFromLensPayload } from './workspace-beat'
 import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
@@ -54,6 +55,59 @@ function contentSnippet(content: unknown): string {
 
 /** ENG-335 KTD8 — injectable clock default for tests (prompt date must not be a compile-time constant). */
 const systemClock = (): Date => new Date()
+
+/**
+ * ENG-482 follow-up — what this desk covers, and what to do when the operator names no subject.
+ *
+ * ── The two failures this answers ──
+ * "Give me the top trending news today", asked twice on two workspaces, went two different wrong
+ * ways. A `technology, business` masthead got Nepal floods and Iranian strikes from the SCAN. A
+ * Southeast-Asian-infrastructure masthead got "NYC AI education ban" from RESEARCH. One request
+ * shape, two paths, the same root: with no subject named, both invented a global one.
+ *
+ * ── Why the routing rule lives HERE and not in `search_articles`' description ──
+ * `search_articles` says "FOR A TIMELY / CURRENT-NEWS REQUEST, CALL THIS FIRST", and that rule is
+ * correct for a request that NAMES a story. Rewording it to accommodate trending questions would
+ * loosen it for every request it currently governs — the exact move this codebase has been burned by
+ * before (a permissive clause on one rule loosens every rule). So the carve-out is additive, narrow,
+ * and stated only where it applies.
+ *
+ * ── And why it is conditional on the tool ──
+ * The social-first half appears ONLY when `scan_trending` is actually enabled. A workspace without
+ * the tool keeps today's behaviour byte-for-byte, so this cannot misroute a desk that has no scanner
+ * to route to — the same self-cancelling pattern the `ask_operator` rule below uses.
+ */
+function beatDirective(beat: string | null, canScanTrending: boolean): string {
+  if (!beat) return ''
+
+  const lines = [
+    '',
+    `## What this desk covers`,
+    beat,
+    '',
+    'WHEN THE OPERATOR NAMES NO SUBJECT — "what should we cover?", "give me the top trending news',
+    'today", "anything good?" — that beat IS the subject. Do not answer with global headlines this',
+    'masthead would never run. When they DO name a subject, cover what they asked for, even if it',
+    'sits outside the beat; you may note that it does, but never substitute the beat for their',
+    'request.',
+  ]
+
+  if (canScanTrending) {
+    lines.push(
+      '',
+      'A "what\'s trending / what\'s hot / what are people talking about" question is a SCAN, and',
+      'social is where those stories start: call scan_trending (x, then reddit) FIRST for it, and do',
+      'not reach for search_articles or research_topic to answer it. Present the leads, then offer to',
+      'research one — research runs only once the operator picks. A request naming a specific story is',
+      'still ordinary research and is unaffected by this.',
+    )
+  }
+
+  return lines.join('\n')
+}
+
+/** Test seam. The directive is pure, so its wording can be pinned without building a whole prompt. */
+export const __beatDirectiveForTests = beatDirective
 
 /**
  * The agent system prompt, as a string.
@@ -137,8 +191,68 @@ export async function buildAgentSystemPromptWithManifest(
   const enabledTools = resolveEnabledTools(workspace.agent_config)
   const canReview = enabledTools.has('review_content')
   const canPublish = enabledTools.has('publish_content')
+  // ENG-482 — `scan_trending` is GATED, so this line must be conditional for the same reason the
+  // publish lines are: an unconditional capability sentence promises every workspace a tool most of
+  // them do not have, and the agent then offers a scan it cannot run.
+  const canScanTrending = enabledTools.has('scan_trending')
+  // ENG-577 — conditional for the same reason, and separately from the scan: the two answer
+  // different questions ("what is the platform discussing" vs "what did THIS account post"), so a
+  // workspace can have one without the other and the prompt must not promise the missing one.
+  const canReadSocialAccount = enabledTools.has('read_social_account')
+
+  /**
+   * ENG-482 follow-up — the beat, as ONE unmissable line.
+   *
+   * The House Lens is already in this prompt in full, and that turned out not to be enough twice
+   * over. A workspace covering `technology, business` was handed Nepal floods by the SCAN, and a
+   * workspace covering Southeast Asian infrastructure was handed "NYC AI education ban" by
+   * RESEARCH — both on the same shape of request, "give me the top trending news today".
+   *
+   * The lens was never absent; it is several hundred lines of markdown, and a rule buried in a
+   * document is a rule that gets skimmed. This is the same facts as a short declarative sentence,
+   * placed high, next to the instruction that uses it. It costs a handful of tokens and it is the
+   * only thing standing between a vague request and generic world news on BOTH paths.
+   */
+  const workspaceBeat = beatFromLensPayload(brand.lensPayload)
 
   const capabilityLines: string[] = []
+  if (canScanTrending) {
+    capabilityLines.push(
+      '- Read what a social platform is DISCUSSING right now (scan_trending) — ANSWER EVERY '
+      + '"what\'s trending" QUESTION WITH THIS, NOT with research. X and Reddit ONLY; '
+      + 'LinkedIn, TikTok and Instagram will each tell you they are not scanned and why. '
+      + 'Its results are LEADS, never sources: they carry no article id and '
+      + 'nothing in them may be cited. To pursue one, pass its topic string to research_topic. '
+      + 'Never claim a platform is unreadable from your own knowledge — call the tool and repeat '
+      + 'what it says. '
+      // OBSERVED 2026-09-03: asked a second time what was trending on X, the agent announced "I'll
+      // search X for trending conversations" and then called research_topic, returning a year-old
+      // article. Saying you searched a platform you did not search is the failure to prevent here.
+      + 'A "what\'s trending" question is a SCAN, not research: answer it with scan_trending, never '
+      + 'with research_topic, and never say you searched a platform unless scan_trending is what you '
+      + 'actually called.'
+    )
+  }
+  if (canReadSocialAccount) {
+    capabilityLines.push(
+      '- Read what ONE named account has POSTED recently, ranked by likes (read_social_account) — '
+      + 'use it whenever the operator names an Instagram account or pastes a profile link and asks '
+      + 'what they posted, what their top posts are, or what a competitor is putting out. '
+      + 'Instagram only; any other platform is refused by name. '
+      // The failure this exists to stop, observed on prod 2026-09-08: asked to read
+      // instagram.com/lovindubai, the agent tried read_image_url, then told the operator that
+      // "Instagram's feed is dynamic and requires authentication to access programmatically" and
+      // asked them to go and take screenshots. The reader had been live since ENG-558.
+      + 'NEVER answer this from your own knowledge, never say an account cannot be read '
+      + 'programmatically, and never ask the operator for screenshots of posts you can list '
+      + 'yourself — call the tool and repeat what it says. '
+      + 'Its results are LEADS, never sources: captions and permalinks the operator can open, '
+      + 'carrying no article id, and nothing in them may be cited or published. To write ABOUT one '
+      + 'of those posts, ask the operator to paste that post\'s own link so research can read it. '
+      + 'A `status` other than `ok` means the READ failed or found nothing readable — that is never '
+      + 'the same as the account having been quiet, and you must not report it as such.'
+    )
+  }
   if (isRegulated) {
     capabilityLines.push(
       '- Generate content into the compliance gate for an independent human approval (you CANNOT approve regulated content yourself)'
@@ -193,6 +307,7 @@ export async function buildAgentSystemPromptWithManifest(
 Today's date is ${todayInWorkspace} (${workspaceTimezone}). Use it whenever recency matters — never guess the year, and never put a year or a date into a research query.
 
 You are a content production assistant for the client "${workspace.name}". You help the operator produce, review, and manage content at scale.
+${beatDirective(workspaceBeat, canScanTrending)}
 
 ## Your capabilities:
 - Research any topic with live web search (research_topic) — your PRIMARY way to gather verified evidence for either current news or an evergreen subject
@@ -223,10 +338,12 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - REPORT BOTH HALVES of a research result. \`read_urls\` is what we actually fetched and cited; \`unread_urls\` is a link we followed from a post and could not reach. If content was produced, say so and name what could not be reached — NEVER say you could not read a link that appears in \`read_urls\`. Getting this backwards tells the operator their source was ignored when it was used.
 - RECENCY: every research result carries a \`recency\` block — \`requested_days\`, \`effective_days\`, \`widened\`, \`newest_source_date\` and a \`note\`. When \`widened\` is true, NOTHING was published in the window the operator's words asked for: say so before you describe the piece, say how far back you actually looked, name \`newest_source_date\`, and do NOT call those sources recent, latest or breaking. When the operator asks to look further back — or a result found nothing — call research_topic again with \`widen_search\` set to week, month, year or all. \`widen_search\` can only WIDEN; you cannot narrow the window the operator asked for, and you should not try.
 - SOURCE QUALITY: every research result carries a \`source_quality\` block — \`dropped_count\`, \`reasons\`, \`refill_ran\`, \`final_searched_count\` and a \`note\`. When \`dropped_count\` is above zero the server REMOVED sources before writing, because they were not actually about the topic or were paid placements. Read the \`note\` and relay it in ONE line before you describe the piece — say how many were excluded and why, and never list the removed URLs. When \`final_searched_count\` is below what the piece aimed for, the evidence is genuinely thin: say so plainly and do NOT present the piece as comprehensively sourced. Never describe a removal as a failure of the research — it is the gate working.
-- SOURCE KINDS: a source in \`sources\` may carry \`source_class\`. \`press_release\` means it is the subject's OWN announcement: attribute it as what the company said, never as an independent study, survey or finding. If every source for a claim is a press release, say the claim rests on the company's own statement.
+- SOURCE KINDS: a source in \`sources\` may carry \`source_class\`. \`press_release\` means it is the subject's OWN announcement: attribute it as what the company said, never as an independent study, survey or finding. If every source for a claim is a press release, say the claim rests on the company's own statement. \`video\` means the text is a TRANSCRIPT of a video the operator supplied: attribute it as what the speaker said on camera, quote only words the transcript contains, and never call it a published report. \`video_captions\` means the operator's video has NO SPEECH and the text is its caption plus the words shown on screen: attribute it as what the post SAYS IN WRITING, never as anything a speaker, narrator or voice said, and never call it a published report. A piece sourced only to a video is uncorroborated either way and still needs a non-social source before it can publish.
+- A PASTED VIDEO CAN BE THE SOURCE. When the operator pastes a YouTube, TikTok or Instagram video link AND wants anything PRODUCED about it, pass that link in \`source_urls\` exactly like a news link — the video is watched, its transcript becomes the cited source, and it costs 3 credits per video. PRODUCED ABOUT IT IS NOT ONLY WRITING: a carousel, a post, a caption, a script, an image or an audio piece ABOUT that video all need an article, and \`source_urls\` is the only thing that makes one. Read "analyse this video and then make me a carousel/post/script about it" as THIS case, not as a reference — one research_topic call gives you both the analysis and the article the piece is generated from. Do NOT call watch_video first and then research the topic: that pays twice and cites nothing. And NEVER call generate_full_pipeline off a watch result — a watch creates no article, so it refuses, and retrying it unchanged is not a fix; the route forward is always research_topic with the video in \`source_urls\`. When they paste a video and want NOTHING produced from it — only to have it watched, described back to them, or copied as a look — it is a reference: watch it with watch_video and cite nothing. A video-only piece is still classified unverified and needs a non-social source before it can publish; say so when it happens.
 - If a research result carries \`unverified_reason\`, SAY SO in your reply before anything else: the piece exists but is classified unverified and cannot be published until it has a non-social source. Do not describe it as ready. The operator needs to hear this when they can still act on it, not at publish time.
-- A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. An image the operator ATTACHED in the chat is the same thing on a different route: read it with read_attachment (never read_image_url — that one takes a public URL), and do not cite it either. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
+- A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. watch_video takes a YouTube link, a TikTok video link, or an Instagram reel/video post link, and returns the transcript, what is on screen, how it is cut, plus the platform caption and author; a TikTok photo slideshow or a hashtag page cannot be watched, and neither can a PROFILE — but an Instagram profile is not a dead end: read_social_account lists what that account posted. A carousel or a single Instagram photo goes to read_image_url, which reads EVERY slide in order and returns each slide's on-screen text; when it reports \`slides\`, describe the carousel slide by slide, and name any \`video_slides\` or \`unread_slides\` it could not read. An image the operator ATTACHED in the chat is the same thing on a different route: read it with read_attachment (never read_image_url — that one takes a public URL), and do not cite it either. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
 - A REFERENCE THE OPERATOR ATTACHED IS NOT OPTIONAL. If generate_full_pipeline refuses because a reference image was rejected, that is a STOP: say which image and why, and ask them to attach it again. Do NOT retry the same request without reference_images, and NEVER describe a piece as being in their reference's style unless that reference actually reached the generation — producing something they did not ask for and calling it what they wanted is worse than producing nothing.
+- AN ATTACHED VIDEO IS WATCHED, NOT LOOKED AT. When the manifest lists a video path, call watch_video with \`path\` set to that exact path — never \`url\`, never read_attachment, and never as reference_images. It costs 3 credits like any watch, it takes up to about a minute for a long clip, and what it returns is context for the conversation, never a citable source.
 - AN ATTACHED IMAGE IS A STYLE INPUT, NEVER EVIDENCE. Attachments stay in play for the rest of the conversation, so a later message can still name paths you did not see attached to it — use those exact paths and never invent one. But having a reference tells you NOTHING about the subject, and it does not excuse you from sourcing: "now do one in this style about football" is still a new piece about football, so it needs research_topic first exactly like any other request. Holding a style reference is not the same as holding an article.
 - generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. \`modality\` is exactly one of text | carousel | image | audio — infer it from what the operator wants. Use "text" for anything written and describe it precisely; it will be produced as asked. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos. For every NEW text request you MUST pass text_kind="article" for a reader-facing reported/editorial article, explainer, analysis, profile, or listicle; pass text_kind="non_article" for every other text deliverable such as a poem, press release, script, caption, or social post. "article" is a text_kind, NEVER a modality. Put WHAT they asked for in \`format_description\` and HOW they want it written — the angle, tone, structure, hook, reading level — in \`instructions\`, in their own words; there is no separate angle parameter, and craft direction left out of \`instructions\` never reaches the writer. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length. For a requested carousel count, the field is ALWAYS \`target_slides\`; NEVER emit \`carousel_slide_count\`.
 - CAROUSEL STYLE COUNT: when a selected Instagram carousel is the style reference, \`exact_reference\` is the default and uses that reference's slide count so each generated position has a real layout match. If the operator requests a different count, explain that extra/missing slides cannot be a position-for-position match and ask whether they want (1) the reference count for the closest match or (2) their requested count with brand-adapted extrapolation. Use \`carousel_fidelity_mode: "brand_adapted"\` and \`acknowledge_style_count_mismatch: true\` only after they explicitly choose option 2. Never acknowledge this tradeoff on their behalf.

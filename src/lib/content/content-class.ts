@@ -16,6 +16,7 @@
  * value; the grandfather lives in the gate.
  */
 import { isSocialHost } from '@/lib/net/social-hosts'
+import { isVideoSourceClass } from '@/lib/content/sources'
 
 export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
 
@@ -91,8 +92,30 @@ export function derivePipelineContentClass(
  * non-social, it corroborates, which is exactly what makes the common "post pointing at a Reuters
  * article" case classify `factual` (AE3).
  */
-export function hasNonSocialSource(sources: ReadonlyArray<{ url?: string | null }>): boolean {
-  return sources.some((s) => isCorroboratingUrl(s.url))
+export function hasNonSocialSource(
+  sources: ReadonlyArray<{ url?: string | null; source_class?: string | null }>,
+): boolean {
+  return sources.some((s) => (
+    // ENG-568 — a TRANSCRIPT never corroborates, whatever host it came from.
+    //
+    // This is not a widening of the gate; it closes a hole the video adapter would otherwise open.
+    // `SOCIAL_HOST_SUFFIXES` covers tiktok.com and instagram.com but NOT youtube.com — deliberately,
+    // because a YouTube link found by search is an ordinary web page. Until now that was harmless:
+    // no path could turn a video into a source at all. Now that a pasted video CAN be cited, the
+    // same list would have let a piece sourced only to one YouTube video publish as verified, while
+    // the identical piece sourced to one TikTok stayed unverified — the rule holding or not by
+    // accident of which platform the operator pasted.
+    //
+    // Andre's D10 (2026-09-07) is that a video-only piece is NOT corroborated. The label is the
+    // honest thing to key on: it is set only by the operator-pinned video adapter, so it says "this
+    // text came out of a video" rather than guessing from a hostname.
+    //
+    // ENG-577 — `isVideoSourceClass`, NEVER a bare `!== 'video'`. A silent reel now cites as
+    // `video_captions`, and the old comparison would have called that string "not a video" and let
+    // a piece sourced to one silent clip publish as corroborated. The set is the guard: a new video
+    // class joins it in one place instead of having to be remembered at every comparison.
+    !isVideoSourceClass(s.source_class) && isCorroboratingUrl(s.url)
+  ))
 }
 
 /**

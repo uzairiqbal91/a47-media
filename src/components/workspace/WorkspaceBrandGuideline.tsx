@@ -98,17 +98,30 @@ export function WorkspaceBrandGuideline({
     // `/dashboard`, ejecting them from their own workspace. The action that builds these rules now
     // sits directly above this empty state, in the same chapter: Refresh rebuilds them from the
     // client's voice. A link away from the thing that does the job was always the weaker answer.
+    //
+    // ENG-481: the Refresh control is mounted HERE as well as above the editor. The Brand Book
+    // used to mount a second copy of it outside this component, which was the only Refresh a
+    // staff member saw in this empty state — and rendered twice once a version existed. One
+    // mount inside each branch, none outside.
     return (
-      <div className="rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center">
-        <FileText className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden="true" />
-        <p className="mt-2 font-sans text-sm text-muted-foreground">
-          No rules yet. {GUIDELINE_OPTIONAL}
-        </p>
-        <p className="mt-2 font-sans text-xs text-muted-foreground">
-          {canApprove
-            ? 'Refresh above builds them from this client’s voice.'
-            : 'Your account manager builds these from the client’s voice.'}
-        </p>
+      <div className="space-y-4">
+        {canApprove && (
+          <GuidelineRefreshControl
+            workspaceId={workspaceId}
+            onCompleted={() => actions.refetchEverything()}
+          />
+        )}
+        <div className="rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center">
+          <FileText className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden="true" />
+          <p className="mt-2 font-sans text-sm text-muted-foreground">
+            No rules yet. {GUIDELINE_OPTIONAL}
+          </p>
+          <p className="mt-2 font-sans text-xs text-muted-foreground">
+            {canApprove
+              ? 'Refresh builds them from this client’s voice.'
+              : 'Your account manager builds these from the client’s voice.'}
+          </p>
+        </div>
       </div>
     )
   }
@@ -166,7 +179,28 @@ export function WorkspaceBrandGuideline({
         </div>
       )}
 
-      {/* Deep research (staff only) — seeds §17 competitors with cited, confirm-me findings. */}
+      {/*
+        Deep research (staff only) — the web sweep that fills §9, §14, §17 and §20 with cited,
+        confirm-me findings.
+
+        ─── It was hidden during onboarding, and it is back ───
+
+        ENG-477 hid it while a workspace was ONBOARDING, because it refuses to run until the voice
+        guide has been applied — and under the first cut of the seven-screen flow that did not
+        happen until the very last click. Its only possible contribution during onboarding was the
+        error Andre hit twice: *"I click on 'Refresh these rules'... an error message that says,
+        'Build and apply this client's voice guide before Refreshing the rules'."*
+
+        That premise no longer holds. The voice guide is now settled on screen 4, three screens
+        before go-live, so by the time an operator reaches the guideline screen the precondition is
+        satisfied and the sweep runs. Andre, sixth run-through: *"where is the button for deep
+        research? There's no option for me to enhance the guidelines with additional stuff on the
+        web here at all."*
+
+        Hiding it was the right call for the flow as it stood and the wrong one for the flow as it
+        is. The lesson is in the shape: a control disabled because of a precondition elsewhere has
+        to be revisited when that precondition moves, and nothing links the two but a comment.
+      */}
       {canApprove && (
         <GuidelineRefreshControl
           workspaceId={workspaceId}

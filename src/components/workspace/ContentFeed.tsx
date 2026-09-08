@@ -7,7 +7,11 @@ import { useWorkspace } from './WorkspaceProvider'
 import { OPEN_PIECE_PARAM } from './open-piece-param'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
-import { IMAGE_STATUS_MAX_IDS, type FeedImageStatus } from '@/lib/content/feed-image-status'
+import {
+  IMAGE_STATUS_MAX_IDS,
+  type FeedImageStatus,
+  type FeedRenderStatus,
+} from '@/lib/content/feed-image-status'
 import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
 import { PublishDialog } from './PublishDialog'
@@ -20,11 +24,17 @@ interface ContentFeedProps {
   /** Feed triage (U14/R21): 'all' | 'automation'. Defaults to 'all' when omitted. */
   sourceFilter?: string
   /**
-   * When provided (even as null), the feed is scoped to one chat conversation — the Chat+Feed panel
-   * passes the active conversation; a null value shows an empty feed (no conversation yet). Omit the
-   * prop entirely (Content Library tab) to show ALL workspace content.
+   * When provided (even as null), the feed is scoped to one chat conversation; a null value shows
+   * an empty feed (no conversation yet). Omit the prop to show all workspace content.
    */
   conversationId?: string | null
+  /**
+   * ENG-497 — the chat open beside this feed. Its pieces group under "From this chat" at the top;
+   * everything else stays visible under a second heading. Nothing is hidden.
+   *
+   * Deliberately NOT `conversationId`. That prop FILTERS, and filtering is the original bug.
+   */
+  pinConversationId?: string | null
   /** 'list' = vertical rows (default); 'grid' = a multi-column card grid (Content Library toggle). */
   viewMode?: 'list' | 'grid'
 }
@@ -45,25 +55,34 @@ interface ContentFeedProps {
 // ~2 minutes, so this is a couple of dozen polls and not a busy loop.
 const ACTIVE_RUN_POLL_MS = 5000
 /**
- * How long a carousel card is watched for its pictures, and how many polls that is (ENG-429).
+ * The budget for a carousel whose render state we do not KNOW — ENG-475.
  *
- * ONE bound, expressed twice, because two independent numbers advertised different promises:
- * a 90-poll budget stops at 7m30s while a 20-minute age window claimed to watch nearly three
- * times longer, so a render slower than 7.5 minutes put the operator back on the hard reload with
- * no signal that the watcher had given up (review round 6, finding 3). Deriving the count from the
- * window makes the two agree by construction.
+ * ENG-429 bounded this with a ten-minute age window that also gated admission, so a row older than
+ * ten minutes was never watched at all, even on a fresh mount. The window existed because
+ * `hasCarousel && !hasImages` cannot tell a slow render from a dead one, and something had to stop
+ * a dead card polling forever.
  *
- * 10 minutes is roughly 2.5x the one gap actually measured (3m49s, prod 2026-08-28) — margin a
- * number drawn from a single sample deserves, without watching a dead carousel all session.
+ * The route now answers that question directly from `content_render_variants.status`, so the clock
+ * is no longer load-bearing and is gone entirely — including from admission, which is what put an
+ * operator arriving late back on the hard reload. Measured on prod 2026-09-01: p90 render is 7.8
+ * minutes and the slowest was 71.6, so a ten-minute rule was silencing real, healthy work.
  *
- * The window also gates ADMISSION: a row older than this is never watched, even on a fresh mount.
- * That is deliberate — `hasCarousel && !hasImages` is terminal for every carousel the ENG-427
- * outage produced, and for any variant the QA gate refused, so without it each would restart the
- * budget on every feed visit forever. The cost is that an operator arriving late, or a render
- * that was retried, still needs a reload.
+ * What each state costs now:
+ *   - `rendering` — polled with NO budget. The server says work is happening; a clock must not
+ *     overrule it. This is the whole point of the change.
+ *   - `failed` / `ready` — retired immediately. Terminal answers need no further asking.
+ *   - `unknown` — bounded by this budget, because no record means we are back to guessing. It is
+ *     the only state where a bound is honest, and one poll normally resolves it.
+ *
+ * THE SAME NUMBER OF POLLS ENG-429 ALLOWED, deliberately. `unknown` is where this change knows no
+ * more than the old code did, so it must not bound it more tightly — and a shorter budget here
+ * would be a REGRESSION dressed as a cleanup: a stale tab polling a pre-ENG-475 route, or one whose
+ * variant query is failing, sees `unknown` forever, and prod p90 render is 7.8 minutes. Cutting
+ * this to two minutes would blank those cards sooner than today's code does.
+ *
+ * The improvement is not a tighter bound. It is that `rendering` no longer has one at all.
  */
-const AWAITING_IMAGE_MAX_AGE_MS = 10 * 60 * 1000
-const AWAITING_IMAGE_MAX_POLLS = AWAITING_IMAGE_MAX_AGE_MS / ACTIVE_RUN_POLL_MS
+const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
 /**
  * How many pending carousels the feed watches at once — THE SAME CONSTANT the route caps on.
  *
@@ -75,7 +94,35 @@ const AWAITING_IMAGE_MAX_POLLS = AWAITING_IMAGE_MAX_AGE_MS / ACTIVE_RUN_POLL_MS
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
 
-export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
+function partitionPinnedFeedItems(
+  items: FeedItem[],
+  pinConversationId: string | null | undefined,
+): { mine: FeedItem[]; rest: FeedItem[]; grouped: boolean } {
+  if (!pinConversationId) return { mine: [], rest: items, grouped: false }
+  const mine: FeedItem[] = []
+  const rest: FeedItem[] = []
+  for (const item of items) {
+    if (item.conversationId === pinConversationId) {
+      mine.push(item)
+    } else {
+      rest.push(item)
+    }
+  }
+  return { mine, rest, grouped: true }
+}
+
+function FeedGroupHeading({ label, count }: { label: string; count: number }) {
+  return (
+    <h4 className="font-display text-xs font-semibold text-foreground mb-2">
+      {label}
+      <span className="ml-1.5 font-sans font-medium text-muted-foreground tabular-nums">
+        {count}
+      </span>
+    </h4>
+  )
+}
+
+export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
     useWorkspace()
   const scoped = conversationId !== undefined
@@ -85,6 +132,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [regulated, setRegulated] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
+  const loadingMoreRef = useRef(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [actioningId, setActioningId] = useState<string | null>(null)
@@ -261,55 +309,75 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
   }, [feedRefreshKey])
 
-  // ENG-121 — close the opened piece whenever the SCOPED conversation changes. `openId` short-circuits
-  // the whole render below (the `if (openId)` early return), so without this a New Chat or a
-  // history-dropdown switch left the previous conversation's piece painted over an already-empty feed.
+  // ENG-121 — close the opened piece whenever the chat this feed is attached to changes.
+  // `openId` short-circuits the whole render below, so without this a New Chat or a history
+  // switch left the previous conversation's piece painted over the feed.
   //
-  // Deps are [conversationId] ONLY, and `feedRefreshKey` is deliberately ABSENT — that omission IS the
-  // R4 guarantee: a colleague's or a cron's INSERT bumps the refresh key many times a session, and each
-  // bump must leave a reader's open detail exactly where it was. Adding the key here "for consistency"
-  // silently turns every live arrival into a panel that slams shut (the R4 test fails if you do).
+  // Chat+Feed passes `pinConversationId` (ENG-497). The leftover `conversationId` FILTER still
+  // exists for tests. Production identity is pin when it is passed, otherwise the filter.
+  // `feedRefreshKey` is deliberately ABSENT — a colleague INSERT must not slam the panel shut.
   //
-  // In the Content Library tab the prop is omitted entirely, so `conversationId` is `undefined` and
-  // never changes: this fires once at mount against an already-null `openId` — a no-op (R3).
+  // Content Library omits both props, so the key stays `undefined` and this is a no-op (R3).
   //
-  // ENG-439 U17 — the MOUNT run is now skipped, and that is load-bearing. The comment above relied
-  // on this firing once at mount against an already-null `openId`, which was a no-op while `openId`
-  // was state. Read from the URL it is not: a deep link naming a piece would be cleared by this
-  // effect before the panel ever rendered.
-  // Seeded with the CURRENT value rather than a `false` "have I run yet" flag. StrictMode re-runs
-  // this effect on the same instance in dev, so a boolean flag is already true on the second setup
-  // and clears a deep-linked `?piece=` before it renders — a dev-only bug that reads as a real one.
-  // Comparing the value instead is idempotent however many times the effect runs.
-  const lastConversationId = useRef(conversationId)
+  // ENG-439 U17 — the MOUNT run is skipped. Seeded with the CURRENT value rather than a "have I
+  // run yet" flag, because StrictMode would otherwise clear a deep-linked `?piece=` in dev.
+  const feedConversationKey = pinConversationId !== undefined ? pinConversationId : conversationId
+  const lastFeedConversationKey = useRef(feedConversationKey)
   useEffect(() => {
-    if (lastConversationId.current === conversationId) return
-    lastConversationId.current = conversationId
+    if (lastFeedConversationKey.current === feedConversationKey) return
+    lastFeedConversationKey.current = feedConversationKey
     setOpenId(null)
-    // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object, and
-    // including it would fire this reset on every navigation rather than on a conversation change.
+    // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId])
+  }, [feedConversationKey])
 
   const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return
+    // IntersectionObserver can fire again before the loading state has rendered. The ref closes
+    // that same-tick gap so one cursor cannot start two concurrent page requests.
+    if (!nextCursor || loadingMoreRef.current) return
     const gen = fetchGeneration.current
+    loadingMoreRef.current = true
     setLoadingMore(true)
     try {
       const data = await fetchFeed(nextCursor)
       // A reset (filter change / refresh bump) started while this append was in flight —
       // its fresh page 1 owns the list now; appending our stale page would duplicate items.
       if (gen !== fetchGeneration.current) return
-      setItems((prev) => [...prev, ...data.items])
+      setItems((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        return [
+          ...prev,
+          ...data.items.filter((item) => {
+            if (seen.has(item.id)) return false
+            seen.add(item.id)
+            return true
+          }),
+        ]
+      })
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       paginatedRef.current = true
     } catch {
       toast.error('Failed to load more items')
     } finally {
+      loadingMoreRef.current = false
       setLoadingMore(false)
     }
-  }, [nextCursor, loadingMore, fetchFeed])
+  }, [nextCursor, fetchFeed])
+
+  /**
+   * ENG-497 — partition, never filter. Chat+Feed groups the open chat's pieces under their own
+   * heading and leaves everything else visible under a second heading. Content Library passes no
+   * pin, so `grouped` is false and the list stays a flat date order.
+   *
+   * A stable partition of the loaded page is enough: the feed is newest-first and refetches page 1
+   * whenever a turn ends. An old chat whose pieces sit on a later page joins the "this chat" group
+   * when that page loads, not before.
+   */
+  const { mine, rest, grouped } = useMemo(
+    () => partitionPinnedFeedItems(items, pinConversationId),
+    [items, pinConversationId],
+  )
 
   // Infinite scroll via IntersectionObserver (replaces scroll event listener)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -712,39 +780,34 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    *    safely is real work, and swapping the mechanism at round seven would discard the hardening
    *    these rounds bought and start a fresh one.
    *
-   * 4. "Still rendering?" is INFERRED from `hasCarousel && !hasImages` plus a wall clock, while
-   *    `content_render_variants.status` already records `queued|rendering|pass|needs_review|failed`
-   *    for this exact row, keyed by the `content_output_id` and `client_workspace_id` the route
-   *    already filters on. So a FAILED render is indistinguishable from a slow one: it is polled
-   *    for ten minutes and then left as an unexplained grey card — which is the ENG-427 experience
-   *    this whole PR exists to end, and which `graphicStatus` already avoids for infographics.
-   *    Reading that status would retire the age window, the attempt budget and the clock
-   *    correction together. It is the right next piece of work and it is a feature, not a fix:
-   *    it needs a card state, a failure copy and a retry affordance, none of which belong in a
-   *    hotfix. Filed rather than smuggled in.
-   *
-   * 5. THE DETAIL PANEL still has this bug. It reads `/detail` once when you open a piece and
-   *    never again, so opening a pending carousel shows it empty until you close and re-open —
-   *    the same symptom, on the surface you go to precisely BECAUSE the card looks blank. The fix
-   *    is built and reviewed (rounds 8-9) and ships separately: it broke twice inside this PR's
-   *    review loop, and both times it broke the feed alongside it. Branch
-   *    `eng-429-detail-panel-reload`.
-   *
-   * 6. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
+   * 4. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
    *    exhausted after switching filters and back, and both Maps grow for the life of the mount.
    *    Left ALONE deliberately: pruning on absence from `items` is precisely how a permanently
    *    stuck row buys itself fresh bursts — scroll it out, scroll it back, full budget again —
    *    which is the unbounded behaviour the per-item counter replaced. A few hundred
    *    UUID→number entries is not a leak worth trading that bound for.
+   *
+   * ENG-475 retired the old items 4 and 5 from this list: the feed now reads
+   * `content_render_variants.status` (so a failed render is no longer indistinguishable from a
+   * slow one), and the detail panel polls while `rendering`.
    */
   const awaitingImageIds = useMemo(
     () =>
       items
         .filter((item) => item.hasCarousel && !item.hasImages)
+        // A FAILED render is a terminal answer, so stop asking (ENG-475). Previously nothing here
+        // was terminal except the clock, which is why a dead carousel and a slow one were polled
+        // identically and then both abandoned in silence. The card keeps its failure state and its
+        // retry; it just stops consuming a watch slot that a live render could use.
+        .filter((item) => item.renderState?.state !== 'failed')
         // `createdAt` parsed ONCE per item, not four times — twice in the comparator alone, on
         // every render, over the whole paginated list (review round 8, finding 10).
         .map((item) => ({ id: item.id, createdAtMs: new Date(item.createdAt).getTime() }))
-        .filter((item) => serverNow() - item.createdAtMs < AWAITING_IMAGE_MAX_AGE_MS)
+        // NO AGE GATE (ENG-475). The clock used to decide admission here, so a card older than ten
+        // minutes was never watched even on a fresh mount — the single line that put an operator
+        // arriving late, or looking at a slow render, back on the hard reload. Retirement is now
+        // decided by what the route SAYS about the row, below, and `createdAtMs` survives only to
+        // order the batch.
         // NEWEST FIRST, then capped — review round 2, finding 2. The route answers about at most
         // `AWAITING_IMAGE_MAX_WATCHED` ids, and the client used to sort lexicographically by UUID
         // and send them all: ids past the cap were never in the answer, so they were never marked
@@ -771,7 +834,25 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    */
   const awaitingAttemptsRef = useRef<Map<string, number>>(new Map())
   /**
-   * A WORKSPACE SWITCH clears the budgets. Not a contradiction of KNOWN LIMIT 5, which refuses to
+   * The last render state the route reported per id (ENG-475).
+   *
+   * A ref, not state, for the same reason `awaitingAttemptsRef` is one: it is read and written
+   * inside the poll, and re-rendering on every answer would restart the timer chain. The copy that
+   * DRAWS lives on the item itself — this one only decides whether to keep asking.
+   */
+  const renderStatesRef = useRef<Map<string, FeedRenderStatus>>(new Map())
+  /** One warning per mount: a refused poll repeats every 5s and must not become its own firehose. */
+  const loggedImageStatusFailureRef = useRef(false)
+  /**
+   * One toast per mount when the UNKNOWN budget is spent (ENG-475 review).
+   *
+   * A `rendering` row is never retired by this budget. An `unknown` one still is — and before this
+   * latch the card simply went quiet, which is Cause 5 of the ticket: giving up watching also erased
+   * the explanation. Same shape as `useInFlightRunWatcher`'s fifteen-minute toast.
+   */
+  const warnedUnknownBudgetRef = useRef(false)
+  /**
+   * A WORKSPACE SWITCH clears the budgets. Not a contradiction of KNOWN LIMIT 4, which refuses to
    * prune on absence from `items`: that is how a permanently stuck row buys itself fresh bursts by
    * scrolling out and back. This is a different boundary — different rows entirely.
    *
@@ -784,9 +865,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   useEffect(() => {
     awaitingAttemptsRef.current.clear()
     reviewEpochRef.current.clear()
+    renderStatesRef.current.clear()
+    warnedUnknownBudgetRef.current = false
+    loggedImageStatusFailureRef.current = false
   }, [workspace.id])
-  /** One warning per mount: a refused poll repeats every 5s and must not become its own firehose. */
-  const loggedImageStatusFailureRef = useRef(false)
   useEffect(() => {
     if (!awaitingImageIds) return
     const watched = awaitingImageIds.split(',').map((entry) => {
@@ -799,11 +881,20 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     const tick = async () => {
       const attempts = awaitingAttemptsRef.current
       const charged = watched
-        .filter((entry) => (attempts.get(entry.id) ?? 0) < AWAITING_IMAGE_MAX_POLLS)
-        // Age re-checked HERE, not only at render — review round 2, finding 3. Nothing re-renders
-        // a card whose images never land, so a row admitted at 19m59s would otherwise keep its full
-        // budget and poll to ~27 minutes of age, past the bound its own constant advertises.
-        .filter((entry) => serverNow() - entry.createdAtMs < AWAITING_IMAGE_MAX_AGE_MS)
+        /**
+         * THE BUDGET APPLIES ONLY WHILE THE STATE IS UNKNOWN (ENG-475).
+         *
+         * A row the route has told us is `rendering` is never charged and never retired: the server
+         * is reporting live work, and a client-side counter that overrules it recreates the exact
+         * bug this change removes — a healthy 20-minute render going quiet at ten.
+         *
+         * A row we know nothing about keeps a bound, because there we are still guessing. Terminal
+         * states (`failed`, `ready`) leave the pending set below and never reach here.
+         */
+        .filter((entry) => {
+          if (renderStatesRef.current.get(entry.id)?.state === 'rendering') return true
+          return (attempts.get(entry.id) ?? 0) < UNKNOWN_RENDER_MAX_POLLS
+        })
         .map((entry) => entry.id)
       // Already distinct: `awaitingImageIds` de-duplicates ABOVE its cap, which is what stops a
       // duplicate both consuming a watch slot and being charged twice. Round 7 collapsed them here
@@ -813,6 +904,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       const live = charged
       if (cancelled || live.length === 0) return
       for (const id of live) attempts.set(id, (attempts.get(id) ?? 0) + 1)
+      // Tell the operator when we stop guessing — not when a live `rendering` answer keeps us going.
+      for (const id of live) {
+        if (renderStatesRef.current.get(id)?.state === 'rendering') continue
+        if ((attempts.get(id) ?? 0) < UNKNOWN_RENDER_MAX_POLLS) continue
+        if (warnedUnknownBudgetRef.current) break
+        warnedUnknownBudgetRef.current = true
+        toast.error('Still waiting on images after 10 minutes — reload to check on it.')
+        break
+      }
 
       // Captured BEFORE the request, per id: a review decision on THIS card while the request is
       // in flight makes its review fields stale, whichever way the row happened to move. A decision
@@ -847,8 +947,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
         if (!res.ok) reportFailure(`HTTP ${res.status}`, res.status < 500)
         if (res.ok) {
-          const { ready } = (await res.json()) as {
+          const { ready, render } = (await res.json()) as {
             ready?: Record<string, FeedImageStatus | null>
+            render?: Record<string, FeedRenderStatus>
           }
           /**
            * A 200 WITHOUT `ready` IS A FAILURE, not an empty answer (review round 8, finding 1).
@@ -884,7 +985,52 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // attempts on a question that can never be answered (round 7, finding 6).
           const answered = new Set(Object.keys(ready))
           for (const id of live) {
-            if (!answered.has(id)) attempts.set(id, AWAITING_IMAGE_MAX_POLLS)
+            if (!answered.has(id)) {
+              attempts.set(id, UNKNOWN_RENDER_MAX_POLLS)
+              // Retired by STATE as well as by budget (ENG-475): the budget alone no longer stops a
+              // row the ref still calls `rendering`, and a row with no server record must not keep
+              // its old live state forever on the strength of one earlier answer.
+              renderStatesRef.current.delete(id)
+            }
+          }
+
+          /**
+           * The recorded render state, learned before anything is drawn or retired (ENG-475).
+           *
+           * Stored for EVERY answered id, including the ones whose pictures just landed: the ref is
+           * what the charge filter reads, so a stale `rendering` left behind would keep polling a
+           * finished row for the life of the mount.
+           *
+           * An absent `render` map is not an error the way an absent `ready` is. It is what a
+           * pre-ENG-475 route, or one whose auxiliary variant query failed, legitimately answers —
+           * and the fallback is the old bounded-guess behaviour, which is exactly right for a state
+           * we could not learn.
+           */
+          if (render) {
+            for (const [id, state] of Object.entries(render)) renderStatesRef.current.set(id, state)
+            // Patched onto the ITEM as well, because the ref cannot draw. This is what turns a grey
+            // card into "rendering 3 of 5" or "render failed" — and a `failed` state is also what
+            // takes the row out of `awaitingImageIds`, so retirement and the visible explanation
+            // arrive together rather than the card going quiet with nothing said.
+            setItems((prev) =>
+              prev.map((item) => {
+                const state = render[item.id]
+                if (!state) return item
+                // Compare the WHOLE answer, not just `.state`. Progress (`renderedSlides`) advances
+                // while status stays `rendering` — skipping on state alone froze the chip at
+                // "Drawing 0/5" for the life of the render (ENG-475 review F1).
+                const prev = item.renderState
+                if (
+                  prev &&
+                  prev.state === state.state &&
+                  prev.renderedSlides === state.renderedSlides &&
+                  prev.expectedSlides === state.expectedSlides
+                ) {
+                  return item
+                }
+                return { ...item, renderState: state }
+              }),
+            )
           }
           // Applied even if the effect was torn down mid-flight (review round 5, finding 3). The
           // set key changes for reasons unrelated to this request — another carousel appearing, a
@@ -996,7 +1142,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         onOpenChange={(open) => !open && setPublishingId(null)}
         contentOutputId={publishingId}
         workspaceId={workspace.id}
-        onPublished={() => {
+        onPublished={(nextStatus = 'published') => {
           // Through `applyReviewResult`, so this bumps the review epoch like every other local
           // decision. It was the ONE call site that wrote `reviewStatus` directly, which left an
           // in-flight image-status snapshot able to revert a just-published card to `approved`
@@ -1005,7 +1151,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // Reachable: `carouselRequiresQaEvidence` is false while `render_metadata.renderer` is
           // unset, which is exactly an imageless carousel, so one CAN be approved and published
           // before its pictures land.
-          if (publishingId) applyReviewResult(publishingId, 'published', undefined, { stampsReviewedAt: false })
+          if (publishingId) applyReviewResult(publishingId, nextStatus, undefined, { stampsReviewedAt: false })
           setPublishingId(null)
         }}
       />
@@ -1026,6 +1172,33 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       {rejectSheet}
       {publishDialog}
     </>
+  )
+
+  const listClass =
+    viewMode === 'grid'
+      ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3'
+      : 'space-y-3'
+
+  const renderCards = (list: FeedItem[]) => (
+    <div className={listClass}>
+      {list.map((item) => (
+        <ContentFeedItem
+          key={item.id}
+          item={item}
+          workspaceId={workspace.id}
+          fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
+          regulated={regulated}
+          onApprove={handleApprove}
+          onReject={handleReject}
+          onPublish={handlePublish}
+          onOpen={setOpenId}
+          isActioning={actioningId === item.id}
+          variant={viewMode}
+          onRetryGraphic={handleRetryGraphic}
+          isRetryingGraphic={retryingGraphicIds.has(item.id)}
+        />
+      ))}
+    </div>
   )
 
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
@@ -1113,30 +1286,24 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           </div>
         )}
 
-        <div
-          className={
-            viewMode === 'grid'
-              ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3'
-              : 'space-y-3'
-          }
-        >
-          {items.map((item) => (
-            <ContentFeedItem
-              key={item.id}
-              item={item}
-              workspaceId={workspace.id}
-              regulated={regulated}
-              onApprove={handleApprove}
-              onReject={handleReject}
-              onPublish={handlePublish}
-              onOpen={setOpenId}
-              isActioning={actioningId === item.id}
-              variant={viewMode}
-              onRetryGraphic={handleRetryGraphic}
-              isRetryingGraphic={retryingGraphicIds.has(item.id)}
-            />
-          ))}
-        </div>
+        {grouped ? (
+          <div className="space-y-6">
+            {mine.length > 0 && (
+              <section aria-label={`From this chat, ${mine.length}`}>
+                <FeedGroupHeading label="From this chat" count={mine.length} />
+                {renderCards(mine)}
+              </section>
+            )}
+            {rest.length > 0 && (
+              <section aria-label={`From other chats and automations, ${rest.length}`}>
+                <FeedGroupHeading label="From other chats and automations" count={rest.length} />
+                {renderCards(rest)}
+              </section>
+            )}
+          </div>
+        ) : (
+          renderCards(rest)
+        )}
 
         {loadingMore && (
           <div className="flex justify-center py-4">

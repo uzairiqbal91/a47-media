@@ -36,7 +36,7 @@ import type { StatusMarker } from '@/lib/clients/editorial-guideline-types'
  * brand-new `FieldControlKind` is introduced.
  *
  * Each render slot composes: label + `<StatusMarkerPill>` + control +
- * optional helper text. Hierarchy follows the design tokens and component contract surface tokens.
+ * optional helper text. Hierarchy follows the shared surface tokens.
  */
 export interface EditorialGuidelineFieldControlProps {
   section: SectionDescriptor

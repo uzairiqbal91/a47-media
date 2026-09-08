@@ -92,7 +92,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     resolveActor: vi.fn(async () => ({ ok: true as const })),
     buildSystemPrompt: vi.fn(async () => ({
       prompt: 'System prompt',
-      enabledTools: [] as const,
+      enabledTools: [],
     })),
     loadHistory: vi.fn(async () => []),
     loadPriorAttachments: vi.fn(async () => null),
@@ -452,8 +452,7 @@ describe('production agent turn', () => {
 
   it('skips preference nap when remember_desk_habit already handled this turn', async () => {
     const deps = runtime({
-      runAgentStream: vi.fn(async () => ({
-        messages: [
+      runAgentStream: streamReturning([
           { role: 'user' as const, content: 'can you remember that I like ice cream?' },
           {
             role: 'assistant' as const,
@@ -473,13 +472,11 @@ describe('production agent turn', () => {
                 type: 'tool-result' as const,
                 toolCallId: 'c1',
                 toolName: 'remember_desk_habit',
-                output: { kept: false },
+                output: { type: 'json' as const, value: { kept: false } },
               },
             ],
           },
-        ],
-        inputMessageCount: 1,
-      })),
+        ]),
     })
 
     await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({

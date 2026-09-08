@@ -33,8 +33,10 @@ vi.mock('@/lib/clients/lens-persistence', () => ({
   getMasterLensMarkdown: (...a: unknown[]) => getMasterLensMarkdown(...a),
 }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => fakeClient }))
+vi.mock('@/lib/lens/approved-lens', () => ({ resolveApprovedLensVersion: vi.fn() }))
 
 import { guidelineRegenWorkflow } from '../guideline-regen'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const LENS = '22222222-2222-4222-8222-222222222222'
@@ -178,13 +180,22 @@ beforeEach(() => {
 })
 
 describe('an onboarding workspace', () => {
-  it('regenerates and reviews, and does not promote (R29/KTD3)', async () => {
+  it('regenerates and does not promote (R29/KTD3)', async () => {
     await run({ savedFromLiveWorkspace: false })
 
     expect(markMasterDefinitive).not.toHaveBeenCalled()
     expect(regenerateEditorialGuideline).toHaveBeenCalledTimes(1)
-    expect(enqueueLensReview).toHaveBeenCalledTimes(1)
     expect(rows[0]).toMatchObject({ status: 'completed', lens_version_id: V1 })
+  })
+
+  it('ENG-477: does NOT start a review — a human asks for those now', async () => {
+    // This workflow ran a review after every rules rebuild. The onboarding chain rebuilds the rules
+    // from the FIRST generated lens (R14), so that put a review in front of an operator during
+    // onboarding for a document nobody had edited. It was the third of three triggers and the one
+    // that survived removing the two obvious ones.
+    await run({ savedFromLiveWorkspace: false })
+
+    expect(enqueueLensReview).not.toHaveBeenCalled()
   })
 
   it('regenerates from the version that was SAVED, not the resolver default', async () => {
@@ -283,6 +294,35 @@ describe('a burst of saves coalesces (KTD4)', () => {
     expect(calls).toBe(2)
     expect(rows).toHaveLength(2)
     expect(rows.every((r) => r.status === 'completed')).toBe(true)
+  })
+
+  it('ENG-481 round 2: on a LIVE workspace the trailing pass rebuilds from the PROMOTED version, never a held draft', async () => {
+    // The current version can now be a draft waiting for the lens review. Rebuilding the rules
+    // from it would hand the writer rules for a voice it does not read.
+    vi.mocked(resolveApprovedLensVersion).mockResolvedValue({
+      outcome: 'definitive',
+      version: { id: V1, version_number: 1 },
+    } as never)
+    let inFlight: (() => void) | null = null
+    const firstPass = new Promise<void>((resolve) => {
+      inFlight = resolve
+    })
+    let calls = 0
+    regenerateEditorialGuideline.mockImplementation(async () => {
+      calls += 1
+      if (calls === 1) await firstPass
+      return { status: 'ok', guidelineId: 'g', versionId: 'v', versionNumber: calls, payload: {}, carriedFields: [] }
+    })
+
+    const first = run({ versionId: V1, savedFromLiveWorkspace: true })
+    await Promise.resolve()
+    await run({ versionId: V9, savedFromLiveWorkspace: true })
+    inFlight!()
+    await first
+
+    // The current version (V9, per the lens-persistence mock) is NOT what the trailing pass used.
+    expect(rows.map((r) => r.lens_version_id)).toEqual([V1, V1])
+    expect(resolveApprovedLensVersion).toHaveBeenCalled()
   })
 
   it('the trailing pass regenerates from the CURRENT lens, not its own stale input', async () => {
@@ -391,14 +431,16 @@ describe('failures are recorded, never thrown', () => {
     expect(rows[0]).toMatchObject({ status: 'failed', failure_reason: 'connection reset' })
   })
 
-  it('still runs the advisory review after a failed regeneration', async () => {
-    // The review reads the LENS, not the rulebook. A rulebook that failed to rebuild is no reason
-    // to withhold findings about the voice the operator just wrote.
+  it('ENG-477: starts no review after a failed regeneration either', async () => {
+    // This asserted the opposite, and the reasoning was sound as far as it went: the review reads
+    // the LENS, not the rulebook, so a failed rebuild was no reason to withhold findings about the
+    // voice. What it missed is that a review here was never asked for by anyone — and on the
+    // onboarding path the "voice the operator just wrote" was a voice the generator just wrote.
     regenerateEditorialGuideline.mockResolvedValue({ status: 'ai_error', message: 'upstream 503' })
 
     await run()
 
-    expect(enqueueLensReview).toHaveBeenCalledTimes(1)
+    expect(enqueueLensReview).not.toHaveBeenCalled()
   })
 })
 

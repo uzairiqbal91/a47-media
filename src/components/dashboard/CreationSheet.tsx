@@ -73,17 +73,21 @@ export function CreationSheet({
 
   return (
     <>
-      {/* The right corner below `lg`; the help bubble moved left to make room (U3).
-          `z-[25]` is the design tokens and component contract's floating-indicator rung — above content, below
-          the sheet it opens. */}
+      {/* Full-width phone action above the tab bar. `z-[25]` is the
+          floating-indicator rung — above content, below the sheet it opens. */}
       <button
         type="button"
         onClick={() => onOpenChange(true)}
         aria-label={triggerLabel}
-        className="fixed right-4 bottom-6 above-mobile-nav z-[25] flex h-14 min-h-[44px] items-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-primary/90 lg:hidden"
+        className="fixed inset-x-4 above-mobile-nav z-[25] flex h-14 min-h-[44px] items-center justify-center rounded-xl border border-primary bg-primary px-14 text-base font-semibold text-primary-foreground transition-colors hover:bg-primary/90 lg:hidden"
       >
-        <Plus className="h-5 w-5" aria-hidden="true" />
-        <span>Create</span>
+        <span>{triggerLabel}</span>
+        <span
+          className="absolute right-3 flex h-9 w-9 items-center justify-center rounded-full bg-primary-foreground text-primary"
+          aria-hidden="true"
+        >
+          <Plus className="h-5 w-5" />
+        </span>
       </button>
 
       <BottomSheet

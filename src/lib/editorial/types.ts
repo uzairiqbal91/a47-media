@@ -1,0 +1,1171 @@
+import { z } from 'zod'
+
+/**
+ * ENG-531 (ENG-529 U1) — the daily editorial routine's vocabulary, in one pure module.
+ *
+ * ── Why this file has exactly one import ──
+ * Seven other units read these names: the morning run (U2), the card (U3), the execution and
+ * deadline sweep (U4/U6), the setup interview (U7), the weekly review (U8). Some of those live in
+ * cron routes, some in React components, and the tool registry's static import graph is bundled for
+ * a runtime with NO Node.js modules. A single `node:*` edge reaching this file would break a deploy
+ * that `tsc --noEmit` and `vitest` both call green (see `workflow-safe-registry.test.ts`). So: zod
+ * and nothing else, ever. No Supabase client, no `@/lib/...` import, no `fs`, no `Date` helpers from
+ * elsewhere.
+ *
+ * ── What is authoritative here and what is not ──
+ * The DATABASE is authoritative for the status enums — every one of them is a CHECK constraint in
+ * `20260905_01_editorial_routines.sql`. These const arrays exist so TypeScript, the card's dropdowns
+ * and the morning run's structured-output schema all read the SAME list, rather than three
+ * hand-typed copies that drift. If you add a value here you must add it to the migration in the
+ * same change, or the write fails at 23514 with a message nobody reads.
+ *
+ * `daily_plan_events.event_type` is the deliberate exception: it has no CHECK, because later units
+ * add event kinds and a migration per new kind of thing that can happen to a plan is a bad trade.
+ * {@link PLAN_EVENT_TYPES} is therefore the vocabulary's only written-down form, and
+ * {@link planEventTypeSchema} accepts an unlisted string rather than refusing it.
+ */
+
+// ─── The tables this unit owns ───────────────────────────────────────────────────────────────────
+
+/**
+ * Every table created by `20260905_01_editorial_routines.sql`.
+ *
+ * Written down because the RLS posture on all six is identical and must STAY identical: one SELECT
+ * policy for creator-or-staff, no write policy, and `REVOKE ALL … FROM anon, authenticated` on top
+ * (RLS does not police TRUNCATE). `__tests__/migration-source.test.ts` walks this list against the
+ * migration text, so a seventh table added to the file without its policy fails a test rather than
+ * shipping a client-readable audit trail.
+ */
+export const EDITORIAL_TABLES = [
+  'editorial_routines',
+  'daily_plans',
+  'daily_plan_items',
+  'daily_plan_events',
+  'editorial_routine_runs',
+  'editorial_weekly_reviews',
+  'editorial_routine_events',
+] as const
+export type EditorialTable = (typeof EDITORIAL_TABLES)[number]
+
+/**
+ * ENG-560 — what can appear in `editorial_routine_events.event_type`.
+ *
+ * The column has no CHECK, deliberately (see the migration header), so THIS is the vocabulary. A
+ * value written that is not in this list will store fine and render as nothing, which is the cost
+ * of the choice and the reason the list is here rather than in a comment.
+ *
+ * `routine_created` carries no `field`: the whole row is new, and one event per column would be
+ * twenty lines of "was nothing, now is 08:30" the first time a client ever saves.
+ */
+export const ROUTINE_EVENT_TYPES = [
+  'routine_created',
+  'setting_changed',
+  'routine_reset',
+] as const
+export type RoutineEventType = (typeof ROUTINE_EVENT_TYPES)[number]
+
+/**
+ * Who changed a setting.
+ *
+ * No `silence` member, unlike `EVENT_ACTOR_KINDS`. The 11:00 sweep confirms plans; it never edits a
+ * routine's settings. Offering the value would invite a write that claims something impossible.
+ */
+export const ROUTINE_EVENT_ACTOR_KINDS = ['human', 'system'] as const
+export type RoutineEventActorKind = (typeof ROUTINE_EVENT_ACTOR_KINDS)[number]
+
+/**
+ * The routine's jsonb columns that are MERGED on write rather than replaced.
+ *
+ * ⚠ Every other jsonb/array column is REPLACED WHOLESALE — `cleared_footage_accounts` above all,
+ * which is the §8 licence record. That asymmetry is deliberate (removing a lapsed permission has to
+ * be expressible) and it is why `routine-history.ts` diffs these two per key and the rest whole.
+ *
+ * Lives here rather than in `routine-store.ts` because two modules now depend on the same fact, and
+ * a second copy would let the writer and the history disagree about what a merge is.
+ */
+export const MERGED_JSONB_COLUMNS = ['format_preferences', 'off_limits'] as const
+export type MergedJsonbColumn = (typeof MERGED_JSONB_COLUMNS)[number]
+
+// ─── Status enums ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A routine's own lifecycle.
+ *
+ * `paused` is §7's first cheap protection: it makes "I'm away this week" and "I did not open the
+ * card" different states, which matters because the second one PUBLISHES and the first one must not.
+ * `archived` is terminal — a routine is never un-archived, a new one is made.
+ */
+export const ROUTINE_STATUSES = ['active', 'paused', 'archived'] as const
+export type RoutineStatus = (typeof ROUTINE_STATUSES)[number]
+export const routineStatusSchema = z.enum(ROUTINE_STATUSES)
+
+/**
+ * A day's plan.
+ *
+ * `empty` and `failed` are NOT the same outcome and must never be collapsed: `empty` is a thin day,
+ * which the playbook calls a real result ("a routine that must fill three slots daily will
+ * eventually pad"), while `failed` means the morning run broke and nobody was told what today's
+ * plan was. The card says something different for each.
+ */
+export const PLAN_STATUSES = [
+  'planning',
+  'proposed',
+  'confirmed',
+  'executing',
+  'completed',
+  'cancelled',
+  'empty',
+  'failed',
+] as const
+export type PlanStatus = (typeof PLAN_STATUSES)[number]
+export const planStatusSchema = z.enum(PLAN_STATUSES)
+
+/**
+ * Plan statuses from which nothing further happens. Cancellation and the sweeps skip these.
+ *
+ * Derived here rather than retyped at each call site: `cancelUnexecutedItems` builds its PostgREST
+ * `not.in` list from this array, so a ninth status added above cannot be silently omitted from the
+ * predicate that decides whether a day can still be stopped.
+ */
+export const TERMINAL_PLAN_STATUSES: readonly PlanStatus[] = Object.freeze([
+  'completed',
+  'cancelled',
+  'empty',
+  'failed',
+])
+
+/**
+ * Backups the card offers per day — ENG-555, raised from 2.
+ *
+ * Andre, 2026-09-07: "for swap content, we need at least 5 swap content. the current one is way to
+ * few." Five is a TARGET, never a floor: a backup is drawn only from stories that cleared gates
+ * G1-G6, so a day with three safe stories offers three and says so. Filling to five out of the
+ * rejected pile would offer a client a story the run itself refused.
+ *
+ * Lives here rather than in `morning-prompt.ts` because the CARD needs the same number to say "only
+ * 3 cleared the bar today", and a display copy of a number the pipeline enforces is the shape that
+ * ends up telling a client one thing while the run does another.
+ */
+export const MAX_BACKUPS = 5
+
+/** Which list on the card an item sits in. */
+export const ITEM_KINDS = ['pick', 'backup', 'rejected', 'parked'] as const
+export type ItemKind = (typeof ITEM_KINDS)[number]
+export const itemKindSchema = z.enum(ITEM_KINDS)
+
+/**
+ * The client's answer to one pick. NULL — not a fourth value — means "not answered", and
+ * confirmation treats it as `keep`, because §8a's whole argument is that the default is ACTION.
+ */
+export const ITEM_DECISIONS = ['keep', 'swap', 'drop'] as const
+export type ItemDecision = (typeof ITEM_DECISIONS)[number]
+export const itemDecisionSchema = z.enum(ITEM_DECISIONS)
+
+/**
+ * How far a piece has got.
+ *
+ * `held` is the one that carries product meaning rather than progress: a piece is held when it was
+ * effective but must not go out unattended (a risk flag on a silence confirm, or the silence cap),
+ * and the client is TOLD it was held. It is not a failure and it is not a cancellation — a human
+ * can still take it forward.
+ */
+export const ITEM_EXECUTION_STATUSES = [
+  'pending',
+  'held',
+  'queued',
+  'making',
+  'made',
+  'scheduled',
+  'publishing',
+  'published',
+  'failed',
+  'cancelled',
+] as const
+export type ItemExecutionStatus = (typeof ITEM_EXECUTION_STATUSES)[number]
+export const itemExecutionStatusSchema = z.enum(ITEM_EXECUTION_STATUSES)
+
+/** Execution states from which nothing further happens. The sweep skips these; so does cancellation. */
+export const TERMINAL_EXECUTION_STATUSES: readonly ItemExecutionStatus[] = Object.freeze([
+  'published',
+  'failed',
+  'cancelled',
+])
+
+/**
+ * Execution states in which an EXTERNAL EFFECT IS ALREADY OUT and its outcome is not ours to decide.
+ *
+ * Just `publishing` today. A piece in that state has been handed to Post for Me: the row was claimed
+ * by `try_claim_post_upload` and `createPost` may already have been called, so the post may be live
+ * on the client's account this second. Recording it as `cancelled` would be a FALSE RECORD — the
+ * card would say the piece was stopped while their followers were looking at it — and it would also
+ * strand the submission, because settlement only ever looks at `publishing` rows.
+ *
+ * Not terminal: it is going somewhere, and `runPublishSettlement` is what finishes it. That is the
+ * whole distinction — "nothing more will happen" versus "something is already happening and only the
+ * provider can say what".
+ */
+export const IN_FLIGHT_EXECUTION_STATUSES: readonly ItemExecutionStatus[] = Object.freeze([
+  'publishing',
+])
+
+/**
+ * The states a pause, an archive or a drop may NOT move an item out of.
+ *
+ * ONE list, derived from the two above rather than retyped, because a state added to either must
+ * reach the predicate that decides whether a day can still be stopped. `cancelUnexecutedItems`
+ * builds its PostgREST `not.in` from exactly this.
+ */
+export const UNCANCELLABLE_EXECUTION_STATUSES: readonly ItemExecutionStatus[] = Object.freeze([
+  ...TERMINAL_EXECUTION_STATUSES,
+  ...IN_FLIGHT_EXECUTION_STATUSES,
+])
+
+/** The playbook's four content buckets. */
+export const ITEM_BUCKETS = ['daily_brief', 'gcc_hustle', 'global_footprint', 'local_flavor'] as const
+export type ItemBucket = (typeof ITEM_BUCKETS)[number]
+export const itemBucketSchema = z.enum(ITEM_BUCKETS)
+
+/**
+ * The formats a pick may be planned as.
+ *
+ * Format is a DECISION the plan records, not a setting and not the model's mood: a plan that said
+ * `clip_reel` and delivered a carousel is a silent failure of D12's whole premise, which is why
+ * `format_delivered` is stored beside it rather than assumed equal.
+ */
+export const ITEM_FORMATS = ['carousel', 'single_card', 'clip_reel', 'video_brief'] as const
+export type ItemFormat = (typeof ITEM_FORMATS)[number]
+export const itemFormatSchema = z.enum(ITEM_FORMATS)
+
+/** Who caused an event. `silence` is its own actor and must never be folded into `system`. */
+export const EVENT_ACTOR_KINDS = ['human', 'system', 'silence'] as const
+export type EventActorKind = (typeof EVENT_ACTOR_KINDS)[number]
+export const eventActorKindSchema = z.enum(EVENT_ACTOR_KINDS)
+
+/** How a plan's decisions were locked in. */
+export const CONFIRMATION_KINDS = ['human', 'silence'] as const
+export type ConfirmationKind = (typeof CONFIRMATION_KINDS)[number]
+export const confirmationKindSchema = z.enum(CONFIRMATION_KINDS)
+
+/** What a routine's cron was doing. One row per run in `editorial_routine_runs`. */
+export const ROUTINE_RUN_KINDS = [
+  'morning',
+  'execution',
+  'deadline_sweep',
+  'publish',
+  'weekly_review',
+] as const
+export type RoutineRunKind = (typeof ROUTINE_RUN_KINDS)[number]
+export const routineRunKindSchema = z.enum(ROUTINE_RUN_KINDS)
+
+export const ROUTINE_RUN_STATUSES = ['running', 'succeeded', 'failed', 'skipped'] as const
+export type RoutineRunStatus = (typeof ROUTINE_RUN_STATUSES)[number]
+export const routineRunStatusSchema = z.enum(ROUTINE_RUN_STATUSES)
+
+/**
+ * The event vocabulary. Written down here because the column has no CHECK — see the file docblock.
+ * `planEventTypeSchema` accepts any non-empty string so a later unit can add a kind without a
+ * migration; this list is what the card and the weekly review know how to render.
+ */
+export const PLAN_EVENT_TYPES = [
+  'proposed',
+  /** A thin day: the morning run ran and found nothing worth proposing. NOT a failure. */
+  'empty',
+  /** The morning run itself broke, or the reaper found it stuck in `planning`. */
+  'failed',
+  'decision_set',
+  'confirmed_human',
+  'confirmed_silence',
+  'held',
+  'execution_queued',
+  /** ENG-534: the execution sweep started making this piece (an agent turn, or the compositor). */
+  'making',
+  'made',
+  /**
+   * ENG-534: the piece was made in a DIFFERENT format from the one the plan proposed, and the swap
+   * is recorded rather than silent. Today that is only `clip_reel` → `carousel` when the compositor
+   * could not use the footage; the payload carries the stage and the reason in plain words.
+   */
+  'format_fallback',
+  /**
+   * ENG-552 item 5: the piece is the RIGHT SHAPE but a different length from the one the plan asked
+   * for — a carousel of five where six was requested.
+   *
+   * Deliberately not a `format_mismatch`, which FAILS the item. A rendered carousel one slide short
+   * is work that is basically fine, and destroying it would be a worse answer than the divergence
+   * it punishes. Andre's call, 2026-09-07: record it, do not fail it.
+   *
+   * A separate event type rather than a payload flag on `format_fallback`, because that one means
+   * "we made a different KIND of thing" and its notification tells a client their reel became a
+   * carousel. This one changes nothing a client needs to act on.
+   */
+  'slide_count_divergence',
+  'format_mismatch',
+  /**
+   * ENG-534: `content_outputs.review_status` was stamped `approved` from the decision ALREADY on
+   * the plan row (a human tap, or the 11:00 silence deadline). The payload records which, and
+   * whether the piece was auto-approved — this is the audit trail for the D5 reversal.
+   */
+  'approved_from_plan',
+  /** ENG-534: the agent turn or the compositor failed, or the reaper found the piece stuck. */
+  'execution_failed',
+  'scheduled',
+  /** ENG-534: handed to the publisher at its slot time; settlement decides published vs failed. */
+  'publish_dispatched',
+  'published',
+  'publish_failed',
+  /**
+   * ENG-534: a submission has been in flight far longer than it should be. Observed, not failed.
+   *
+   * ⚠ Written ONLY when the client has been told. `publish-settlement.ts` reads its own presence as
+   * the "already notified" marker, so a second writer using this type for something else would
+   * silence the notice it exists to send.
+   */
+  'publish_stalled',
+  /** ENG-534: a piece was returned to `made` because nothing was ever actually submitted. */
+  'publish_reset',
+  /** ENG-534: every effective piece on the plan reached a terminal state. */
+  'completed',
+  'cancelled',
+  'footage_supplied',
+  'paused',
+  'resumed',
+] as const
+export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
+export type PlanEventType = KnownPlanEventType | (string & {})
+export const planEventTypeSchema = z.string().min(1).max(64)
+
+/**
+ * The reasons a piece is held rather than queued. Stored in `held_reason`, shown on the card.
+ *
+ * ── `held` is not `failed` ──
+ * Every reason here describes a piece that is FINE and is waiting for a person. The card says so,
+ * and a human can still take it forward from the workspace. A reason that means "this piece is
+ * broken" belongs in `failure_reason`, not here — see {@link FAILURE_REASONS}.
+ *
+ * ⚠ THE SINGLE LIST. `daily_plan_items.held_reason` has no CHECK constraint, so nothing in the
+ * database will refuse a code that is not written down here. The card's label map
+ * (`HELD_REASON_SENTENCES` in `src/components/workspace/today/today-copy.ts`) is keyed on these
+ * strings and falls back to `Held: <code>` for one it does not know — which is legible but is not
+ * the product. Add a code here and a sentence there in the same change.
+ */
+export const HELD_REASONS = {
+  /** §7's narrowing: the agent flagged a risk and nobody answered, so it does not go out unread. */
+  riskFlaggedOnSilence: 'risk_flagged_on_silence',
+  /** §7's hard daily cap: silence may not publish more than the routine's `silence_cap`. */
+  silenceCap: 'silence_cap',
+  /**
+   * ENG-534. A produced video brief is a hand-off, not a generation: nothing in this system makes
+   * one unattended, so the plan writes the brief onto the item and waits for a person.
+   */
+  videoBriefForHuman: 'video_brief_for_human',
+  /** ENG-534. The slot came round and the workspace has no connected Instagram account. */
+  noConnection: 'no_connection',
+  /**
+   * ENG-534. A regulated client's piece needs an INDEPENDENT human approver through the compliance
+   * gate. The routine never waives that: the recorded plan decision authorises publishing, not
+   * compliance approval, so the piece stops here and the client is told it is waiting.
+   */
+  complianceApprovalRequired: 'compliance_approval_required',
+  /** ENG-534. The routine's `publish_enabled` is off — pieces are made but nothing goes out. */
+  publishingDisabled: 'publishing_disabled',
+  /**
+   * ENG-534. The connected-account lookup matched MORE than one row. "We could not tell" is not
+   * "not connected", and an unattended publisher must not guess which account a client meant.
+   */
+  connectionAmbiguous: 'connection_ambiguous',
+} as const
+export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
+
+/**
+ * The machine-readable prefixes `daily_plan_items.failure_reason` carries (ENG-534).
+ *
+ * The column is free text and what the client reads is the PLAIN SENTENCE after the prefix — these
+ * exist so the weekly review (U8) and an operator grepping production can group failures without
+ * parsing English. Written as a prefix rather than a second column because a failure's sentence and
+ * its class are the same fact, and a column nobody writes is a column that lies.
+ */
+export const FAILURE_REASONS = {
+  /** The piece was made in a format the plan did not ask for. Never a quiet substitution. */
+  formatMismatch: 'format_mismatch',
+  /** The agent turn reached a terminal failure. The task's own reason follows the prefix. */
+  agentFailed: 'agent_failed',
+  /** The agent turn was cancelled — by a person, or by the runtime's reconciler. */
+  agentCancelled: 'agent_cancelled',
+  /** The turn said it succeeded but no content output could be found for it. */
+  outputMissing: 'output_missing',
+  /** The piece sat in `making` with no live agent turn behind it. The reaper closed it. */
+  staleMaking: 'stale_making',
+  /**
+   * The pick carried no usable source URL, so there is nothing to research.
+   *
+   * A hard stop, never a search: "the writer, stored sources and claim gate must share one
+   * source-selection result", and an execution run that went looking for its own sources would be
+   * writing a piece from material the client's card never showed them.
+   */
+  noSources: 'no_sources',
+  /**
+   * The ENG-197 carousel QA gate refused: a slide did not render, or the render was never verified.
+   *
+   * SEPARATE from `format_mismatch` on purpose. "You made the wrong shape" and "the slides did not
+   * render" have different remedies, and one code for both would tell a client their carousel was
+   * the wrong format when what actually happened is that a render failed.
+   */
+  carouselQa: 'carousel_qa',
+  /** A publish gate refused the piece. The gate's own sentence follows the prefix. */
+  publishRefused: 'publish_refused',
+  /** Post for Me settled the submission as failed. The provider's message follows the prefix. */
+  publishFailed: 'publish_failed',
+  /** The compositor and the carousel fallback both failed. */
+  clipReelFailed: 'clip_reel_failed',
+} as const
+export type FailureReasonCode = (typeof FAILURE_REASONS)[keyof typeof FAILURE_REASONS]
+
+/**
+ * `<code>: <plain sentence>` — the one spelling of a failure reason.
+ *
+ * A helper rather than a template literal at each call site: eight call sites writing
+ * `` `${code}: ${reason}` `` is eight chances to write `${code} - ${reason}` instead, and the
+ * weekly review's grouping is a prefix match.
+ */
+export function failureReason(code: FailureReasonCode, detail: string): string {
+  const trimmed = detail.trim().replace(/\s+/g, ' ')
+  return trimmed ? `${code}: ${trimmed}` : code
+}
+
+const FAILURE_CODE_VALUES: readonly string[] = Object.freeze(Object.values(FAILURE_REASONS))
+
+/**
+ * The half of {@link failureReason} a PERSON reads: the sentence, with the code taken off.
+ *
+ * The pair lives here rather than in the card so the writer and the reader cannot drift. The code is
+ * on the row because U8's weekly review and an operator grepping production both need to group
+ * failures without parsing English — but "publish_refused: Instagram is not connected" is not a
+ * sentence to show a client, and a card that printed it would be leaking a database column into a
+ * conversation.
+ *
+ * A reason with no recognised prefix is returned unchanged: rows written before this convention, and
+ * rows written by the pause path (`cancelUnexecutedItems` stores a plain reason), are already plain
+ * English and must not be mangled by a split on the first colon.
+ */
+export function failureDetail(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return ''
+  const separator = trimmed.indexOf(': ')
+  if (separator <= 0) return trimmed
+  const code = trimmed.slice(0, separator)
+  if (!FAILURE_CODE_VALUES.includes(code)) return trimmed
+  return trimmed.slice(separator + 2).trim() || trimmed
+}
+
+// ─── The four new notification types ─────────────────────────────────────────────────────────────
+
+/**
+ * Widened into `notifications_type_check` by `20260905_01_editorial_routines.sql`. `notifyRoutine`
+ * is best-effort and swallows its own errors, so a type missing from that CHECK would mean the card
+ * silently notifies nobody — these two lists must be changed together.
+ */
+export const EDITORIAL_NOTIFICATION_TYPES = [
+  'morning_card_ready',
+  'morning_card_confirmed',
+  'morning_card_held',
+  'weekly_review_ready',
+] as const
+export type EditorialNotificationType = (typeof EDITORIAL_NOTIFICATION_TYPES)[number]
+export const editorialNotificationTypeSchema = z.enum(EDITORIAL_NOTIFICATION_TYPES)
+
+// ─── jsonb column shapes ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * `editorial_routines.format_preferences`.
+ *
+ * D12: prefer a short clip reel whenever usable footage exists, measured at roughly 100x a
+ * carousel's reach on this account. Everything else is a cap or a floor the morning run applies
+ * when it chooses a format.
+ */
+const FORMAT_PREFERENCE_FIELDS = {
+  prefer_clip_reel: z.boolean(),
+  /** Slides a carousel may run to. The renderer's practical range is 1-10, default 7. */
+  max_carousel_slides: z.number().int().min(1).max(10),
+  min_carousel_slides: z.number().int().min(1).max(10),
+  /** Off until U4v's compositor ships; a plan may still PROPOSE `video_brief` as a human hand-off. */
+  allow_video_brief: z.boolean(),
+} as const
+
+export const formatPreferencesSchema = z.object({
+  prefer_clip_reel: FORMAT_PREFERENCE_FIELDS.prefer_clip_reel.default(true),
+  max_carousel_slides: FORMAT_PREFERENCE_FIELDS.max_carousel_slides.optional(),
+  min_carousel_slides: FORMAT_PREFERENCE_FIELDS.min_carousel_slides.optional(),
+  allow_video_brief: FORMAT_PREFERENCE_FIELDS.allow_video_brief.optional(),
+})
+export type FormatPreferences = z.infer<typeof formatPreferencesSchema>
+
+/**
+ * The PATCH form, built from the same field list with every default stripped.
+ *
+ * ⚠ Why this exists: `formatPreferencesSchema.parse({ max_carousel_slides: 5 })` returns
+ * `{ prefer_clip_reel: true, max_carousel_slides: 5 }` — the default is INJECTED. Sending that as a
+ * patch would silently re-enable the clip-reel preference for a client who had turned it off, and
+ * the request would look like it only touched the slide count.
+ */
+export const formatPreferencesPatchSchema = z.object(
+  Object.fromEntries(
+    Object.entries(FORMAT_PREFERENCE_FIELDS).map(([key, field]) => [key, field.optional()]),
+  ) as { [K in keyof typeof FORMAT_PREFERENCE_FIELDS]: z.ZodOptional<(typeof FORMAT_PREFERENCE_FIELDS)[K]> },
+)
+export type FormatPreferencesPatch = z.infer<typeof formatPreferencesPatchSchema>
+
+/**
+ * D9's four topic classes. ONE list: the schema below, the patch schema, `ROUTINE_DEFAULTS` and any
+ * UI that renders one toggle each are all built from this array, so a fifth class cannot arrive in
+ * the schema and be missing from the defaults.
+ */
+export const OFF_LIMITS_KEYS = [
+  'war_conflict',
+  'politics_elections',
+  'religion_beyond_practical',
+  'private_individuals_crime',
+] as const
+export type OffLimitsKey = (typeof OFF_LIMITS_KEYS)[number]
+
+function offLimitsShape<T extends z.ZodTypeAny>(field: () => T): Record<OffLimitsKey, T> {
+  return Object.fromEntries(OFF_LIMITS_KEYS.map((key) => [key, field()])) as Record<OffLimitsKey, T>
+}
+
+/**
+ * `editorial_routines.off_limits` — all four classes TRUE (i.e. off limits) by default.
+ *
+ * True means "do not cover this", and the default matters: an empty object arriving from an older
+ * row must mean "all four on", never "nothing is off limits". U7 mirrors these into the editorial
+ * guideline's `banned_beats` as lines prefixed `Routine off-limits:` so the writer sees them, but
+ * this object is what the morning run's gates read.
+ */
+export const offLimitsSchema = z.object(offLimitsShape(() => z.boolean().default(true)))
+export type OffLimits = z.infer<typeof offLimitsSchema>
+
+/**
+ * The PATCH form: no defaults, so toggling one class cannot re-assert the other three.
+ * `applyPatch` shallow-merges the result onto the stored object.
+ */
+export const offLimitsPatchSchema = z.object(offLimitsShape(() => z.boolean().optional()))
+export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
+
+/**
+ * One entry in `editorial_routines.cleared_footage_accounts`.
+ *
+ * §8: the playbook's hard limit is "never use a clip without a recorded licence or permission".
+ * `permission_note` is where that record lives, and `added_by`/`added_at` are who claimed it and
+ * when. An account NOT on this list is a human decision, never an automatic fetch.
+ */
+export const clearedFootageAccountSchema = z.object({
+  platform: z.literal('instagram'),
+  handle: z.string().min(1).max(200),
+  permission_note: z.string().max(2000).optional(),
+  /**
+   * ENG-557 — we may READ this account's posts to steer the day's picks.
+   *
+   * No permission is needed for this and none is claimed: reading what a public account published
+   * is not republishing it, and a post read this way reaches the model as a LEAD, which
+   * `morning-pack.ts` keeps structurally incapable of becoming a source.
+   *
+   * Defaults TRUE so that every entry written before this existed keeps working. Those entries were
+   * added as footage accounts, which means somebody already decided this account is worth watching.
+   */
+  read_for_ideas: z.boolean().default(true),
+  /**
+   * ENG-557 — we may CUT this account's video into a reel. The §8 licence claim.
+   *
+   * Defaults TRUE for the same backward-compatibility reason, and the direction is safe only
+   * because of what the list used to mean: before this change, being on it WAS clip clearance, and
+   * every stored entry carries a `permission_note` because the route has always required one.
+   * Defaulting to false would revoke licences nobody revoked.
+   *
+   * ⚠ `isClearedFootageAccount` now requires this. An account ticked for reading only is NOT clip
+   * clearance, and treating the list as undifferentiated is the whole hazard of merging the two.
+   */
+  clips_allowed: z.boolean().default(true),
+  added_by: z.string().uuid().nullish(),
+  added_at: z.string().optional(),
+})
+export type ClearedFootageAccount = z.infer<typeof clearedFootageAccountSchema>
+
+export const clearedFootageAccountsSchema = z.array(clearedFootageAccountSchema)
+
+/**
+ * The PATCH form. Identical to the schema above — the element carries no `.default()`, so there is
+ * nothing for a partial write to inject — and named separately so the patch schema reads the same
+ * way for all three jsonb columns.
+ *
+ * Unlike `format_preferences` and `off_limits` this list is REPLACED wholesale rather than merged.
+ * A merge has no correct meaning here: removing an account whose permission lapsed has to be
+ * expressible, and a merge can only ever add.
+ */
+export const clearedFootageAccountsPatchSchema = clearedFootageAccountsSchema
+
+/**
+ * `daily_plans.context` — what the morning run saw, so a card's picks can be argued with afterwards.
+ *
+ * Every field is optional and unknown keys are kept: this is a RECORD, and a run that could only
+ * establish half of it must still be able to write what it had. The costs are here because nobody
+ * has priced a routine-day (§11 Q1/Q7) and the trending scan charges even for an empty result.
+ */
+export const planScanSummarySchema = z.object({
+  platform: z.string().min(1).max(40),
+  /**
+   * The platform's own display label, recorded rather than re-derived — ENG-556.
+   *
+   * The card cannot import `SCAN_PLATFORM_SPECS` (that module reaches OpenRouter and `node:crypto`),
+   * and title-casing the key on the client produced "Tiktok" and "Linkedin" beside the spec's own
+   * correct labels in the same block. Optional because plans written before this exist.
+   */
+  platform_label: z.string().min(1).max(60).optional(),
+  status: z.string().min(1).max(60),
+  topics_found: z.number().int().min(0).optional(),
+  note: z.string().max(2000).optional(),
+})
+export type PlanScanSummary = z.infer<typeof planScanSummarySchema>
+
+export const planContextSchema = z
+  .object({
+    weekday: z.string().max(20).optional(),
+    is_weekend: z.boolean().optional(),
+    holiday_note: z.string().max(500).optional(),
+    yesterday_summary: z.string().max(4000).optional(),
+    scan_summaries: z.array(planScanSummarySchema).optional(),
+    candidate_count: z.number().int().min(0).optional(),
+    feed_article_count: z.number().int().min(0).optional(),
+    model: z.string().max(200).optional(),
+    credits_charged: z.number().min(0).optional(),
+    vendor_cost_usd: z.number().min(0).optional(),
+  })
+  .loose()
+export type PlanContext = z.infer<typeof planContextSchema>
+
+/**
+ * One entry in `daily_plan_items.sources`.
+ *
+ * ⚠ NEVER a social host. A trending-scan result is a LEAD, and the guarantee that a lead can never
+ * become a source is mechanical — those hosts sit on `SOCIAL_HOST_SUFFIXES`, which marks a host as
+ * less trusted rather than more. `feed_article_id` points back into the real ingestion when the
+ * candidate came from a client feed rather than from research.
+ */
+export const planSourceSchema = z.object({
+  title: z.string().min(1).max(500),
+  url: z.string().min(1).max(2000),
+  publisher: z.string().max(200).nullish(),
+  published_at: z.string().nullish(),
+  feed_article_id: z.string().uuid().nullish(),
+})
+export type PlanSource = z.infer<typeof planSourceSchema>
+
+export const planSourcesSchema = z.array(planSourceSchema)
+
+/**
+ * `daily_plan_items.scores` — the playbook's P1..P7 tests.
+ *
+ * Audit only: nothing branches on these, because the card shows a REASON in the team's own language
+ * and a client has to be able to disagree with a reason. Scores that drove the pick would be a
+ * different product.
+ */
+export const planScoresSchema = z
+  .object({
+    p1: z.number().nullish(),
+    p2: z.number().nullish(),
+    p3: z.number().nullish(),
+    p4: z.number().nullish(),
+    p5: z.number().nullish(),
+    p6: z.number().nullish(),
+    p7: z.number().nullish(),
+    total: z.number().nullish(),
+  })
+  .loose()
+export type PlanScores = z.infer<typeof planScoresSchema>
+
+/**
+ * The footage half of `daily_plan_items.material`.
+ *
+ *   none         no clip is wanted or none was looked for
+ *   candidate    an account/post was identified but nothing fetched yet
+ *   fetched      a clip was pulled from a CLEARED account
+ *   supplied     a human pasted or uploaded it on the card
+ *   unlicensed   a clip exists but permission is not recorded — it must NOT be used
+ *
+ * `unlicensed` is the state the playbook's hard limit exists for, and it is why this is an enum
+ * rather than a boolean: "we have a clip" and "we may use this clip" are different facts.
+ */
+export const FOOTAGE_STATUSES = ['none', 'candidate', 'fetched', 'supplied', 'unlicensed'] as const
+export type FootageStatus = (typeof FOOTAGE_STATUSES)[number]
+export const footageStatusSchema = z.enum(FOOTAGE_STATUSES)
+
+export const itemFootageSchema = z.object({
+  status: footageStatusSchema.default('none'),
+  source_post_url: z.string().max(2000).nullish(),
+  source_account: z.string().max(200).nullish(),
+  /** Credit to the original author, on screen. D15 makes this a condition of use, not a courtesy. */
+  credit_line: z.string().max(500).nullish(),
+  clip_url: z.string().max(2000).nullish(),
+  clip_storage_path: z.string().max(1000).nullish(),
+  licence_note: z.string().max(2000).nullish(),
+  supplied_by: z.string().uuid().nullish(),
+  supplied_at: z.string().nullish(),
+})
+export type ItemFootage = z.infer<typeof itemFootageSchema>
+
+/** `daily_plan_items.material` — what the piece has to be made FROM. */
+export const itemMaterialSchema = z
+  .object({
+    /** Facts the run established and the writer may use. Not sources: those are `sources`. */
+    facts_available: z.array(z.string().max(2000)).optional(),
+    footage: itemFootageSchema.optional(),
+  })
+  .loose()
+export type ItemMaterial = z.infer<typeof itemMaterialSchema>
+
+/** `daily_plan_events.payload`. Free-form by design — an audit row records whatever it saw. */
+export const planEventPayloadSchema = z.record(z.string(), z.unknown())
+export type PlanEventPayload = z.infer<typeof planEventPayloadSchema>
+
+/** `editorial_routine_runs.summary` and `.cost`. */
+export const routineRunSummarySchema = z.record(z.string(), z.unknown())
+export type RoutineRunSummary = z.infer<typeof routineRunSummarySchema>
+
+export const routineRunCostSchema = z
+  .object({
+    credits: z.number().min(0).optional(),
+    vendor_calls: z.number().int().min(0).optional(),
+    vendor_cost_usd: z.number().min(0).optional(),
+  })
+  .loose()
+export type RoutineRunCost = z.infer<typeof routineRunCostSchema>
+
+/**
+ * ENG-539 (ENG-529 U8) — one counted window of a routine's work.
+ *
+ * The same shape is used twice in every report: once for the week being reported and once for
+ * EVERYTHING since the routine started. That is not tidiness — it is the playbook's rule made
+ * structural. "Never change strategy on one week of data, three weeks minimum" cannot be followed
+ * by a reader who is only ever shown one week, so the cumulative window is not an optional extra
+ * field the renderer may skip: it is the same type, filled by the same code, and the card prints
+ * both or neither.
+ *
+ * Every field has a default so a report written by an older version of the builder still parses
+ * into a TOTAL object. A renderer that has to null-check twenty counters ends up printing "—" for a
+ * number that is really zero, and zero and unknown are different facts about a client's week.
+ */
+export const weeklyReviewWindowSchema = z
+  .object({
+    /** `2026-08-31` — the first LOCAL date counted, inclusive. */
+    from: z.string().default(''),
+    /** The last local date counted, inclusive. */
+    to: z.string().default(''),
+
+    // ── Days ──
+    /** Plans that exist for a date in this window, whatever became of them. */
+    days_planned: z.number().int().min(0).default(0),
+    /** Plans that reached the client as a card (`proposed_at` is stamped). */
+    days_proposed: z.number().int().min(0).default(0),
+    /** Thin days: the run worked and found nothing worth proposing. NOT a failure. */
+    days_empty: z.number().int().min(0).default(0),
+    /** The morning run itself broke, or the reaper gave the day up. */
+    days_failed: z.number().int().min(0).default(0),
+    days_confirmed_by_human: z.number().int().min(0).default(0),
+    /** §7's measurement — "went out without anyone looking". If this is high, D5 was wrong. */
+    days_confirmed_by_silence: z.number().int().min(0).default(0),
+    /** Proposed and never locked in at all — a card the sweep has not reached yet, or a pause. */
+    days_unconfirmed: z.number().int().min(0).default(0),
+    /**
+     * Median minutes from the card appearing to a HUMAN confirming it. Null when nobody ever did,
+     * which is a different fact from zero minutes.
+     */
+    median_minutes_to_confirm: z.number().min(0).nullable().default(null),
+
+    // ── Pieces ──
+    /** Picks and swapped-in backups — what the routine set out to make. */
+    pieces_planned: z.number().int().min(0).default(0),
+    pieces_published: z.number().int().min(0).default(0),
+    pieces_held: z.number().int().min(0).default(0),
+    pieces_failed: z.number().int().min(0).default(0),
+    pieces_dropped: z.number().int().min(0).default(0),
+    pieces_swapped_in: z.number().int().min(0).default(0),
+    pieces_cancelled: z.number().int().min(0).default(0),
+    /** Still being made or waiting for a slot when the report was written. */
+    pieces_in_flight: z.number().int().min(0).default(0),
+
+    // ── Breakdowns. Arrays of {key, …} rather than records: an order is part of the answer. ──
+    by_bucket: z
+      .array(
+        z
+          .object({
+            key: z.string(),
+            planned: z.number().int().min(0).default(0),
+            published: z.number().int().min(0).default(0),
+          })
+          .loose(),
+      )
+      .default([]),
+    /**
+     * Planned format against what was actually delivered. The two differ whenever the clip reel
+     * fell back to a carousel, which is a real editorial outcome and not a bug to hide.
+     */
+    by_format: z
+      .array(
+        z
+          .object({
+            key: z.string(),
+            planned: z.number().int().min(0).default(0),
+            delivered: z.number().int().min(0).default(0),
+          })
+          .loose(),
+      )
+      .default([]),
+    /** The pieces whose `format_delivered` is not the `format` that was approved. */
+    made_as_something_else: z
+      .array(
+        z
+          .object({
+            plan_date: z.string(),
+            headline: z.string(),
+            planned: z.string().nullable().default(null),
+            delivered: z.string().nullable().default(null),
+          })
+          .loose(),
+      )
+      .default([]),
+    held_reasons: z
+      .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
+      .default([]),
+    failure_reasons: z
+      .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
+      .default([]),
+    /** Which gate turned the most stories away — G1..G6 or `score`. */
+    rejection_gates: z
+      .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
+      .default([]),
+    /** What became of the picks the run flagged as risky. */
+    risk_flagged: z
+      .object({
+        total: z.number().int().min(0).default(0),
+        published: z.number().int().min(0).default(0),
+        held: z.number().int().min(0).default(0),
+        dropped: z.number().int().min(0).default(0),
+        other: z.number().int().min(0).default(0),
+      })
+      .loose()
+      .default(() => ({ total: 0, published: 0, held: 0, dropped: 0, other: 0 })),
+    /** One line per `editorial_routine_runs.kind`. */
+    runs: z
+      .array(
+        z
+          .object({
+            kind: z.string(),
+            succeeded: z.number().int().min(0).default(0),
+            failed: z.number().int().min(0).default(0),
+            skipped: z.number().int().min(0).default(0),
+            running: z.number().int().min(0).default(0),
+          })
+          .loose(),
+      )
+      .default([]),
+    cost: z
+      .object({
+        credits: z.number().min(0).default(0),
+        vendor_usd: z.number().min(0).default(0),
+        vendor_calls: z.number().int().min(0).default(0),
+        /** `workspace_cost_ledger` rows attributable to this window's pieces, in USD. */
+        ledger_usd: z.number().min(0).default(0),
+        ledger_rows: z.number().int().min(0).default(0),
+        runs_counted: z.number().int().min(0).default(0),
+        /**
+         * True when the run ledger was read up to its cap, so the cost is a FLOOR and not a total.
+         * Reported rather than hidden: a cumulative cost quietly missing its oldest months is worse
+         * than one that says how far back it can see.
+         */
+        partial: z.boolean().default(false),
+      })
+      .loose()
+      .default(() => ({
+        credits: 0,
+        vendor_usd: 0,
+        vendor_calls: 0,
+        ledger_usd: 0,
+        ledger_rows: 0,
+        runs_counted: 0,
+        partial: false,
+      })),
+    /** True when the plan read hit its cap — the counts below it are a floor, not a total. */
+    truncated: z.boolean().default(false),
+  })
+  .loose()
+export type WeeklyReviewWindow = z.infer<typeof weeklyReviewWindowSchema>
+
+/** One published piece, as the report lists it. */
+export const weeklyReviewPieceSchema = z
+  .object({
+    plan_date: z.string(),
+    headline: z.string(),
+    format: z.string().nullable().default(null),
+    published_url: z.string().nullable().default(null),
+    published_at: z.string().nullable().default(null),
+  })
+  .loose()
+export type WeeklyReviewPiece = z.infer<typeof weeklyReviewPieceSchema>
+
+/**
+ * Why a number that a reader expects is not in this report.
+ *
+ * A stated absence, never an omission. `reach` reads `{ available: false }` for a reason that names
+ * the vendor, because a report that simply leaves reach out reads as reach of zero — and the team
+ * would then "learn" that the account is dead.
+ */
+export const weeklyReviewAbsenceSchema = z
+  .object({
+    available: z.literal(false).default(false),
+    reason: z.string().max(500).default(''),
+  })
+  .loose()
+export type WeeklyReviewAbsence = z.infer<typeof weeklyReviewAbsenceSchema>
+
+/** Post for Me exposes no analytics endpoint at all. Written down once, read by the card. */
+export const REACH_UNAVAILABLE_REASON =
+  'Post for Me exposes no analytics, so reach, plays and impressions cannot be read.'
+
+/** Without reach there is no measure that could rank one piece above another. */
+export const BEST_AND_WORST_UNAVAILABLE_REASON =
+  'Best and worst are left out until reach exists — with no numbers, ranking them would be a guess.'
+
+/**
+ * `editorial_weekly_reviews.report`.
+ *
+ * CUMULATIVE, never a week in isolation (U8's trap: reporting a week alone is how the team already
+ * misleads itself). `reach_available` is false and stays false until someone builds analytics —
+ * Post for Me exposes none, and a report that simply omits reach reads as zero reach.
+ *
+ * The seven scalars at the top are the WEEK's headline numbers, kept because U1 declared them and
+ * a later reader may only want those. {@link weeklyReviewReportSchema.week} carries the same week in
+ * full, and `cumulative` carries everything since the routine started. The mirrors are written from
+ * the same window object in `buildWeeklyReview`, never counted a second way — two counts of one
+ * thing is how a header ends up disagreeing with the paragraph under it.
+ */
+export const weeklyReviewReportSchema = z
+  .object({
+    /** Bumped when the shape changes in a way a renderer must branch on. */
+    version: z.number().int().min(1).default(1),
+    week_start: z.string().optional(),
+    /** The Sunday that closes `week_start`'s week. */
+    week_end: z.string().optional(),
+    generated_at: z.string().optional(),
+    /** The routine's own first day — the cumulative window's `from`, and "since" in the copy. */
+    routine_started_on: z.string().optional(),
+    /** True when the routine did not exist for the whole week (created mid-week). */
+    partial_week: z.boolean().default(false),
+
+    days_planned: z.number().int().min(0).optional(),
+    days_confirmed_by_human: z.number().int().min(0).optional(),
+    /** §7's measurement: if this is high, D5 is wrong and we can see it. */
+    days_confirmed_by_silence: z.number().int().min(0).optional(),
+    pieces_published: z.number().int().min(0).optional(),
+    pieces_held: z.number().int().min(0).optional(),
+    pieces_failed: z.number().int().min(0).optional(),
+
+    week: weeklyReviewWindowSchema.default(() => weeklyReviewWindowSchema.parse({})),
+    cumulative: weeklyReviewWindowSchema.default(() => weeklyReviewWindowSchema.parse({})),
+
+    /** The week's published pieces, in the order they went out. */
+    published_pieces: z.array(weeklyReviewPieceSchema).default([]),
+
+    reach: weeklyReviewAbsenceSchema.default(() => ({
+      available: false as const,
+      reason: REACH_UNAVAILABLE_REASON,
+    })),
+    best_and_worst: weeklyReviewAbsenceSchema.default(() => ({
+      available: false as const,
+      reason: BEST_AND_WORST_UNAVAILABLE_REASON,
+    })),
+
+    reach_available: z.boolean().default(false),
+    reach_note: z.string().max(500).optional(),
+  })
+  .loose()
+export type WeeklyReviewReport = z.infer<typeof weeklyReviewReportSchema>
+
+// ─── Defaults ────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The routine every new workspace starts on. ⚠ These MUST match the column defaults in
+ * `20260905_01_editorial_routines.sql`: the setup interview (U7) writes an explicit row and the
+ * migration's defaults only cover columns nobody sent, so two different "default routine" answers
+ * would be indistinguishable in production until a client noticed their card arriving at the wrong
+ * hour. `routine-defaults-match-the-migration` in `__tests__/types.test.ts` pins the pair.
+ */
+export const ROUTINE_DEFAULTS = Object.freeze({
+  timezone: 'Asia/Dubai',
+  morning_time: '08:30',
+  deadline_time: '11:00',
+  slot_times: Object.freeze(['13:00', '17:00', '21:00']) as readonly string[],
+  max_pieces: 3,
+  silence_cap: 3,
+  weekend_max_pieces: 2,
+  publish_enabled: true,
+  platforms: Object.freeze(['instagram']) as readonly string[],
+  scan_platforms: Object.freeze(['x', 'reddit']) as readonly string[],
+  format_preferences: Object.freeze({ prefer_clip_reel: true }) as FormatPreferences,
+  // Built from OFF_LIMITS_KEYS, not retyped: a fifth topic class added to that list is off by
+  // default here too, rather than silently arriving switched on.
+  off_limits: Object.freeze(offLimitsSchema.parse({})) as OffLimits,
+  cleared_footage_accounts: Object.freeze([]) as readonly ClearedFootageAccount[],
+})
+
+/**
+ * How long a plan may sit in `planning` before the reaper calls the morning run dead.
+ *
+ * Twenty minutes, the same figure as `STALE_GUIDELINE_REGEN_MS`, and for the same reason: a plan
+ * stuck in `planning` is TWO bugs — no card appears, and `(routine_id, plan_date)` UNIQUE means no
+ * retry can claim the day either. The stuck card and the block are the same row.
+ */
+export const STALE_PLANNING_MS = 20 * 60 * 1000
+
+// ─── Time-of-day and zone validation ─────────────────────────────────────────────────────────────
+
+/** Postgres `time` arrives as `HH:MM:SS`; a form or a default may send `HH:MM`. Accept both. */
+const TIME_OF_DAY_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/
+
+export interface TimeOfDay {
+  hour: number
+  minute: number
+  second: number
+}
+
+/**
+ * Parse `HH:MM`, `HH:MM:SS` or `HH:MM:SS.ffffff` into whole units. THE one time validator.
+ *
+ * It lives in this zod-only module rather than in `time.ts` because {@link timeOfDaySchema} is
+ * built from it, and the API boundary must reject exactly what the clock cannot read. Two
+ * validators — a regex at the boundary and a parser in the runtime — is how a value passes
+ * validation and then resolves to nothing. `time.ts` re-exports this.
+ *
+ * Returns `null` rather than a zeroed default on garbage: a slot time that silently became
+ * midnight would publish a client's piece at 00:00 with nothing anywhere saying why.
+ */
+export function parseTimeOfDay(value: string | null | undefined): TimeOfDay | null {
+  const match = TIME_OF_DAY_RE.exec((value ?? '').trim())
+  if (!match) return null
+  const hour = Number.parseInt(match[1], 10)
+  const minute = Number.parseInt(match[2], 10)
+  const second = match[3] ? Number.parseInt(match[3], 10) : 0
+  if (hour > 23 || minute > 59 || second > 59) return null
+  return { hour, minute, second }
+}
+
+/** Milliseconds since local midnight. The comparison unit for every window test. */
+export function timeOfDayToMs(time: TimeOfDay): number {
+  return ((time.hour * 60 + time.minute) * 60 + time.second) * 1000
+}
+
+/** A wall-clock time the routine's clock can actually resolve. Rejects `24:00`, `8:30am`, `''`. */
+export const timeOfDaySchema = z.string().refine((value) => parseTimeOfDay(value) !== null, {
+  message: 'expected a time of day as HH:MM or HH:MM:SS, hours 00-23',
+})
+
+/**
+ * An IANA zone this runtime can actually format in.
+ *
+ * Validated at the WRITE boundary, not only when the clock is read. `Intl.DateTimeFormat` throws on
+ * an unknown zone and `resolveRoutineTimezone` answers UTC for one — which silently moves a Gulf
+ * client's whole editorial day by four hours. Storing the typo is what makes that permanent, so it
+ * is refused here instead.
+ *
+ * `Intl` is a language global, not an import, so this keeps the module's zod-only import rule.
+ */
+export const ianaTimezoneSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine(
+    (value) => {
+      try {
+        new Intl.DateTimeFormat('en-CA', { timeZone: value })
+        return true
+      } catch {
+        return false
+      }
+    },
+    { message: 'expected a valid IANA timezone, e.g. Asia/Dubai' },
+  )
+
+// ─── Row-shaped validation helpers ───────────────────────────────────────────────────────────────
+
+/**
+ * The routine fields a caller may set.
+ *
+ * ── What is deliberately NOT here ──
+ * `status` — a routine's lifecycle moves only through `setRoutineStatus`, which stamps who stopped
+ * it and why and refuses to bring an archived routine back. A patchable `status` would let the
+ * settings form archive a routine with none of that recorded.
+ * `owner_user_id` — set ONCE at creation from the workspace's `created_by`. It is the account the
+ * routine publishes and spends as; letting a settings PATCH move it would let a staff member point
+ * a client's routine at a different publisher.
+ *
+ * Every remaining field is optional because this is a PATCH: the setup interview, the pause switch
+ * and the footage editor all write different subsets of one row, and a partial write must never
+ * reset a column the caller did not mention. `.strict()` so a typo'd key is a validation error
+ * rather than a field that quietly does nothing.
+ *
+ * The jsonb fields use their PATCH schemas, which carry no defaults — see
+ * {@link formatPreferencesPatchSchema} for what injecting one would cost.
+ */
+export const routinePatchSchema = z
+  .object({
+    timezone: ianaTimezoneSchema.optional(),
+    morning_time: timeOfDaySchema.optional(),
+    deadline_time: timeOfDaySchema.optional(),
+    slot_times: z.array(timeOfDaySchema).min(1).max(8).optional(),
+    max_pieces: z.number().int().min(1).max(4).optional(),
+    silence_cap: z.number().int().min(0).max(4).optional(),
+    weekend_max_pieces: z.number().int().min(0).max(4).optional(),
+    publish_enabled: z.boolean().optional(),
+    platforms: z.array(z.string().min(1).max(40)).min(1).optional(),
+    scan_platforms: z.array(z.string().min(1).max(40)).optional(),
+    format_preferences: formatPreferencesPatchSchema.optional(),
+    off_limits: offLimitsPatchSchema.optional(),
+    cleared_footage_accounts: clearedFootageAccountsPatchSchema.optional(),
+  })
+  .strict()
+  .superRefine((patch, ctx) => {
+    // Mirrors the DB's `editorial_routines_deadline_after_morning`. Without it a bad pair reaches
+    // Postgres, comes back as a 23514, and the API answers 500 for what is a form error the client
+    // can fix. Only checked when BOTH are present: a patch that moves one of them alone is checked
+    // against the stored value by the database, which is the only place that knows it.
+    if (patch.morning_time === undefined || patch.deadline_time === undefined) return
+    const morning = parseTimeOfDay(patch.morning_time)
+    const deadline = parseTimeOfDay(patch.deadline_time)
+    if (!morning || !deadline) return
+    if (timeOfDayToMs(deadline) <= timeOfDayToMs(morning)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['deadline_time'],
+        message: 'deadline_time must be later in the day than morning_time',
+      })
+    }
+  })
+export type RoutinePatch = z.infer<typeof routinePatchSchema>
+
+/**
+ * One line the morning run proposes. `reason` is required and is the product: it is what a client
+ * reads and disagrees with. A pick with an empty reason is a card with nothing on it.
+ */
+export const planItemDraftSchema = z.object({
+  headline: z.string().min(1).max(500),
+  angle: z.string().max(2000).nullish(),
+  bucket: itemBucketSchema.nullish(),
+  format: itemFormatSchema.nullish(),
+  slide_count: z.number().int().min(1).max(10).nullish(),
+  slot_time: timeOfDaySchema.nullish(),
+  sources: planSourcesSchema.default([]),
+  reason: z.string().min(1).max(4000),
+  scores: planScoresSchema.nullish(),
+  risk_flag: z.boolean().default(false),
+  risk_note: z.string().max(2000).nullish(),
+  material: itemMaterialSchema.default({}),
+  rejection_gate: z.string().max(40).nullish(),
+  rejection_reason: z.string().max(2000).nullish(),
+})
+export type PlanItemDraft = z.infer<typeof planItemDraftSchema>

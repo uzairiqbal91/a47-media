@@ -11,7 +11,7 @@ export interface DrawOnScrollProps {
   className?: string
   stroke?: string
   strokeWidth?: number
-  /** Draw duration per path, ms (the design tokens and component contract chart line draw = 1500ms). */
+  /** Draw duration per path, in milliseconds. */
   durationMs?: number
 }
 

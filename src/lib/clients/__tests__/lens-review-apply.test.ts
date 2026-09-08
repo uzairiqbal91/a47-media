@@ -16,9 +16,11 @@ const mocks = vi.hoisted(() => ({
   getLensReviewRun: vi.fn(),
   saveMasterLens: vi.fn(),
   getCurrentLensVersion: vi.fn(),
+  promoteDraftAndRegen: vi.fn(),
 }))
 vi.mock('@/lib/clients/lens-review-reader', () => ({ getLensReviewRun: mocks.getLensReviewRun }))
 vi.mock('@/lib/clients/master-lens-saver', () => ({ saveMasterLens: mocks.saveMasterLens }))
+vi.mock('@/lib/clients/lens-draft-promotion', () => ({ promoteDraftAndRegen: mocks.promoteDraftAndRegen }))
 vi.mock('@/lib/clients/lens-persistence', async () => {
   const actual = await vi.importActual<typeof import('@/lib/clients/lens-persistence')>(
     '@/lib/clients/lens-persistence',
@@ -75,12 +77,23 @@ function run(findings: unknown[], over: Record<string, unknown> = {}) {
 }
 
 /** Records writes so a test can prove nothing was persisted. */
-function makeClient() {
+function makeClient(opts: { onboardingStatus?: string } = {}) {
   const ops: Array<{ table: string; payload: unknown }> = []
   const client = {
     ops,
     from(table: string) {
       const b: Record<string, unknown> = {}
+      // ENG-481 round 2 — the apply asks whether the workspace is live before promoting. A read,
+      // never recorded in `ops`: the "touches only lens_review_runs" assertion is about WRITES.
+      b.select = () => {
+        const q: Record<string, unknown> = {}
+        q.eq = () => q
+        q.maybeSingle = async () => ({
+          data: table === 'client_workspaces' ? { onboarding_status: opts.onboardingStatus ?? 'onboarding' } : null,
+          error: null,
+        })
+        return q
+      }
       b.update = (payload: unknown) => {
         ops.push({ table, payload })
         const u: Record<string, unknown> = {}
@@ -265,16 +278,17 @@ describe('the lens must not have moved (KTD10)', () => {
   })
 })
 
-describe('AE8 / R24 — the apply never promotes and never unlocks', () => {
+describe('AE8 / R24 — before go-live, the apply never promotes and never unlocks', () => {
   it('inherits is_definitive from the replaced version rather than setting it', async () => {
-    // The RPC carries `is_definitive` across. An onboarded client's writer reads the new version
-    // immediately; an onboarding client's stays a draft the AM promotes.
+    // The RPC carries `is_definitive` across. An onboarding client's version stays a draft the AM
+    // settles on screen 4; nothing here promotes.
     mocks.getLensReviewRun.mockResolvedValue(run([finding({ outcome: 'accepted' })]))
     mocks.saveMasterLens.mockResolvedValue({
       status: 'ok', versionId: 'lv-2', versionNumber: 5, masterLensMd: '', isDefinitive: false,
     })
     const r = await applyLensReview(makeClient(), PARAMS)
-    expect(r).toMatchObject({ status: 'ok', isDefinitive: false })
+    expect(r).toMatchObject({ status: 'ok', isDefinitive: false, promotion: null })
+    expect(mocks.promoteDraftAndRegen).not.toHaveBeenCalled()
   })
 
   it('touches only lens_review_runs — never client_workspaces', async () => {
@@ -578,5 +592,40 @@ Do not write out a source list at the end of the article.
     expect(markdown).toContain('FIRST.')
     expect(markdown).toContain('SECOND.')
     expect(markdown).not.toContain('Keep it short.')
+  })
+})
+
+describe('ENG-481 round 2 — on a LIVE workspace, applying the review is what puts the draft in front of the writer', () => {
+  it('promotes the version the apply just wrote — never the pre-save one — and reports it', async () => {
+    mocks.getLensReviewRun.mockResolvedValue(run([finding({ outcome: 'accepted' })]))
+    mocks.saveMasterLens.mockResolvedValue({
+      status: 'ok', versionId: 'lv-2', versionNumber: 5, masterLensMd: '', isDefinitive: false,
+    })
+    mocks.promoteDraftAndRegen.mockResolvedValue({ status: 'promoted', regenStarted: true })
+    const r = await applyLensReview(makeClient({ onboardingStatus: 'onboarded' }), PARAMS)
+    expect(mocks.promoteDraftAndRegen).toHaveBeenCalledWith(
+      expect.anything(),
+      { workspaceId: WS, lensId: LENS, versionId: 'lv-2', actorUserId: 'user-1' },
+    )
+    expect(r).toMatchObject({ status: 'ok', isDefinitive: true, promotion: { status: 'promoted' } })
+  })
+
+  it('an all-rejected review is the clear path: the reviewed draft goes live as it stands', async () => {
+    mocks.getLensReviewRun.mockResolvedValue(run([finding({ outcome: 'rejected' })]))
+    mocks.promoteDraftAndRegen.mockResolvedValue({ status: 'promoted', regenStarted: true })
+    const r = await applyLensReview(makeClient({ onboardingStatus: 'onboarded' }), PARAMS)
+    expect(mocks.saveMasterLens).not.toHaveBeenCalled()
+    expect(mocks.promoteDraftAndRegen).toHaveBeenCalledWith(
+      expect.anything(),
+      { workspaceId: WS, lensId: LENS, versionId: VER, actorUserId: 'user-1' },
+    )
+    expect(r).toMatchObject({ status: 'nothing_to_apply', promotion: { status: 'promoted' } })
+  })
+
+  it('a refused promotion is reported by name, never folded into ok', async () => {
+    mocks.getLensReviewRun.mockResolvedValue(run([finding({ outcome: 'accepted' })]))
+    mocks.promoteDraftAndRegen.mockResolvedValue({ status: 'no_am' })
+    const r = await applyLensReview(makeClient({ onboardingStatus: 'onboarded' }), PARAMS)
+    expect(r).toMatchObject({ status: 'ok', isDefinitive: true, promotion: { status: 'no_am' } })
   })
 })

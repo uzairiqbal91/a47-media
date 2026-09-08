@@ -131,14 +131,14 @@ const WORKSPACE_OUTPUT = {
  * `social_connections` resolves to null so a request that CLEARS every gate stops at a harmless
  * 400 "not connected" instead of posting.
  */
-function serviceDouble() {
+function serviceDouble(format = 'graphic', specName = 'Infographic') {
   return {
     from: (table: string) => {
       const b: Record<string, unknown> = {}
       b.select = () => b
       b.eq = () => b
       b.is = () => b
-      const row = table === 'runs' ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } } : null
+      const row = table === 'runs' ? { format_specs: { format, spec_name: specName } } : null
       b.single = async () => ({ data: row, error: null })
       b.maybeSingle = async () => ({ data: row, error: null })
       return b
@@ -384,7 +384,81 @@ describe('/api/social/post — workspace gate keys on server state (ENG-244)', (
   })
 })
 
+describe('/api/social/post — caption preflight', () => {
+  const textOutput = {
+    ...WORKSPACE_OUTPUT,
+    generated_image_urls: [],
+    content: { content: { body: 'Stored AI copy that must not be used after the operator clears it.' } },
+  }
+
+  function textRequest(platform: 'facebook' | 'x', text: string) {
+    return new NextRequest('http://localhost/api/social/post', {
+      method: 'POST',
+      body: JSON.stringify({
+        contentOutputId: textOutput.id,
+        platform,
+        payload: { text },
+      }),
+    })
+  }
+
+  beforeEach(() => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('text', 'Social Post') as never)
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue(textOutput as never)
+  })
+
+  it('treats an explicit empty caption as the operator intent instead of restoring stored AI copy', async () => {
+    const res = await socialPost(textRequest('facebook', ''))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'caption_required' })
+    expect(tryClaimPostUpload).not.toHaveBeenCalled()
+  })
+
+  it('refuses an over-limit X caption before claiming an external post', async () => {
+    const res = await socialPost(textRequest('x', 'a'.repeat(281)))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'caption_too_long', limit: 280, length: 281 })
+    expect(tryClaimPostUpload).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-536 — the four source greps below MOVED WITH THE CODE.
+ *
+ * `/api/social/post` no longer owns the gate stack: it authenticates and hands everything below to
+ * `publishContentOutputHeadless` (`src/lib/social/publish-headless.ts`), because the ENG-529 daily
+ * routine has to run the identical stack from a cron with no browser session, and two copies of a
+ * gate stack are two gate stacks.
+ *
+ * A grep left pointing at `route.ts` would not have failed honestly — it would have gone on
+ * matching nothing and reporting green the moment somebody rewrote the module it was written to
+ * guard. So each one now reads the file that CONTAINS the code it pins, and a new grep pins that
+ * the route still delegates rather than growing a second implementation. The fourteen behavioural
+ * tests above are untouched and pass through the delegation unchanged, which is the evidence that
+ * the refactor preserved the HTTP contract.
+ */
+const PUBLISHER = 'src/lib/social/publish-headless.ts'
+
 describe('/api/social/post — the gate is not readable from the request body (structural)', () => {
+  it('delegates the whole gate stack instead of keeping a second copy', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+
+    // The whole call, not the bare identifier: an import that is never called would satisfy a
+    // `toContain('preparePublish')` and publish nothing.
+    expect(src).toMatch(/await preparePublish\(\s*serviceClient\s*,/)
+    expect(src).toMatch(/await submitPublish\(prepared\)/)
+    // …and the route must not re-acquire any of the gates it just handed over. Each of these
+    // living in two places is the drift this unit exists to prevent.
+    expect(src).not.toMatch(/from\('social_connections'\)/)
+    expect(src).not.toMatch(/tryClaimPostUpload\(/)
+    expect(src).not.toMatch(/createPost\(/)
+    expect(src).not.toMatch(/beginPublishing\(/)
+  })
+
   it('never passes a request-derived workspace id into resolveWorkspaceActor', async () => {
     // Behavioural tests prove the gate runs; this one pins WHERE its argument comes from, so a
     // future edit cannot reintroduce `resolveWorkspaceActor(workspaceId, ...)` while the
@@ -392,7 +466,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     const fs = await import('node:fs')
     const path = await import('node:path')
     const src = fs.readFileSync(
-      path.join(process.cwd(), 'src/app/api/social/post/route.ts'),
+      path.join(process.cwd(), PUBLISHER),
       'utf8',
     )
 
@@ -424,7 +498,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // workspace and posts to another.
     const fs = await import('node:fs')
     const path = await import('node:path')
-    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+    const src = fs.readFileSync(path.join(process.cwd(), PUBLISHER), 'utf8')
 
     // No branch on the raw request field may select or mutate a connection row.
     expect(src).not.toMatch(/connectionQuery\s*=\s*workspaceId\b/)
@@ -440,7 +514,9 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // Scoped to the handlePostFailure CALL, not the whole file — `workspaceId:` also appears as a
     // log field and in the 400 body, where it is a label rather than a scope, and a file-wide
     // assertion fired on those.
-    const call = /await handlePostFailure\(serviceClient, \{([\s\S]*?)\n\s*\}\)/.exec(src)
+    // The client BINDING is not the subject — the options are. Matching any identifier keeps this
+    // guard pointed at the opt-out rather than at whatever the enclosing module calls its client.
+    const call = /await handlePostFailure\(\s*\w+,\s*\{([\s\S]*?)\n\s*\}\)/.exec(src)
     expect(call, 'handlePostFailure call not found').not.toBeNull()
     expect(call![1]).toMatch(/skipDisconnect:\s*true/)
     // Assert on the WHOLE block with comments stripped, not on a line-anchored token: the anchored
@@ -461,7 +537,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // healthy forever. This pins the coupling that makes the opt-out sound.
     const fs = require('node:fs') as typeof import('node:fs')
     const path = require('node:path') as typeof import('node:path')
-    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+    const src = fs.readFileSync(path.join(process.cwd(), PUBLISHER), 'utf8')
 
     expect(src).toMatch(/matchesAuthPattern\(platform,/)
     // …and gated on a real provider error, so media-prep noise cannot disconnect anything.
@@ -469,7 +545,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     expect(src).toMatch(/pfmError !== null && matchesAuthPattern/)
   })
 
-  it('refuses BEFORE the compliance chokepoint, so a refusal cannot strand a regulated piece', () => {
+  it('runs the free gates before the paid judge, and refuses before the compliance chokepoint', () => {
     // Keying the lookup on the server workspace made the "not connected" 400 reachable for a whole
     // new population. `beginPublishing` moves a regulated piece to `publishing`, and nothing
     // settles it from there without a claimed content_output_posts row — which is created below
@@ -477,25 +553,43 @@ describe('/api/social/post — the gate is not readable from the request body (s
     // the new refusal has to obey.
     const fs = require('node:fs') as typeof import('node:fs')
     const path = require('node:path') as typeof import('node:path')
-    const src = fs.readFileSync(path.join(process.cwd(), 'src/app/api/social/post/route.ts'), 'utf8')
+    const src = fs.readFileSync(path.join(process.cwd(), PUBLISHER), 'utf8')
 
-    const sourceGate = src.indexOf("code: 'sources_required'")
     const approvalGate = src.indexOf('blockedByApprovalGate(')
+    const carouselQa = src.indexOf('carouselRequiresQaEvidence(')
+    const sourceGate = src.indexOf("code: 'sources_required'")
+    const claimCheck = src.indexOf('await checkClaims(')
     const lookup = src.indexOf("from('social_connections')")
     const chokepoint = src.indexOf('await beginPublishing(')
-    const claim = src.indexOf('tryClaimPostUpload(')
-    for (const [name, idx] of Object.entries({ sourceGate, approvalGate, lookup, chokepoint, claim })) {
+    const rowClaim = src.indexOf('tryClaimPostUpload(')
+    for (const [name, idx] of Object.entries({
+      approvalGate, carouselQa, sourceGate, claimCheck, lookup, chokepoint, rowClaim,
+    })) {
       expect(idx, `${name} not found — this ordering guard would pass vacuously`).toBeGreaterThan(-1)
     }
 
     // The WHOLE documented chain, not just its tail. Pinning only `lookup < chokepoint` left the
     // lookup's UPPER bound free: hoisting it above the approval gate would keep every test green
-    // while making connection state observable for a DRAFT or explicitly REJECTED piece, and would
-    // break the order CLAUDE.md states for this surface.
-    expect(sourceGate, 'source 422 must precede the approval gate').toBeLessThan(approvalGate)
-    expect(approvalGate, 'the approval gate must precede the connection lookup').toBeLessThan(lookup)
+    // while making connection state observable for a DRAFT or explicitly REJECTED piece.
+    //
+    // ENG-536 INVERTED the first pair, deliberately. This used to assert `sourceGate <
+    // approvalGate`, which was about which refusal an operator SEES when a piece fails both — not a
+    // safety property. Once the ENG-171 claim check joined this stack that ordering had a price: a
+    // draft or an explicitly REJECTED piece bought a PAID, uncached, fail-closed LLM judge call and
+    // wrote a `publish_refusals` row before the free, purely server-state gate that was always
+    // going to refuse it. The order below is the one `/api/content-feed/[id]/publish` runs, so the
+    // two publish surfaces no longer disagree.
+    //
+    // `claimCheck` is anchored on `await checkClaims(` — the JUDGE. The last line anchors on
+    // `tryClaimPostUpload(`, which is the ROW CLAIM and a different thing entirely; conflating the
+    // two names would leave the judge's position unpinned.
+    expect(approvalGate, 'the free approval gate must precede the paid judge').toBeLessThan(claimCheck)
+    expect(approvalGate, 'the approval gate must precede the carousel QA gate').toBeLessThan(carouselQa)
+    expect(carouselQa, 'carousel QA must precede the source 422').toBeLessThan(sourceGate)
+    expect(sourceGate, 'the source 422 must precede the claim check').toBeLessThan(claimCheck)
+    expect(claimCheck, 'the claim check must precede the connection lookup').toBeLessThan(lookup)
     expect(lookup, 'the lookup must refuse before the compliance chokepoint').toBeLessThan(chokepoint)
-    expect(chokepoint, 'the chokepoint must precede the claim').toBeLessThan(claim)
+    expect(chokepoint, 'the chokepoint must precede the row claim').toBeLessThan(rowClaim)
   })
 })
 

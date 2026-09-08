@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -18,7 +17,6 @@ import { WordPressPublishModal } from '@/components/library/WordPressPublishModa
 import { PlatformButton } from '@/components/library/PlatformButton'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
 import type { ContentOutputDetails } from '@/types/content-output'
-import { cleanupStalePosts } from '@/lib/social/cleanup-stale-posts'
 
 type FormatCategory = 'video' | 'audio' | 'text' | 'graphic' | string
 
@@ -68,37 +66,7 @@ export function PublishModal({
 
   const registryEntries = useMemo(() => {
     if (!details) return []
-    const raw = getPostablePlatforms(format, specName ?? '', details)
-
-    // Limit to combinations supported by current modals/routes.
-    return raw.filter((entry) => {
-      switch (entry.platform) {
-        case 'youtube':
-          return entry.postType === 'video'
-        case 'tiktok':
-          return entry.postType === 'video'
-        case 'facebook':
-          return entry.postType === 'video'
-        case 'x':
-          return (
-            entry.postType === 'video_tweet' ||
-            entry.postType === 'text' ||
-            entry.postType === 'image_tweet'
-          )
-        case 'instagram':
-          return entry.postType === 'reel' || entry.postType === 'single_image' || entry.postType === 'carousel'
-        case 'linkedin':
-          return (
-            entry.postType === 'text' ||
-            entry.postType === 'single_image_li' ||
-            entry.postType === 'multi_image_li'
-          )
-        case 'wordpress':
-          return entry.postType === 'blog_post'
-        default:
-          return false
-      }
-    })
+    return getPostablePlatforms(format, specName ?? '', details)
   }, [details, format, specName])
 
   const buttons = useMemo(
@@ -148,15 +116,13 @@ export function PublishModal({
   useEffect(() => {
     if (!open) return
 
-    const supabase = createClient()
-    void (async () => {
-      try {
-        await cleanupStalePosts(supabase)
-      } catch (err) {
-        console.error('[PublishModal] cleanupStalePosts failed:', err)
-      }
-      await refresh()
-    })()
+    // ENG-536 — this used to call `cleanupStalePosts` first, which flipped every `uploading` row
+    // older than 30 minutes to `failed` from the BROWSER, without asking Post for Me. A `failed`
+    // row is one `try_claim_post_upload` away from being re-claimed, so that blind flip re-armed a
+    // second `createPost` for a post that may already have been live. Settlement is now entirely
+    // server-side: the webhook, `/api/cron/poll-postforme-posts`, and its lost-submission observer,
+    // which only fails a row the provider has DENIED. Opening this modal just reads.
+    void refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, contentOutputId])
 
@@ -233,7 +199,7 @@ export function PublishModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="theme-creator sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold">
             Publish
@@ -327,11 +293,6 @@ export function PublishModal({
                 </p>
               )}
 
-              <div className="flex items-center gap-2">
-                <Link href="/dashboard/settings?tab=integrations" className="text-xs text-primary hover:text-primary/80 font-semibold font-sans">
-                  Manage integrations
-                </Link>
-              </div>
             </section>
 
             {/* Copy & Export */}

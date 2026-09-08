@@ -29,6 +29,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 - The writer and claim gate must consume the same `sv.excerpt`. Run `selectCitedSurvivors` once and use its result for both writing and `news.sources`.
 - A pasted URL is the source. If unreadable, return no content; never replace it with a search fallback.
 - Social-host exemptions require a reader adapter. Social-only cited sets are `factual_unverified`, never `creative`.
+- A pasted video is a source only through the injected `videoReader`, and only at `operator` trust — a followed link never reaches it. A `source_class: 'video'` source never counts as corroboration in `hasNonSocialSource`, whatever its host: `SOCIAL_HOST_SUFFIXES` does not list youtube.com, so without that rule a YouTube-only piece would publish as verified while a TikTok-only one did not.
 - `ClaimCheckResult.overridable` is true only for a completed adverse verdict, never a judge failure or skip. The server recomputes `body_hash`; the agent cannot self-acknowledge. Opus 5 claim checks need calling surfaces longer than the judge's 60-second timeout.
 - Constraint enforcement runs only at the writer article seam through the whole-piece annotation loop. Do not revive the Haiku span rewriter.
 - Two named slop configs exist (ENG-447). `SHIPPED_SLOP_CONFIG` keeps every pattern detect-only; do not edit that literal — tests pin it. `LIVE_SLOP_CONFIG` edits catalogue tells and leaves the four lens ids detect-only so the annotation loop repairs them. The live switch is `SLOP_FILTER_LIVE_ENABLED === 'true'` AND `SLOP_FILTER_LIVE_WORKSPACES` naming the workspace (fail closed; `*` only as the sole entry). Unset means shipped behaviour everywhere.
@@ -52,6 +53,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 ## Build and merge safety
 
 - Do not use `next/dynamic` with `{ ssr: false }` in Server Components.
+- The workflow runtime admits no Node.js built-ins. `src/lib/agent/tool-registrations.ts` and everything it statically imports must stay pure; Node-only modules are reached by dynamic import from `agent-tools.ts`. Neither `tsc` nor the test suite can see a violation — only `npm run build`.
 - `/api/webhook/n8n-images` must await its response; `imageUrls` and `sourceImageUrls` are JSON arrays, and source URLs need `/public/`.
 - The template manifest lives in `S-W-Leong/a47-10x-team-plugins`. An expired Vercel `GITHUB_TOKEN` breaks prebuild.
 - After merging upstream, inspect `git diff HEAD~1 HEAD --stat`; never resolve the whole merge by accepting one side.

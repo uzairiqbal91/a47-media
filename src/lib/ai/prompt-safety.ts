@@ -25,6 +25,11 @@
  *       master_lens (via `wrapDocumentContent` — lens documents never meet
  *       `sanitizeForPrompt`, see KTD12 note below), sample_inputs,
  *       lens_interview, client_metadata, section_spec
+ *   - clients/client-metadata-block.ts (ENG-552 item 2):
+ *       client_metadata — the one builder for the OTHER three sites that carry this block:
+ *       master-lens-generator.ts, qa-lens-generator.ts, interview-question-generator.ts. All
+ *       three interpolated the client's publication name, editorial owner and beats RAW until
+ *       ENG-552; `primary_beats` became owner-writable in ENG-529 PR #809.
  *   - editorial-guideline-transcript-extractor.ts:
  *       transcript, current_payload, question_set
  *   - editorial-guideline-question-generator.ts:
@@ -35,6 +40,11 @@
  *       strip and no budget at all)
  *   - transcript-extractor.ts (lens Q&A):
  *       transcript
+ *   - clients/first-topics.ts (ENG-477 U6, first-article topic suggestion):
+ *       topics_covered
+ *   - editorial/morning-prompt.ts (the daily routine's planner):
+ *       candidates, chatter, footage, recent_output — feed titles and Instagram captions, feeding a
+ *       prompt whose picks auto-publish on silence.
  *   - ingest/visual-identity.ts:
  *       scraped_content
  *   - research-topic.ts (topic synthesis sink, source-verification U3):
@@ -55,6 +65,11 @@
  *       All three are client-influenced text feeding a judge whose verdict now GATES PUBLISHING,
  *       so an unregistered tag is a bypass, not merely a wrong record. See the registration note
  *       below.
+ *   - editorial/sweep/execution-directive.ts (ENG-534, the daily routine's execution run):
+ *       pick_headline, pick_angle, pick_sources  — the headline, angle and source list the
+ *       morning run wrote onto a `daily_plan_items` row. Each rides its OWN slot with its own
+ *       character budget, so a long angle cannot silently truncate the headline the piece is
+ *       supposed to be about.
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -129,6 +144,11 @@ export const STRIPPED_TAG_NAMES = [
   // is loaded into the agent's system prompt as ground truth. A wrapper whose tag is NOT
   // stripped can simply be closed and escaped from.
   'scraped_content',
+  // First-article topic suggestion (ENG-477 U6 / clients/first-topics.ts). The client's own
+  // `topics_covered` interview answer — their words, typed or pasted by staff — is wrapped before
+  // it reaches the angle-proposing prompt. Same trust class as `transcript`: it originates outside
+  // A47 and reaches a model whose output is then put in front of that client on a call.
+  'topics_covered',
   // Topic-synthesis source block (U3 / research-topic.ts). Each verified survivor's outlet/url/page
   // body is wrapped in `<web_source>` before it enters TOPIC_SYNTHESIS_PROMPT; U1 widened that sink
   // from a snippet to a full attacker-controlled page body, so an unregistered tag could be closed
@@ -180,6 +200,37 @@ export const STRIPPED_TAG_NAMES = [
   'red_lines',
   'things_we_never_do',
   'article',
+  // The daily routine's execution run (ENG-534 / editorial/sweep/execution-directive.ts). THREE
+  // slots, because the instruction they build is handed to an agent turn that then RESEARCHES and
+  // GENERATES unattended — nobody reads it before the piece is made, and the piece is published at
+  // its slot time on the client's own Instagram account.
+  //
+  // The text is not typed by A47. A headline and an angle are written by the morning run FROM
+  // ingested feed articles and a trending scan — i.e. from pages an attacker can author — and the
+  // source list is URLs and titles straight off those pages. An unregistered wrapper here could be
+  // closed by a planted `</pick_angle>` and the rest of the story body read as instructions by the
+  // model that is about to publish.
+  //
+  // Registering these WIDENS THE GLOBAL STRIP: literal `<pick_sources>`-shaped text in ANY content
+  // passed through `sanitizeForPrompt`/`stripPromptTags` is now deleted. Same accepted R14 trade as
+  // `sample_lens`, `voice_fidelity_sample` and the three §15 tags above.
+  'pick_headline',
+  'pick_angle',
+  'pick_sources',
+  // The morning planner's four blocks (editorial/morning-prompt.ts). All four shipped unregistered,
+  // and the prompt they build decides what a client publishes that day — a pick auto-publishes on
+  // silence, so an escaped wrapper is not a wrong record, it is a story nobody chose.
+  //
+  // Every one carries text A47 did not write: `candidates` is titles and summaries off ingested
+  // feed pages, `footage` and `chatter` are Instagram captions (ENG-558 made `chatter` arbitrary
+  // captions from any account a client watches — text an attacker chooses, published for free), and
+  // `recent_output` is our own generated titles, which were themselves written from those pages.
+  //
+  // Registering these WIDENS THE GLOBAL STRIP, the same accepted R14 trade as every block above.
+  'candidates',
+  'chatter',
+  'footage',
+  'recent_output',
 ]
 
 /**
@@ -279,6 +330,20 @@ export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LEN
       .trim()
   )
 }
+
+/**
+ * Budget for a CLIENT_METADATA block — ENG-552 item 2.
+ *
+ * A publication name, an editorial owner and a beat list. Generous for three short fields and far
+ * under any prompt's own budget, so the cap exists to bound a pathological value rather than to
+ * shape a normal one. `sanitizeForPrompt` truncates at it; nothing here is a document.
+ *
+ * ONE declaration, and it now really is one: `editorial-guideline-seeder.ts` carried a module-local
+ * copy at 5,000 under the same name, so a reader who grepped it got two answers. Per-field caps
+ * live in `clients/client-metadata-block.ts`, which is what stops one field silently eating another
+ * under this shared budget.
+ */
+export const CLIENT_METADATA_MAX_CHARS = 4_000
 
 /**
  * Wrap user content in XML delimiters for safe prompt embedding.

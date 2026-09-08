@@ -195,3 +195,128 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
     })
   })
 })
+
+/**
+ * ENG-454 — a slide that fails keeps its place in the URL array.
+ *
+ * `imageUrls: urls.filter(Boolean)` compacted the array, so every slide after a failure inherited
+ * the NEXT slide's picture. Proven on prod variant 52c13615 (slides 1, 2 and 5 failed):
+ *
+ *   image_urls[0] → slide-3.png
+ *   image_urls[1] → slide-4.png
+ *
+ * Two slides rendered successfully and neither appeared where it belonged. `ContentDetailPanel`
+ * pairs by index (`variant.imageUrls[index]`), so the operator saw finished pictures under the
+ * wrong headlines — which is exactly why a failed render "reads as a styling bug" rather than as a
+ * failure. The pictures were not missing; they were in the wrong places.
+ *
+ * The `select_content_render_variant` migration already documents the contract this restores:
+ * "renderers now return a POSITION-ALIGNED url array, so a withheld slide arrives here as ''. This
+ * is what refuses it." Compacting also disabled that guard, because the '' entries it looks for
+ * were deleted before the row was written — so one change repairs both.
+ */
+describe('ENG-454 — a failed slide keeps its position', () => {
+  function harness(failPositions: number[]) {
+    const total = 5
+    const slides: CarouselRenderSlide[] = Array.from({ length: total }, (_, index) => ({
+      position: index + 1,
+      kind: index === 0 ? 'cover' : 'body',
+      headline: `Headline ${index + 1}`,
+      body: `Body copy for slide ${index + 1}.`,
+      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    } as CarouselRenderSlide))
+
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-454', contentOutputId: 'output-454', width: 1080, height: 1350,
+        theme: {
+          background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
+          accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides,
+      } as unknown as CarouselRenderInput,
+      styleReferenceAssetIds: [],
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-454', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+      id: 'variant-454', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+    }))
+
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    let call = 0
+    generateImageMock.mockImplementation(async () => {
+      // Slides render concurrently, so a call cannot know its own position. Fail by CALL ORDER and
+      // let the assertions read the stored filenames, which are what actually encode the slide.
+      call += 1
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+
+    const storageApi = {
+      upload: vi.fn().mockImplementation(async (path: string) => {
+        const position = Number(path.match(/slide-(\d+)\.png/)?.[1])
+        // Fail at UPLOAD, which is inside the same per-slide try/catch as the generation.
+        return failPositions.includes(position)
+          ? { error: { message: `refused slide ${position}` } }
+          : { error: null }
+      }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({
+        data: { publicUrl: `https://storage.example/${path}` },
+      })),
+      createSignedUrl: vi.fn(),
+    }
+    return { serviceClient: { storage: { from: () => storageApi } } as unknown as SupabaseClient, total }
+  }
+
+  it('leaves a gap where a slide failed instead of shifting the rest up', async () => {
+    const { serviceClient } = harness([2])
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+    })
+
+    const urls = completeVariantMock.mock.calls.at(-1)![0].imageUrls as string[]
+    expect(urls).toHaveLength(5)
+    expect(urls[1]).toBe('')
+    // The surviving slides sit at their OWN index — this is the whole defect.
+    expect(urls[0]).toContain('slide-1.png')
+    expect(urls[2]).toContain('slide-3.png')
+    expect(urls[3]).toContain('slide-4.png')
+    expect(urls[4]).toContain('slide-5.png')
+  })
+
+  it('reproduces prod variant 52c13615 — three failures, and nothing shifts', async () => {
+    const { serviceClient } = harness([1, 2, 5])
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+    })
+
+    const urls = completeVariantMock.mock.calls.at(-1)![0].imageUrls as string[]
+    expect(urls).toEqual([
+      '',
+      '',
+      expect.stringContaining('slide-3.png'),
+      expect.stringContaining('slide-4.png'),
+      '',
+    ])
+  })
+
+  it('a complete render is unchanged — no empty entries, no behaviour change', async () => {
+    // The regression guard. Every carousel where nothing fails must look exactly as it does today.
+    const { serviceClient, total } = harness([])
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+    })
+
+    const urls = completeVariantMock.mock.calls.at(-1)![0].imageUrls as string[]
+    expect(urls).toHaveLength(total)
+    expect(urls.some((url) => url === '')).toBe(false)
+    urls.forEach((url, index) => expect(url).toContain(`slide-${index + 1}.png`))
+  })
+})

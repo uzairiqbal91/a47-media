@@ -1,0 +1,240 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import { ArrowDownRight, ArrowUpRight, CircleAlert } from 'lucide-react'
+import type { CreditTransaction } from '@/types/database'
+import { Button } from '@/components/ui/button'
+
+const formatter = new Intl.NumberFormat('en-US')
+const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+})
+
+const transactionTypeLabel: Record<CreditTransaction['type'], string> = {
+  purchase: 'Credit purchase',
+  deduction: 'Credits used',
+  bonus: 'Bonus credits',
+  refund: 'Credit refund',
+  reservation: 'Credits reserved',
+  reservation_release: 'Reserved credits released',
+}
+
+const internalParenthetical = /\s*\((?=[^)]*(?:\/|qwen|gpt|ilmu|voice[_-]|[0-9a-f]{8}-[0-9a-f-]{27,}))[^)]*\)/gi
+const creditAmountDetail = /^\d[\d,]* credits?$/i
+const generationIdDetail = /^gen\s+[0-9a-f]{8}-[0-9a-f-]{27,}$/i
+
+type RequestDetails = {
+  kind: string
+  prompt: string
+  negativePrompt: string | null
+  settings: Record<string, unknown>
+}
+
+function cleanActivityPart(value: string) {
+  return value.replace(internalParenthetical, '').trim()
+}
+
+function displayTransaction(transaction: CreditTransaction) {
+  const description = transaction.description?.trim()
+  if (!description) {
+    return {
+      title: transactionTypeLabel[transaction.type] ?? transaction.type,
+      detail: null,
+    }
+  }
+
+  const parts = description.split(/\s+—\s+/).map((part) => part.trim()).filter(Boolean)
+  if (parts.length === 1) return { title: description, detail: null }
+
+  const detailParts = parts.slice(1)
+    .filter((part) => !creditAmountDetail.test(part) && !generationIdDetail.test(part))
+    .map(cleanActivityPart)
+    .filter(Boolean)
+
+  return {
+    title: cleanActivityPart(parts[0]),
+    detail: detailParts.length > 0 ? detailParts.join(' · ') : null,
+  }
+}
+
+function formatRequestSettings(settings: Record<string, unknown>) {
+  return Object.entries(settings)
+    .filter(([, value]) => typeof value === 'string' || typeof value === 'number')
+    .map(([key, value]) => `${key.replace(/([A-Z])/g, ' $1').replace(/^./, char => char.toUpperCase())}: ${value}`)
+    .join(' · ')
+}
+
+export function UsageTab() {
+  const [transactions, setTransactions] = useState<CreditTransaction[]>([])
+  const [loadingTransactions, setLoadingTransactions] = useState(true)
+  const [transactionError, setTransactionError] = useState<string | null>(null)
+  const [requestDetails, setRequestDetails] = useState<Record<string, RequestDetails | null>>({})
+  const [loadingRequestId, setLoadingRequestId] = useState<string | null>(null)
+  const [requestDetailErrors, setRequestDetailErrors] = useState<Record<string, string>>({})
+
+  const fetchTransactions = useCallback(async () => {
+    setLoadingTransactions(true)
+    setTransactionError(null)
+    try {
+      const response = await fetch('/api/credits/transactions?limit=20')
+      const data = await response.json().catch(() => ({})) as { transactions?: CreditTransaction[]; error?: string }
+      if (!response.ok) {
+        setTransactionError(data.error ?? 'Credit activity could not be loaded.')
+        return
+      }
+      setTransactions(data.transactions ?? [])
+    } catch {
+      setTransactionError('Credit activity could not be loaded.')
+    } finally {
+      setLoadingTransactions(false)
+    }
+  }, [])
+
+  const loadRequestDetails = useCallback(async (transactionId: string) => {
+    if (transactionId in requestDetails) {
+      setRequestDetails(current => {
+        const next = { ...current }
+        delete next[transactionId]
+        return next
+      })
+      return
+    }
+
+    setLoadingRequestId(transactionId)
+    setRequestDetailErrors(current => {
+      const next = { ...current }
+      delete next[transactionId]
+      return next
+    })
+    try {
+      const response = await fetch(`/api/credits/transactions/${transactionId}`)
+      const data = await response.json().catch(() => ({})) as { request?: RequestDetails | null; error?: string }
+      if (!response.ok) {
+        setRequestDetailErrors(current => ({ ...current, [transactionId]: data.error ?? 'Request details could not be loaded.' }))
+        return
+      }
+      setRequestDetails(current => ({ ...current, [transactionId]: data.request ?? null }))
+    } catch {
+      setRequestDetailErrors(current => ({ ...current, [transactionId]: 'Request details could not be loaded.' }))
+    } finally {
+      setLoadingRequestId(null)
+    }
+  }, [requestDetails])
+
+  useEffect(() => {
+    void fetchTransactions()
+  }, [fetchTransactions])
+
+  if (transactionError) {
+    return (
+      <div role="alert" className="flex flex-col items-center justify-center gap-3 border border-border bg-card p-6 text-center">
+        <CircleAlert className="h-7 w-7 text-destructive" aria-hidden="true" />
+        <div>
+          <h3 className="text-sm font-medium text-foreground">Credit activity unavailable</h3>
+          <p className="mt-1 max-w-md text-sm text-muted-foreground">{transactionError}</p>
+        </div>
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => void fetchTransactions()}>
+          Retry activity
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-8">
+      <section aria-labelledby="credit-activity-heading">
+        <h3 id="credit-activity-heading" className="font-display text-2xl font-medium text-foreground">
+          Recent activity
+        </h3>
+        <div
+          {...(!loadingTransactions && transactions.length > 0
+            ? { role: 'list', 'aria-label': 'Credit activity' }
+            : {})}
+          className="mt-4 overflow-hidden rounded-xl border border-border bg-card"
+        >
+          {loadingTransactions ? (
+            <p role="status" className="px-5 py-8 text-sm text-muted-foreground">Loading activity…</p>
+          ) : transactions.length === 0 ? (
+            <p className="px-5 py-8 text-sm text-muted-foreground">No credit activity yet.</p>
+          ) : (
+            transactions.map((transaction) => {
+              const display = displayTransaction(transaction)
+              const details = requestDetails[transaction.id]
+              const isLoadingDetails = loadingRequestId === transaction.id
+              const hasDetails = transaction.media_request_id != null
+              const isDetailsExpanded = details !== undefined
+              const detailsPanelId = `request-details-${transaction.id}`
+              const settingsText = details ? formatRequestSettings(details.settings) : ''
+              return (
+                <div
+                  role="listitem"
+                  key={transaction.id}
+                  className="relative flex items-center justify-between gap-4 px-5 py-4 after:absolute after:bottom-0 after:left-12 after:right-5 after:border-b after:border-border/70 last:after:hidden"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    {transaction.amount > 0 ? (
+                      <ArrowUpRight className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                    ) : (
+                      <ArrowDownRight className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-foreground">{display.title}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {display.detail ? `${display.detail} · ` : ''}{formatDate(transaction.created_at)}
+                      </p>
+                      {hasDetails && (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            className="min-h-11 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            aria-controls={isDetailsExpanded ? detailsPanelId : undefined}
+                            aria-expanded={isDetailsExpanded}
+                            aria-busy={isLoadingDetails}
+                            disabled={loadingRequestId !== null}
+                            onClick={() => void loadRequestDetails(transaction.id)}
+                          >
+                            {isLoadingDetails ? 'Loading request details…' : isDetailsExpanded ? 'Hide request details' : 'View request details'}
+                          </button>
+                          {requestDetailErrors[transaction.id] && details === undefined && (
+                            <p role="alert" className="mt-1 text-xs text-destructive">{requestDetailErrors[transaction.id]}</p>
+                          )}
+                          {isDetailsExpanded && (
+                            <div id={detailsPanelId} className="mt-2 rounded-md bg-secondary p-3 text-xs text-muted-foreground">
+                              {details ? (
+                                <>
+                                  <p className="font-medium text-foreground">{details.prompt}</p>
+                                  {details.negativePrompt && <p className="mt-1">Negative prompt: {details.negativePrompt}</p>}
+                                  {settingsText && <p className="mt-1">{settingsText}</p>}
+                                </>
+                              ) : (
+                                <p>No request details are available for this activity.</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p
+                      className={transaction.amount > 0
+                        ? 'text-sm font-semibold text-primary'
+                        : 'text-sm font-semibold text-destructive'}
+                    >
+                      {transaction.amount > 0 ? '+' : ''}{transaction.amount}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {formatter.format(transaction.balance_after)} balance
+                    </p>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

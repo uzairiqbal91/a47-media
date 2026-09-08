@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
+import { ContentFeedItem, renderPlaceholderLabel, type FeedItem } from './ContentFeedItem'
 
 function item(over: Partial<FeedItem> = {}): FeedItem {
   return {
@@ -241,5 +241,180 @@ describe('the storyboard route keeps its own control (R8)', () => {
     const link = screen.getByRole('link', { name: /review storyboard/i })
     expect(link).toHaveAttribute('href', '/w/ws-1/video/co-1')
     expect(link.className).toContain('h-11')
+  })
+})
+
+/**
+ * ENG-475 — the picture slot's label.
+ *
+ * The three states a carousel with no picture can be in used to render one identical word. These
+ * assertions are as much about the fallback as about the new states: a piece whose render state has
+ * not been answered yet must look exactly as it did before, because "we have not asked yet" is not
+ * the same claim as "nothing is happening".
+ */
+describe('renderPlaceholderLabel', () => {
+  const carousel = { hasCarousel: true } as const
+
+  it('names progress while rendering, when a slide count is declared', () => {
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'rendering', renderedSlides: 3, expectedSlides: 5 } },
+        'CAROUSEL',
+      ),
+    ).toEqual({ label: 'Drawing 3/5', failed: false })
+  })
+
+  it('omits the denominator rather than inventing one', () => {
+    // A wrong "3 of 0" reads as progress that is not happening.
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'rendering', renderedSlides: 0, expectedSlides: null } },
+        'CAROUSEL',
+      ),
+    ).toEqual({ label: 'Drawing', failed: false })
+  })
+
+  it('says a failed render failed, and marks it', () => {
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'failed', renderedSlides: 0, expectedSlides: 5 } },
+        'CAROUSEL',
+      ),
+    ).toEqual({ label: 'Render failed', failed: true })
+  })
+
+  it('falls back to the format name when the state is unknown', () => {
+    expect(
+      renderPlaceholderLabel(
+        { ...carousel, renderState: { state: 'unknown', renderedSlides: 0, expectedSlides: null } },
+        'CAROUSEL',
+      ).label,
+    ).toBe('CAROUSEL')
+  })
+
+  it('falls back to the format name before the poll has answered', () => {
+    expect(renderPlaceholderLabel({ ...carousel, renderState: undefined }, 'CAROUSEL').label).toBe(
+      'CAROUSEL',
+    )
+  })
+
+  it('never relabels a non-carousel piece', () => {
+    // The state map is keyed by content_output_id and a non-carousel row can be in it; the label
+    // belongs to carousels alone.
+    expect(
+      renderPlaceholderLabel(
+        { hasCarousel: false, renderState: { state: 'rendering', renderedSlides: 0, expectedSlides: 3 } },
+        'ARTICLE',
+      ).label,
+    ).toBe('ARTICLE')
+  })
+})
+
+
+/**
+ * ENG-552 item 3 — a piece the routine posted is LIVE, and the card used to say "Approved".
+ *
+ * No social publish surface writes `review_status = 'published'` (`publish-headless.ts` says so
+ * outright), so a piece the morning routine posted to Instagram stays `approved` forever. The
+ * decision was NOT to start flipping that column — it would be a third writer for one fact, beside
+ * `daily_plan_items.execution_status` and `content_output_posts.status` — so the card reads the
+ * social record instead.
+ */
+describe('a socially published piece reads as Published', () => {
+  it('says Published when the social record says it went out, even though review_status is approved', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: true })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Published')).toBeInTheDocument()
+    expect(screen.queryByText('Approved')).toBeNull()
+  })
+
+  it('still says Approved when the piece has NOT gone out', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Approved')).toBeInTheDocument()
+  })
+
+  it('falls back to review_status when the lookup did not run', () => {
+    // `null` is "not checked on this request", not "no". The ordinary feed does not resolve it, and
+    // rendering "not published" from a lookup that never ran would be inventing an answer.
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: null })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Approved')).toBeInTheDocument()
+  })
+
+  it('does NOT offer Publish on a piece that already went out', () => {
+    // None of the tests above passed `onPublish`, so none of them saw this: the chip read
+    // "Published" and a live Publish button sat beside it. Pressing it POSTs to the internal
+    // publish route, which writes `review_status = 'published'` — the third writer for one fact
+    // that this whole unit exists to avoid creating.
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: true })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Published')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull()
+  })
+
+  it('DOES offer Publish on a piece that has not gone out', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeInTheDocument()
+  })
+
+  it('does not override a REJECTED piece', () => {
+    // A rejected piece that somehow carries a completed post is a contradiction worth seeing rather
+    // than smoothing over — but the override only ever fires on an explicit `true`, so the rejected
+    // label survives unless the social record actually says it went out.
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'rejected', sociallyPublished: null })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('Rejected')).toBeInTheDocument()
   })
 })

@@ -1,0 +1,260 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { FAILURE_REASONS, HELD_REASONS } from '@/lib/editorial/types'
+import type { PublishHeadlessInput, PublishHeadlessResult } from '@/lib/social/publish-headless'
+
+import { actionForRefusal, runPublishDispatch } from '../publish-dispatch'
+import {
+  CLIENT,
+  NOW,
+  OWNER,
+  WS,
+  buildContext,
+  buildDb,
+  eventsOfType,
+  itemRow,
+  notifications,
+  planRow,
+  routineRow,
+} from './world'
+
+const confirmed = (overrides: Record<string, unknown> = {}) =>
+  planRow({
+    status: 'executing',
+    confirmation_kind: 'silence',
+    confirmed_at: '2026-09-06T07:00:00.000Z',
+    ...overrides,
+  })
+
+const made = (overrides: Record<string, unknown> = {}) =>
+  itemRow({
+    execution_status: 'made',
+    decision: 'keep',
+    auto_approved: true,
+    content_output_id: 'out-1',
+    format_delivered: 'carousel',
+    made_at: '2026-09-06T09:30:00.000Z',
+    ...overrides,
+  } as never)
+
+const ok: PublishHeadlessResult = {
+  ok: true,
+  status: 'uploading',
+  postRowId: 'post-row-1',
+  externalId: 'sp_abc123',
+  sourcesOmitted: false,
+}
+
+const refusal = (
+  code: Parameters<typeof actionForRefusal>[0],
+  reason: string,
+  submitted?: 'unknown',
+): PublishHeadlessResult => ({
+  ok: false,
+  refusal: { code, reason, gate: 'connection' },
+  ...(submitted ? { submitted } : {}),
+})
+
+describe('publish dispatch at the slot time (ENG-534)', () => {
+  it('hands a due piece to the publisher with the recorded decision as its authority', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary).toMatchObject({ due: 1, dispatched: 1 })
+    const input = publish.mock.calls[0][1]
+    expect(input).toMatchObject({
+      contentOutputId: 'out-1',
+      workspaceId: WS,
+      platform: 'instagram',
+      // Nobody answered, so the routine's owner carries the decision. `publisherUserId` is ALWAYS
+      // the owner: a client who confirms someone else's plan must not become the publisher of record.
+      actorUserId: OWNER,
+      publisherUserId: OWNER,
+      placement: 'timeline',
+    })
+    expect(input.reason).toMatchObject({
+      kind: 'daily_routine',
+      planId: 'plan-1',
+      planItemId: 'item-1',
+      decisionKind: 'silence',
+    })
+
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'publishing',
+      post_id: 'post-row-1',
+      publish_scheduled_at: NOW.toISOString(),
+    })
+    expect(eventsOfType(db, 'publish_dispatched')).toHaveLength(1)
+  })
+
+  it('names the client who answered as the authority, and posts a reel to reels', async () => {
+    const db = buildDb({
+      plans: [confirmed({ confirmation_kind: 'human', confirmed_by: CLIENT })],
+      items: [made({ decided_by: CLIENT, format: 'clip_reel', format_delivered: 'clip_reel' })],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+
+    await runPublishDispatch(await buildContext(db), { publish })
+
+    const input = publish.mock.calls[0][1]
+    expect(input).toMatchObject({ actorUserId: CLIENT, publisherUserId: OWNER, placement: 'reels' })
+    expect(input.reason).toMatchObject({ decisionKind: 'human' })
+  })
+
+  it('does not touch a piece whose slot has not come', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [made({ slot_at: '2026-09-06T17:00:00.000Z' })],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary.due).toBe(0)
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('never publishes for a paused routine, however ready the piece is', async () => {
+    // The pause is a row in OUR database and Post for Me never sees it. Sweeping our own slot times
+    // — rather than sending `scheduled_at` — is the only thing that makes a pause stop publishing.
+    const db = buildDb({
+      routines: [routineRow({ status: 'paused' })],
+      plans: [confirmed()],
+      items: [made()],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary.due).toBe(0)
+    expect(publish).not.toHaveBeenCalled()
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'made' })
+  })
+
+  it('HOLDS a piece when publishing is switched off, and never calls the publisher', async () => {
+    const db = buildDb({
+      routines: [routineRow({ publish_enabled: false })],
+      plans: [confirmed()],
+      items: [made()],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary).toMatchObject({ held: 1, dispatched: 0 })
+    expect(publish).not.toHaveBeenCalled()
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held',
+      held_reason: HELD_REASONS.publishingDisabled,
+    })
+  })
+
+  it('HOLDS a piece with no connected Instagram, in the publisher’s own words', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
+      refusal('no_connection', 'Instagram is not connected for this client. Connect it in the client’s Connectors tab.'),
+    )
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary).toMatchObject({ held: 1 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held',
+      held_reason: HELD_REASONS.noConnection,
+    })
+    const told = notifications(db).find((row) => row.type === 'morning_card_held')
+    expect(String(told?.message)).toContain('Instagram account is not connected')
+  })
+
+  it('HOLDS a regulated client’s piece for its independent approver', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
+      refusal('compliance_blocked', 'This content requires an independent approval before publishing.'),
+    )
+
+    await runPublishDispatch(await buildContext(db), { publish })
+
+    // Held, not failed: nothing is broken, it is waiting for a person. The compliance gate is
+    // untouched by this unit and is the reason this piece stopped.
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held',
+      held_reason: HELD_REASONS.complianceApprovalRequired,
+    })
+  })
+
+  it('LEAVES a piece publishing when the provider response was lost', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
+      refusal('provider_error', 'the post was submitted but the provider response was lost', 'unknown'),
+    )
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    // INDETERMINATE is not failed. Nothing here retries, refunds or marks it — that is what put two
+    // posts on a client's account the last time this shape was got wrong.
+    expect(summary).toMatchObject({ observing: 1, failed: 0, held: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing' })
+    expect(publish).toHaveBeenCalledTimes(1)
+  })
+
+  it('LEAVES a piece publishing when the publisher THREW', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => {
+      throw new Error('socket hang up')
+    })
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    // We do not know whether `createPost` was reached. The observer decides.
+    expect(summary.observing).toBe(1)
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing' })
+  })
+
+  it('FAILS a piece a gate refused, with the gate’s own sentence', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
+      refusal('approval_gate', 'This content requires approval before publishing.'),
+    )
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary.failed).toBe(1)
+    const failure = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
+    expect(failure).toContain(FAILURE_REASONS.publishRefused)
+    expect(failure).toContain('requires approval')
+    expect(eventsOfType(db, 'publish_failed')).toHaveLength(1)
+  })
+
+  it('maps every refusal code, and the three that must not become a failure', () => {
+    // Mutation that kills this: adding a `default:` to `actionForRefusal`. A new code would then
+    // fall into "failed" — telling a client their piece is dead when it may only be waiting.
+    expect(actionForRefusal('already_in_flight')).toEqual({ kind: 'observe' })
+    expect(actionForRefusal('provider_error', 'unknown')).toEqual({ kind: 'observe' })
+    expect(actionForRefusal('connection_ambiguous')).toMatchObject({
+      kind: 'held',
+      reason: HELD_REASONS.connectionAmbiguous,
+    })
+    expect(actionForRefusal('provider_error')).toMatchObject({ kind: 'failed' })
+    expect(actionForRefusal('qa_gate')).toMatchObject({ kind: 'failed', code: FAILURE_REASONS.carouselQa })
+    expect(actionForRefusal('not_postable')).toMatchObject({ kind: 'failed', code: FAILURE_REASONS.publishRefused })
+  })
+
+  it('records one publish run row per routine and closes it', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const ctx = await buildContext(db)
+
+    await runPublishDispatch(ctx, {
+      publish: vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok),
+    })
+    await ctx.ledger.closeAll()
+
+    const runs = db.rows('editorial_routine_runs')
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({ kind: 'publish', status: 'succeeded' })
+    expect(runs[0].summary).toMatchObject({ dispatched: 1 })
+  })
+})

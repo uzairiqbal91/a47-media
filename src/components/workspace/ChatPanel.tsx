@@ -3,6 +3,8 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
 import { useWorkspace } from './WorkspaceProvider'
+import { useFirstPiece } from './useFirstPiece'
+import { FirstPieceVerdict } from './FirstPieceVerdict'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
@@ -19,10 +21,12 @@ import {
   Archive,
   ArchiveRestore,
   Search,
+  Film,
 } from 'lucide-react'
 import type { ChatSearchResult } from '@/lib/agent/chat-search'
 import { toast } from 'sonner'
 import { uploadChatAttachment } from '@/app/w/[workspaceId]/actions'
+import { createClient as createSupabaseBrowserClient } from '@/lib/supabase/client'
 import {
   createA47WorkflowChatTransport,
   type ActiveAgentTaskSnapshot,
@@ -36,6 +40,7 @@ import {
 import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
+  MAX_CHAT_VIDEO_BYTES,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import { formatAgentTaskProgress, streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
@@ -278,6 +283,60 @@ interface PendingAttachment {
   previewUrl: string
   path?: string
   uploading: boolean
+  /** ENG-566 — a video chip shows a film icon and the file size, never an `<img>`. */
+  kind?: 'image' | 'video'
+  /** Human-readable size, shown on a video chip so a slow upload reads as "big" rather than "stuck". */
+  sizeLabel?: string
+}
+
+/**
+ * ENG-566 — attach a video by uploading it straight to storage.
+ *
+ * Three steps, and the middle one never touches our compute: the route mints a signed upload URL,
+ * `uploadToSignedUrl` (the same call `TemplateUploadForm` uses) sends the bytes browser → Supabase,
+ * and `finalize` reads the first bytes back to prove it is really a video before it becomes an
+ * attachment. Images keep the Server Action, which can sniff inline because the bytes pass through
+ * it; a 200 MB video cannot, which is the whole reason this path exists.
+ */
+async function uploadChatVideo(
+  workspaceId: string,
+  file: File,
+): Promise<{ ok: true; path: string; name: string } | { ok: false; error: string }> {
+  const failed = async (res: Response, fallback: string) => {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null
+    return { ok: false as const, error: data?.error || fallback }
+  }
+
+  const signRes = await fetch(`/api/w/${workspaceId}/chat-video/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileSize: file.size, contentType: file.type }),
+  })
+  if (!signRes.ok) return failed(signRes, 'Could not start the upload.')
+  const signed = (await signRes.json()) as { token: string; bucket: string; objectPath: string }
+
+  const supabase = createSupabaseBrowserClient()
+  const { error: uploadError } = await supabase.storage
+    .from(signed.bucket)
+    .uploadToSignedUrl(signed.objectPath, signed.token, file)
+  if (uploadError) {
+    return { ok: false, error: `Could not upload "${file.name}" — ${uploadError.message}` }
+  }
+
+  const finalizeRes = await fetch(`/api/w/${workspaceId}/chat-video/finalize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ objectPath: signed.objectPath, name: file.name }),
+  })
+  if (!finalizeRes.ok) return failed(finalizeRes, 'That upload could not be checked.')
+  const done = (await finalizeRes.json()) as { path: string; name: string }
+  return { ok: true, path: done.path, name: done.name }
+}
+
+/** MB, one decimal under 10 — enough for "why is this slow", not a precision claim. */
+function fileSizeLabel(bytes: number): string {
+  const mb = bytes / (1024 * 1024)
+  return mb < 10 ? `${mb.toFixed(1)} MB` : `${Math.round(mb)} MB`
 }
 
 function revokeBlobPreview(attachment: PendingAttachment) {
@@ -725,7 +784,11 @@ export function ChatPanel() {
         `/api/agent/${workspace.id}/conversations/${conversation}/messages`,
       )
       if (!response.ok) return
-      const data = await response.json()
+      // Typed rather than left as `any`: `response.json()` returns `any`, which made `mapped` any
+      // and the `.filter` callback below an implicit-any parameter — a hard error under
+      // `noImplicitAny`, and `next build` type-checks this file. Annotation only; no behaviour
+      // changes.
+      const data = (await response.json()) as { messages?: DbMessage[] } | null
       if (
         streamScopeRef.current !== scope
         || conversationIdRef.current !== conversation
@@ -1349,27 +1412,58 @@ export function ChatPanel() {
     let room = MAX_CHAT_ATTACHMENTS_PER_TURN - attachments.length
     for (const file of list) {
       if (room <= 0) {
-        toast.error(`Only ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message — the rest were skipped`)
+        toast.error(`Only ${MAX_CHAT_ATTACHMENTS_PER_TURN} attachments per message — the rest were skipped`)
         break
       }
-      if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
-        toast.error(`"${file.name}" isn't a supported image — use PNG, JPEG, WebP, or GIF`)
+      // ENG-566 — a video takes a different route entirely (direct to storage, then a server-side
+      // sniff), so the kind is decided here, once, before anything is uploaded.
+      // Must match the upload route's ALLOWED_UPLOAD_TYPES, which must match the bucket. Offering a
+      // type the bucket refuses turns into a raw storage error at the PUT.
+      const isVideo = /^video\/(mp4|webm)$/i.test(file.type)
+      const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
+      if (!isVideo && !isImage) {
+        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video`)
         continue
       }
-      if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
-        toast.error(`"${file.name}" is over 10MB`)
+      const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : MAX_CHAT_ATTACHMENT_BYTES
+      if (file.size > cap) {
+        toast.error(
+          isVideo
+            ? `"${file.name}" is ${fileSizeLabel(file.size)} — videos must be under ${MAX_CHAT_VIDEO_BYTES / 1024 / 1024} MB`
+            : `"${file.name}" is over 10MB`,
+        )
         continue
       }
 
       room -= 1
       const id = crypto.randomUUID()
-      const previewUrl = URL.createObjectURL(file)
+      // A video chip renders a film icon, so it needs no object URL to hold open.
+      const previewUrl = isVideo ? '' : URL.createObjectURL(file)
       setAttachments((current) => [
         ...current,
-        { id, name: file.name, previewUrl, uploading: true },
+        {
+          id,
+          name: file.name,
+          previewUrl,
+          uploading: true,
+          kind: isVideo ? 'video' : 'image',
+          ...(isVideo ? { sizeLabel: fileSizeLabel(file.size) } : {}),
+        },
       ])
       let revokePreview = false
       try {
+        if (isVideo) {
+          const result = await uploadChatVideo(workspace.id, file)
+          if (result.ok) {
+            setAttachments((current) => current.map((attachment) => (
+              attachment.id === id ? { ...attachment, uploading: false, path: result.path } : attachment
+            )))
+          } else {
+            toast.error(result.error)
+            setAttachments((current) => current.filter((attachment) => attachment.id !== id))
+          }
+          continue
+        }
         const formData = new FormData()
         formData.append('file', file)
         const result = await uploadChatAttachment(workspace.id, formData)
@@ -1428,8 +1522,17 @@ export function ChatPanel() {
     }
   }, [workspace.id])
 
-  const handleSend = useCallback(async () => {
-    const text = input.trim()
+  /**
+   * `overrideText` (ENG-477 U7) lets the first-article turn be sent without going through the
+   * composer's state. It is a parameter rather than a second send function on purpose: a parallel
+   * path would have to re-implement the clarifying-answer intercept, the attachment handling and
+   * the per-turn refs below, and would drift from them.
+   *
+   * Every call site passes it explicitly. `onClick={handleSend}` is NOT safe here — see the send
+   * button, which wraps rather than passing by reference.
+   */
+  const handleSend = useCallback(async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim()
     const readyAttachments = attachments.filter((attachment) => (
       attachment.path && !attachment.uploading
     ))
@@ -1494,6 +1597,21 @@ export function ChatPanel() {
     deadTurnHandledRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
   }, [activeTask?.pendingQuestions, attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
+
+  /**
+   * ENG-477 U7 — the first article, arriving from onboarding.
+   *
+   * This is the consumer of `?prompt=first-piece`, which had emitted from the onboarding receipt
+   * since ENG-421 and been read by nothing at all. It fires once, only into a genuinely empty
+   * chat, and disarms the URL before it sends — see `useFirstPiece` for why each of those three
+   * guards is load-bearing.
+   */
+  const { sentFirstPiece } = useFirstPiece({
+    workspaceName: workspace.name,
+    ready: !loadingMessages && canReply && !loadedArchived && !streaming,
+    isEmptyConversation: conversationId === null && dbMessages.length === 0,
+    onSend: handleSend,
+  })
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
@@ -1880,14 +1998,21 @@ export function ChatPanel() {
               <div
                 key={attachment.id}
                 className="relative h-14 w-14 rounded-lg border border-black/10 overflow-hidden bg-muted group"
-                title={attachment.name}
+                title={attachment.sizeLabel ? `${attachment.name} · ${attachment.sizeLabel}` : attachment.name}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={attachment.previewUrl}
-                  alt={attachment.name}
-                  className="h-full w-full object-cover"
-                />
+                {attachment.kind === 'video' ? (
+                  <div className="h-full w-full flex flex-col items-center justify-center gap-0.5 px-1 text-muted-foreground">
+                    <Film className="h-4 w-4" />
+                    <span className="text-[9px] leading-none tabular-nums">{attachment.sizeLabel}</span>
+                  </div>
+                ) : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={attachment.previewUrl}
+                    alt={attachment.name}
+                    className="h-full w-full object-cover"
+                  />
+                )}
                 {attachment.uploading && (
                   <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
                     <Loader2 className="h-4 w-4 animate-spin text-white" />
@@ -1905,11 +2030,22 @@ export function ChatPanel() {
             ))}
           </div>
         )}
+        {/*
+          ENG-477 U8 — the correction loop, and the criterion that makes the draft PROOF rather
+          than something to look at. Shown only once the first-article turn has actually finished:
+          a verdict on a half-written article is noise.
+        */}
+        <FirstPieceVerdict
+          workspaceId={workspace.id}
+          workspaceName={workspace.name}
+          visible={sentFirstPiece && !streaming && dbMessages.length > 0}
+        />
+
         <div className="px-4 py-3 flex items-end gap-2">
           <input
             ref={attachInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
             multiple
             hidden
             onChange={(event) => {
@@ -1928,7 +2064,7 @@ export function ChatPanel() {
               || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
             }
             className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
-            title={`Attach an image (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
+            title={`Attach an image or a video (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
             <Paperclip className="h-4 w-4" />
           </button>
@@ -1972,7 +2108,10 @@ export function ChatPanel() {
             </button>
           ) : (
             <button
-              onClick={handleSend}
+              // Wrapped, not passed by reference: `handleSend` now takes an optional text
+              // override (ENG-477 U7), and `onClick={handleSend}` would hand it a MouseEvent as
+              // that override.
+              onClick={() => void handleSend()}
               disabled={
                 (!input.trim() && !attachments.some((attachment) => (
                   attachment.path && !attachment.uploading

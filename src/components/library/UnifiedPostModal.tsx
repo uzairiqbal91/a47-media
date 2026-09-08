@@ -9,6 +9,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { CheckCircle, AlertCircle, Loader2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
+import {
+  captionLength,
+  fitCaption,
+  platformCaptionLimit,
+  splitSourcesTail,
+} from '@/lib/social/fit-caption'
+import { sourceDomainLineFromText } from '@/lib/content/sources'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
 
 interface UnifiedPostModalProps {
@@ -26,13 +33,7 @@ interface UnifiedPostModalProps {
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
 
-/** Platform-specific character limits. */
-const PLATFORM_LIMITS: Partial<Record<SocialPlatform, { caption?: number; title?: number }>> = {
-  linkedin: { caption: 3000 },
-  youtube: { title: 100 },
-  // Post for Me creates a single X post; keep the portable non-Premium limit.
-  x: { caption: 280 },
-}
+const YOUTUBE_TITLE_LIMIT = 100
 
 const PLATFORM_NAMES: Record<SocialPlatform, string> = {
   youtube: 'YouTube',
@@ -74,8 +75,49 @@ export function UnifiedPostModal({
   const initializedRef = useRef(false)
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
+  const [seedWasShortened, setSeedWasShortened] = useState(false)
+  const [requiredSourcesDoNotFit, setRequiredSourcesDoNotFit] = useState(false)
+  const [includeSources, setIncludeSources] = useState(false)
+  const [seedSourcesTail, setSeedSourcesTail] = useState('')
+  const [isRewriting, setIsRewriting] = useState(false)
+  const [rewriteNote, setRewriteNote] = useState<string | null>(null)
+
   const platformName = PLATFORM_NAMES[platform]
-  const limits = PLATFORM_LIMITS[platform]
+  const captionLimit = platformCaptionLimit(platform)
+  const usedLength = captionLength(caption, platform)
+
+  // Match the compact domain line appended by the publish route.
+  const sourcesLine = sourceDomainLineFromText(seedSourcesTail)
+  const sourcesCost = includeSources && sourcesLine ? captionLength(sourcesLine, platform) : 0
+  const effectiveLimit = Math.max(0, captionLimit - sourcesCost)
+  const overBy = usedLength - effectiveLimit
+
+  const rewriteToFit = async () => {
+    const source = caption
+    setIsRewriting(true)
+    setRewriteNote(null)
+    try {
+      const res = await fetch('/api/social/caption/rewrite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ caption: source, platform, platformName, overrideLimit: effectiveLimit }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Could not rewrite the caption.')
+      setCaption(data.text)
+      setRequiredSourcesDoNotFit(Boolean(data.droppedSources))
+      setSeedWasShortened(data.method === 'clipped')
+      setRewriteNote(
+        data.method === 'rewritten'
+          ? `Rewritten to fit ${platformName}. Read it before posting.`
+          : `Could not write a shorter version, so this was trimmed instead. Read it before posting.`,
+      )
+    } catch (err) {
+      setRewriteNote((err as Error).message)
+    } finally {
+      setIsRewriting(false)
+    }
+  }
 
   // Reset state when modal opens
   useEffect(() => {
@@ -87,17 +129,20 @@ export function UnifiedPostModal({
     if (initializedRef.current) return
     initializedRef.current = true
 
-    // Clamp to the platform limit. `maxLength` on the textarea only constrains
-    // TYPING — a programmatically seeded caption bypasses it, so an article body
-    // pre-filled for X (280) would be submitted in full and rejected downstream
-    // (Post for Me posts a single X post; it does not split threads).
-    setCaption(limits?.caption ? (defaultText || '').slice(0, limits.caption) : defaultText || '')
+    // Sources stay outside the editable caption and are appended only when selected.
+    const { body, tail } = splitSourcesTail(defaultText || '')
+    setCaption(body.trim())
+    setSeedSourcesTail(tail)
+    setIncludeSources(false)
+    setSeedWasShortened(false)
+    setRequiredSourcesDoNotFit(false)
+    setRewriteNote(null)
     setTitle(articleTitle || '')
     setPrivacy('public')
     setModalState('idle')
     setErrorMessage('')
     setPostUrl(null)
-  }, [open, defaultText, articleTitle, limits?.caption])
+  }, [open, defaultText, articleTitle, platform])
 
   // Poll content_output_posts for status updates.
   // After seeing 'completed', keep polling briefly for the URL (webhook may backfill it).
@@ -152,9 +197,9 @@ export function UnifiedPostModal({
         payload.title = title || articleTitle || 'Untitled'
         payload.privacy = privacy
       }
-      if (caption) {
-        payload.text = caption
-      }
+      // An empty string is an intentional edit. Omitting this key would make the server fall back
+      // to the stored AI caption and publish words the operator explicitly removed.
+      payload.text = caption
 
       const res = await fetch('/api/social/post', {
         method: 'POST',
@@ -165,6 +210,7 @@ export function UnifiedPostModal({
           postType,
           payload,
           workspaceId,
+          includeSources,
         }),
       })
 
@@ -173,6 +219,7 @@ export function UnifiedPostModal({
         throw new Error(data.error || `Failed to post to ${platformName}`)
       }
 
+      onPosted?.()
       // Start polling for status updates (webhook will update DB)
       startPolling()
     } catch (err) {
@@ -192,7 +239,7 @@ export function UnifiedPostModal({
   if (modalState === 'success') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <div className="flex flex-col items-center py-6 gap-4">
             <CheckCircle className="w-12 h-12 text-emerald-500" />
             <h3 className="font-display text-lg font-bold">Posted to {platformName}!</h3>
@@ -219,7 +266,7 @@ export function UnifiedPostModal({
   if (modalState === 'error') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <div className="flex flex-col items-center py-6 gap-4">
             <AlertCircle className="w-12 h-12 text-destructive" />
             <h3 className="font-display text-lg font-bold">Post failed</h3>
@@ -242,7 +289,7 @@ export function UnifiedPostModal({
   if (modalState === 'posting') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator sm:max-w-md">
           <div className="flex flex-col items-center py-8 gap-4">
             <Loader2 className="w-10 h-10 animate-spin text-primary" />
             <p className="text-sm font-medium font-sans">
@@ -263,7 +310,7 @@ export function UnifiedPostModal({
   // ─── Idle state (form) ─────────────────────────────────────
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="theme-creator sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <span>{PLATFORM_ICONS[platform]}</span>
@@ -280,10 +327,10 @@ export function UnifiedPostModal({
                 id="yt-title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                maxLength={limits?.title || 100}
+                maxLength={YOUTUBE_TITLE_LIMIT}
                 placeholder="Video title"
               />
-              <p className="text-xs text-muted-foreground">{title.length}/{limits?.title || 100}</p>
+              <p className="text-xs text-muted-foreground">{title.length}/{YOUTUBE_TITLE_LIMIT}</p>
             </div>
           )}
 
@@ -295,18 +342,105 @@ export function UnifiedPostModal({
             <Textarea
               id="caption"
               value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              maxLength={limits?.caption}
+              onChange={(e) => {
+                setCaption(e.target.value)
+                setSeedWasShortened(false)
+              }}
               minRows={4}
               maxRows={10}
               expandLabel="Edit caption"
               placeholder={`Write your ${platformName} post...`}
               className="resize-none"
             />
-            {limits?.caption && (
-              <p className="text-xs text-muted-foreground">{caption.length}/{limits.caption}</p>
+            <div className="flex items-start justify-between gap-3">
+              <p className={`text-xs ${overBy > 0 ? 'text-destructive font-medium' : 'text-muted-foreground'}`}>
+                {usedLength}/{effectiveLimit}
+                {sourcesCost > 0 && ` (${sourcesCost} reserved for sources)`}
+                {overBy > 0 && ` — ${overBy} over ${platformName}'s limit`}
+              </p>
+              <div className="flex items-center gap-3 shrink-0">
+                {(overBy > 0 || seedWasShortened) && (
+                  <button
+                    type="button"
+                    onClick={rewriteToFit}
+                    disabled={isRewriting}
+                    className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                  >
+                    {isRewriting ? 'Writing…' : `Write a version for ${platformName}`}
+                  </button>
+                )}
+                {overBy > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fit = fitCaption(caption, platform, effectiveLimit)
+                      setCaption(fit.text)
+                      setSeedWasShortened(fit.trimmed)
+                      setRequiredSourcesDoNotFit(fit.droppedSources)
+                      setRewriteNote(null)
+                    }}
+                    className="text-xs font-medium text-muted-foreground hover:underline"
+                  >
+                    Just trim it
+                  </button>
+                )}
+              </div>
+            </div>
+            {rewriteNote && (
+              <p className="text-xs text-amber-700">{rewriteNote}</p>
+            )}
+            {!rewriteNote && seedWasShortened && overBy <= 0 && (
+              <p className="text-xs text-amber-700">
+                This was cut off to fit {platformName}&apos;s {captionLimit}-character limit, so it
+                stops mid-thought. Use <span className="font-medium">Write a version for {platformName}</span>{' '}
+                for a caption written for {platformName}.
+              </p>
+            )}
+            {requiredSourcesDoNotFit && (
+              <p className="text-xs text-destructive font-medium">
+                The required source list cannot fit on {platformName}. Choose another destination.
+              </p>
             )}
           </div>
+
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeSources}
+              onChange={(e) => setIncludeSources(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 rounded border-black/20 accent-primary"
+            />
+            <span className="text-xs leading-relaxed">
+              <span className="font-medium">Add the source list to this post</span>
+              <span className="block text-muted-foreground">
+                Off by default. When on, the source website names are added at the end of your
+                caption and count towards {platformName}&apos;s {captionLimit}-character limit.
+                Repeated websites are shown once. Clients on a regulated plan always publish with
+                their sources.
+              </span>
+            </span>
+          </label>
+
+          {includeSources && (
+            <div className="rounded-lg border border-black/10 bg-muted/40 p-3">
+              {sourcesLine ? (
+                <>
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Added at the end of your caption when you post — {sourcesCost} of{' '}
+                    {platformName}&apos;s {captionLimit} characters
+                  </p>
+                  <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
+                    {sourcesLine.trim()}
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No source list came with this piece, so there is nothing to show here. A client on
+                  a regulated plan still publishes with the sources held on their record.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* YouTube privacy */}
           {platform === 'youtube' && (
@@ -330,7 +464,18 @@ export function UnifiedPostModal({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} className="bg-primary hover:bg-primary/85 text-white">
+          <Button
+            onClick={handleSubmit}
+            disabled={overBy > 0 || requiredSourcesDoNotFit}
+            title={
+              requiredSourcesDoNotFit
+                ? `The required source list cannot fit on ${platformName}.`
+                : overBy > 0
+                  ? `Too long for ${platformName} by ${overBy} characters.`
+                  : undefined
+            }
+            className="bg-primary hover:bg-primary/85 text-white"
+          >
             Post to {platformName}
           </Button>
         </div>

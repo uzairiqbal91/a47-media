@@ -2,21 +2,30 @@
 
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { CheckCircle, AlertCircle, Lock } from 'lucide-react'
+import { AlertCircle, CheckCircle, Eye, EyeOff, Lock } from 'lucide-react'
 
 interface ChangePasswordModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  mode: 'add' | 'change'
+  userEmail: string
+  onPasswordUpdated: () => void
 }
 
-export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalProps) {
+export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPasswordUpdated }: ChangePasswordModalProps) {
+  const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [verificationCode, setVerificationCode] = useState('')
+  const [verificationSent, setVerificationSent] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false)
+  const [showNewPassword, setShowNewPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -36,16 +45,68 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
     setIsLoading(true)
     try {
       const supabase = createClient()
-      const { error } = await supabase.auth.updateUser({ password: newPassword })
-      if (error) throw error
 
-      setMessage({ type: 'success', text: 'Password changed successfully' })
+      if (mode === 'add' && !verificationSent) {
+        const { error } = await supabase.auth.reauthenticate()
+        if (error) {
+          setMessage({ type: 'error', text: 'Failed to send verification code' })
+          return
+        }
+        setVerificationSent(true)
+        return
+      }
+
+      if (mode === 'change') {
+        if (!userEmail || !currentPassword) {
+          setMessage({ type: 'error', text: 'Current password is required' })
+          return
+        }
+        const { error } = await supabase.auth.signInWithPassword({
+          email: userEmail,
+          password: currentPassword,
+        })
+        if (error) {
+          setMessage({ type: 'error', text: 'Current password is incorrect' })
+          return
+        }
+      }
+
+      if (mode === 'add' && !verificationCode.trim()) {
+        setMessage({ type: 'error', text: 'Verification code is required' })
+        return
+      }
+
+      const attributes = mode === 'add'
+        ? { password: newPassword, nonce: verificationCode.trim() }
+        : { password: newPassword }
+      const { error } = await supabase.auth.updateUser(attributes)
+      if (error) {
+        setMessage({
+          type: 'error',
+          text: mode === 'add'
+            ? 'Verification code is invalid or expired'
+            : 'Failed to change password',
+        })
+        return
+      }
+
+      setMessage({
+        type: 'success',
+        text: mode === 'add' ? 'Password added successfully' : 'Password changed successfully',
+      })
+      onPasswordUpdated()
+      setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
+      setVerificationCode('')
+      setVerificationSent(false)
+      setShowCurrentPassword(false)
+      setShowNewPassword(false)
+      setShowConfirmPassword(false)
       setTimeout(() => onOpenChange(false), 1500)
     } catch (error) {
       console.error('[ChangePasswordModal] Error:', error)
-      setMessage({ type: 'error', text: 'Failed to change password' })
+      setMessage({ type: 'error', text: 'Unable to update password' })
     } finally {
       setIsLoading(false)
     }
@@ -53,8 +114,14 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
 
   const handleClose = (open: boolean) => {
     if (!open) {
+      setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
+      setVerificationCode('')
+      setVerificationSent(false)
+      setShowCurrentPassword(false)
+      setShowNewPassword(false)
+      setShowConfirmPassword(false)
       setMessage(null)
     }
     onOpenChange(open)
@@ -62,12 +129,17 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="theme-creator rounded-2xl sm:max-w-md sm:rounded-2xl">
         <DialogHeader>
-          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="flex items-center gap-2 font-sans text-xl font-bold">
             <Lock className="h-5 w-5" />
-            Change Password
+            {mode === 'add' ? 'Add password' : 'Change password'}
           </DialogTitle>
+          <DialogDescription>
+            {mode === 'add'
+              ? 'Add password authentication without disconnecting your existing sign-in methods.'
+              : 'Choose a new password for your account.'}
+          </DialogDescription>
         </DialogHeader>
 
         {message && (
@@ -82,42 +154,115 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {mode === 'change' && (
+            <div className="space-y-2">
+              <Label htmlFor="current-password" className="font-sans text-xs font-semibold uppercase text-muted-foreground">
+                Current password
+              </Label>
+              <div className="relative">
+                <Input
+                  id="current-password"
+                  type={showCurrentPassword ? 'text' : 'password'}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="h-11 rounded-lg pr-11"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPassword((visible) => !visible)}
+                  aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                  className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {showCurrentPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="space-y-2">
-            <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
-              New Password
+            <Label htmlFor="new-password" className="font-sans font-semibold text-xs uppercase text-muted-foreground">
+              New password
             </Label>
-            <Input
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Minimum 8 characters"
-              className="h-11"
-              autoComplete="new-password"
-            />
+            <div className="relative">
+              <Input
+                id="new-password"
+                type={showNewPassword ? 'text' : 'password'}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Minimum 8 characters"
+                className="h-11 rounded-lg pr-11"
+                autoComplete="new-password"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((visible) => !visible)}
+                aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {showNewPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+              </button>
+            </div>
           </div>
           <div className="space-y-2">
-            <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
-              Confirm Password
+            <Label htmlFor="confirm-password" className="font-sans font-semibold text-xs uppercase text-muted-foreground">
+              Confirm password
             </Label>
-            <Input
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter your new password"
-              className="h-11"
-              autoComplete="new-password"
-            />
+            <div className="relative">
+              <Input
+                id="confirm-password"
+                type={showConfirmPassword ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your new password"
+                className="h-11 rounded-lg pr-11"
+                autoComplete="new-password"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((visible) => !visible)}
+                aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {showConfirmPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+              </button>
+            </div>
           </div>
+          {mode === 'add' && verificationSent && (
+            <div className="space-y-2">
+              <Label htmlFor="verification-code" className="font-sans text-xs font-semibold uppercase text-muted-foreground">
+                Verification code
+              </Label>
+              <Input
+                id="verification-code"
+                value={verificationCode}
+                onChange={(e) => setVerificationCode(e.target.value)}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                className="h-11 rounded-lg"
+              />
+              <p className="text-xs text-muted-foreground">Enter the code sent to your email.</p>
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-2">
-            <Button type="button" variant="outline" onClick={() => handleClose(false)} disabled={isLoading}>
+            <Button type="button" variant="outline" className="rounded-lg" onClick={() => handleClose(false)} disabled={isLoading}>
               Cancel
             </Button>
             <Button
               type="submit"
-              disabled={isLoading || !newPassword || !confirmPassword}
-              className="bg-primary hover:bg-primary/85 text-white font-sans font-bold"
+              disabled={
+                isLoading
+                || !newPassword
+                || !confirmPassword
+                || (mode === 'change' && !currentPassword)
+                || (mode === 'add' && verificationSent && !verificationCode.trim())
+              }
+              className="rounded-lg bg-primary font-sans font-bold text-white hover:bg-primary/85"
             >
-              {isLoading ? 'Changing...' : 'Change Password'}
+              {isLoading
+                ? mode === 'add' && !verificationSent ? 'Sending...' : 'Saving...'
+                : mode === 'add' && !verificationSent ? 'Send verification code'
+                : mode === 'add' ? 'Add password'
+                : 'Change password'}
             </Button>
           </div>
         </form>

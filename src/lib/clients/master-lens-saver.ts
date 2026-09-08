@@ -64,6 +64,16 @@ export interface SaveMasterParams {
    * handler that had one.
    */
   changedByUserId: string | null
+  /**
+   * ENG-481 round 2 — whether the new version inherits `is_definitive` from the row it replaces.
+   *
+   * Default true: the behaviour every caller had. A LIVE workspace's save route passes false, so
+   * the edit is stored as the current version (the editor shows it) without becoming the one the
+   * writer reads; the previous definitive row is left untouched. Promotion then happens when the
+   * lens review is applied or cleared, or when a staffer applies without one
+   * (`lens-draft-promotion.ts`). Onboarding saves keep the default.
+   */
+  carryDefinitive?: boolean
 }
 
 /** One row of `save_master_lens_version`'s RETURNS TABLE (ENG-388). */
@@ -202,6 +212,7 @@ export async function saveMasterLens(
     p_json_payload: jsonPayload,
     p_changed_by: params.changedByUserId,
     p_carried_target: carriedTarget,
+    p_carry_definitive: params.carryDefinitive ?? true,
   })
 
   if (rpcErr) {

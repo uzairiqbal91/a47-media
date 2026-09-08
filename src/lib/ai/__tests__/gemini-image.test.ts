@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   callGeminiImageGen,
+  GEMINI_NANO_BANANA_FLASH_API_MODEL,
   GEMINI_NANO_BANANA_PRO_API_MODEL,
   MAX_INLINE_REFERENCE_BYTES,
 } from '@/lib/ai/gemini-image'
@@ -42,6 +43,23 @@ describe('callGeminiImageGen', () => {
       { inlineData: { data: 'reference-bytes', mimeType: 'image/jpeg' } },
     ])
     expect(result).toEqual({ base64Data: PNG_B64, mimeType: 'image/png' })
+  })
+
+  it('uses Flash’s current Google endpoint and response-format contract when selected', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ inlineData: { data: PNG_B64, mimeType: 'image/png' } }] } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+
+    await callGeminiImageGen('make a fast editorial illustration', {
+      model: 'nano-banana-flash',
+      aspectRatio: '16:9',
+    })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe(`https://generativelanguage.googleapis.com/v1/models/${GEMINI_NANO_BANANA_FLASH_API_MODEL}:generateContent`)
+    expect(JSON.parse(String(init?.body)).generationConfig).toEqual({
+      responseFormat: { image: { aspectRatio: 'ASPECT_RATIO_SIXTEEN_BY_NINE' } },
+    })
   })
 
   it('fails clearly when the direct Gemini credential is absent', async () => {

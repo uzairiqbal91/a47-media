@@ -1,0 +1,842 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
+import { Loader2 } from 'lucide-react'
+
+import { BottomSheet } from '@/components/dashboard/BottomSheet'
+import { useViewport } from '@/hooks/useIsPhoneViewport'
+import type { DailyPlanItemRow } from '@/types/database'
+
+import { TodayPickCard, type PickDecision } from './TodayPickCard'
+import { TodaySwapSheet } from './TodaySwapSheet'
+import { TodayWeeklyReview } from './TodayWeeklyReview'
+import { todayHref, todaySetupHref } from './today-date-param'
+import { TodaySources } from './TodaySources'
+import {
+  PASSED_OVER_CAVEAT,
+  planDateHeading,
+  planDateShort,
+  rejectionGateLabel,
+  countThinRun,
+  SOURCE_LABELS,
+  shortTime,
+  THIN_RUN_BEFORE_WARNING,
+  statusLine,
+} from './today-copy'
+import { useTodayPlan } from './useTodayPlan'
+import { TodayResearchReceipt } from './TodayResearchReceipt'
+import { MAX_BACKUPS } from '@/lib/editorial/types'
+
+/**
+ * ENG-533 (ENG-529 U3) — the morning card: `/w/[workspaceId]/today`.
+ *
+ * ─── The shape, and where it comes from ───
+ *
+ * Tiimo's Today screen for the date header and the week strip; Apple Fitness's grouped cards with
+ * ONE sticky primary button for the picks and the Confirm; Future Pro's selectable alternatives for
+ * the swap sheet; and the leads panel in `ChatMessage.tsx` for the always-on caveat above the
+ * passed-over list.
+ *
+ * ─── Three empties are three screens ───
+ *
+ * "Nothing worth posting today", "your feeds could not be read" and "you have no routine yet" are
+ * different facts and each gets its own screen with its own next action. This is the scan panel's
+ * lesson at page scale: collapsing a read failure into "nothing found" asserts something about the
+ * world that nobody established, and here it would also hide the one thing the client could fix.
+ *
+ * ─── One Confirm, in a sticky bar ───
+ *
+ * `PhoneDecisionBar`'s positioning rules: `fixed`, `above-mobile-nav-flush` on a phone so it sits
+ * on top of the tab bar rather than a strip above it, and NO `safe-bottom-inset` (the tab bar is
+ * the element flush with the screen edge and it carries the inset — adding it here counts the safe
+ * area twice). On desktop the same bar is sticky at the bottom of the scroll column.
+ *
+ * ─── Never `null` on desktop ───
+ *
+ * The workspace layout's `<main>` is `empty:hidden`, so a page that returns null collapses the
+ * column and the chat panel silently takes the whole width. The unresolved-viewport frame therefore
+ * renders a `hidden lg:block` spacer rather than nothing.
+ */
+
+const DECISIONS_LOCKED = 'Today’s plan is already locked in.'
+
+/**
+ * The clearance used until the bar has been measured, and where `ResizeObserver` does not exist.
+ *
+ * 160px, not 96: the measured band on a 390×844 iPhone is ~153px (an 89px two-line bar sitting 64px
+ * up from the bottom edge on `above-mobile-nav-flush`). The first value shipped here was 96 and it
+ * trapped the pause switch under the bar with no way to scroll it out — over-reserving costs a
+ * little scroll, under-reserving costs a control.
+ */
+export const FALLBACK_CLEARANCE_PX = 160
+
+export function TodayCard({
+  workspaceId,
+  date,
+  reviewWeek = null,
+}: {
+  workspaceId: string
+  /** `null` is the live card; a `YYYY-MM-DD` is a past one, which is read-only. */
+  date: string | null
+  /**
+   * ENG-539 — the `?review=` week the weekly-review section opens at, or `null` for the latest.
+   *
+   * It reaches the section unchanged. The `weekly_review_ready` notification links here with a
+   * week, and a link whose destination never reads it is a button that has never done anything —
+   * `?prompt=first-piece`'s lesson, which is why `today-review-param-has-a-reader.test.ts` asserts
+   * this exact hand-off.
+   */
+  reviewWeek?: string | null
+}) {
+  const { isPhone, isResolved } = useViewport()
+  const { view, loading, error, refresh } = useTodayPlan(workspaceId, date)
+
+  const [busyItemId, setBusyItemId] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [refusal, setRefusal] = useState<string | null>(null)
+  /**
+   * What a successful action DID, when that is not obvious from the card afterwards.
+   *
+   * Separate from `refusal` on purpose: a pause that leaves one piece publishing is not an error,
+   * and rendering it in the destructive banner would teach a client to read a correct outcome as a
+   * fault. Cleared by the next action, like the refusal is.
+   */
+  const [notice, setNotice] = useState<string | null>(null)
+  const [swapFor, setSwapFor] = useState<string | null>(null)
+  const [pauseOpen, setPauseOpen] = useState(false)
+  const [pauseReason, setPauseReason] = useState('')
+  const [pauseBusy, setPauseBusy] = useState(false)
+
+  /**
+   * How much of the page the fixed bar covers, measured rather than assumed.
+   *
+   * `FALLBACK_CLEARANCE_PX` is only the pre-measurement and no-ResizeObserver value; the effect
+   * below replaces it with the real band on the first frame the bar exists. It is deliberately
+   * generous — under-reserving traps the last control, over-reserving costs a little scroll.
+   */
+  const barRef = useRef<HTMLDivElement | null>(null)
+  const [occludedPx, setOccludedPx] = useState(FALLBACK_CLEARANCE_PX)
+
+  const items = view?.today?.items ?? []
+  const plan = view?.today?.plan ?? null
+  const routine = view?.routine ?? null
+
+  const picks = useMemo(() => items.filter((item) => item.kind === 'pick'), [items])
+  const backups = useMemo(() => items.filter((item) => item.kind === 'backup'), [items])
+  const rejected = useMemo(() => items.filter((item) => item.kind === 'rejected'), [items])
+  const parked = useMemo(() => items.filter((item) => item.kind === 'parked'), [items])
+  const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items])
+
+  /** Which pick holds each backup, for the swap sheet's "already standing in for…" line. */
+  const picksByBackupId = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const backup of backups) {
+      if (!backup.swapped_from_item_id) continue
+      const pick = byId.get(backup.swapped_from_item_id)
+      if (pick) map.set(backup.id, pick.headline)
+    }
+    return map
+  }, [backups, byId])
+
+  const heldOnSilence = useMemo(
+    () => new Set(view?.preview?.heldItemIds ?? []),
+    [view?.preview?.heldItemIds],
+  )
+
+  // ANSWERABLE means "the plan is proposed AND this is the live card AND the routine is running".
+  // A past card is read-only, and a paused routine's card must not offer decisions it will not act
+  // on — a control that does nothing is worse than one that is not there.
+  const answerable =
+    !view?.historical && plan?.status === 'proposed' && routine?.status === 'active'
+
+  const deadline = routine ? shortTime(routine.deadline_time) : null
+
+  const post = useCallback(
+    async (
+      url: string,
+      body?: unknown,
+      init?: RequestInit,
+      // The success body, for the one route that has something to tell the client rather than only
+      // something to do. Optional so no other caller has to care.
+    ): Promise<{ ok: boolean; error?: string; data?: Record<string, unknown> }> => {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          ...(body === undefined
+            ? {}
+            : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+          ...init,
+        })
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string }
+          // A 409 is not a failure of the client's tap; it means the day moved on. Re-reading is the
+          // only honest response — a retry would ask the server to do something it has refused for a
+          // reason that has not gone away.
+          if (res.status === 409) await refresh()
+          return { ok: false, error: data.error || 'That did not go through.' }
+        }
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
+        await refresh()
+        return { ok: true, data }
+      } catch {
+        return { ok: false, error: 'Could not reach the server. Check your connection.' }
+      }
+    },
+    [refresh],
+  )
+
+  const decide = useCallback(
+    async (item: DailyPlanItemRow, decision: PickDecision, swappedWithItemId?: string) => {
+      if (!plan) return { ok: false, error: DECISIONS_LOCKED }
+      setBusyItemId(item.id)
+      setRefusal(null)
+      const result = await post(`/api/w/${workspaceId}/today/decide`, {
+        planId: plan.id,
+        itemId: item.id,
+        decision,
+        swappedWithItemId: swappedWithItemId ?? null,
+      })
+      setBusyItemId(null)
+      if (!result.ok) setRefusal(result.error ?? null)
+      return result
+    },
+    [plan, post, workspaceId],
+  )
+
+  const confirm = useCallback(async () => {
+    if (!plan) return
+    setConfirming(true)
+    setRefusal(null)
+    const result = await post(`/api/w/${workspaceId}/today/confirm`, { planId: plan.id })
+    setConfirming(false)
+    if (!result.ok) setRefusal(result.error ?? null)
+  }, [plan, post, workspaceId])
+
+  const supplyFootage = useCallback(
+    async (itemId: string, input: { clipUrl?: string; file?: File; ownerHandle?: string }) => {
+      const url = `/api/w/${workspaceId}/today/items/${itemId}/footage`
+      if (input.file) {
+        const form = new FormData()
+        form.append('file', input.file)
+        // The upload arm carries the handle too, and needs it MORE than the paste does: a file names
+        // nobody, and a clip we cannot credit is a clip we may not use (D15).
+        if (input.ownerHandle) form.append('ownerHandle', input.ownerHandle)
+        return post(url, undefined, { body: form })
+      }
+      return post(url, {
+        clipUrl: input.clipUrl,
+        ...(input.ownerHandle ? { ownerHandle: input.ownerHandle } : {}),
+      })
+    },
+    [post, workspaceId],
+  )
+
+  /**
+   * Publish the real occluded band while the bar is on screen.
+   *
+   * `innerHeight - top` rather than the bar's own height: the bar is lifted off the bottom edge by
+   * the tab bar and the home indicator, and that lift is part of what the page cannot scroll into.
+   * Re-measured on resize because the bar has taller states — a refusal above it, a wrapped
+   * deadline sentence at 320px — and a number captured once would be wrong in exactly those.
+   */
+  useEffect(() => {
+    const el = barRef.current
+    if (!isPhone || !el) return
+    const measure = () => {
+      const { top } = el.getBoundingClientRect()
+      const band = Math.round(window.innerHeight - top)
+      if (band > 0) setOccludedPx(band)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+    // `view` is in the deps because the bar only exists once a proposed plan has loaded, and its
+    // height changes with the status sentence underneath the button.
+  }, [isPhone, view])
+
+  const setPaused = useCallback(
+    async (paused: boolean) => {
+      setPauseBusy(true)
+      setRefusal(null)
+      setNotice(null)
+      const result = await post(`/api/w/${workspaceId}/today/routine/pause`, {
+        paused,
+        reason: paused ? pauseReason.trim() || null : null,
+      })
+      setPauseBusy(false)
+      if (!result.ok) setRefusal(result.error ?? null)
+      else {
+        setPauseOpen(false)
+        setPauseReason('')
+        // The route's own sentence, not a second one written here. It names the piece a pause could
+        // NOT take back — already handed to Instagram — which the card cannot show any other way.
+        const message = result.data?.message
+        setNotice(typeof message === 'string' && message.trim() ? message : null)
+      }
+    },
+    [pauseReason, post, workspaceId],
+  )
+
+  // The one frame before `matchMedia` has been read. A spacer, never null: `<main>` is
+  // `empty:hidden`, so returning nothing collapses the column and the chat panel takes the width.
+  if (!isResolved) return <div className="hidden lg:block" aria-hidden />
+
+  if (loading && !view) {
+    return (
+      <Shell>
+        <div className="flex items-center gap-2 py-16 text-[13px] text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Loading today’s card…
+        </div>
+      </Shell>
+    )
+  }
+
+  if (error && !view) {
+    return (
+      <Shell>
+        <EmptyState
+          title="Today’s card could not be loaded"
+          body={error}
+          action={
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold"
+            >
+              Try again
+            </button>
+          }
+        />
+      </Shell>
+    )
+  }
+
+  // ─── State 1 of 3: no routine. The setup interview is the next action. ───
+  if (view && !view.routine) {
+    return (
+      <Shell>
+        <EmptyState
+          title="No newsroom set up yet"
+          body="Once this client has a newsroom routine, a card lands here every morning with two to four stories, why each one, and one button to approve the day."
+          action={
+            <Link
+              href={todaySetupHref(workspaceId)}
+              className="inline-flex min-h-[44px] items-center rounded-lg bg-primary px-4 text-[13px] font-semibold text-primary-foreground"
+            >
+              Set up my newsroom
+            </Link>
+          }
+        />
+      </Shell>
+    )
+  }
+
+  if (!view || !routine) return <div className="hidden lg:block" aria-hidden />
+
+  const heading = view.planDate ? planDateHeading(view.planDate) : ''
+  const status = statusLine({
+    plan,
+    routine,
+    preview: view.preview,
+    confirmedByName: view.confirmedByName,
+    historical: view.historical,
+  })
+
+  // ─── State 2 of 3: the feeds could not be read. NOT "nothing worth posting". ───
+  const feedsUnreadable = Boolean(view.feedHealth?.unreadable)
+
+  // ENG-559 — derived from the history the page already loaded, not a new read.
+  // Passed today's own date so the count is CONSECUTIVE DAYS ending now, not a row walk.
+  const thinRun = view.planDate ? countThinRun(view.history, view.planDate) : 0
+
+  /**
+   * Is this run actually about what the feeds COVER?
+   *
+   * `thin_reason` is the machine-readable field the run records "so the card can pick its screen
+   * without matching on English". The warning ignored it and diagnosed "your publications do not
+   * cover your beat" from `thin_day` alone — so a workspace with NO feeds enabled (`no_feeds`) was
+   * told its publications were wrong, and three days of a feed outage that recovered this morning
+   * sent the client to change publications when the feeds had simply been down.
+   *
+   * Only `nothing_worth_posting` means "we read them and none of it fit".
+   */
+  const thinRunIsAboutCoverage =
+    (plan?.context as { thin_reason?: string } | null)?.thin_reason === 'nothing_worth_posting'
+
+  return (
+    <Shell>
+      <header className="mb-4">
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            {view.historical ? 'That day' : 'Today'}
+          </p>
+          {/* ENG-560 — the door. `todaySetupHref` had two callers before this, both inside empty
+              states: "no routine yet" and "every feed is broken". So a client whose newsroom was
+              working had no way back into its own settings, which is what every "I can't change
+              the feeds / times / off-limits topics" report turned out to be. Rendered whenever a
+              routine exists, including on a historical card — the settings are not that day's. */}
+          <Link
+            href={todaySetupHref(workspaceId)}
+            className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground"
+          >
+            Routine settings
+          </Link>
+        </div>
+        <h1 className="font-display text-[24px] font-bold leading-tight text-foreground lg:text-[28px]">
+          {heading}
+        </h1>
+        <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{status}</p>
+        {view.fromFallback && (
+          <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
+            This is the newest card we have. The routine’s time zone changed, so it is not filed
+            under today’s date.
+          </p>
+        )}
+      </header>
+
+      {refusal && (
+        <p
+          role="alert"
+          className="mb-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12.5px] leading-snug text-destructive"
+        >
+          {refusal}
+        </p>
+      )}
+
+      {notice && (
+        <p
+          role="status"
+          className="mb-3 rounded-md border border-black/10 bg-muted/40 px-3 py-2 text-[12.5px] leading-snug text-foreground"
+        >
+          {notice}
+        </p>
+      )}
+
+      {routine.status === 'paused' && (
+        <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+          <p className="text-[12.5px] font-medium leading-relaxed text-amber-700">
+            This routine is paused. Nothing is being made and nothing will publish.
+          </p>
+          <button
+            type="button"
+            disabled={pauseBusy}
+            onClick={() => void setPaused(false)}
+            className="mt-1.5 inline-flex min-h-[44px] items-center gap-2 text-[13px] font-semibold text-foreground underline underline-offset-2 disabled:opacity-50"
+          >
+            {pauseBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            Start it again
+          </button>
+        </div>
+      )}
+
+      {/* Instagram is the only place this routine publishes (D1). Said as a banner rather than as a
+          refusal at 13:00, and the destination is named as desktop-only BEFORE the tap — R2's rule. */}
+      {!view.instagramConnected && (
+        <div className="mb-3 rounded-lg border border-black/10 bg-background p-3">
+          <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+            No Instagram account is connected, so nothing can publish. Everything else still runs —
+            the pieces get made and wait for you.
+          </p>
+          <Link
+            href={`/w/${workspaceId}/connectors`}
+            className="mt-1.5 inline-flex min-h-[44px] items-center text-[13px] font-semibold text-foreground underline underline-offset-2"
+          >
+            Connect Instagram{isPhone ? ' (needs a bigger screen)' : ''}
+          </Link>
+        </div>
+      )}
+
+      {feedsUnreadable ? (
+        <EmptyState
+          title="Your news feeds could not be read"
+          body={
+            view.feedHealth?.firstError
+              ? `Every feed this client reads failed its last fetch. The first one said: ${view.feedHealth.firstError}`
+              : 'Every feed this client reads failed its last fetch, so there was nothing to choose from. This is not the same as there being nothing worth posting.'
+          }
+          action={
+            <Link
+              href={todaySetupHref(workspaceId)}
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold"
+            >
+              Check the feeds
+            </Link>
+          }
+        />
+      ) : null}
+
+      {/* ─── State 3 of 3: a thin day. The run happened and found nothing. ─── */}
+      {!feedsUnreadable && plan?.status === 'empty' && (
+        <EmptyState
+          title="Nothing worth posting today"
+          body={
+            plan.thin_day_reason?.trim() ||
+            'The morning run read the feeds and the trending scan and found nothing that clears this client’s own tests. A day off is a real result.'
+          }
+          action={
+            thinRun >= THIN_RUN_BEFORE_WARNING ? (
+              <Link
+                href={todaySetupHref(workspaceId)}
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold"
+              >
+                Check which publications you read
+              </Link>
+            ) : undefined
+          }
+        />
+      )}
+
+      {/* ENG-559 — the run itself already says WHY a day was thin, in the model's own words, and
+          that sentence is the body above. What it cannot see is that the same thing happened
+          yesterday and the day before: each morning is judged alone, so a workspace whose feeds do
+          not serve its beat is told "a quiet day" every day, forever, and each one is true.
+          Three in a row is the point at which the honest sentence stops being the useful one. */}
+      {/* Gated on the card actually SHOWING a thin day. `view.history` is always the newest seven
+          plans regardless of the date being viewed, so on a past date after three thin days the
+          banner rendered above that day's picks. The sibling empty state directly above is gated on
+          `plan?.status === 'empty'`; this was not. */}
+      {!feedsUnreadable
+        && plan?.status === 'empty'
+        && thinRunIsAboutCoverage
+        && thinRun >= THIN_RUN_BEFORE_WARNING && (
+        <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+          <p className="text-[13px] font-semibold leading-snug text-amber-800">
+            {thinRun} days running with nothing to post.
+          </p>
+          <p className="mt-1 text-[12px] leading-relaxed text-amber-700">
+            That is usually a sign the publications this newsroom reads do not cover what it writes
+            about — not that the news has been quiet for {thinRun} days. Opening the settings shows
+            which feeds are switched on, and lets you add one that covers this beat.
+          </p>
+        </div>
+      )}
+
+      {picks.length > 0 && (
+        <section className="space-y-3" aria-label="Today’s picks">
+          {picks.map((item) => {
+            const swappedIn = item.swapped_with_item_id ? byId.get(item.swapped_with_item_id) : null
+            return (
+              <TodayPickCard
+                key={item.id}
+                item={item}
+                answerable={Boolean(answerable)}
+                deadline={deadline}
+                timezone={plan?.timezone ?? routine.timezone}
+                willBeHeldOnSilence={heldOnSilence.has(item.id)}
+                swappedInHeadline={
+                  item.decision === 'swap' ? swappedIn?.headline ?? 'a backup' : null
+                }
+                busy={busyItemId === item.id}
+                onDecide={(decision) => void decide(item, decision)}
+                onOpenSwap={() => setSwapFor(item.id)}
+                onSupplyFootage={(input) => supplyFootage(item.id, input)}
+                onDropAfterConfirm={() =>
+                  void post(`/api/w/${workspaceId}/today/items/${item.id}/drop`).then((result) => {
+                    if (!result.ok) setRefusal(result.error ?? null)
+                  })
+                }
+              />
+            )
+          })}
+        </section>
+      )}
+
+      {/* ENG-555 review — the ZERO case is the one this sentence exists for, and it lived inside
+          `backups.length > 0` so it never rendered. A thin morning shows picks, then "Passed over",
+          and no explanation for the missing swap list: exactly the "the agent only bothered"
+          reading the sentence was written to prevent. */}
+      {answerable && backups.length === 0 && picks.length > 0 && (
+        <p className="mt-5 text-[12px] leading-relaxed text-muted-foreground">
+          No story cleared the bar for a swap today. The ones that failed a check are in “Passed
+          over” below, with the reason.
+        </p>
+      )}
+
+      {/* ENG-556 — what the run actually read this morning.
+          Andre had to ask why there was no Instagram research, and the answer existed only in a
+          code comment. Three of the seven complaints in this round were "why did it do that?", and
+          every answer was already in the system. Collapsed by default: it is the reason BEHIND the
+          card, not the card. */}
+      {plan && <TodayResearchReceipt context={plan.context} />}
+
+      {backups.length > 0 && (
+        <section className="mt-5" aria-label="Backups">
+          <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            Already researched — swap any of these in
+          </h2>
+          {/* ENG-555. The run aims for MAX_BACKUPS and offers fewer when fewer stories cleared the
+              gates, so a short list is a RESULT rather than an omission — and saying so is what
+              stops it reading as "the agent only bothered with two". Never shown at the target,
+              where the count speaks for itself. */}
+          {/* `answerable`, not a second weaker liveness test. The first version read
+              `plan?.status === 'proposed'` alone, which drops the historical and paused clauses —
+              so a paused routine offered no swap controls while still saying "today", and a past
+              date said "today" about itself. */}
+          {backups.length < MAX_BACKUPS && answerable && (
+            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+              {backups.length === 1
+                ? 'One story cleared the bar for a swap today.'
+                : `${backups.length} stories cleared the bar for a swap today.`}{' '}
+              The ones that failed a check are in “Passed over” below, with the reason.
+            </p>
+          )}
+          <ul className="mt-2 space-y-2">
+            {backups.map((backup) => (
+              <li key={backup.id} className="rounded-lg border border-black/10 bg-card p-3">
+                <p className="font-display text-[15px] font-semibold leading-snug text-foreground">
+                  {backup.headline}
+                </p>
+                <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+                  Because: {backup.reason}
+                </p>
+                {/* ENG-554 — a backup is a story a client may put out INSTEAD of a pick, so the
+                    one thing they need before swapping is where it came from. The data was always
+                    here; only the picks rendered it. */}
+                {/* ENG-554 — "Read it", matching the swap sheet. A backup is not being made, so
+                    calling its link a source of something we are not producing describes the wrong
+                    act — and the same row appears in both places, so one story was being described
+                    two ways. */}
+                <TodaySources sources={backup.sources} label={SOURCE_LABELS.notMaking} />
+                {backup.swapped_from_item_id && (
+                  <p className="mt-1 text-[11.5px] font-medium text-foreground">
+                    Standing in for “{byId.get(backup.swapped_from_item_id)?.headline ?? 'a pick'}”.
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {rejected.length > 0 && (
+        <section className="mt-5" aria-label="Passed over">
+          <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            Passed over
+          </h2>
+          {/* ALWAYS on, exactly as the leads panel's header is. A list under the word "rejected"
+              reads as a verdict about those stories; it is not one, and the client is the person
+              entitled to disagree with it. */}
+          <p className="mt-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] font-medium leading-relaxed text-amber-700">
+            {PASSED_OVER_CAVEAT}
+          </p>
+          <ul className="mt-2 space-y-2">
+            {rejected.map((item) => {
+              const gate = rejectionGateLabel(item.rejection_gate)
+              return (
+                <li key={item.id} className="rounded-lg border border-black/10 bg-background p-3">
+                  <p className="text-[13.5px] font-semibold leading-snug text-foreground">
+                    {item.headline}
+                  </p>
+                  {gate && (
+                    <p className="mt-1 text-[11px] uppercase tracking-wide text-muted-foreground/80">
+                      {gate}
+                    </p>
+                  )}
+                  <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                    {item.rejection_reason?.trim() || item.reason}
+                  </p>
+                  {/* "Read it", not "Sources": the caveat above says this list is a judgement the
+                      client is entitled to disagree with, and they cannot disagree with a headline
+                      alone. Calling the link a source of something we are not making would name the
+                      wrong act. */}
+                  <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
+      {parked.length > 0 && (
+        <section className="mt-5" aria-label="Parked">
+          <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            Parked for another day
+          </h2>
+          <ul className="mt-2 space-y-2">
+            {parked.map((item) => (
+              <li key={item.id} className="rounded-lg border border-black/10 bg-background p-3">
+                <p className="text-[13.5px] font-semibold leading-snug text-foreground">
+                  {item.headline}
+                </p>
+                <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                  {item.reason}
+                </p>
+                <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Tiimo's week strip, as a list of the days that actually have cards. Yesterday is named
+          rather than left as a date, because "yesterday" is how a client asks for it. */}
+      {view.history.length > 0 && (
+        <section className="mt-6" aria-label="Recent cards">
+          <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            The last few days
+          </h2>
+          <ul className="mt-2 divide-y divide-black/5 rounded-lg border border-black/10 bg-card">
+            {view.history.map((entry) => (
+              <li key={entry.planDate}>
+                <Link
+                  href={todayHref(workspaceId, entry.planDate)}
+                  aria-current={entry.planDate === view.planDate ? 'page' : undefined}
+                  className="flex min-h-[44px] items-center gap-3 px-3 py-2 text-[12.5px]"
+                >
+                  <span className="w-24 shrink-0 font-semibold text-foreground">
+                    {planDateShort(entry.planDate)}
+                  </span>
+                  <span className="flex-1 text-muted-foreground">
+                    {entry.thinDay || entry.status === 'empty'
+                      ? 'Nothing worth posting'
+                      : `${entry.pieces} ${entry.pieces === 1 ? 'piece' : 'pieces'}`}
+                    {entry.confirmationKind === 'silence'
+                      ? ' · nobody answered'
+                      : entry.confirmedByName
+                        ? ` · ${entry.confirmedByName}`
+                        : ''}
+                  </span>
+                  <span aria-hidden="true" className="text-muted-foreground">
+                    &rsaquo;
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* ENG-539 (U8). Under the history, because last week is context for the days above it and a
+          client who has just answered today's card is the person who should see how the last one
+          went. It fetches its own report: the weekly review is written once a week by a cron and
+          would be a dead weight on every fifteen-second poll of the card. */}
+      <TodayWeeklyReview workspaceId={workspaceId} week={reviewWeek} />
+
+      {routine.status === 'active' && !view.historical && (
+        <div className="mt-6">
+          <button
+            type="button"
+            onClick={() => setPauseOpen(true)}
+            className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-muted-foreground underline underline-offset-2"
+          >
+            I’m away — pause the routine
+          </button>
+        </div>
+      )}
+
+      {/*
+        Clearance for the sticky bar — MEASURED, never a constant.
+
+        This started as a fixed `h-24` (96px) and it was wrong on a real 390×844 phone: the bar
+        measured 88.8px tall and `above-mobile-nav-flush` sits it 64px up from the bottom edge, so
+        153px of the page was occluded and the pause switch below the history strip could not be
+        scrolled out from under it. That is the same failure `PhoneDecisionBar` documents — its own
+        static `4.5rem` under-reserves in every state where the bar has grown — and the fix is the
+        same: measure the band, do not guess it.
+
+        `innerHeight - top` is the whole occluded band, the bar plus whatever the tab bar and the
+        home indicator hold beneath it, so it stays right when any of those change.
+
+        Phone only: on `lg` the bar is `sticky` and takes its own space in flow, where a spacer
+        would be a dead gap at the bottom of every card.
+      */}
+      {answerable && isPhone && (
+        <div data-testid="today-confirm-clearance" style={{ height: occludedPx }} aria-hidden />
+      )}
+
+      {answerable && plan && (
+        <div
+          ref={barRef}
+          data-testid="today-confirm-bar"
+          className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-black/10 bg-card px-4 pb-3 pt-2.5 lg:sticky lg:bottom-0 lg:inset-x-auto"
+        >
+          <button
+            type="button"
+            onClick={() => void confirm()}
+            disabled={confirming}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-[14px] font-semibold text-primary-foreground disabled:opacity-50"
+          >
+            {confirming && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            Confirm today’s plan
+          </button>
+          <p className="mt-1.5 text-center text-[11.5px] leading-snug text-muted-foreground">
+            {status}
+          </p>
+        </div>
+      )}
+
+      <TodaySwapSheet
+        open={Boolean(swapFor)}
+        onOpenChange={(next) => setSwapFor(next ? swapFor : null)}
+        pick={swapFor ? byId.get(swapFor) ?? null : null}
+        backups={backups}
+        picksByBackupId={picksByBackupId}
+        onSwap={async (backupId) => {
+          const pick = swapFor ? byId.get(swapFor) : null
+          if (!pick) return { ok: false, error: DECISIONS_LOCKED }
+          return decide(pick, 'swap', backupId)
+        }}
+      />
+
+      <BottomSheet
+        open={pauseOpen}
+        onOpenChange={setPauseOpen}
+        title="Pause this routine"
+        description="Nothing will be made and nothing will publish until you start it again. Anything already lined up for today is stopped."
+        footer={
+          <button
+            type="button"
+            disabled={pauseBusy}
+            onClick={() => void setPaused(true)}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-[14px] font-semibold text-primary-foreground disabled:opacity-50"
+          >
+            {pauseBusy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            Pause it
+          </button>
+        }
+      >
+        <label htmlFor="pause-reason" className="block text-[12.5px] text-muted-foreground">
+          Why? (optional — it shows on the card so the team knows)
+        </label>
+        <input
+          id="pause-reason"
+          value={pauseReason}
+          onChange={(event) => setPauseReason(event.target.value)}
+          maxLength={500}
+          placeholder="Away until Monday"
+          className="mt-1.5 min-h-[44px] w-full rounded-lg border border-black/15 bg-card px-3 text-[13px]"
+        />
+      </BottomSheet>
+    </Shell>
+  )
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return <div className="mx-auto w-full max-w-2xl px-4 py-5 lg:px-8">{children}</div>
+}
+
+function EmptyState({
+  title,
+  body,
+  action,
+}: {
+  title: string
+  body: string
+  action?: React.ReactNode
+}) {
+  return (
+    <div className="rounded-xl border border-black/10 bg-card p-5">
+      <h2 className="font-display text-[18px] font-bold leading-snug text-foreground">{title}</h2>
+      <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{body}</p>
+      {action && <div className="mt-3">{action}</div>}
+    </div>
+  )
+}

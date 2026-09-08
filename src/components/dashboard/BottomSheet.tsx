@@ -51,12 +51,12 @@ export function BottomSheet({
         className={cn(
           // `mobile-sheet-cap` (globals.css) supplies the real dvh-aware cap below
           // `lg`; the vh cap is the desktop fallback for anything that opens there.
-          'flex max-h-[85vh] flex-col gap-0 rounded-t-lg p-0 mobile-sheet-cap',
+          'theme-creator flex max-h-[85vh] flex-col gap-0 rounded-t-3xl border-t-0 bg-card p-0 shadow-[0_-12px_40px_rgba(20,20,20,0.12)] mobile-sheet-cap [&>button]:right-4 [&>button]:top-4 [&>button]:rounded-xl [&>button]:bg-muted [&>button]:opacity-100',
           className
         )}
       >
-        <div className="flex-shrink-0 border-b border-border px-6 py-5 pr-16">
-          <SheetTitle>{title}</SheetTitle>
+        <div className="flex-shrink-0 px-6 pb-3 pt-7 pr-16">
+          <SheetTitle className="font-sans text-xl font-semibold tracking-[-0.02em]">{title}</SheetTitle>
           <SheetDescription className={visuallyHiddenDescription ? 'sr-only' : 'mt-1'}>
             {description}
           </SheetDescription>
@@ -69,7 +69,7 @@ export function BottomSheet({
         </div>
 
         {footer ? (
-          <div className="flex-shrink-0 border-t border-border px-6 py-4 safe-bottom-inset">
+          <div className="flex-shrink-0 px-6 py-4 safe-bottom-inset">
             {footer}
           </div>
         ) : (

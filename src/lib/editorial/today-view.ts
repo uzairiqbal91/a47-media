@@ -1,0 +1,341 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
+import { listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import type {
+  DailyPlanEventRow,
+  DailyPlanItemRow,
+  DailyPlanRow,
+  EditorialRoutineRow,
+} from '@/types/database'
+
+import {
+  decideConfirmation,
+  getPlanWithItems,
+  getTodayPlanForWorkspace,
+  listPlansForRoutine,
+  type PlanWithItems,
+} from './plan-store'
+import { getRoutineForWorkspace } from './routine-store'
+
+/**
+ * ENG-533 (ENG-529 U3) — everything the Today page shows, assembled once on the server.
+ *
+ * ─── Why the card does not assemble this itself ───
+ *
+ * The page needs eight things that have to agree with each other: the routine, the day's plan, its
+ * items, its audit trail, what silence at the deadline would do, whether Instagram is connected,
+ * whether the feeds could be read at all, and the last seven days. A browser making eight calls
+ * gets eight snapshots, and the one that matters — "3 go out, 1 is held" beside a Confirm button —
+ * would be computed by different code from the code that will later do it.
+ *
+ * So {@link decideConfirmation} is CALLED here, the pure function the 11:00 sweep will run. D5 —
+ * silence confirms — is only defensible if the client can see in advance exactly what silence will
+ * do, and a preview computed by a second implementation is a promise nothing keeps.
+ *
+ * ─── Three empties, never one ───
+ *
+ * "Nothing worth posting today", "your feeds could not be read" and "you have no routine yet" are
+ * three different facts about the world and the card renders three different screens for them. This
+ * is `ScanTrendingResult`'s lesson applied to a whole page: collapsing a read failure into "nothing
+ * found" asserts something about the world that nobody established. {@link TodayView.feedHealth}
+ * exists so the card can tell the second from the first, and a `null` routine is the third.
+ *
+ * ─── Reads only ───
+ *
+ * Nothing in this file writes. The routine's own tables are `REVOKE ALL … FROM authenticated`, so
+ * every read here is on the SERVICE client and the caller has already authorised the human through
+ * `resolveWorkspaceActor`.
+ */
+
+/** One passed-over, backup or parked line, and the picks — the card renders each list differently. */
+export interface TodayViewPlan {
+  plan: DailyPlanRow
+  items: DailyPlanItemRow[]
+  events: DailyPlanEventRow[]
+}
+
+/** What silence at the deadline would do, from `decideConfirmation` and nowhere else. */
+export interface SilencePreview {
+  willPublish: number
+  willHold: number
+  /** The ids that would be held, so the card can mark those cards rather than only counting them. */
+  heldItemIds: string[]
+}
+
+/** One row of the seven-day strip. */
+export interface TodayHistoryEntry {
+  planDate: string
+  status: DailyPlanRow['status']
+  confirmationKind: DailyPlanRow['confirmation_kind']
+  /** The display name of whoever confirmed it, or null for silence and for an unconfirmed day. */
+  confirmedByName: string | null
+  pieces: number
+  thinDay: boolean
+}
+
+/**
+ * Whether the workspace's own feeds are readable.
+ *
+ * `unreadable` means EVERY enabled feed's last fetch failed — not "one of them did". A client with
+ * five feeds and one dead one has a working newsroom, and telling them otherwise would send them to
+ * fix something that is not broken.
+ */
+export interface FeedHealth {
+  enabled: number
+  failing: number
+  unreadable: boolean
+  /** The first failure's own message, so the screen can say what went wrong rather than that it did. */
+  firstError: string | null
+}
+
+export interface TodayView {
+  /** `null` is the "set up my newsroom" state, and ONLY that state. */
+  routine: EditorialRoutineRow | null
+  /** The date being shown — the routine's local today, or the `?date=` the caller asked for. */
+  planDate: string | null
+  /** True when the caller asked for a past date rather than the live card. */
+  historical: boolean
+  /** True when the live lookup missed and `getTodayPlanForWorkspace` fell back to the live plan. */
+  fromFallback: boolean
+  today: TodayViewPlan | null
+  preview: SilencePreview | null
+  confirmedByName: string | null
+  instagramConnected: boolean
+  feedHealth: FeedHealth | null
+  history: TodayHistoryEntry[]
+}
+
+/** Days in the history strip. Seven is the brief's number and one screen's worth on a phone. */
+export const TODAY_HISTORY_DAYS = 7
+
+/** Audit rows carried to the card. Enough for one busy day; the store is the durable record. */
+const MAX_EVENTS = 200
+
+export async function loadTodayView(
+  client: SupabaseClient,
+  params: { workspaceId: string; date?: string | null; now?: Date },
+): Promise<TodayView> {
+  const { workspaceId } = params
+  const requestedDate = params.date ?? null
+  const now = params.now ?? new Date()
+
+  const routine = await getRoutineForWorkspace(client, workspaceId)
+  if (!routine) {
+    // No routine is the ONE state that means "offer the setup interview". Everything below would
+    // either throw without a routine id or answer a question nobody asked.
+    return {
+      routine: null,
+      planDate: null,
+      historical: false,
+      fromFallback: false,
+      today: null,
+      preview: null,
+      confirmedByName: null,
+      instagramConnected: await isInstagramConnected(client, workspaceId),
+      feedHealth: await readFeedHealth(client, workspaceId),
+      history: [],
+    }
+  }
+
+  let planWithItems: PlanWithItems | null
+  let planDate: string
+  let fromFallback = false
+
+  if (requestedDate) {
+    planWithItems = await getPlanWithItems(client, { routineId: routine.id, planDate: requestedDate })
+    planDate = requestedDate
+  } else {
+    // `getTodayPlanForWorkspace` re-reads the routine, which is one extra query and worth it: it
+    // owns the timezone fallback that keeps a live card visible when the zone moved across a date
+    // boundary, and reimplementing that here is how the two disagree.
+    const today = await getTodayPlanForWorkspace(client, workspaceId, now)
+    planWithItems = today?.today ?? null
+    planDate = today?.planDate ?? ''
+    fromFallback = today?.fromFallback ?? false
+  }
+
+  const [events, instagramConnected, feedHealth, history] = await Promise.all([
+    planWithItems ? listPlanEvents(client, planWithItems.plan.id) : Promise.resolve([]),
+    isInstagramConnected(client, workspaceId),
+    readFeedHealth(client, workspaceId),
+    loadHistory(client, routine.id),
+  ])
+
+  const preview = planWithItems ? previewSilence(planWithItems, routine.silence_cap) : null
+  const confirmedByName = planWithItems?.plan.confirmed_by
+    ? await resolvePublisherDisplayName(client, planWithItems.plan.confirmed_by)
+    : null
+
+  return {
+    routine,
+    planDate: planDate || null,
+    historical: Boolean(requestedDate),
+    fromFallback,
+    today: planWithItems ? { ...planWithItems, events } : null,
+    preview,
+    confirmedByName,
+    instagramConnected,
+    feedHealth,
+    history,
+  }
+}
+
+/**
+ * What the 11:00 sweep would do to this plan, right now.
+ *
+ * Calls `decideConfirmation` — the function the sweep itself calls — rather than counting the
+ * items a second way. A plan that is no longer `proposed` returns null: the preview is a promise
+ * about the future, and there is no future left to promise about once the decisions are locked.
+ */
+export function previewSilence(planWithItems: PlanWithItems, silenceCap: number): SilencePreview | null {
+  if (planWithItems.plan.status !== 'proposed') return null
+  const decisions = decideConfirmation(planWithItems.items, 'silence', silenceCap)
+  const held = decisions.filter((decision) => decision.target === 'held')
+  return {
+    willPublish: decisions.filter((decision) => decision.target === 'queued').length,
+    willHold: held.length,
+    heldItemIds: held.map((decision) => decision.itemId),
+  }
+}
+
+async function listPlanEvents(client: SupabaseClient, planId: string): Promise<DailyPlanEventRow[]> {
+  const { data, error } = await client
+    .from('daily_plan_events')
+    .select('id, plan_id, item_id, client_workspace_id, event_type, actor_kind, actor_user_id, payload, created_at')
+    .eq('plan_id', planId)
+    .order('created_at', { ascending: true })
+    .limit(MAX_EVENTS)
+
+  if (error) {
+    // The audit trail is context, never the state: the card's own statuses come from the rows. A
+    // failed read here must not take the card down with it.
+    console.error('[today-view] daily_plan_events read failed', { planId, error: error.message })
+    return []
+  }
+  return (data ?? []) as unknown as DailyPlanEventRow[]
+}
+
+/**
+ * Is this workspace's Instagram connected?
+ *
+ * `.maybeSingle()` is deliberately NOT used. Duplicate connection rows exist in this table's
+ * history and `maybeSingle` raises PGRST116 on two rows — which would turn "connected twice" into
+ * a 500 on a page whose whole job is to tell a client where their day stands. A list with a limit
+ * answers the only question being asked.
+ */
+async function isInstagramConnected(client: SupabaseClient, workspaceId: string): Promise<boolean> {
+  const { data, error } = await client
+    .from('social_connections')
+    .select('id')
+    .eq('client_workspace_id', workspaceId)
+    .eq('platform', 'instagram')
+    .eq('connected', true)
+    .limit(1)
+
+  if (error) {
+    console.error('[today-view] social_connections read failed', { workspaceId, error: error.message })
+    // NOT `false`. A failed read is not a disconnected account, and a banner saying "connect
+    // Instagram" to a client who already has would send them to disconnect and reconnect a working
+    // integration. Absence of evidence is treated as connected so the card stays quiet.
+    return true
+  }
+  return (data ?? []).length > 0
+}
+
+/**
+ * Could the client's own feeds be read?
+ *
+ * `unreadable` requires EVERY enabled feed to have failed its last fetch. A workspace with no feeds
+ * at all is NOT unreadable — it has nothing to read, which is the setup interview's problem and not
+ * an error to alarm anyone with.
+ */
+async function readFeedHealth(client: SupabaseClient, workspaceId: string): Promise<FeedHealth | null> {
+  try {
+    const feeds = await listWorkspaceFeeds(client, workspaceId)
+    const enabled = feeds.filter((feed) => feed.enabled)
+    const failing = enabled.filter((feed) => feed.last_fetch_status === 'failed')
+    return {
+      enabled: enabled.length,
+      failing: failing.length,
+      unreadable: enabled.length > 0 && failing.length === enabled.length,
+      firstError: failing[0]?.last_fetch_error ?? null,
+    }
+  } catch (err) {
+    console.error('[today-view] feed health read failed', { workspaceId, err })
+    return null
+  }
+}
+
+async function loadHistory(client: SupabaseClient, routineId: string): Promise<TodayHistoryEntry[]> {
+  const plans = await listPlansForRoutine(client, routineId, { limit: TODAY_HISTORY_DAYS })
+  if (plans.length === 0) return []
+
+  const counts = await countPiecesByPlan(client, plans.map((plan) => plan.id))
+  const names = await resolveConfirmers(client, plans)
+
+  return plans.map((plan) => ({
+    planDate: plan.plan_date,
+    status: plan.status,
+    confirmationKind: plan.confirmation_kind,
+    confirmedByName: plan.confirmed_by ? names.get(plan.confirmed_by) ?? null : null,
+    pieces: counts.get(plan.id) ?? 0,
+    thinDay: plan.thin_day,
+  }))
+}
+
+/**
+ * How many PICKS each of these plans carried.
+ *
+ * One query for all seven days, not one per day: the strip is rendered on a phone on a client's
+ * mobile connection, and seven round trips to draw seven date chips is the kind of thing that makes
+ * a page feel broken. Backups and rejections are excluded — the number under a date means "pieces
+ * we were going to make", which is what a client remembers a day by.
+ */
+async function countPiecesByPlan(
+  client: SupabaseClient,
+  planIds: string[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>()
+  if (planIds.length === 0) return counts
+
+  const { data, error } = await client
+    .from('daily_plan_items')
+    .select('plan_id')
+    .in('plan_id', planIds)
+    .eq('kind', 'pick')
+
+  if (error) {
+    console.error('[today-view] history piece count failed', { error: error.message })
+    return counts
+  }
+  for (const row of (data ?? []) as { plan_id: string }[]) {
+    counts.set(row.plan_id, (counts.get(row.plan_id) ?? 0) + 1)
+  }
+  return counts
+}
+
+/** The display names behind the history strip's `confirmed_by` ids, deduplicated. */
+async function resolveConfirmers(
+  client: SupabaseClient,
+  plans: DailyPlanRow[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(plans.map((plan) => plan.confirmed_by).filter((id): id is string => Boolean(id)))]
+  const names = new Map<string, string>()
+  if (ids.length === 0) return names
+
+  const { data, error } = await client
+    .from('publishers')
+    .select('id, name, display_name')
+    .in('id', ids)
+
+  if (error) {
+    console.error('[today-view] confirmer name read failed', { error: error.message })
+    return names
+  }
+  for (const row of (data ?? []) as { id: string; name: string | null; display_name: string | null }[]) {
+    const name = row.display_name || row.name
+    if (name) names.set(row.id, name)
+  }
+  return names
+}

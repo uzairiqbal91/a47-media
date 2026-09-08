@@ -1,0 +1,987 @@
+/**
+ * ENG-536 (U5 of the ENG-529 daily editorial routine) — the ONE server-side publisher.
+ *
+ * ─── What this module changes, and what it deliberately does not ───
+ *
+ * It changes WHO may call the publisher. It does not change WHAT is checked.
+ *
+ * Before this file existed, publishing to a real social account required a browser session:
+ * `POST /api/social/post` reads `supabase.auth.getUser()` and `user.id` is load-bearing in five
+ * places (the workspace/onboarding gate, the compliance actor ×2, `content_output_posts.publisher_id`
+ * and the auto-disconnect scope). The daily routine has no browser session — it publishes from a
+ * cron at each pick's slot time, authorized by the decision the client (or the silence deadline)
+ * already recorded on the daily plan row. So the gate stack had to become callable without a
+ * request, with the human decider passed in explicitly rather than read off a cookie.
+ *
+ * Every gate the HTTP route ran still runs here, in the same order, with the same refusal strings:
+ * the workspace/onboarding gate, the format matrix, the caption preflight, the research-source
+ * provenance gate, the editorial approval gate, the connection lookup and the compliance chokepoint.
+ * Two gates are ADDED, because this is now the single publisher and the other publish surfaces
+ * already applied them:
+ *
+ *   - the ENG-197 carousel QA gate (`carouselRequiresQaEvidence`), enforced until now only on
+ *     `/api/content-feed/[id]/publish` and the review route — so a carousel whose slides never
+ *     rendered could reach a live Instagram account through `/api/social/post`; and
+ *   - the ENG-171 publish-time claim check, enforced until now on the content-feed publish, the
+ *     WordPress publish and the agent's own `publish_content`. It is a no-op for every non-`factual`
+ *     class and for any output with no resolvable article body (every carousel and every reel), so
+ *     on the Instagram path it costs nothing and guards the text case the route left open.
+ *
+ * ─── Who is allowed to call it ───
+ *
+ * The agent's `publish_content` tool stays `availability: 'gated'` + `headless: 'forbidden'`. An LLM
+ * must never be one hallucinated tool call away from a client's live account, and nothing in this
+ * file relaxes that: `HEADLESS_FORBIDDEN_TOOLS` and the registration are untouched. The tool routes
+ * THROUGH this function only so that, if a human ever opens the gate for a workspace, the write it
+ * performs is the correct one — the old executor upserted `content_output_posts` with
+ * `status: 'pending'` (a value the CHECK constraint `queued|uploading|completed|failed` rejects) and
+ * no `publisher_id`, then flipped `review_status` to `published` without ever contacting Post for Me.
+ *
+ * ─── The durable-effect rule at the submission seam ───
+ *
+ * `createPost` is an external effect. Once it has been called, a LOST response (a timeout, an
+ * aborted socket — anything that never produced an HTTP status) is INDETERMINATE, not failed:
+ * `docs/engineering/critical-invariants.md` — "`indeterminate` is not `failed`". So the row is left
+ * at `uploading` with no `external_id`, the caller is told `submitted: 'unknown'`, and nothing here
+ * retries.
+ *
+ * That is only half a design without an observer, so ENG-536 built one:
+ * `reconcileLostSubmissions` (`src/lib/social/reconcile-lost-submissions.ts`), run every minute
+ * from `/api/cron/poll-postforme-posts`, asks Post for Me for a post carrying OUR `external_id`
+ * (the `content_outputs.id`) and either adopts the provider id it finds — after which ordinary
+ * settlement runs — or, ONLY once the provider has denied the post for 30 minutes, marks the row
+ * failed. Nothing flips such a row on a timer any more.
+ *
+ * A DEFINITE provider rejection (a `pfmError`, i.e. we saw a status) is a real failure and takes
+ * the historical path: auto-disconnect on an auth signature, then `handlePostFailure`.
+ *
+ * ─── What settlement does and does NOT change ───
+ *
+ * `content_output_posts.status` is the social truth (see `critical-invariants.md`), and the webhook
+ * and the poll cron move it `uploading → completed | failed`. For a REGULATED piece they also drive
+ * the compliance rollup (`rollupFromPosts`).
+ *
+ * `content_outputs.review_status` is NOT touched — not here, and not at settlement. No social
+ * publish surface has ever written `review_status = 'published'`: the agent executor appeared to,
+ * but its `content_output_posts` upsert violated the status CHECK and returned before reaching that
+ * line, so the flip never ran in production either. The only writer is the internal content-feed
+ * publish (a deliberate Workbench-status dry run). A published piece therefore stays `approved`,
+ * which is what `blockedByApprovalGate` already admits, so re-publishing another channel keeps
+ * working.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import {
+  APPROVAL_REQUIRED_MESSAGE,
+  blockedByApprovalGate,
+  verifyContentOutputOwnership,
+  verifyContentOutputWorkspace,
+} from '@/lib/social/verify-ownership'
+import type { ContentOutputDetails } from '@/types/content-output'
+import {
+  tryClaimPostUpload,
+  handlePostFailure,
+  matchesAuthPattern,
+  getErrorMessage,
+  type SocialPlatform,
+} from '@/lib/social/post-helpers'
+import {
+  createPost,
+  isTokenExpiredError,
+  extractPfmError,
+  type PlatformConfigurations,
+} from '@/lib/social/postforme-client'
+import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
+import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { applyCaptionSources } from '@/lib/content/publish-sources'
+import { captionLength, platformCaptionLimit } from '@/lib/social/fit-caption'
+import { recordPublishRefusal, type PublishRefusalSurface } from '@/lib/content/publish-refusals'
+import { beginPublishing } from '@/lib/compliance/publish-state'
+import {
+  resolveWorkspaceActor,
+  type WorkspaceActorResult,
+} from '@/lib/workspace/resolve-workspace-actor'
+import { getPostablePlatforms, type PostType } from '@/lib/social/posting-registry'
+import {
+  carouselQaHasHardBlocker,
+  carouselRequiresQaEvidence,
+  readCarouselQaFromCarouselCopy,
+} from '@/lib/content/carousel-qa-snapshot'
+import { checkClaims } from '@/lib/content/claim-check'
+import { resolveArticleBody } from '@/lib/content/article-body'
+
+export const PLATFORM_NAMES: Record<string, string> = {
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  linkedin: 'LinkedIn',
+  x: 'X',
+}
+
+// ─── The public contract ─────────────────────────────────────
+
+/**
+ * Why this publish is allowed to happen without a browser session.
+ *
+ * `daily_routine` is the ENG-529 case: the plan row records who confirmed the day's picks (a human
+ * tap, or the 11:00 silence deadline), and THAT recorded decision — not the cron — is the authority.
+ * `operator` is `POST /api/social/post`, which authenticates first and then delegates. `agent_tool`
+ * is the agent's `publish_content`, still gated and still headless-forbidden.
+ */
+export type PublishReason =
+  | {
+      kind: 'daily_routine'
+      planId: string
+      planItemId: string
+      /** `human` = the client tapped Confirm; `silence` = the deadline confirmed it for them. */
+      decisionKind: 'human' | 'silence'
+    }
+  | { kind: 'operator' }
+  | { kind: 'agent_tool'; taskId: string; approvalId?: string }
+
+export type PublishRefusalCode =
+  | 'not_found'
+  | 'wrong_workspace'
+  | 'not_onboarded'
+  | 'approval_gate'
+  | 'sources_required'
+  | 'claim_check'
+  | 'caption_too_long'
+  | 'caption_required'
+  | 'qa_gate'
+  | 'not_postable'
+  | 'no_connection'
+  | 'connection_ambiguous'
+  | 'compliance_blocked'
+  | 'already_in_flight'
+  | 'provider_error'
+  | 'media_error'
+
+/** Which gate refused, for logs and for the plan row's `held_reason`. */
+export type PublishRefusalGateName =
+  | 'lookup'
+  | 'workspace'
+  | 'format'
+  | 'carousel_qa'
+  | 'caption'
+  | 'sources'
+  | 'claim_check'
+  | 'approval'
+  | 'connection'
+  | 'compliance'
+  | 'concurrency'
+  | 'provider'
+
+export interface PublishRefusalDetail {
+  code: PublishRefusalCode
+  /** The human sentence. For a compliance block this is the guard's own reason, preserved verbatim. */
+  reason: string
+  gate: PublishRefusalGateName
+}
+
+export interface PublishHeadlessSuccess {
+  ok: true
+  status: 'uploading'
+  /** `content_output_posts.id` for the claimed row, or null when the id could not be read back. */
+  postRowId: string | null
+  /** The PROVIDER's post id — what the webhook and the poll cron correlate on. */
+  externalId: string
+  sourcesOmitted: boolean
+}
+
+export interface PublishHeadlessFailure {
+  ok: false
+  refusal: PublishRefusalDetail
+  /**
+   * Present ONLY when `createPost` was already called and its response was lost. The row is left at
+   * `uploading` with no `external_id`; do NOT retry, do NOT refund, do NOT mark it failed.
+   */
+  submitted?: 'unknown'
+  /**
+   * The HTTP status/body `POST /api/social/post` returns for this refusal, so the route can keep its
+   * historical contract byte-for-byte while owning none of the logic. Framework-agnostic on purpose.
+   */
+  http?: { status: number; body: Record<string, unknown> }
+  /**
+   * A failed {@link resolveWorkspaceActor}, forwarded so the route can emit the exact response
+   * `workspaceActorErrorResponse` produces (403 vs 500, and the onboarding body) rather than a copy
+   * of it that can drift.
+   */
+  actorFailure?: Exclude<WorkspaceActorResult, { ok: true }>
+}
+
+export type PublishHeadlessResult = PublishHeadlessSuccess | PublishHeadlessFailure
+
+export interface PublishHeadlessInput {
+  contentOutputId: string
+  /**
+   * Binds the output to this exact client. Every non-operator caller supplies it; `/api/social/post`
+   * may omit it for genuinely self-serve content, whose `client_workspace_id` is NULL by design.
+   * It can only NARROW the lookup — it is never what any gate reads.
+   */
+  workspaceId?: string | null
+  platform: SocialPlatform
+  /**
+   * The HUMAN whose decision authorizes this publish: the recorded decider for a `human`
+   * confirmation, the routine's owner for a `silence` one, the signed-in operator on the HTTP route.
+   * This is what the workspace gate, `assertPublishAllowed` and `beginPublishing` receive.
+   */
+  actorUserId: string
+  /**
+   * The account the post is BOOKED to — `content_output_posts.publisher_id` and the recipient of a
+   * failure notification. For the routine this is the routine owner, which is why it is a separate
+   * field from `actorUserId`: a client who confirms someone else's plan must not become the
+   * publisher of record.
+   */
+  publisherUserId: string
+  /** Narrows the format matrix when the caller knows which post type it wants. */
+  postType?: string
+  /** Operator composer fields (`text`/`caption`/`commentary`, `title`, `placement`). */
+  payload?: Record<string, unknown> | null
+  /** Instagram placement override. Defaults to `reels` for a video post, `timeline` otherwise. */
+  placement?: 'reels' | 'timeline'
+  /** Only a literal `false` omits the research-source block; regulated clients ignore it entirely. */
+  includeSources?: boolean
+  /** Publish exactly this caption, before the source block is appended. */
+  captionOverride?: string
+  reason: PublishReason
+}
+
+// ─── Internals ───────────────────────────────────────────────
+
+/**
+ * Which `publish_refusals.surface` a caller writes under.
+ *
+ * Spelled out per branch rather than resolved from a map so the ENG-298 AE9 source check can still
+ * see each surface named in the file that writes it.
+ */
+function refusalSurfaceFor(reason: PublishReason): PublishRefusalSurface {
+  switch (reason.kind) {
+    case 'operator':
+      return 'social_post'
+    case 'agent_tool':
+      return 'agent_publish_content'
+    case 'daily_routine':
+      return 'daily_routine'
+  }
+}
+
+/** A one-line, PII-free description of the authority for a publish, for logs. */
+function describeReason(reason: PublishReason): Record<string, unknown> {
+  switch (reason.kind) {
+    case 'daily_routine':
+      return {
+        reasonKind: reason.kind,
+        planId: reason.planId,
+        planItemId: reason.planItemId,
+        decisionKind: reason.decisionKind,
+      }
+    case 'agent_tool':
+      return { reasonKind: reason.kind, taskId: reason.taskId, approvalId: reason.approvalId ?? null }
+    case 'operator':
+      return { reasonKind: reason.kind }
+  }
+}
+
+function refuse(
+  code: PublishRefusalCode,
+  gate: PublishRefusalGateName,
+  reason: string,
+  http?: { status: number; body: Record<string, unknown> },
+  extra?: Partial<PublishHeadlessFailure>,
+): PublishHeadlessFailure {
+  return { ok: false, refusal: { code, reason, gate }, ...(http ? { http } : {}), ...extra }
+}
+
+/** Everything the submission phase needs, and nothing it has to re-derive. */
+export interface PreparedPublish {
+  ok: true
+  service: SupabaseClient
+  input: PublishHeadlessInput
+  output: ContentOutputDetails
+  /** SERVER-owned workspace id. Every gate and the connection lookup key on this one value. */
+  gatedWorkspaceId: string | null
+  platform: SocialPlatform
+  postType: PostType
+  caption: string
+  sourcesOmitted: boolean
+  pfmAccountId: string
+  /** `content_output_posts.id` for the row this call claimed, when it could be read back. */
+  postRowId: string | null
+}
+
+export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
+
+const VIDEO_POST_TYPES: ReadonlySet<string> = new Set(['video', 'reel', 'video_tweet'])
+
+const IMAGE_POST_TYPES: ReadonlySet<string> = new Set([
+  'image_tweet',
+  'single_photo',
+  'multi_photo',
+  'single_image',
+  'carousel',
+  'single_image_li',
+  'multi_image_li',
+])
+
+/**
+ * PHASE ONE — every gate, ending with the atomic `uploading` claim.
+ *
+ * Nothing outward-facing happens here: on any refusal the piece has not been submitted anywhere and
+ * the caller may safely try again later. The order is the order `/api/social/post` has always run,
+ * and it is load-bearing — a refusal AFTER `beginPublishing` strands a regulated piece in the
+ * `publishing` state with no automatic exit, which is why the connection lookup sits above the
+ * chokepoint and the chokepoint sits above the claim.
+ */
+export async function preparePublish(
+  service: SupabaseClient,
+  input: PublishHeadlessInput,
+): Promise<PreparePublishResult> {
+  const { contentOutputId, platform } = input
+  const boundWorkspaceId = input.workspaceId ?? null
+  const platformName = PLATFORM_NAMES[platform] || platform
+
+  // ─── Load the output ───
+  // A supplied workspace id BINDS the row to that exact client; it can only narrow the lookup.
+  // Without one (the self-serve library, and the history page's PublishModal) the historical
+  // run-owner check applies. Both collapse to one 404 body so ids stay un-enumerable.
+  const output = boundWorkspaceId
+    ? await verifyContentOutputWorkspace(service, contentOutputId, boundWorkspaceId)
+    : await verifyContentOutputOwnership(service, contentOutputId, input.publisherUserId)
+  if (!output) {
+    // Distinguish "no such output" from "that output belongs to another client" for the CALLER's
+    // logs — the daily routine needs to know which of the two happened to its plan item. The HTTP
+    // body stays identical for both.
+    let code: PublishRefusalCode = 'not_found'
+    if (boundWorkspaceId) {
+      const { data: probe } = await service
+        .from('content_outputs')
+        .select('id, client_workspace_id')
+        .eq('id', contentOutputId)
+        .maybeSingle()
+      if (probe) code = 'wrong_workspace'
+    }
+    return refuse(code, 'lookup', 'Not found', { status: 404, body: { error: 'Not found' } })
+  }
+
+  // ─── Workspace authorization + the O6 onboarding lock ───
+  // Keyed on the SERVER-owned `output.client_workspace_id`, never on the caller's `workspaceId`
+  // (ENG-244). When one WAS supplied the two are necessarily equal, because the loader above
+  // already required the match.
+  const gatedWorkspaceId = output.client_workspace_id ?? null
+  if (gatedWorkspaceId) {
+    const actor = await resolveWorkspaceActor(gatedWorkspaceId, input.actorUserId, service, {
+      requireOnboarded: true,
+    })
+    if (!actor.ok) {
+      return refuse(
+        actor.reason === 'not_onboarded' ? 'not_onboarded' : 'not_found',
+        'workspace',
+        actor.reason === 'not_onboarded'
+          ? 'this client has not gone live yet'
+          : 'workspace not found or access denied',
+        undefined,
+        { actorFailure: actor },
+      )
+    }
+  }
+
+  // ─── The format matrix, server-side ───
+  // Hiding a button is not a boundary; a crafted request must not send a text-only output to
+  // Instagram.
+  const { data: runFormat } = await service
+    .from('runs')
+    .select('format_specs!runs_format_spec_id_fkey(spec_name, format)')
+    .eq('id', output.run_id)
+    .single()
+  const rawFormatSpec = runFormat?.format_specs
+  const formatSpec = (Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec) as
+    | { spec_name?: string; format?: string }
+    | null
+    | undefined
+  const eligible = getPostablePlatforms(
+    formatSpec?.format ?? '',
+    formatSpec?.spec_name ?? '',
+    output,
+  ).find((entry) => entry.platform === platform)
+  if (!eligible || (input.postType && input.postType !== eligible.postType)) {
+    return refuse(
+      'not_postable',
+      'format',
+      `${platformName} is not available for this output format.`,
+      { status: 422, body: { error: `${platformName} is not available for this output format.` } },
+    )
+  }
+
+  // ─── The editorial approval gate ───
+  // Client-workspace content only, keyed on server state.
+  //
+  // ORDER CHANGED, deliberately (ENG-536). `/api/social/post` used to run the source 422 FIRST, so
+  // that a piece failing both told the operator the more actionable thing. That ordering became
+  // untenable the moment the claim check joined this stack: `checkClaims` is a PAID, uncached,
+  // fail-closed LLM judge, so a draft or an explicitly REJECTED piece was buying a judge call and
+  // writing a `publish_refusals` row before the free, purely server-state gate that was always
+  // going to refuse it. This is now the order `/api/content-feed/[id]/publish` runs — approval →
+  // carousel QA → sources → claim check — which is also the answer to "why do the two publish
+  // surfaces disagree", i.e. they no longer do.
+  //
+  // Still BEFORE the compliance chokepoint, whose `beginPublishing` would otherwise strand a
+  // refused regulated piece in the `publishing` state.
+  const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
+  if (approval.blocked) {
+    return refuse('approval_gate', 'approval', approval.blocked, {
+      status: 400,
+      body: { error: approval.blocked },
+    })
+  }
+
+  // ─── The ENG-197 carousel QA gate ───
+  // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The content-feed
+  // publish and review routes have always enforced this; `/api/social/post` never did, so a
+  // carousel with unrendered or failed slides could reach a live account through it. Applied here
+  // means every publisher agrees, which is the whole reason there is one publisher.
+  if (carouselRequiresQaEvidence(output.carousel_copy)) {
+    const qa = readCarouselQaFromCarouselCopy(output.carousel_copy)
+    if (!qa || carouselQaHasHardBlocker(qa)) {
+      const message = !qa
+        ? 'Render and verify every carousel slide before publishing.'
+        : 'This carousel has copy or render failures that must be fixed before publishing.'
+      return refuse('qa_gate', 'carousel_qa', message, {
+        status: 422,
+        body: {
+          error: message,
+          code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
+          reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
+        },
+      })
+    }
+  }
+
+  // ─── The caption that will actually ship ───
+  const baseCaption = input.captionOverride ?? extractCaption(output, input.payload)
+  if (eligible.postType === 'text' && !baseCaption.trim()) {
+    return refuse('caption_required', 'caption', `${platformName} requires text for this post.`, {
+      status: 422,
+      body: { error: `${platformName} requires text for this post.`, code: 'caption_required' },
+    })
+  }
+
+  // Regulated clients are carved out server-side: their publishes answer to a jurisdiction A47 does
+  // not get to waive from a compose box, so the opt-out is ignored and the sources ship.
+  const regulatedClient = gatedWorkspaceId
+    ? await isRegulatedWorkspace(service, gatedWorkspaceId)
+    : false
+  const sourcesOptedOut = input.includeSources === false && !regulatedClient
+  const sourced = applyCaptionSources(output, baseCaption, platform, {
+    includeSources: !sourcesOptedOut,
+  })
+  if (sourced.omittedSources) {
+    // An uncited research post is a decision worth being able to find later. `payload` is
+    // overwritten with the provider's post id on success, so the log is the only durable record.
+    console.warn(
+      '[publish-headless] publishing research-derived content WITHOUT its sources, at caller request',
+      {
+        contentOutputId,
+        platform,
+        workspaceId: gatedWorkspaceId,
+        actorId: input.actorUserId,
+        contentClass: output.content_class,
+        ...describeReason(input.reason),
+      },
+    )
+  }
+  if (sourced.blocked) {
+    // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes the outcome.
+    await recordPublishRefusal(service, {
+      surface: refusalSurfaceFor(input.reason),
+      gate: 'sources',
+      reason: sourced.reason,
+      contentOutputId: output.id,
+      workspaceId: gatedWorkspaceId,
+      contentClass: output.content_class,
+    })
+    return refuse('sources_required', 'sources', sourced.reason ?? 'sources are required', {
+      status: 422,
+      body: { error: `Cannot publish: ${sourced.reason}.`, code: 'sources_required' },
+    })
+  }
+  const captionToPublish = sourced.caption
+
+  // Refuse synchronously rather than letting an asynchronous provider rejection look successful.
+  // Never truncate: the compliance gate below inspects the exact caption that ships.
+  const captionCap = platformCaptionLimit(platform)
+  const captionUsed = captionLength(captionToPublish, platform)
+  if (captionUsed > captionCap) {
+    const message =
+      `This caption is ${captionUsed - captionCap} characters over ${platformName}'s ` +
+      `${captionCap}-character limit. Shorten it before posting.`
+    return refuse('caption_too_long', 'caption', message, {
+      status: 422,
+      body: { error: message, code: 'caption_too_long', limit: captionCap, length: captionUsed },
+    })
+  }
+  const youtubeTitle =
+    platform === 'youtube' && typeof input.payload?.title === 'string' ? input.payload.title : null
+  if (youtubeTitle && Array.from(youtubeTitle).length > 100) {
+    // Same gate as the caption ceiling, on the other field YouTube limits. It keeps the route's
+    // historical `title_too_long` JSON code while staying inside the closed refusal-code union —
+    // the caller-facing distinction is the `reason`, which names the title.
+    return refuse('caption_too_long', 'caption', 'The YouTube title is over the 100-character limit.', {
+      status: 422,
+      body: { error: 'The YouTube title is over the 100-character limit.', code: 'title_too_long' },
+    })
+  }
+
+  // ─── The publish-time claim check (ENG-171 / U8) ───
+  //
+  // WHAT IT JUDGES, precisely, because it is not the same string as what ships: the piece's STORED
+  // ARTICLE BODY (`resolveArticleBody(content)`) against its persisted verified excerpts. It is a
+  // gate on the PIECE, not on the caption.
+  //
+  //   - A carousel, reel, graphic or audio output has no article body at all — `resolveArticleBody`
+  //     returns null for the format sentinels and for a storyboard object — so the judge never
+  //     runs, and the Instagram path this unit exists for never pays for it.
+  //   - A text output published with no operator edit ships the body itself, via `extractCaption`'s
+  //     `content.body`/`content.text` fallbacks: judged text and shipped text are the same string.
+  //   - A text output whose operator TYPED a caption ships that caption, which is not judged here
+  //     and never has been on any social surface. What still screens the exact shipping caption is
+  //     `assertPublishAllowed(captionToPublish)` — the prohibited-phrase and disclaimer pre-screen —
+  //     for every regulated client.
+  //
+  // So this catches a piece whose WRITER over-claimed or misattributed (AE7), which is a property
+  // of the piece and survives any caption written from it. It is not, and is not sold as, a check
+  // on operator-authored caption text.
+  //
+  // `checkClaims` no-ops for every non-`factual` class, for the `CLAIM_CHECK_ENABLED` kill switch,
+  // and for pre-fix excerpts. Uses ONLY persisted excerpts — no re-fetch. Fails CLOSED, which means
+  // a judge OUTAGE blocks a `factual` text publish on this surface; that is the house rule, and the
+  // kill switch is the documented lever for an outage.
+  const resolvedBody = resolveArticleBody((output as { content?: unknown }).content)
+  if (resolvedBody) {
+    const claim = await checkClaims({
+      body: resolvedBody.body,
+      sources: output.sources,
+      contentClass: output.content_class,
+      outputId: contentOutputId,
+    })
+    if (!claim.ok) {
+      const base = claim.reason ?? 'the piece failed the publish-time claim check'
+      await recordPublishRefusal(service, {
+        surface: refusalSurfaceFor(input.reason),
+        gate: 'claim_check',
+        reason: base,
+        contentOutputId: output.id,
+        workspaceId: gatedWorkspaceId,
+        contentClass: output.content_class,
+      })
+      // No override branch. The audited "publish anyway" lives on the two BODY surfaces
+      // (content-feed and WordPress), where a person confirms an exact body hash. Offering it from
+      // a social publisher would promise a confirmation no `claim_check_override` row records.
+      return refuse('claim_check', 'claim_check', base, {
+        status: 422,
+        body: { error: base, code: 'claim_check_failed', overridable: claim.overridable === true },
+      })
+    }
+  }
+
+  // ─── The Post for Me account ───
+  // Keyed on `gatedWorkspaceId`, the SAME server-derived value the authorization gate used. Deriving
+  // the two from different sources is how a piece gets authorized against the client and then posted
+  // through the operator's personal connection.
+  let connectionQuery = service
+    .from('social_connections')
+    .select('postforme_account_id')
+    .eq('platform', platform)
+    .eq('connected', true)
+  connectionQuery = gatedWorkspaceId
+    ? connectionQuery.eq('client_workspace_id', gatedWorkspaceId)
+    : connectionQuery.eq('publisher_id', input.publisherUserId).is('client_workspace_id', null)
+  const { data: connection, error: connectionError } = await connectionQuery.maybeSingle()
+
+  if (connectionError) {
+    // Never fold a lookup failure into "not connected" — they are different facts and the operator's
+    // next action differs. `maybeSingle` also errors when the filter matches MORE than one row,
+    // which the unique constraint permits across publishers on the same workspace; an unattended
+    // caller must escalate that rather than report the client as unconnected.
+    console.error('[publish-headless] social_connections lookup failed', {
+      contentOutputId,
+      platform,
+      workspaceId: gatedWorkspaceId,
+      error: connectionError.message,
+      ...describeReason(input.reason),
+    })
+    return refuse(
+      'connection_ambiguous',
+      'connection',
+      'Could not resolve the connected account.',
+      { status: 500, body: { error: 'Could not resolve the connected account.' } },
+    )
+  }
+
+  if (!connection?.postforme_account_id) {
+    // The message follows the SCOPE we actually looked in.
+    const message = gatedWorkspaceId
+      ? `${platformName} is not connected for this client. Connect it in the client's Connectors tab.`
+      : `${platformName} is not connected. Connect it in Settings → Integrations.`
+    return refuse('no_connection', 'connection', message, {
+      status: 400,
+      body: { error: message, code: 'not_connected', workspaceId: gatedWorkspaceId ?? null },
+    })
+  }
+
+  // ─── The compliance chokepoint ───
+  // A regulated piece without a valid independent approval, an unchanged artifact and a fresh
+  // ruleset is REFUSED here. The unattended caller records it as held; nothing bypasses it.
+  let clearance
+  try {
+    clearance = await assertPublishAllowed(
+      service,
+      contentOutputId,
+      input.actorUserId,
+      captionToPublish,
+    )
+    if (clearance.regulated) await beginPublishing(service, contentOutputId, input.actorUserId)
+  } catch (e) {
+    const mapped = publishBlockedToHttp(e)
+    if (mapped) {
+      // The guard's own reason is preserved verbatim — it names which compliance rule refused.
+      return refuse('compliance_blocked', 'compliance', mapped.body.error, {
+        status: mapped.status,
+        body: mapped.body as unknown as Record<string, unknown>,
+      })
+    }
+    throw e
+  }
+
+  // Fail closed when the approval gate exempted this piece as regulated but the compliance guard
+  // does not treat it as regulated: the two resolve the workspace from different columns, so a
+  // divergence would pass a piece neither gate approved.
+  if (approval.exemptedAsRegulated && !clearance.regulated) {
+    console.error(
+      '[publish-headless] Approval gate exempted a piece the compliance guard does not treat as regulated',
+      { contentOutputId, workspaceId: gatedWorkspaceId },
+    )
+    return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
+      status: 400,
+      body: { error: APPROVAL_REQUIRED_MESSAGE },
+    })
+  }
+
+  // ─── Claim the `uploading` slot ───
+  // `try_claim_post_upload` is INSERT … ON CONFLICT DO UPDATE … WHERE status NOT IN
+  // ('uploading','completed') in ONE statement, so two concurrent callers cannot both win. It is
+  // also the only correct write for this table: `status` has a CHECK of
+  // `queued|uploading|completed|failed` and `publisher_id` is NOT NULL.
+  const claimed = await tryClaimPostUpload(service, {
+    publisherId: input.publisherUserId,
+    contentOutputId,
+    platform,
+    postType: eligible.postType,
+    payload: input.payload ?? undefined,
+  })
+  if (!claimed) {
+    return refuse(
+      'already_in_flight',
+      'concurrency',
+      'A post is already in progress for this platform',
+      { status: 409, body: { error: 'A post is already in progress for this platform' } },
+    )
+  }
+
+  // Invalidate the PREVIOUS attempt's identifiers. `try_claim_post_upload` re-claims the existing
+  // (content_output_id, platform) row on retry and does not clear these, so without this the
+  // reconciliation cron would poll the prior attempt's Post for Me id and settle this row from the
+  // wrong submission. `.eq('status','uploading')` scopes the write to the row THIS call claimed.
+  const { error: clearError } = await service
+    .from('content_output_posts')
+    .update({ external_id: null, url: null })
+    .eq('content_output_id', contentOutputId)
+    .eq('platform', platform)
+    .eq('status', 'uploading')
+  if (clearError) {
+    console.error('[publish-headless] Failed to clear prior attempt identifiers:', clearError)
+  }
+
+  const { data: claimedRow } = await service
+    .from('content_output_posts')
+    .select('id')
+    .eq('content_output_id', contentOutputId)
+    .eq('platform', platform)
+    .maybeSingle()
+
+  return {
+    ok: true,
+    service,
+    input,
+    output,
+    gatedWorkspaceId,
+    platform,
+    postType: eligible.postType,
+    caption: captionToPublish,
+    sourcesOmitted: !!sourced.omittedSources,
+    pfmAccountId: connection.postforme_account_id as string,
+    postRowId: (claimedRow as { id?: string } | null)?.id ?? null,
+  }
+}
+
+/**
+ * PHASE TWO — sign the media and hand the post to Post for Me.
+ *
+ * Separated from {@link preparePublish} so the HTTP route can keep answering the browser
+ * immediately and finish this inside `after(...)`, while the cron awaits it. The seam is where the
+ * external effect begins, which is exactly where the indeterminate/failed distinction lives.
+ */
+export async function submitPublish(prepared: PreparedPublish): Promise<PublishHeadlessResult> {
+  const { service, input, output, platform, postType, gatedWorkspaceId } = prepared
+  const { contentOutputId } = input
+  const platformName = PLATFORM_NAMES[platform] || platform
+  let submissionStarted = false
+
+  try {
+    const mediaItems = await resolveMedia(output, postType)
+    const platformConfigs = buildPlatformConfigs(platform, postType, input)
+
+    // Past this line the effect is OUTWARD. `scheduled_at` is deliberately never sent: the routine
+    // sweeps its own slot times, which is what keeps "pausing the routine stops publishing" true.
+    submissionStarted = true
+    const post = await createPost({
+      caption: prepared.caption,
+      social_accounts: [prepared.pfmAccountId],
+      media: mediaItems.length > 0 ? mediaItems : null,
+      platform_configurations: platformConfigs,
+      external_id: contentOutputId,
+    })
+
+    // Store the provider post id for webhook correlation. From here settlement is driven by
+    // /api/social/webhook, with /api/cron/poll-postforme-posts as the safety net.
+    await service
+      .from('content_output_posts')
+      .update({ external_id: post.id, payload: { postforme_post_id: post.id } })
+      .eq('content_output_id', contentOutputId)
+      .eq('platform', platform)
+
+    return {
+      ok: true,
+      status: 'uploading',
+      postRowId: prepared.postRowId,
+      externalId: post.id,
+      sourcesOmitted: prepared.sourcesOmitted,
+    }
+  } catch (error) {
+    const pfmError = extractPfmError(error)
+
+    if (submissionStarted && pfmError === null) {
+      // INDETERMINATE. The request went out and no HTTP status came back, so Post for Me may well
+      // have accepted it. Marking this failed would invite a second `createPost` for a post that
+      // exists; refunding or retrying here is the double-publish. Leave the row `uploading` with no
+      // `external_id`, and let `reconcileLostSubmissions` — which runs every minute from
+      // `/api/cron/poll-postforme-posts` — ASK the provider by `external_id` and decide. A late
+      // webhook still settles it by `postforme_post_id` in the meantime.
+      console.error('[publish-headless] createPost response lost — leaving the row uploading', {
+        contentOutputId,
+        platform,
+        workspaceId: gatedWorkspaceId,
+        error: getErrorMessage(error),
+        ...describeReason(input.reason),
+      })
+      return {
+        ok: false,
+        refusal: {
+          code: 'provider_error',
+          gate: 'provider',
+          reason:
+            'the post was submitted but the provider response was lost — it may have published; do not retry',
+        },
+        submitted: 'unknown',
+      }
+    }
+
+    // Auth errors → auto-disconnect, on the server-derived scope.
+    //
+    // TWO predicates, because they OVERLAP rather than nest. `isTokenExpiredError` needs a provider
+    // error that is HTTP 401/403 or whose message contains the CONTIGUOUS string "token expired" /
+    // "token revoked" / "reconnect". `matchesAuthPattern` carries each platform's own wording — and
+    // almost none of it satisfies the strict test ("token has expired" does not contain "token
+    // expired"). The loose table is used HERE, where the scope is right, gated on
+    // `extractPfmError(error) !== null` so a media-prep failure cannot disconnect anything.
+    const isAuthFailure =
+      isTokenExpiredError(error) ||
+      (pfmError !== null && matchesAuthPattern(platform, getErrorMessage(error)))
+    if (isAuthFailure) {
+      // INVARIANT: stays keyed on the same value the connection SELECT used. Splitting the two would
+      // disconnect a row we did not post through.
+      let disconnectQuery = service
+        .from('social_connections')
+        .update({ connected: false, connected_at: null })
+        .eq('platform', platform)
+      disconnectQuery = gatedWorkspaceId
+        ? disconnectQuery.eq('client_workspace_id', gatedWorkspaceId)
+        : disconnectQuery.eq('publisher_id', input.publisherUserId).is('client_workspace_id', null)
+      await disconnectQuery
+    }
+
+    await handlePostFailure(service, {
+      userId: input.publisherUserId,
+      contentOutputId,
+      platform,
+      error,
+      notificationTitle: `${platformName} post failed`,
+      notificationMessage: `Failed to post to ${platformName}.`,
+      logPrefix: 'publish-headless',
+      // The disconnect is handled ABOVE, on the server-derived scope, using the same pattern table.
+      // Opting out prevents a SECOND, ungated pass of the loose classifier.
+      skipDisconnect: true,
+    })
+
+    return {
+      ok: false,
+      refusal: {
+        code: submissionStarted ? 'provider_error' : 'media_error',
+        gate: 'provider',
+        reason: getErrorMessage(error),
+      },
+    }
+  }
+}
+
+/**
+ * Publish one content output to one platform, start to finish, with no browser session.
+ *
+ * The daily-routine cron and the agent's `publish_content` call THIS; `POST /api/social/post` uses
+ * the two phases directly so it can answer the browser before the provider does.
+ */
+export async function publishContentOutputHeadless(
+  service: SupabaseClient,
+  input: PublishHeadlessInput,
+): Promise<PublishHeadlessResult> {
+  const prepared = await preparePublish(service, input)
+  if (!prepared.ok) return prepared
+  return submitPublish(prepared)
+}
+
+// ─── Helpers ─────────────────────────────────────────────────
+
+async function resolveMedia(
+  output: ContentOutputDetails,
+  postType: PostType,
+): Promise<Array<{ url: string }>> {
+  const items: Array<{ url: string }> = []
+
+  if (VIDEO_POST_TYPES.has(postType) && output.video_url) {
+    const signedUrl = await prepareMediaForPostForMe(output.video_url)
+    return [{ url: signedUrl }]
+  }
+  if (!IMAGE_POST_TYPES.has(postType)) return items
+
+  // Images (carousel/multi-image). The registry only offers combinations whose COMPLETE asset set
+  // fits the destination; never silently drop slides from a narrative carousel.
+  if (output.generated_image_urls && output.generated_image_urls.length > 0) {
+    for (const imgUrl of output.generated_image_urls) {
+      items.push({ url: await prepareMediaForPostForMe(imgUrl) })
+    }
+  }
+
+  const heroUrl = output.hero_image?.image_url
+  if (items.length === 0 && heroUrl) {
+    items.push({ url: await prepareMediaForPostForMe(heroUrl) })
+  }
+
+  const infoUrl = output.infographic_image?.image_url
+  if (items.length === 0 && infoUrl) {
+    items.push({ url: await prepareMediaForPostForMe(infoUrl) })
+  }
+
+  return items
+}
+
+export function extractCaption(
+  output: ContentOutputDetails,
+  payload?: Record<string, unknown> | null,
+): string {
+  // Operator-edited text from the composer wins.
+  if (typeof payload?.text === 'string') return payload.text
+  if (typeof payload?.caption === 'string') return payload.caption
+  if (typeof payload?.commentary === 'string') return payload.commentary
+
+  const content = output.content as Record<string, unknown> | null | undefined
+  if (content && typeof content === 'object') {
+    if (typeof content.text === 'string') return content.text
+    if (typeof content.linkedin_post === 'string') return content.linkedin_post
+    if (typeof content.blog_post === 'string') return content.blog_post
+    // Free-form/structured text nests the story under a `content` wrapper. The Sources footnote is
+    // already baked into this body at generation.
+    const inner = (
+      content.content && typeof content.content === 'object' ? content.content : content
+    ) as Record<string, unknown>
+    if (typeof inner.body === 'string') return inner.body
+    if (typeof inner.full_text === 'string') return inner.full_text
+  }
+
+  // Carousel/graphic: the authored post caption lives on carousel_copy.caption.
+  const carouselCaption = output.carousel_copy?.caption
+  if (typeof carouselCaption === 'string' && carouselCaption.trim()) return carouselCaption
+
+  // NOTE (ENG-185): deliberately NO `infographic_image.caption` fallback. `UnifiedPostModal` omits
+  // `text` entirely when the operator clears the caption box, so an absent key means "post the image
+  // alone". Substituting the stored caption would publish AI copy against an explicit edit.
+  return ''
+}
+
+/**
+ * Instagram's `placement` is ALWAYS sent (ENG-536). Post for Me's default for a video is not
+ * something a publisher that runs unattended should be inferring, and a reel posted to the timeline
+ * is a different product. Precedence: an operator's explicit `payload.placement` (which may be
+ * `stories`, a value the routine never picks), then the caller's `placement`, then the post type —
+ * `reels` for a video, `timeline` for everything else.
+ */
+export function resolveInstagramPlacement(
+  postType: PostType,
+  input: Pick<PublishHeadlessInput, 'placement' | 'payload'>,
+): 'reels' | 'stories' | 'timeline' {
+  const fromPayload = input.payload?.placement
+  if (fromPayload === 'reels' || fromPayload === 'stories' || fromPayload === 'timeline') {
+    return fromPayload
+  }
+  if (input.placement) return input.placement
+  return VIDEO_POST_TYPES.has(postType) ? 'reels' : 'timeline'
+}
+
+function buildPlatformConfigs(
+  platform: SocialPlatform,
+  postType: PostType,
+  input: Pick<PublishHeadlessInput, 'placement' | 'payload'>,
+): PlatformConfigurations | null {
+  const payload = input.payload
+  switch (platform) {
+    case 'instagram':
+      return { instagram: { placement: resolveInstagramPlacement(postType, input) } }
+    case 'youtube':
+      if (!payload) return null
+      return {
+        youtube: {
+          title: typeof payload.title === 'string' ? payload.title : undefined,
+          privacy_status: payload.privacy as 'public' | 'private' | 'unlisted' | undefined,
+          made_for_kids: false,
+        },
+      }
+    case 'tiktok':
+      if (!payload) return null
+      return {
+        tiktok: {
+          is_ai_generated: true, // Always true — our content is AI-generated
+          privacy_status: typeof payload.privacy === 'string' ? payload.privacy : 'public',
+          auto_add_music: postType === 'single_photo' || postType === 'multi_photo' || undefined,
+        },
+      }
+    case 'facebook':
+      if (!payload) return null
+      return { facebook: { placement: 'timeline' } }
+    case 'linkedin':
+    case 'x':
+    default:
+      // LinkedIn and X use the base config (caption) only.
+      return null
+  }
+}

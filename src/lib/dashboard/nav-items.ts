@@ -2,8 +2,7 @@
  * Dashboard navigation — plain data, no React.
  *
  * Lives here rather than inside `NavSheetContent` (a `'use client'` module) so server-side
- * consumers such as static Help content can read the live nav without dragging a client component
- * across the boundary.
+ * consumers can read the live nav without dragging a client component across the boundary.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
  *   - Every user sees `navItems`.
@@ -11,10 +10,8 @@
  *     dormant `full_platform_access` flag.
  */
 import {
-  AudioLines,
   HelpCircle,
   House,
-  ImageIcon,
   LayoutDashboard,
   Library,
   Settings,
@@ -33,15 +30,13 @@ export interface NavItem {
  */
 export const navItems: readonly NavItem[] = [
   { label: 'Home', href: '/dashboard', icon: House },
-  { label: 'Image', href: '/dashboard/ai-images', icon: ImageIcon },
-  { label: 'Video', href: '/dashboard/ai-videos', icon: Sparkles },
-  { label: 'Voice', href: '/dashboard/ai-voice', icon: AudioLines },
+  { label: 'Create', href: '/dashboard/ai-images', icon: Sparkles },
   { label: 'Library', href: '/dashboard/library', icon: Library },
 ]
 
 export const accountMenuItems = [
   { label: 'Settings', href: '/dashboard/settings', icon: Settings },
-  { label: 'Help & docs', href: '/dashboard/help', icon: HelpCircle },
+  { label: 'Help Center', href: '/dashboard/help', icon: HelpCircle },
 ] as const
 
 /** Staff-only nav entries — appended to the visible list when `isStaff` is true. */
@@ -49,30 +44,19 @@ export const staffOnlyNavItems: readonly NavItem[] = [
   { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
 
-/**
- * Home, Library and — for staff — Mission Control stay within thumb reach; creation tools live in
- * More.
- *
- * Mission Control was pinned by ENG-436. It used to sit in the More sheet, which is two taps from
- * anywhere and three from inside a client's workspace, and a staff phone user's whole loop is
- * "launchpad → client → back to the launchpad". `partitionNavItems` drops staff entries for
- * non-staff before this list is applied, so a non-staff user still gets exactly two pinned tabs —
- * this is not a third tab for them.
- *
- * The bar is ONE shared component, so the `/dashboard` shell gains the same pinned tab for staff.
- * That is intended, not a side effect: two shells disagreeing about where Mission Control lives is
- * the thing that made it feel like a separate product.
- */
+/** The direct destinations pinned ahead of the fourth, More tab on mobile. */
 export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard',
+  '/dashboard/ai-images',
   '/dashboard/library',
-  '/mission-control',
 ]
 
 export function partitionNavItems(isStaff: boolean): {
   pinned: NavItem[]
   overflow: NavItem[]
 } {
+  // Account destinations remain in the account menu. More is reserved for the
+  // staff-only workbench destination, rather than duplicating Settings and Help.
   const all = isStaff ? [...navItems, ...staffOnlyNavItems] : [...navItems]
 
   return {

@@ -22,10 +22,10 @@ import type { StatusMarker } from '@/lib/clients/editorial-guideline-types'
  * Status marker pill (U6).
  *
  * One of seven semantic states rendered as a tiny rounded-full pill with
- * icon + label + tooltip. the design tokens and component contract compliance: never color-alone —
+ * icon + label + tooltip. State is never communicated by colour alone —
  * the icon plus the label carry the meaning, and the `aria-label` mirrors
  * the tooltip prose so screen readers get the same hint a hovering user
- * gets. The container classes route through the design tokens and component contract tokens (amber /
+ * gets. The container classes route through semantic tokens (amber /
  * emerald / purple / slate surfaces) — no raw hex.
  *
  * The seven states map verbatim to the U6 plan's marker → pill spec table.
