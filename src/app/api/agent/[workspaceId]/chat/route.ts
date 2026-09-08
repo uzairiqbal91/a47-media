@@ -3,6 +3,7 @@ import { createUIMessageStreamResponse } from 'ai'
 import { getRun } from 'workflow/api'
 import { z, ZodError } from 'zod'
 
+import { AGENT_BUSY_CODE } from '@/lib/agent/client/chat-send-errors'
 import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
 import { createAgentTurn } from '@/lib/agent/durable/task-store'
 import {
@@ -89,6 +90,9 @@ function errorStatus(error: unknown): number {
   return 500
 }
 
+const AGENT_BUSY_MESSAGE
+  = 'The agent is still finishing the previous message in this conversation.'
+
 function safeErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message || 'Agent chat failed'
@@ -172,9 +176,24 @@ export async function POST(
       },
     })
   } catch (error) {
-    return Response.json(
-      { error: safeErrorMessage(error) },
-      { status: errorStatus(error) },
-    )
+    const status = errorStatus(error)
+    // ENG-540 — this path logged nothing, so a refusal in production showed as a bare `429` in the
+    // Vercel request log with no way to tell a busy conversation from anything else that maps here.
+    console.error('[agent-chat] send failed', {
+      workspaceId,
+      conversationId: parsed.conversationId ?? null,
+      status,
+      reason: safeErrorMessage(error),
+    })
+    if (status === 429) {
+      // A stable code and a sentence written for the operator. The raw text is a database phrase
+      // ("conversation already has a nonterminal task") that names an index and tells them nothing
+      // about what to do; the reason is logged above, where it is actually useful.
+      return Response.json(
+        { error: AGENT_BUSY_MESSAGE, code: AGENT_BUSY_CODE },
+        { status },
+      )
+    }
+    return Response.json({ error: safeErrorMessage(error) }, { status })
   }
 }
