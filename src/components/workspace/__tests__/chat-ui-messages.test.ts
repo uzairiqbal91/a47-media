@@ -7,7 +7,13 @@
 import { describe, expect, it } from 'vitest'
 import type { UIMessage } from 'ai'
 
-import { uiMessagesToChatMessages, settleRunningToolParts, supersededRunningToolCallIds } from '../chat-ui-messages'
+import {
+  uiMessagesToChatMessages,
+  settleRunningToolParts,
+  supersededRunningToolCallIds,
+  retainUnpersistedStreamedMessages,
+} from '../chat-ui-messages'
+import type { ChatMessageData } from '../ChatMessage'
 
 function assistant(parts: UIMessage['parts'], id = 'm1'): UIMessage {
   return { id, role: 'assistant', parts }
@@ -284,5 +290,91 @@ describe('superseded running tools', () => {
       'generate_full_pipeline: Done',
       'generate_full_pipeline: Done',
     ])
+  })
+})
+
+/**
+ * ENG-491 - the end-of-turn reconcile must not delete a message the server has not saved YET.
+ *
+ * Reported as "the chat shrinks while I watch, and reloading brings everything back". The reload
+ * bringing it back IS the diagnosis: the rows were persisted, and the live panel threw away its own
+ * copy a moment before they landed.
+ */
+describe('retainUnpersistedStreamedMessages', () => {
+  const text = (value: string) => ({ type: 'text', text: value }) as UIMessage['parts'][number]
+  const userMessage = (parts: UIMessage['parts'], id = 'u1'): UIMessage =>
+    ({ id, role: 'user', parts })
+  const persisted = (
+    role: 'agent' | 'user',
+    content: string,
+  ): ChatMessageData => ({ id: `${role}-${content}`, role, messageType: 'text', content })
+
+  it('drops a streamed message once the DB has its text', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [assistant([text('Here is your carousel.')])],
+      [persisted('agent', 'Here is your carousel.')],
+    )
+    expect(kept).toEqual([])
+  })
+
+  it('KEEPS the tail the refetch raced, so the failure notice and the retry stay on screen', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [
+        assistant([text('Researching the topic now.')], 'm1'),
+        assistant([text('Generation did not complete and nothing was saved.')], 'm2'),
+        assistant([text('Let me retry that carousel generation:')], 'm3'),
+      ],
+      // The refetch landed while only the first step had been written.
+      [persisted('agent', 'Researching the topic now.')],
+    )
+    expect(kept.map((message) => message.id)).toEqual(['m2', 'm3'])
+  })
+
+  it('keeps an assistant message whose parts are only PARTLY persisted', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [assistant([text('Working on it.'), text('And here is the result.')], 'm1')],
+      [persisted('agent', 'Working on it.')],
+    )
+    expect(kept.map((message) => message.id)).toEqual(['m1'])
+  })
+
+  it('keeps a user message the server has not written back', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [userMessage([text('make me a '), text('carousel')])],
+      [persisted('agent', 'On it.')],
+    )
+    expect(kept.map((message) => message.id)).toEqual(['u1'])
+  })
+
+  it('matches a user message on the JOIN of its parts, the way the projection emits it', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [userMessage([text('make me a '), text('carousel')])],
+      [persisted('user', 'make me a carousel')],
+    )
+    expect(kept).toEqual([])
+  })
+
+  it('drops a tool-only message, because a chip is not worth a spinner that never settles', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [assistant([toolPart('output-available', { output: { success: true } })])],
+      [],
+    )
+    expect(kept).toEqual([])
+  })
+
+  it('does not let persisted AGENT text satisfy an identical USER message', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [userMessage([text('summarise this')])],
+      [persisted('agent', 'summarise this')],
+    )
+    expect(kept.map((message) => message.id)).toEqual(['u1'])
+  })
+
+  it('ignores whitespace the two sides disagree about', () => {
+    const kept = retainUnpersistedStreamedMessages(
+      [assistant([text('  Done.\n')])],
+      [persisted('agent', 'Done.')],
+    )
+    expect(kept).toEqual([])
   })
 })

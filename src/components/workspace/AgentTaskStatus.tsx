@@ -16,9 +16,11 @@ const HIDDEN_STATUSES = new Set<DurableTaskStatus>([
 export function AgentTaskStatus({
   task,
   label,
+  elapsedLabel,
 }: {
   task: ActiveAgentTaskSnapshot | null
   label?: string | null
+  elapsedLabel?: string | null
 }) {
   if (!task) return null
   if (HIDDEN_STATUSES.has(task.status)) return null
@@ -39,6 +41,7 @@ export function AgentTaskStatus({
           <Icon className={`h-3.5 w-3.5 flex-shrink-0 ${needsAttention ? 'text-destructive' : 'text-primary animate-spin'}`} />
           <span className="font-medium text-foreground">{text}</span>
           {secondary && secondary !== text ? <span>{secondary}</span> : null}
+          {elapsedLabel ? <span className="tabular-nums">· {elapsedLabel}</span> : null}
         </div>
       </div>
     </div>

@@ -346,6 +346,241 @@ describe('ChatPanel durable workflow integration', () => {
     expect(screen.getByText('Result')).toBeInTheDocument()
   })
 
+  it('shows one active tool indicator with its step number and elapsed time', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-09-04T12:00:00.000Z'))
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onTaskId?.('task-progress')
+      return new ReadableStream({
+        start(controller) {
+          runningStream.controller = controller
+          controller.enqueue({
+            type: 'tool-input-start',
+            toolCallId: 'tool-call-research',
+            toolName: 'research_topic',
+          })
+          controller.enqueue({
+            type: 'tool-output-available',
+            toolCallId: 'tool-call-research',
+            output: { success: true, data: { sources: [] } },
+          })
+          controller.enqueue({
+            type: 'tool-input-start',
+            toolCallId: 'tool-call-progress',
+            toolName: 'generate_full_pipeline',
+          })
+        },
+      })
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research markets' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    try {
+      await waitFor(() => {
+        expect(screen.getAllByText('Creating the content')).toHaveLength(1)
+      })
+      expect(screen.queryByText(/elapsed/)).not.toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(16_000) })
+
+      expect(await screen.findByText('Step 2 · 16s elapsed')).toBeInTheDocument()
+    } finally {
+      runningStream.controller?.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the server task start time after reopening a running chat', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-09-04T12:00:20.000Z'))
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        createdAt: '2026-09-04T12:00:00.000Z',
+        status: 'running',
+        waitReason: null,
+        currentStage: 'research_topic',
+        waitSequence: 0,
+        pendingApprovals: [],
+      },
+    }
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) { runningStream.controller = controller },
+    }))
+
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    try {
+      expect(await screen.findByText('· 20s elapsed')).toBeInTheDocument()
+    } finally {
+      runningStream.controller?.close()
+      vi.useRealTimers()
+    }
+  })
+
+  /**
+   * A scrollable list, planted at a known geometry. `scrollTop` is the assertion target because it
+   * is what the operator actually sees move — `scrollIntoView` was mocked here for three rounds and
+   * reported "called" every time while the real browser sat still.
+   */
+  const plantScroller = (container: HTMLElement, scrollTop: number) => {
+    const list = container.querySelector('.flex-1.min-h-0.overflow-y-auto') as HTMLDivElement
+    Object.defineProperties(list, {
+      scrollHeight: { configurable: true, value: 1_000, writable: true },
+      clientHeight: { configurable: true, value: 200, writable: true },
+      scrollTop: { configurable: true, value: scrollTop, writable: true },
+    })
+    return list
+  }
+
+  const streamOneDelta = async (
+    stream: { controller?: ReadableStreamDefaultController<unknown> },
+    delta: string,
+  ) => {
+    await act(async () => {
+      stream.controller?.enqueue({ type: 'text-delta', id: 'growing-text', delta })
+    })
+  }
+
+  const startStreamingReply = async () => {
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.sendMessages.mockImplementation(async () => new ReadableStream({
+      start(controller) {
+        runningStream.controller = controller
+        controller.enqueue({ type: 'text-start', id: 'growing-text' })
+        controller.enqueue({ type: 'text-delta', id: 'growing-text', delta: 'First line' })
+      },
+    }))
+    const { container } = render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write a long answer' } })
+    fireEvent.click(screen.getByTitle('Send'))
+    expect(await screen.findByText('First line')).toBeInTheDocument()
+    return { container, runningStream }
+  }
+
+  it('follows a growing streamed reply until the user scrolls away', async () => {
+    const { container, runningStream } = await startStreamingReply()
+    const list = plantScroller(container, 800)
+    fireEvent.scroll(list)
+
+    await streamOneDelta(runningStream, ' continues')
+    expect(await screen.findByText('First line continues')).toBeInTheDocument()
+    // Moved to the bottom of the content, not merely "scrollIntoView was called".
+    expect(list.scrollTop).toBe(1_000)
+
+    list.scrollTop = 100
+    fireEvent.scroll(list)
+    await streamOneDelta(runningStream, ' without interruption')
+    expect(await screen.findByText('First line continues without interruption')).toBeInTheDocument()
+    expect(list.scrollTop).toBe(100)
+    runningStream.controller?.close()
+  })
+
+  it('keeps following the stream after the send jump, whose own animation fires scroll events', async () => {
+    // Reported live: "not scrolling nor in streaming neither when comple", from a build whose send
+    // jump demonstrably worked. Both facts are the same bug.
+    //
+    // A smooth scroll ANIMATES, and the browser fires `scroll` the whole way down. Read mid-flight,
+    // the distance from the bottom is large - identical to the operator scrolling away - so the
+    // send disarmed the follow it had just armed, one frame after arming it. Nothing re-armed it,
+    // and the entire reply then streamed in below the fold.
+    //
+    // The test above cannot catch this: it plants `scrollTop` AT the bottom before streaming, which
+    // is where the animation ENDS, never where it passes through.
+    const { container, runningStream } = await startStreamingReply()
+    const list = plantScroller(container, 0)
+
+    // The send animation, mid-flight: moving DOWN, still far from the bottom.
+    list.scrollTop = 300
+    fireEvent.scroll(list)
+    list.scrollTop = 550
+    fireEvent.scroll(list)
+
+    await streamOneDelta(runningStream, ' continues')
+    expect(await screen.findByText('First line continues')).toBeInTheDocument()
+    // Nobody touched the wheel. The stream must still be followed.
+    expect(list.scrollTop).toBe(1_000)
+
+    // And the operator moving UP still stops it, which is the half that must not regress.
+    list.scrollTop = 100
+    fireEvent.scroll(list)
+    await streamOneDelta(runningStream, ' until you look away')
+    expect(await screen.findByText('First line continues until you look away')).toBeInTheDocument()
+    expect(list.scrollTop).toBe(100)
+    runningStream.controller?.close()
+  })
+
+  it('does not read content vanishing ABOVE the viewport as the operator scrolling away', async () => {
+    // The panel removes rows mid-turn — the jump note is cleared, the task card is suppressed once
+    // the running step row can say the same thing. When that happens above the viewport the browser
+    // keeps the visible content still by decrementing `scrollTop` itself (scroll anchoring, on by
+    // default). Nobody touched the wheel, but by offset alone it is a move upward, and reading it
+    // as one kills the follow partway through a reply for a reason nobody can reproduce on demand.
+    //
+    // A shorter page is the tell: the operator's wheel never makes the content shrink.
+    const { container, runningStream } = await startStreamingReply()
+    const list = plantScroller(container, 700)
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2_000, writable: true })
+    fireEvent.scroll(list)
+
+    // A row above the fold disappears; the browser pulls the offset with it, still far from the end.
+    ;(list as unknown as { scrollHeight: number }).scrollHeight = 1_800
+    list.scrollTop = 500
+    fireEvent.scroll(list)
+
+    await streamOneDelta(runningStream, ' continues')
+    expect(await screen.findByText('First line continues')).toBeInTheDocument()
+    expect(list.scrollTop).toBe(1_800)
+    runningStream.controller?.close()
+  })
+
+  it('re-arms autoscroll when the operator SENDS, so a follow-up is never left off-screen', async () => {
+    // ENG-499, reported live: read a long reply from the top, ask a follow-up, and the panel stays
+    // pinned to the old text with your own message and the whole answer below the fold. Scrolling
+    // away disarms autoscroll (correctly), and nothing re-armed it except switching conversations.
+    Element.prototype.scrollIntoView = vi.fn()
+
+    const { container } = render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'first question' } })
+    fireEvent.click(screen.getByTitle('Send'))
+    expect(await screen.findByText('Durable hello')).toBeInTheDocument()
+
+    // The operator scrolls up to re-read the answer from the beginning.
+    const messageList = plantScroller(container, 0)
+    const scrollTo = vi.fn()
+    messageList.scrollTo = scrollTo
+    fireEvent.scroll(messageList)
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalledTimes(1))
+
+    fireEvent.change(input, { target: { value: 'second question' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    expect(await screen.findByText('second question')).toBeInTheDocument()
+    // And it ANIMATES. The jump after a send can cross a whole conversation at once, which reads as
+    // the page snapping away; the streamed reply that follows stays instant, or `smooth` would queue
+    // an animation per chunk and crawl behind the text.
+    //
+    // ONE animated scroll, and it is the one that lands on the new message. `handleSend` clears the
+    // notes and the task card first, and that earlier render reaches the scroll effect with nothing
+    // new to show — animating THERE spends the intent on an invisible scroll and leaves the real
+    // jump instant, which is what the operator reported as "still sudden".
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledTimes(1))
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1_000, behavior: 'smooth' })
+    // The renders before it still moved the view — instantly, by offset, not by animation.
+    expect(messageList.scrollTop).toBe(1_000)
+  })
+
   it('leaves a step with nothing recorded as a plain row, not an empty control', async () => {
     // A row restored from history carries only its label — no args, no result. A chevron there would
     // open onto nothing, so the group has to stay the plain row it was before ENG-212.
