@@ -51,7 +51,7 @@ function client(opts: {
     from(table: string) {
       if (table === 'runs') {
         let conversationId = ''
-        const builder: Record<string, unknown> = {
+        const builder: Record<PropertyKey, unknown> = {
           select: () => builder,
           eq: (_c: string, v: string) => { conversationId = v; return builder },
           not: () => builder,
@@ -70,7 +70,7 @@ function client(opts: {
         let conversationId = ''
         let workspaceId = ''
         let excludeTaskId = ''
-        const builder: Record<string, unknown> = {
+        const builder: Record<PropertyKey, unknown> = {
           select: () => builder,
           eq: (column: string, v: string) => {
             if (column === 'conversation_id') conversationId = v

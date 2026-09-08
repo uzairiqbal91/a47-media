@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { STORAGE_BUCKET as IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // 4MB — matches Vercel body limit
@@ -25,6 +27,37 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+    if (request.headers.get('content-type')?.includes('application/json')) {
+      const body = await request.json().catch(() => null) as { sourceImageId?: unknown } | null
+      if (!body || typeof body.sourceImageId !== 'string') {
+        return NextResponse.json({ error: 'Invalid source image' }, { status: 400 })
+      }
+      const { data: image, error } = await supabase
+        .from('ai_image_generations')
+        .select('image_url')
+        .eq('id', body.sourceImageId)
+        .eq('publisher_id', user.id)
+        .is('deleted_at', null)
+        .maybeSingle()
+      if (error) return NextResponse.json({ error: 'Failed to load source image' }, { status: 500 })
+      const sourcePath = image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null
+      if (!sourcePath) return NextResponse.json({ error: 'Source image not found' }, { status: 404 })
+
+      const serviceClient = await createServiceClient()
+      const { data: source, error: downloadError } = await serviceClient.storage.from(IMAGE_BUCKET).download(sourcePath)
+      if (downloadError || !source) return NextResponse.json({ error: 'Failed to load source image' }, { status: 500 })
+      const bytes = new Uint8Array(await source.arrayBuffer())
+      const detectedType = detectImageType(bytes)
+      if (!detectedType) return NextResponse.json({ error: 'Source image format is not supported' }, { status: 400 })
+
+      const ext = EXT_MAP[detectedType] || 'jpg'
+      const fileName = `${user.id}/uploads/${Date.now()}.${ext}`
+      const { error: uploadError } = await serviceClient.storage.from(BUCKET).upload(fileName, bytes, { contentType: detectedType, upsert: false })
+      if (uploadError) return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
+      const { data: publicUrlData } = serviceClient.storage.from(BUCKET).getPublicUrl(fileName)
+      return NextResponse.json({ url: publicUrlData.publicUrl })
+    }
 
     const formData = await request.formData()
     const file = formData.get('file') as File | null

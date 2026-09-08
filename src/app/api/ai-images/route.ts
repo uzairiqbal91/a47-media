@@ -1,6 +1,6 @@
 /**
  * AI Image Generation API
- * POST: Generate 1-4 images via BytePlus Seedream, GPT Image 2, or direct Gemini Nano Banana Pro
+ * POST: Generate 1-4 images via BytePlus Seedream, GPT Image 2, or direct Gemini Nano Banana models
  * GET:  Fetch user's image history
  */
 
@@ -27,6 +27,7 @@ import {
   SEEDREAM_PRO_MODEL,
   maxReferenceImagesFor,
   overCapMessage,
+  NANO_BANANA_FLASH_MODEL,
   NANO_BANANA_PRO_MODEL,
 } from '@/lib/ai/ai-image-models'
 import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
@@ -35,6 +36,8 @@ import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
+import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 
 /**
  * Validate that a reference image URL comes from THIS project's Supabase storage
@@ -85,7 +88,7 @@ export async function POST(request: NextRequest) {
     }
 
     const isGpt = model === 'gpt-image-2'
-    const isGemini = model === 'nano-banana-pro'
+    const isGemini = model === 'nano-banana-pro' || model === 'nano-banana-flash'
     const usesAspectRatio = isGpt || isGemini
 
     // GPT quality is unique; GPT and Gemini share the studio's aspect-ratio vocabulary.
@@ -141,7 +144,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate count — see `maxBatchFor`: GPT Image 2 and Nano Banana Pro are 1 per request
+    // Validate count — see `maxBatchFor`: GPT Image 2 and Nano Banana models are 1 per request
     const maxBatch = maxBatchFor(model as ImageModelId)
     const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
 
@@ -176,12 +179,39 @@ export async function POST(request: NextRequest) {
     // Deduct credits before generation (1 credit per image, atomic)
     const serviceClient = await createServiceClient()
     const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
+    const imageModel = isGpt
+      ? 'gpt-image-2'
+      : isGemini
+        ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
+        : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL
+    const { data: mediaRequest, error: mediaRequestError } = await serviceClient
+      .from('media_generation_requests')
+      .insert({
+        publisher_id: user.id,
+        kind: 'image',
+        prompt: prompt.trim(),
+        negative_prompt: negative_prompt?.trim() || null,
+        settings: {
+          model: imageModel,
+          size: effectiveSize,
+          quality: isGpt ? quality : null,
+          imageCount: batchCount,
+        },
+      })
+      .select('id')
+      .single()
+
+    if (mediaRequestError || !mediaRequest) {
+      console.error('[AI Images] Request record creation failed:', mediaRequestError)
+      return NextResponse.json({ error: 'Failed to prepare image generation' }, { status: 500 })
+    }
 
     const { error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: user.id,
       p_amount: creditCost,
       p_description: `AI Image generation: ${batchCount} image(s)`,
       p_related_id: null,
+      p_media_request_id: mediaRequest.id,
     })
 
     if (deductError) {
@@ -198,17 +228,14 @@ export async function POST(request: NextRequest) {
       prompt: prompt.trim(),
       negative_prompt: negative_prompt?.trim() || null,
       size: effectiveSize,
-      model: isGpt
-        ? 'gpt-image-2'
-        : isGemini
-          ? NANO_BANANA_PRO_MODEL
-          : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL,
+      model: imageModel,
       quality: isGpt ? quality : null,
       status: 'pending' as const,
       reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
+      media_request_id: mediaRequest.id,
     }))
 
-    const { data: insertedRows, error: insertError } = await supabase
+    const { data: insertedRows, error: insertError } = await serviceClient
       .from('ai_image_generations')
       .insert(pendingRows)
       .select()
@@ -223,6 +250,7 @@ export async function POST(request: NextRequest) {
           p_description: `AI Image refund: failed to create records`,
           p_related_id: null,
           p_video_gen_id: null,
+          p_media_request_id: mediaRequest.id,
         })
         if (refundError) {
           console.error('[AI Images] Refund after insert failure failed:', refundError)
@@ -298,6 +326,7 @@ export async function POST(request: NextRequest) {
               ))
             } else {
               const { base64Data, mimeType } = await callGeminiImageGen(prompt.trim(), {
+                model: model === 'nano-banana-flash' ? 'nano-banana-flash' : 'nano-banana-pro',
                 aspectRatio: gpt_size,
                 referenceImageBase64s: sharedRefBase64s,
                 // Leaves ~60s of the 300s ceiling for the upload, DB write and refund path.
@@ -359,6 +388,7 @@ export async function POST(request: NextRequest) {
           p_description: `AI Image refund: ${failedCount} image(s) failed`,
           p_related_id: null,
           p_video_gen_id: null,
+          p_media_request_id: mediaRequest.id,
         })
         if (refundError) {
           console.error('[AI Images] Refund for failed images failed:', refundError)
@@ -399,6 +429,7 @@ export async function GET() {
       .from('ai_image_generations')
       .select('*')
       .eq('publisher_id', user.id)
+      .neq('status', 'failed')
       .is('deleted_at', null)
       // Exclude Story Studio keyframes/references (own project view). Keep NULL
       // legacy rows AND any future non-story-studio source — IS DISTINCT FROM.
@@ -411,8 +442,23 @@ export async function GET() {
       return NextResponse.json({ error: 'Failed to fetch images' }, { status: 500 })
     }
 
+    const imageRows = (images ?? []) as AiImageGeneration[]
+    const imageIds = imageRows.map(image => image.id)
+    const { data: metadataRows, error: metadataError } = imageIds.length
+      ? await (supabase.from('media_asset_metadata' as never) as any)
+        .select('generation_id,display_name,is_favorite')
+        .eq('publisher_id', user.id)
+        .eq('media_type', 'image')
+        .in('generation_id', imageIds)
+      : { data: [], error: null }
+
+    if (metadataError) {
+      console.error('[AI Images] Metadata fetch error:', metadataError)
+      return NextResponse.json({ error: 'Failed to fetch image metadata' }, { status: 500 })
+    }
+
     return NextResponse.json({
-      images: images ?? [],
+      images: mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[]),
     })
   } catch (error) {
     console.error('[AI Images] Error:', error)

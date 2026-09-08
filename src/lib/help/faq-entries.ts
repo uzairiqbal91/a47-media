@@ -14,22 +14,48 @@
 import {
   renderPricingTiers,
   renderVideoModels,
+  renderVideoCapabilities,
   renderVideoCosts,
   renderImageModels,
+  renderImageCapabilities,
   renderImageCosts,
   renderVoiceModels,
   renderVoiceCosts,
   renderNewAccountBalance,
 } from '@/lib/help/knowledge-facts'
 import { MAX_BATCH_SIZE } from '@/lib/ai/ai-image-models'
-import { PRICING_TIERS } from '@/lib/credits/constants'
+
+export type HelpTopic = 'images' | 'videos' | 'voice' | 'library' | 'credits' | 'security'
+
+export interface HelpTopicMeta {
+  id: HelpTopic
+  label: string
+  description: string
+}
+
+export const HELP_TOPICS: readonly HelpTopicMeta[] = [
+  { id: 'images', label: 'Images', description: 'Create, edit, and enhance images.' },
+  { id: 'videos', label: 'Videos', description: 'Generate, refine, and export videos.' },
+  { id: 'voice', label: 'Voice', description: 'Create voiceovers and custom audio.' },
+  { id: 'library', label: 'Library', description: 'Manage and organize your creations.' },
+  { id: 'credits', label: 'Plan & credits', description: 'Billing, credits, and plan management.' },
+  { id: 'security', label: 'Account & security', description: 'Profile, sign-in, and data privacy.' },
+]
 
 export interface FaqEntry {
+  id: string
+  topic: HelpTopic
   question: string
+  summary: string
   /** Prose. Never holds a price, a model name, or a credit cost — those go in `bullets`. */
   answer: string
   /** Rendered facts, one bullet per line, shown as a list under the answer. */
   bullets?: string[]
+  action?: {
+    label: string
+    href: string
+  }
+  popular?: boolean
 }
 
 export interface GettingStartedStep {
@@ -63,34 +89,69 @@ export function bulletsFrom(block: string): string[] {
 
 /** Everything an entry says, for assertions and for grep-style checks. */
 export function faqEntryText(entry: FaqEntry): string {
-  return [entry.question, entry.answer, ...(entry.bullets ?? [])].join('\n')
+  return [entry.question, entry.summary, entry.answer, ...(entry.bullets ?? [])].join('\n')
 }
 
 export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
-    question: 'How do I generate an AI video?',
+    id: 'generation-time',
+    topic: 'videos',
+    popular: true,
+    question: 'Why is my generation taking longer?',
+    summary: 'What affects wait times and what to do while a creation is processing.',
     answer:
-      'Open AI Videos from navigation. Describe the video you want — be specific about the scene, subject, lighting, and camera angle — then pick a model and its options and click Generate. Each model has its own duration and resolution range, and the credit cost is shown before you confirm. Videos usually take a few minutes.',
-    bullets: bulletsFrom(renderVideoModels()),
+      'Generation time depends on the media type, model, duration, resolution, and current provider capacity. Keep the page open while the creation is processing; its status updates in the results area. Avoid submitting the same request again, because each request may use credits. If a creation fails, the app records the result and applies any available refund automatically.',
+    action: { label: 'View video creations', href: '/dashboard/ai-videos' },
   },
   {
+    id: 'generate-video',
+    topic: 'videos',
+    question: 'How do I generate an AI video?',
+    summary: 'Create a video from a prompt or reference image, then review the result.',
+    answer:
+      'Open Create, select Video, and describe the scene, subject, movement, lighting, and camera direction you want. Add a reference image when you need visual consistency, then choose the available duration and resolution options. Review the credit cost shown in the form before generating. Your result stays in the studio while it processes and appears in Library when complete.',
+    bullets: bulletsFrom(renderVideoModels()),
+    action: { label: 'Create a video', href: '/dashboard/ai-videos' },
+  },
+  {
+    id: 'generate-image',
+    topic: 'images',
     question: 'How do I generate an AI image?',
+    summary: 'Turn a prompt and optional references into one or more images.',
     // The batch ceiling is per-model — see renderImageCosts. Keep the prose on the general case
     // and let the rendered cost bullet carry the per-model exceptions, so this answer cannot
     // promise a batch size the route refuses.
-    answer: `Open AI Images from navigation. Enter a prompt, choose a model and an image size, and generate — up to ${MAX_BATCH_SIZE} images per batch, though some models return a single image per request. Upload or select reference images to guide the style. A generated image can be reused as a reference for video generation.`,
+    answer: `Open Create and select Image. Describe the subject, setting, composition, lighting, and visual style, then choose a model and image size. You can request up to ${MAX_BATCH_SIZE} images per batch, though some models return one image per request. Add reference images when you need tighter control over style or subject, and review the credit cost before generating.`,
     // Model roster only. The cost line belongs to the "How much do videos and images cost?" entry;
     // repeating it here would print the same bullet twice on one page.
     bullets: bulletsFrom(renderImageModels('studio')),
+    action: { label: 'Create images', href: '/dashboard/ai-images' },
   },
   {
-    question: 'What are credits and how do they work?',
+    id: 'image-model-options',
+    topic: 'images',
+    question: 'Which image model should I choose?',
+    summary: 'Compare reference images, output shape, quality, and batch limits before generating.',
     answer:
-      'Credits are the currency for generating images, videos, and voiceovers. Your balance is in the header. The exact charge is shown on the generate screen before you confirm, and when you run low you can top up from Settings → Billing.',
-    bullets: [renderNewAccountBalance()],
+      'Image models are best suited to different levels of control. Choose the model whose reference-image limit and output controls match what you are trying to make. Reference images are optional for all current image models, and the controls below update whenever the selected model changes.',
+    bullets: bulletsFrom(renderImageCapabilities()),
+    action: { label: 'Compare image models', href: '/dashboard/ai-images' },
   },
   {
+    id: 'credits-basics',
+    topic: 'credits',
+    question: 'What are credits and how do they work?',
+    summary: 'Understand when credits are charged, returned, and topped up.',
+    answer:
+      'Credits are the currency for generating images, videos, and voiceovers. Your balance appears in the navigation, and the creation form shows the exact cost before you submit. An eligible failed generation records its refund in credit activity. Review activity or top up from Settings → Credits.',
+    bullets: [renderNewAccountBalance()],
+    action: { label: 'Manage credits', href: '/dashboard/settings?tab=credits' },
+  },
+  {
+    id: 'generation-costs',
+    topic: 'credits',
     question: 'How much do images, videos, and voiceovers cost?',
+    summary: 'Compare current generation costs before starting a request.',
     answer:
       'Images are priced per image, video is priced per second and scales with resolution, and voice is priced by script length. The generate screen shows the exact figure before you confirm.',
     bullets: [
@@ -98,85 +159,135 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
       ...bulletsFrom(renderVideoCosts()),
       ...bulletsFrom(renderVoiceCosts()),
     ],
+    action: { label: 'View credit options', href: '/dashboard/settings?tab=credits' },
   },
   {
+    id: 'generate-voice',
+    topic: 'voice',
     question: 'How do I generate voice?',
+    summary: 'Create a voiceover from your script and download the finished audio.',
     answer:
-      'Open AI Voice from navigation, paste or write your script, choose a voice, preview it if a sample is available, and generate. The cost updates from the script length before you confirm.',
+      'Open Create and select Voice. Paste or write your script, choose a voice, and preview its sample when one is available. The credit estimate updates from the script length before you submit. When processing completes, play or download the finished audio from the studio or Library.',
     bullets: [...bulletsFrom(renderVoiceModels()), ...bulletsFrom(renderVoiceCosts())],
+    action: { label: 'Create a voiceover', href: '/dashboard/ai-voice' },
   },
   {
+    id: 'buy-credits',
+    topic: 'credits',
     question: 'How do I buy more credits?',
+    summary: 'Choose a credit package and complete checkout securely.',
     answer:
-      'Go to Settings → Billing tab and choose a credit package. Payment is via Stripe and credits are added to your balance instantly.',
+      'Open Settings → Credits, choose a package, and review the projected balance before continuing to Stripe checkout. After payment succeeds, return to the app and your balance and credit activity will refresh.',
     bullets: bulletsFrom(renderPricingTiers()),
+    action: { label: 'Buy credits', href: '/dashboard/settings?tab=credits' },
   },
   {
+    id: 'generation-failure',
+    topic: 'credits',
+    popular: true,
     question: 'What happens if my generation fails?',
+    summary: 'See how failed creations and eligible credit refunds are recorded.',
     answer:
-      "If a generation fails, your credits are refunded automatically. You'll see the refund in your transaction history under Settings → Billing. Try again with the same or a modified prompt.",
+      'When a generation fails, the app records the outcome and its refund status. If credits were returned, the refund appears under Settings → Usage. Check credit activity before retrying so you do not submit the same request twice. If the outcome is unclear, include the creation ID when contacting support.',
+    action: { label: 'View credit activity', href: '/dashboard/settings?tab=usage' },
   },
   {
-    question: 'What video options are available?',
+    id: 'video-options',
+    topic: 'videos',
+    question: 'Which video model should I choose?',
+    summary: 'Compare reference inputs, modes, durations, resolutions, and audio controls before generating.',
     answer:
-      'Options vary by model — aspect ratio, duration, resolution, and how many clips you can generate at once are all set per model, and the form shows what the selected model supports. The current roster and its duration and resolution ranges:',
-    bullets: bulletsFrom(renderVideoModels()),
+      'Video models support different kinds of input. Some start from text, some require a source image or reference images, and others accept frames, audio, or a motion video. Select the model whose input type matches your goal; the form only shows controls supported by that model. The current capability guide is:',
+    bullets: bulletsFrom(renderVideoCapabilities()),
+    action: { label: 'Compare video options', href: '/dashboard/ai-videos' },
   },
   {
+    id: 'image-video-reference',
+    topic: 'images',
     question: 'Can I use AI images as reference for video generation?',
+    summary: 'Carry the look of an image into a new video request.',
     answer:
       'Yes. In AI Images, open a completed image and select "Use as Reference" to set it as the reference for your next generation. Reference images can also be attached directly in AI Videos to guide the visual style.',
+    action: { label: 'Open your image creations', href: '/dashboard/ai-images' },
   },
   {
+    id: 'library-history',
+    topic: 'library',
     question: 'Where can I find past generations?',
+    summary: 'Find completed images, videos, and voiceovers in one place.',
     answer:
       'Open Library from navigation to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
+    action: { label: 'Open Library', href: '/dashboard/library' },
   },
   {
+    id: 'video-prompt-tips',
+    topic: 'videos',
     question: 'Tips for creating great AI videos',
+    summary: 'Write clearer prompts and use references for more controlled results.',
     answer:
       'Be specific in your prompt — describe the scene, subject, lighting, camera angle, and mood, in short clear sentences. Generate a few variations and compare. Creating reference visuals in AI Images first, then using them to guide video generation, gives you far more control over the look.',
+    action: { label: 'Create a video', href: '/dashboard/ai-videos' },
   },
   {
+    id: 'security-and-privacy',
+    topic: 'security',
     question: 'Is my data secure?',
+    summary: 'Learn how access to your account and creations is protected.',
     answer:
-      'Yes. All data is stored with Row Level Security (RLS) so you can only access your own content. Authentication runs through Supabase Auth. We never share your content or data with third parties.',
+      'Your account requires authenticated access, and database rules scope your saved content to your user. Prompts and reference media are sent to the selected generation providers so they can create the requested output. Avoid putting passwords, secrets, or sensitive personal data in a prompt or upload.',
+    action: { label: 'Review account security', href: '/dashboard/settings?tab=security' },
+  },
+  {
+    id: 'credits-and-refunds',
+    topic: 'credits',
+    popular: true,
+    question: 'How credits and refunds work',
+    summary: 'Track charges, refunds, and your current balance.',
+    answer:
+      'Your balance updates when a generation starts. If a generation fails, the app records the outcome and handles any available refund through the existing refund process. Review transactions in Settings → Usage for the current record.',
+    action: { label: 'View credit activity', href: '/dashboard/settings?tab=usage' },
+  },
+  {
+    id: 'download-or-reuse',
+    topic: 'library',
+    popular: true,
+    question: 'Download or reuse a creation',
+    summary: 'Save finished media or continue creating from an existing result.',
+    answer:
+      'Open a completed creation in Library to download the original media, reuse its prompt, or continue in the relevant studio. The available actions reflect the media type and its real generation details.',
+    action: { label: 'Browse Library', href: '/dashboard/library' },
   },
 ]
 
 export const GETTING_STARTED_STEPS: readonly GettingStartedStep[] = [
   {
     step: 1,
-    title: 'Create AI Images',
-    description:
-      'Go to AI Images to generate reference visuals or standalone images. Choose a model, refine your prompt, and attach reference images to guide the style.',
+    title: 'Create images',
+    description: 'Generate a new image from a prompt or reference.',
     link: '/dashboard/ai-images',
   },
   {
     step: 2,
-    title: 'Generate Your First AI Video',
-    description:
-      'Open AI Videos from navigation. Write a descriptive prompt — scene, subject, lighting, camera angle — then pick a model and its options and click Generate.',
+    title: 'Create videos',
+    description: 'Turn a prompt or reference image into video.',
     link: '/dashboard/ai-videos',
   },
   {
     step: 3,
-    title: 'Create a Voiceover',
-    description:
-      'Go to AI Voice, enter your script, choose and preview a voice, then generate your audio.',
+    title: 'Create voice',
+    description: 'Generate a voiceover from your script.',
     link: '/dashboard/ai-voice',
   },
   {
     step: 4,
-    title: 'Review Your Library',
-    description:
-      'Open Library to find your generated images, videos, and voiceovers together.',
+    title: 'Open your library',
+    description: 'Find, download, and reuse finished creations.',
     link: '/dashboard/library',
   },
   {
     step: 5,
-    title: 'Manage Your Credits',
-    description: `Your credit balance is shown in the header. Track usage in Settings → Billing and top up when you need to — packages start at $${PRICING_TIERS[0].price} for ${PRICING_TIERS[0].credits} credits.`,
-    link: '/dashboard/settings',
+    title: 'Manage credits',
+    description: 'Review activity, refunds, and top-up options.',
+    link: '/dashboard/settings?tab=credits',
   },
 ]

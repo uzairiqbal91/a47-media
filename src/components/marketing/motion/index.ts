@@ -1,4 +1,4 @@
-// Marketing motion library (the design tokens and component contract, brief §5).
+// Marketing motion library.
 // Runtime split: pinnedFlow (scrub-driven) uses GSAP + ScrollTrigger; everything
 // else uses the already-installed Framer Motion. All utilities honor
 // prefers-reduced-motion via the shared src/hooks/useReducedMotion hook.

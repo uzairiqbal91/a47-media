@@ -1,9 +1,9 @@
 /**
  * Derived help facts — the single place volatile product facts become help content.
  *
- * Every renderer here reads a constant that already drives the UI. A price change in
- * `PRICING_TIERS` or a new entry in `AI_VIDEO_MODELS` flows into the static Help page without a
- * second content registry.
+ * Every renderer here reads a constant that ALREADY drives the UI. There is no parallel registry —
+ * that would recreate the same bug at one remove. A price change in `PRICING_TIERS` or a new entry
+ * in `AI_VIDEO_MODELS` flows into Help & Docs with no content edit.
  *
  * Rules for anything added here:
  *   1. Import the fact; never transcribe it. If you type a number, you have written the next bug.
@@ -17,13 +17,17 @@ import {
   AI_VIDEO_MODELS,
   calculateVideoCreditCost,
   PROVIDER_LABELS,
+  type ModelId,
   type Provider,
 } from '@/lib/ai/ai-video-models'
 import {
   AI_IMAGE_MODELS,
+  GPT_IMAGE_2_QUALITIES,
+  GPT_IMAGE_2_SIZES,
   IMAGE_CREDITS_PER_IMAGE,
   MAX_BATCH_SIZE,
   maxBatchFor,
+  maxReferenceImagesFor,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
@@ -43,7 +47,7 @@ export type HelpTier = 'self-serve' | 'staff'
 export type ImageSurface = 'studio' | 'pipeline'
 
 /** Models unavailable to automated pipelines, including explicit operator selection. */
-const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = []
+const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = ['nano-banana-flash']
 
 const perCreditFormat = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -111,6 +115,92 @@ export function renderVideoModels(): string {
   return lines.join('\n')
 }
 
+type VideoOption = {
+  choices?: readonly string[]
+  default: unknown
+  min?: number
+  max?: number
+}
+
+function videoOptions(model: (typeof AI_VIDEO_MODELS)[ModelId]): Record<string, VideoOption> {
+  return model.options as Record<string, VideoOption>
+}
+
+function videoChoiceList(option: VideoOption | undefined): string | null {
+  return option?.choices?.map(normalizeResolution).join(' / ') ?? null
+}
+
+function videoDuration(model: (typeof AI_VIDEO_MODELS)[ModelId], options: Record<string, VideoOption>): string {
+  if (model.provider === 'google') return 'Duration: approximately 10s, set by the model'
+  if ('motionControl' in model && model.motionControl === true) return 'Duration: follows the motion video'
+  const option = options.duration
+  if (!option || option.min === undefined || option.max === undefined) return ''
+  return option.min === option.max
+    ? `Duration: ${option.min}s`
+    : `Duration: ${option.min}–${option.max}s`
+}
+
+function videoInputSummary(model: (typeof AI_VIDEO_MODELS)[ModelId]): string {
+  if (model.provider === 'google') {
+    return 'Optional images in Generate; required video in Edit video'
+  }
+  if ('motionControl' in model && model.motionControl === true) {
+    return 'Required motion video and appearance image'
+  }
+  if ('supportsMultimodalRefs' in model && model.supportsMultimodalRefs === true) {
+    return 'Optional multimodal references (images, video, or audio); optional first/last frames'
+  }
+  if ('supportsReferenceImages' in model && model.supportsReferenceImages === true) {
+    return `Optional first/last frames; optional scene/style reference images (up to ${model.maxReferenceImages})`
+  }
+  if ('supportsFirstLastFrame' in model && model.supportsFirstLastFrame === true) {
+    return 'Optional first/last frames'
+  }
+  if (model.requiresImage) return 'Required source image'
+  if (model.requiresReferences) return 'Required 1–5 reference images'
+  return 'No reference media'
+}
+
+/** Detailed image/video choice guide for Help & Docs. Every value comes from the same
+ * registries and capability helpers that drive the creation forms and request validation. */
+export function renderVideoCapabilities(): string {
+  return (Object.keys(AI_VIDEO_MODELS) as ModelId[])
+    .filter((id) => !('hidden' in AI_VIDEO_MODELS[id] && AI_VIDEO_MODELS[id].hidden === true))
+    .map((id) => {
+      const model = AI_VIDEO_MODELS[id]
+      const options = videoOptions(model)
+      const details = [videoInputSummary(model)]
+      const ratio = videoChoiceList(options.ratio)
+      if (ratio) details.push(`Aspect ratio: ${ratio}`)
+      else if (model.requiresImage) details.push('Aspect ratio follows the source image')
+      else if ('motionControl' in model && model.motionControl === true) details.push('Aspect ratio follows the motion inputs')
+      if ('strictFrameRatio' in model && model.strictFrameRatio) {
+        details.push('Frame-guided aspect ratio follows the first/last frame')
+      }
+      const duration = videoDuration(model, options)
+      if (duration) details.push(duration)
+      const resolution = videoChoiceList(options.resolution)
+      if (resolution) details.push(`Resolution: ${resolution}`)
+      if (options.quantity?.max !== undefined) {
+        const quantity = options.quantity.max
+        details.push(`Up to ${quantity} video${quantity === 1 ? '' : 's'} per request`)
+      } else {
+        details.push('1 video per request')
+      }
+      if (options.generateAudio) {
+        const label = id === 'kling-3-0-motion' ? 'Keep original sound' : 'Output sound'
+        details.push(`${label}: ${options.generateAudio.default ? 'on' : 'off'} by default`)
+      } else if (model.provider === 'google' || id === 'kling-3-0-turbo') {
+        details.push('Audio generated automatically; no audio toggle')
+      } else if ('supportsAudio' in model && model.supportsAudio === true) {
+        details.push('Native audio is always on; optional custom audio track')
+      }
+      if (options.promptExtend) details.push('Prompt Extend available')
+      return `- ${model.label} (${PROVIDER_LABELS[model.provider]}) — ${details.join('; ')}`
+    })
+    .join('\n')
+}
+
 /** Video credit rates, derived by asking the costing function rather than restating its rule. */
 export function renderVideoCosts(): string {
   const rate720 = calculateVideoCreditCost('', 1, '720p')
@@ -137,6 +227,30 @@ export function renderImageModels(surface: ImageSurface): string {
   return surface === 'pipeline'
     ? `${models}\n- Pipeline routing note — Seedream 5.0 Pro requires explicit operator or agent selection; auto-routing does not choose it.`
     : models
+}
+
+/** Detailed image model choice guide for Help & Docs. */
+export function renderImageCapabilities(): string {
+  return (Object.keys(AI_IMAGE_MODELS) as ImageModelId[])
+    .map((id) => {
+      const model = AI_IMAGE_MODELS[id]
+      const details = [`Optional reference images (up to ${maxReferenceImagesFor(id)})`]
+      if (id === 'seedream' || id === 'seedream-pro') {
+        details.push('Fixed 2K output')
+      } else {
+        const sizes = Object.keys(GPT_IMAGE_2_SIZES).join(' / ')
+        details.push(`Aspect ratio: ${sizes}`)
+      }
+      if (id === 'gpt-image-2') {
+        details.push(`Quality: ${Object.keys(GPT_IMAGE_2_QUALITIES).map(titleCase).join(', ')}`)
+      }
+      const quantity = maxBatchFor(id)
+      details.push(`Up to ${quantity} image${quantity === 1 ? '' : 's'} per request`)
+      if (id === 'seedream' || id === 'gpt-image-2') details.push('Negative prompt available')
+      if (id === 'seedream' || id === 'seedream-pro') details.push('Prompt enhancement available')
+      return `- ${model.label} (${model.provider}) — ${details.join('; ')}`
+    })
+    .join('\n')
 }
 
 export function renderImageCosts(): string {

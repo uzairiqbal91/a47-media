@@ -61,7 +61,7 @@ export default function ForgotPasswordPage() {
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
             <Button className="h-11 w-full rounded-sm font-semibold transition-colors duration-150 hover:bg-primary/90">
-              Back to Login
+              Back to login
             </Button>
           </Link>
           <p className="mt-4 text-xs text-muted-foreground">
@@ -80,7 +80,7 @@ export default function ForgotPasswordPage() {
         className="mb-8 inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
       >
         <ArrowLeft className="h-4 w-4" />
-        Back to Login
+        Back to login
       </Link>
 
       {/* Header */}
@@ -95,7 +95,7 @@ export default function ForgotPasswordPage() {
 
       {/* Error banner */}
       {error && (
-        <div className="mb-6 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4">
+        <div className="mb-6 flex items-start gap-3 rounded-sm border border-destructive/20 bg-destructive/5 p-4">
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -109,7 +109,7 @@ export default function ForgotPasswordPage() {
       <form onSubmit={handleResetRequest} className="space-y-4">
         <div className="space-y-1.5">
           <Label htmlFor="email" className="text-sm font-medium text-foreground">
-            Email Address
+            Email address
           </Label>
           <Input
             id="email"
@@ -118,7 +118,7 @@ export default function ForgotPasswordPage() {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@company.com"
             required
-            className="h-11 rounded-lg px-4 text-sm"
+            className="h-11 rounded-sm px-4 text-sm"
           />
         </div>
 
@@ -128,7 +128,7 @@ export default function ForgotPasswordPage() {
           className="h-11 w-full rounded-sm bg-primary font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary/90 disabled:opacity-70"
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {loading ? 'Sending...' : 'Send Reset Link'}
+          {loading ? 'Sending...' : 'Send reset link'}
         </Button>
       </form>
     </AuthLayout>

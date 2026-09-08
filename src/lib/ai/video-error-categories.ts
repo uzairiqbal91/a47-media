@@ -8,6 +8,11 @@ export interface VideoError {
 }
 
 const ERROR_PATTERNS: Array<{ patterns: string[]; label: string; suggestion: string }> = [
+  {
+    patterns: ['output audio may be related to copyright restrictions', 'audio copyright'],
+    label: 'Generated audio was rejected',
+    suggestion: 'The provider flagged the generated audio for possible copyright restrictions. Try again with audio disabled.',
+  },
   // Face rejection — MUST be before content policy (face errors contain 'sensitive')
   {
     patterns: ['sensitivecontent', 'sensitive content detected', 'privacyinformation', 'real person face', 'face detected'],
@@ -68,7 +73,7 @@ const ERROR_PATTERNS: Array<{ patterns: string[]; label: string; suggestion: str
 
 const DEFAULT_ERROR: VideoError = {
   label: 'Generation failed',
-  suggestion: 'Something went wrong. Check the technical details below, or try a different prompt/model.',
+  suggestion: 'Try again with a different prompt or model.',
 }
 
 export function categorizeVideoError(errorMessage: string | null | undefined, model?: string): VideoError {

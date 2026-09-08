@@ -8,5 +8,5 @@ import { redirect } from 'next/navigation'
  * so old bookmarks never 404.
  */
 export default function CreatePage() {
-  redirect('/dashboard/ai-videos')
+  redirect('/dashboard/ai-images')
 }

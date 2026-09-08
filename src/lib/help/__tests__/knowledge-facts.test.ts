@@ -12,8 +12,10 @@ import {
   renderPricingTiers,
   renderContentCosts,
   renderVideoModels,
+  renderVideoCapabilities,
   renderVideoCosts,
   renderImageModels,
+  renderImageCapabilities,
   renderImageCosts,
   renderVoiceModels,
   renderVoiceCosts,
@@ -25,7 +27,7 @@ import {
 } from '../knowledge-facts'
 import { PRICING_TIERS, DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
-import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, calculateVideoCreditCost, PROVIDER_LABELS } from '@/lib/ai/ai-video-models'
 import { AI_IMAGE_MODELS, IMAGE_CREDITS_PER_IMAGE, MAX_BATCH_SIZE } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
@@ -89,6 +91,27 @@ describe('renderVideoCosts — derived from the costing function, not from its r
   })
 })
 
+describe('renderVideoCapabilities — derived from the model registry and form contracts', () => {
+  it('documents every selectable model with its input and control differences', () => {
+    const out = renderVideoCapabilities()
+
+    for (const model of visibleVideoModels()) {
+      expect(out).toContain(`- ${model.label} (${PROVIDER_LABELS[model.provider]})`)
+    }
+
+    expect(out).toContain('Seedance 2.0 (BytePlus) — Optional multimodal references')
+    expect(out).toContain('Wan 2.7 I2V (DashScope) — Required source image')
+    expect(out).toContain('Kling 3.0 Omni (Kling) — Optional first/last frames')
+    expect(out).toContain('Kling Motion Control (Kling) — Required motion video and appearance image')
+    expect(out).toContain('Gemini Omni Flash (Google) — Optional images in Generate; required video in Edit video')
+  })
+
+  it('does not expose hidden legacy models in the user guide', () => {
+    const out = renderVideoCapabilities()
+    for (const label of hiddenLabels) expect(out).not.toContain(`- ${label} (`)
+  })
+})
+
 describe('renderImageModels — surface-scoped', () => {
   it('the AI Images studio lists every model the selector offers, Pro included', () => {
     const out = renderImageModels('studio')
@@ -104,10 +127,34 @@ describe('renderImageModels — surface-scoped', () => {
     expect(out).toContain(AI_IMAGE_MODELS['seedream-pro'].label)
   })
 
+  it('keeps the consumer-only Nano Banana Flash model out of pipeline guidance', () => {
+    expect(renderImageModels('studio')).toContain('Nano Banana Flash')
+    expect(renderImageModels('pipeline')).not.toContain('Nano Banana Flash')
+  })
+
   it('states the per-image cost and batch cap from their constants', () => {
     const out = renderImageCosts()
     expect(out).toContain(`${IMAGE_CREDITS_PER_IMAGE} credit per image`)
     expect(out).toContain(`${MAX_BATCH_SIZE} images per batch`)
+  })
+})
+
+describe('renderImageCapabilities — derived from the image registry', () => {
+  it('documents each image model’s references, shape, quality, and batch behavior', () => {
+    const out = renderImageCapabilities()
+
+    for (const model of Object.values(AI_IMAGE_MODELS)) {
+      expect(out).toContain(`- ${model.label} (${model.provider})`)
+    }
+
+    expect(out).toContain('Seedream 5.0 (BytePlus) — Optional reference images (up to 14)')
+    expect(out).toContain('Seedream 5.0 Pro (BytePlus) — Optional reference images (up to 10)')
+    expect(out).toContain('GPT Image 2 (OpenAI) — Optional reference images (up to 10)')
+    expect(out).toContain('Nano Banana Pro (Google) — Optional reference images (up to 14)')
+    expect(out).toContain('Nano Banana Flash (Google) — Optional reference images (up to 10)')
+    expect(out).toContain('Quality: Low, Medium, High')
+    expect(out).toContain('Up to 4 images per request')
+    expect(out).toContain('Up to 1 image per request')
   })
 })
 
@@ -234,12 +281,12 @@ describe('pathname validation helpers', () => {
 
   it('maps primary and account paths to their data-driven labels', () => {
     expect(navLabelForPath('/dashboard')).toBe('Home')
-    expect(navLabelForPath('/dashboard/ai-images')).toBe('Image')
-    expect(navLabelForPath('/dashboard/ai-videos')).toBe('Video')
-    expect(navLabelForPath('/dashboard/ai-voice')).toBe('Voice')
+    expect(navLabelForPath('/dashboard/ai-images')).toBe('Create')
+    expect(navLabelForPath('/dashboard/ai-videos')).toBeNull()
+    expect(navLabelForPath('/dashboard/ai-voice')).toBeNull()
     expect(navLabelForPath('/dashboard/library')).toBe('Library')
     expect(navLabelForPath('/dashboard/settings')).toBe('Settings')
-    expect(navLabelForPath('/dashboard/help')).toBe('Help & docs')
+    expect(navLabelForPath('/dashboard/help')).toBe('Help Center')
   })
 
   it('rejects retired self-serve pathname hints', () => {

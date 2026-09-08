@@ -176,7 +176,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
-
 function feedTree(workspaceId: string) {
   return (
     <WorkspaceProvider workspace={{ id: workspaceId } as never} stats={null} isStaffViewer={false}>
@@ -872,4 +871,3 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(1))
   })
 })
-

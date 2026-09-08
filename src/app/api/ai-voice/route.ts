@@ -677,6 +677,7 @@ export async function GET() {
       // Belt-and-braces alongside RLS, matching the ai-avatars read path: the
       // filter is what keeps this correct if the policy is ever loosened.
       .eq('publisher_id', user.id)
+      .neq('status', 'failed')
       .order('created_at', { ascending: false })
       .limit(HISTORY_PAGE_SIZE)
     if (error) {

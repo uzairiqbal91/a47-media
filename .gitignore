@@ -69,8 +69,6 @@ figmatic_handover.md
 .claude/worktrees/
 .gstack/
 
-# Infra usage dumps (saved dashboard HTML, billing CSVs) — keep out of git
-docs/Infra-usage/
 
 # Agent tool scratch (per-machine, not project code)
 .compound-engineering/*.local.yaml
@@ -106,6 +104,9 @@ cat-dog-seedream.png
 
 # Superpowers local artifacts
 .superpowers/
+
+# Local temp files
+.tmp.local/
 
 # ENG-447 U7 — claim-check re-measurement output (a measurement artifact, not source)
 .slop-live-remeasure/

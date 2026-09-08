@@ -1,84 +1,137 @@
-import Image from 'next/image'
-import Link from 'next/link'
-import { AudioLines, ImageIcon, Library, Sparkles, type LucideIcon } from 'lucide-react'
+'use client'
 
-type CreatorTool = {
-  label: string
-  description: string
-  href: string
-  icon: LucideIcon
-  preview: string
+import { useState } from 'react'
+import { ArrowUp, ImageIcon, Mic2, Video } from 'lucide-react'
+import { useRouter } from 'next/navigation'
+import { InspirationGallery } from '@/components/dashboard/InspirationGallery'
+import {
+  InspirationVariationSheet,
+  type InspirationVariation,
+} from '@/components/dashboard/InspirationVariationSheet'
+import { Button } from '@/components/ui/button'
+import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import {
+  inspirationCatalog,
+  type InspirationItem,
+} from '@/lib/dashboard/inspiration-catalog'
+import { cn } from '@/lib/utils'
+
+type CreatorMode = 'image' | 'video' | 'voice'
+const STUDIO_ROUTES: Record<CreatorMode, string> = {
+  image: '/dashboard/ai-images',
+  video: '/dashboard/ai-videos',
+  voice: '/dashboard/ai-voice',
 }
 
-const creatorTools: readonly CreatorTool[] = [
-  {
-    label: 'Image',
-    description: 'Create original images for the stories your newsroom is working on.',
-    href: '/dashboard/ai-images',
-    icon: ImageIcon,
-    preview: '/dashboard/creator-home/trade-routes-redraw.webp',
-  },
-  {
-    label: 'Video',
-    description: 'Turn an idea or a story into a ready-to-publish video.',
-    href: '/dashboard/ai-videos',
-    icon: Sparkles,
-    preview: '/dashboard/creator-home/city-in-motion.webp',
-  },
-  {
-    label: 'Voice',
-    description: 'Create a natural voiceover for your next story or video.',
-    href: '/dashboard/ai-voice',
-    icon: AudioLines,
-    preview: '/dashboard/creator-home/markets-in-three-minutes.webp',
-  },
-  {
-    label: 'Library',
-    description: 'Find and reuse the media your newsroom has already created.',
-    href: '/dashboard/library',
-    icon: Library,
-    preview: '/dashboard/creator-home/one-newsroom-every-format.webp',
-  },
+const MODE_OPTIONS = [
+  { mode: 'image' as const, label: 'Image', icon: ImageIcon },
+  { mode: 'video' as const, label: 'Video', icon: Video },
+  { mode: 'voice' as const, label: 'Voice', icon: Mic2 },
 ]
 
 export function DashboardCreatorHome() {
-  return (
-    <div className="mx-auto max-w-5xl py-4 lg:py-10">
-      <header className="max-w-2xl">
-        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">Creator home</p>
-        <h1 className="mt-3 font-display text-3xl font-semibold leading-tight text-foreground lg:text-5xl">
-          What would you like to create?
-        </h1>
-        <p className="mt-4 text-base leading-6 text-muted-foreground">
-          Start with the format your story needs, and A47 turns your newsroom idea into a finished media asset.
-        </p>
-      </header>
+  const router = useRouter()
+  const [mode, setMode] = useState<CreatorMode>('image')
+  const [modeMenuOpen, setModeMenuOpen] = useState(false)
+  const [prompt, setPrompt] = useState('')
+  const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
+  const selectedMode = MODE_OPTIONS.find((option) => option.mode === mode) ?? MODE_OPTIONS[0]
+  const SelectedModeIcon = selectedMode.icon
 
-      <section aria-label="Creator tools" className="mt-8 grid gap-3 sm:grid-cols-2">
-        {creatorTools.map((tool) => {
-          const Icon = tool.icon
-          return (
-            <Link
-              key={tool.href}
-              href={tool.href}
-              aria-label={tool.label}
-              className="group relative isolate min-h-52 overflow-hidden border border-border bg-card p-5 transition-colors hover:border-foreground/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-            >
-              <Image
-                data-hover-preview
-                src={tool.preview}
-                alt=""
-                fill
-                sizes="(min-width: 640px) 50vw, 100vw"
-                className="-z-10 scale-[1.02] object-cover opacity-0 transition-[opacity,transform] duration-500 group-hover:scale-100 group-hover:opacity-20 group-focus-visible:scale-100 group-focus-visible:opacity-20"
-              />
-              <Icon className="h-6 w-6 text-muted-foreground transition-colors group-hover:text-primary group-focus-visible:text-primary" aria-hidden="true" />
-              <span className="mt-4 block font-sans text-xl font-medium text-foreground">{tool.label}</span>
-              <span className="mt-2 block max-w-md text-sm leading-6 text-muted-foreground">{tool.description}</span>
-            </Link>
-          )
-        })}
+  const createVariation = (variation: InspirationVariation) => {
+    saveCreationPrefill({ mode: variation.mode, prompt: variation.prompt, referenceUrl: variation.referenceUrl })
+    router.push(STUDIO_ROUTES[variation.mode])
+  }
+
+  const createQuick = () => {
+    if (mode === 'voice') {
+      saveCreationPrefill({ mode: 'voice', script: prompt })
+    } else {
+      saveCreationPrefill({ mode, prompt })
+    }
+    router.push(STUDIO_ROUTES[mode])
+  }
+
+  return (
+    <div className="mx-auto max-w-[1600px] pb-48 lg:pb-36">
+      <CreatorPageHeader title="Home" />
+
+      <section aria-label="Inspiration">
+        <InspirationGallery items={inspirationCatalog} onSelect={setSelectedItem} />
       </section>
+
+      <section
+        aria-label="Quick creator"
+        className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 rounded-full border border-border/80 bg-card/95 p-1.5 shadow-[0_12px_40px_rgba(20,20,20,0.14)] backdrop-blur-md lg:bottom-5 lg:left-40 lg:right-5 lg:mx-auto lg:max-w-4xl"
+      >
+        <div className="flex items-center gap-1.5">
+          <div className="hidden shrink-0 rounded-full bg-muted p-1 sm:flex">
+            {MODE_OPTIONS.map(({ mode: option, label, icon: Icon }) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={mode === option}
+                onClick={() => setMode(option)}
+                className={cn(
+                  'flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-none',
+                  mode === option
+                    ? 'bg-card text-primary shadow-[0_1px_3px_rgba(20,20,20,0.08)]'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative sm:hidden">
+            <button
+              type="button"
+              aria-label="Choose creation type"
+              aria-expanded={modeMenuOpen}
+              onClick={() => setModeMenuOpen((open) => !open)}
+              className="inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-full bg-muted px-3 text-xs font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <SelectedModeIcon className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden min-[360px]:inline">{selectedMode.label}</span>
+            </button>
+            {modeMenuOpen && <div className="absolute bottom-full left-0 mb-2 grid min-w-32 gap-1 rounded-[16px] border border-border bg-card p-1.5 shadow-lg">
+              {MODE_OPTIONS.map(({ mode: option, label, icon: Icon }) => <button key={option} type="button" aria-pressed={mode === option} onClick={() => { setMode(option); setModeMenuOpen(false) }} className={cn('flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', mode === option ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted')}><Icon className="h-4 w-4" aria-hidden="true" />{label}</button>)}
+            </div>}
+          </div>
+
+          <label className="sr-only" htmlFor="quick-creator-prompt">
+            What do you want to make?
+          </label>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <input
+              id="quick-creator-prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder={mode === 'voice' ? 'What should the voice say?' : `Describe a ${mode}...`}
+              className="h-11 min-w-0 flex-1 rounded-full border border-transparent bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 sm:px-4"
+            />
+            <Button
+              className="h-11 w-11 shrink-0 rounded-full p-0 sm:w-auto sm:px-5"
+              onClick={createQuick}
+              aria-label={`Create ${mode}`}
+            >
+              <ArrowUp className="h-5 w-5 sm:hidden" aria-hidden="true" />
+              <span className="hidden sm:inline">Create {mode}</span>
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      <InspirationVariationSheet
+        item={selectedItem}
+        open={selectedItem !== null}
+        onOpenChange={(open) => !open && setSelectedItem(null)}
+        onCreate={createVariation}
+        onStartFromScratch={(nextMode) => router.push(STUDIO_ROUTES[nextMode])}
+      />
     </div>
   )
 }

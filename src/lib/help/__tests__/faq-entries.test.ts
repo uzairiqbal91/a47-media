@@ -1,5 +1,5 @@
 /**
- * U6 — `/dashboard/help` reads derived facts from the same product registries as the studios.
+ * U6 — `/dashboard/help` reads derived facts instead of hand-copying them.
  *
  * Asserted against the exported entries rather than the rendered page: there is no
  * server-component page test anywhere in `src/app`, and establishing async-RSC rendering in
@@ -12,13 +12,16 @@ import path from 'node:path'
 import {
   FAQ_ENTRIES,
   GETTING_STARTED_STEPS,
+  HELP_TOPICS,
   faqEntryText,
   bulletsFrom,
 } from '../faq-entries'
 import {
   renderVideoModels,
+  renderVideoCapabilities,
   renderPricingTiers,
   renderImageModels,
+  renderImageCapabilities,
   renderImageCosts,
   visibleVideoModels,
 } from '../knowledge-facts'
@@ -91,6 +94,18 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(costEntry!.bullets).toEqual(expect.arrayContaining(bulletsFrom(renderImageCosts())))
   })
 
+  it('includes dedicated image and video capability comparison guides', () => {
+    const imageEntry = FAQ_ENTRIES.find((e) => e.id === 'image-model-options')
+    const videoEntry = FAQ_ENTRIES.find((e) => e.id === 'video-options')
+
+    expect(imageEntry).toBeDefined()
+    expect(videoEntry).toBeDefined()
+    expect(imageEntry!.bullets).toEqual(bulletsFrom(renderImageCapabilities()))
+    expect(videoEntry!.bullets).toEqual(bulletsFrom(renderVideoCapabilities()))
+    expect(faqEntryText(imageEntry!)).toMatch(/optional reference images/i)
+    expect(faqEntryText(videoEntry!)).toMatch(/required source image|multimodal references/i)
+  })
+
   it('mention neither the hackathon nor Figma', () => {
     expect(allText.toLowerCase()).not.toContain('hackathon')
     expect(allText.toLowerCase()).not.toContain('figma')
@@ -115,14 +130,68 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(entry?.answer).toMatch(/images, videos, and voiceovers/i)
     expect(entry?.answer).not.toMatch(/avatar|stor(?:y|ies)|reels|content workflow/i)
   })
+
+  it('does not claim generation content is never handled by third-party providers', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'security-and-privacy')
+
+    expect(entry?.answer).not.toMatch(/never share.*third part/i)
+    expect(entry?.answer).toMatch(/generation providers/i)
+  })
+
+  it('does not promise a refund without referring users to the recorded credit outcome', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'generation-failure')
+
+    expect(entry?.answer).not.toMatch(/credits are refunded automatically/i)
+    expect(entry?.answer).toMatch(/credit activity/i)
+    expect(entry?.answer).toMatch(/Settings → Usage/i)
+    expect(entry?.action).toEqual({ label: 'View credit activity', href: '/dashboard/settings?tab=usage' })
+  })
+
+  it('takes refund questions to Usage while keeping credit purchase prompts on Credits', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'credits-and-refunds')
+    const purchaseEntry = FAQ_ENTRIES.find((item) => item.id === 'buy-credits')
+
+    expect(entry?.answer).toMatch(/Settings → Usage/i)
+    expect(entry?.action).toEqual({ label: 'View credit activity', href: '/dashboard/settings?tab=usage' })
+    expect(purchaseEntry?.action).toEqual({ label: 'Buy credits', href: '/dashboard/settings?tab=credits' })
+  })
 })
 
 describe('FAQ entries — structural integrity after the extraction', () => {
+  it('uses stable unique IDs and one of the supported topic groups for every entry', () => {
+    const ids = FAQ_ENTRIES.map((entry) => entry.id)
+    expect(new Set(ids).size).toBe(ids.length)
+
+    for (const entry of FAQ_ENTRIES) {
+      expect(entry.id).toMatch(/^[a-z0-9-]+$/)
+      expect(HELP_TOPICS.some((topic) => topic.id === entry.topic)).toBe(true)
+    }
+  })
+
+  it('marks the mock-aligned popular help rows in their display order', () => {
+    expect(FAQ_ENTRIES.filter((entry) => entry.popular).map((entry) => entry.id)).toEqual([
+      'generation-time',
+      'generation-failure',
+      'credits-and-refunds',
+      'download-or-reuse',
+    ])
+  })
+
   it('every entry has a non-empty question and answer', () => {
     expect(FAQ_ENTRIES.length).toBeGreaterThan(0)
     for (const entry of FAQ_ENTRIES) {
       expect(entry.question.trim()).not.toBe('')
+      expect(entry.summary.trim()).not.toBe('')
       expect(entry.answer.trim()).not.toBe('')
+      expect(entry.summary).not.toBe(entry.answer)
+    }
+  })
+
+  it('keeps article actions inside the product', () => {
+    for (const entry of FAQ_ENTRIES) {
+      if (!entry.action) continue
+      expect(entry.action.label.trim()).not.toBe('')
+      expect(entry.action.href.startsWith('/dashboard/')).toBe(true)
     }
   })
 
@@ -158,9 +227,12 @@ describe('FAQ entries — structural integrity after the extraction', () => {
     })
   })
 
-  it('the getting-started pricing pointer tracks the cheapest tier in the constant', () => {
+  it('does not duplicate a pricing tier in getting-started prose', () => {
     const text = GETTING_STARTED_STEPS.map((s) => s.description).join('\n')
-    expect(text).toContain(`$${PRICING_TIERS[0].price} for ${PRICING_TIERS[0].credits} credits`)
+    for (const tier of PRICING_TIERS) {
+      expect(text).not.toContain(`$${tier.price}`)
+      expect(text).not.toContain(`${tier.credits} credits`)
+    }
   })
 
   it('starts with Image, Video, Voice, Library, then credit management', () => {
@@ -169,7 +241,7 @@ describe('FAQ entries — structural integrity after the extraction', () => {
       '/dashboard/ai-videos',
       '/dashboard/ai-voice',
       '/dashboard/library',
-      '/dashboard/settings',
+      '/dashboard/settings?tab=credits',
     ])
   })
 
@@ -206,8 +278,19 @@ describe('the page is a renderer, not a third copy of the facts', () => {
     expect(pageSource).not.toContain('GPT Image')
   })
 
-  it('does not render the deprecated floating help chat widget', () => {
+  it('does not import or render a chatbot', () => {
     expect(pageSource).not.toContain('FAQChatWidget')
-    expect(fs.existsSync(path.join(process.cwd(), 'src/components/help/FAQChatWidget.tsx'))).toBe(false)
+    expect(pageSource).not.toContain('/api/help/chat')
+  })
+
+  it('does not present OpenAI infrastructure as A47 system status', () => {
+    const componentSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/help/HelpSearch.tsx'),
+      'utf8'
+    )
+    const source = `${pageSource}\n${componentSource}`
+
+    expect(source).not.toContain('status.openai.com')
+    expect(source).not.toMatch(/all systems operational|check system status/i)
   })
 })

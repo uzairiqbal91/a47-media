@@ -87,14 +87,14 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="font-[Fraunces,serif] text-xl text-neutral-900">Approval queue</h2>
+        <h2 className="font-display text-xl text-neutral-900">Approval queue</h2>
         <button onClick={() => void load()} className="text-sm text-neutral-500 hover:text-neutral-900">
           Refresh
         </button>
       </div>
 
       {error && (
-        <div className="rounded-md border border-[#B8451E]/40 bg-[#B8451E]/5 px-3 py-2 text-sm text-[#B8451E]">
+        <div className="rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm text-primary">
           {error}
         </div>
       )}
@@ -158,7 +158,7 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
                       disabled={busyId === piece.id || piece.isOwnPiece}
                       title={piece.isOwnPiece ? 'You cannot approve a piece you created or last edited' : undefined}
                       onClick={() => void act(piece, 'approve')}
-                      className="rounded-md bg-[#B8451E] px-3 py-1.5 text-sm text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Approve
                     </button>
@@ -199,7 +199,7 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
                       <button
                         disabled={busyId === piece.id || rejectReason.trim().length === 0}
                         onClick={() => void act(piece, 'reject', rejectReason.trim())}
-                        className="rounded-md border border-[#B8451E] px-3 py-1.5 text-sm text-[#B8451E] disabled:opacity-40"
+                        className="rounded-md border border-primary px-3 py-1.5 text-sm text-primary disabled:opacity-40"
                       >
                         Confirm reject
                       </button>

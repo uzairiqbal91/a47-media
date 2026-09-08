@@ -6,8 +6,6 @@ import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
@@ -24,7 +22,6 @@ import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
-import { getVideoPromptGuideUrl } from '@/lib/ai/video-prompt-guides'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 interface VideoGeneratorFormProps {
@@ -35,6 +32,7 @@ interface VideoGeneratorFormProps {
    */
   onSubmit: (data: SubmitFormData) => Promise<SubmitResult>
   isSubmitting: boolean
+  isImportingReference?: boolean
   prefillData?: Partial<SubmitFormData> | null
   availableSlots: number
 }
@@ -98,7 +96,7 @@ export function requestHasFirstFrame(references: UploadedReference[]): boolean {
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
-function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlots }, ref) {
+function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots }, ref) {
   const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-2-0')
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
@@ -478,7 +476,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
+    if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
     if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
     // I2V requires an image
@@ -674,13 +672,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
       )
   const totalCreditCost = perVideoCost * quantity
-  const seedancePromptGuideUrl = getVideoPromptGuideUrl(selectedModelId)
-
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
   const hasRatio = 'ratio' in modelOptions
   const hasDuration = 'duration' in modelOptions
   const hasResolution = 'resolution' in modelOptions
   const hasQuantity = 'quantity' in modelOptions
+  const hasVariableQuantity = hasQuantity
+    && (modelOptions.quantity.max ?? 4) > (modelOptions.quantity.min ?? 1)
   const hasGenerateAudio = 'generateAudio' in modelOptions
   const hasPromptExtend = 'promptExtend' in modelOptions
 
@@ -696,7 +694,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       <div className="flex-1 overflow-y-auto min-h-0">
       {/* ── Model Selector ── */}
       <div className="px-4 pt-4 pb-2">
-        <ModelTabSelector selectedModel={selectedModelId} onSelect={handleModelChange} />
+        <ModelTabSelector
+          selectedModel={selectedModelId}
+          onSelect={handleModelChange}
+        />
       </div>
 
       {/* Gemini: Generate | Edit video mode toggle */}
@@ -721,64 +722,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       )}
 
       {/* ── Prompt ── */}
-      <div className="px-6 py-4 border-b border-border">
+      <div className="px-6 py-4 lg:border-b lg:border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
-            {/* Camera-move picker — inserts a validated CAMERA_VOCAB move into the prompt.
-                Hidden for Motion Control in "Follow video" orientation: Kling ignores prompt
-                camera language there (the camera follows the motion video), so an inserted
-                move is pure wasted budget. In "Follow image" orientation camera IS promptable. */}
-            {!(klingMotion && (options.characterOrientation ?? 'video') === 'video') && (
-            <Select value="" onValueChange={(key) => {
-              const phrase = cameraPhrase(key)
-              if (phrase) setPrompt(p => `${p.trim()}${p.trim() ? ' ' : ''}Camera: ${phrase}.`)
-            }}>
-              <SelectTrigger
-                aria-label="Insert a camera move"
-                className="h-6 w-auto gap-1 border-none px-1.5 text-[10px] text-muted-foreground/60 hover:text-primary focus:ring-0"
-              >
-                <SelectValue placeholder="+ Camera move" />
-              </SelectTrigger>
-              <SelectContent>
-                {CAMERA_VOCAB.map(m => (
-                  <SelectItem key={m.key} value={m.key} className="text-xs">{m.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            )}
-            {isKlingProvider && (
-              <a
-                href="https://kling.ai/quickstart/klingai-video-3-model-user-guide"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
-              >
-                Prompt guide ↗
-              </a>
-            )}
-            {isSeedance2Model && (
-              <a
-                href={seedancePromptGuideUrl ?? undefined}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
-              >
-                Prompt guide ↗
-              </a>
-            )}
-            {isGoogleModel && (
-              <a
-                href="https://ai.google.dev/gemini-api/docs/omni"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
-              >
-                Prompt guide ↗
-              </a>
-            )}
             {promptLength > 0 && (
               <span className={cn(
                 'text-xs tabular-nums',
@@ -812,7 +761,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             : 'A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows...'
           }
           className={cn(
-            'w-full rounded-lg border px-3 py-2.5 text-sm',
+            'w-full rounded-xl border px-3 py-2.5 text-sm lg:rounded-lg',
             // Roughly half the panel. The settings below share this scroll
             // region, and a prompt allowed to fill it would push them off the
             // first screenful every time.
@@ -1199,75 +1148,122 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           />
         )}
 
-        {/* Omni always includes audio (no toggle) — say so, so users don't hunt for one */}
-        {isGoogleModel && (
-          <div className="flex items-center gap-2">
-            <Volume2 className="h-3.5 w-3.5 text-muted-foreground" />
-            <label className="text-xs text-muted-foreground">Audio generated automatically</label>
-          </div>
-        )}
+        <div className="rounded-xl border border-border bg-card px-3">
+          <button
+            type="button"
+            aria-expanded={showAdvanced}
+            aria-controls="video-advanced-settings"
+            onClick={() => setShowAdvanced(previous => !previous)}
+            className="flex w-full items-center gap-1.5 py-3 text-sm font-medium text-foreground transition-colors hover:text-primary"
+          >
+            <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showAdvanced && 'rotate-180')} aria-hidden="true" />
+            Advanced settings
+            {audioUrl && <Music className="ml-auto h-3 w-3 text-primary" aria-label="Custom audio attached" />}
+          </button>
 
-        {/* Output sound toggle */}
-        {hasGenerateAudio && (
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Volume2 className="h-3.5 w-3.5 text-muted-foreground" />
-              <label className="text-xs text-muted-foreground">Output sound</label>
-            </div>
-            <ToggleSwitch
-              checked={Boolean(options.generateAudio)}
-              onChange={(v) => handleOptionChange('generateAudio', v)}
-              label="Output sound"
-            />
-          </div>
-        )}
+          {showAdvanced && (
+            <div id="video-advanced-settings" className="space-y-4 border-t border-border pb-4 pt-4">
+              {isGoogleModel && (
+                <div className="flex items-center gap-2">
+                  <Volume2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span className="text-xs text-muted-foreground">Audio generated automatically</span>
+                </div>
+              )}
 
-        {/* Prompt extend toggle (Wan models — DashScope native) */}
-        {hasPromptExtend && (
-          <div className="flex items-center justify-between">
-            <div>
-              <label className="text-xs text-muted-foreground">Prompt Extend</label>
-              <p className="text-[10px] text-muted-foreground/60">DashScope expands your prompt automatically</p>
-            </div>
-            <ToggleSwitch
-              checked={Boolean(options.promptExtend)}
-              onChange={(v) => handleOptionChange('promptExtend', v)}
-              label="Prompt Extend"
-            />
-          </div>
-        )}
+              {hasGenerateAudio && (
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Volume2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span className="text-xs text-muted-foreground">Output sound</span>
+                  </div>
+                  <ToggleSwitch
+                    checked={Boolean(options.generateAudio)}
+                    onChange={(value) => handleOptionChange('generateAudio', value)}
+                    label="Output sound"
+                  />
+                </div>
+              )}
 
-        {/* Advanced Settings (audio upload) */}
-        {supportsAudio && (
-          <>
-            <button
-              type="button"
-              onClick={() => setShowAdvanced(prev => !prev)}
-              className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors w-full"
-            >
-              <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showAdvanced && 'rotate-180')} />
-              Advanced Settings
-              {audioUrl && <Music className="h-3 w-3 text-primary ml-auto" />}
-            </button>
+              {hasPromptExtend && (
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="text-xs text-muted-foreground">Prompt Extend</span>
+                    <p className="text-[10px] text-muted-foreground/60">DashScope expands your prompt automatically</p>
+                  </div>
+                  <ToggleSwitch
+                    checked={Boolean(options.promptExtend)}
+                    onChange={(value) => handleOptionChange('promptExtend', value)}
+                    label="Prompt Extend"
+                  />
+                </div>
+              )}
 
-            {showAdvanced && (
-              <div className="space-y-3 pl-1">
+              {hasResolution && (
+                <ResolutionPills
+                  option={modelOptions.resolution}
+                  value={resolution}
+                  onChange={(value) => handleOptionChange('resolution', value)}
+                />
+              )}
+
+              {hasVariableQuantity && (
+                <QuantityPills
+                  option={modelOptions.quantity}
+                  value={quantity}
+                  onChange={(value) => handleOptionChange('quantity', value)}
+                />
+              )}
+
+              {!isSeedance2Model && (
                 <div>
-                  <label className="text-xs text-muted-foreground mb-1.5 block">Custom audio track</label>
-                  <p className="text-[10px] text-muted-foreground/60 mb-2">
-                    WAV or MP3, max 15 MB. Replaces AI-generated audio.
-                  </p>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label htmlFor="negative-prompt" className="text-xs text-muted-foreground">Negative prompt</label>
+                    {negativePrompt.length > 0 && (
+                      <span className={cn(
+                        'text-[10px] tabular-nums',
+                        negativePrompt.length > maxNegativeChars ? 'font-medium text-destructive' : 'text-muted-foreground',
+                      )}>
+                        {negativePrompt.length} / {maxNegativeChars}
+                      </span>
+                    )}
+                  </div>
+                  <GrowingTextarea
+                    id="negative-prompt"
+                    minRows={2}
+                    maxRows={8}
+                    expandLabel="Edit negative prompt"
+                    wrapperClassName="w-full"
+                    value={negativePrompt}
+                    onChange={event => setNegativePrompt(event.target.value)}
+                    placeholder="blurry, low quality, watermark..."
+                    className={cn(
+                      'w-full rounded-lg border px-3 py-2 text-sm',
+                      'bg-background text-foreground placeholder:text-muted-foreground',
+                      'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
+                      'transition-colors',
+                      negativePrompt.length > maxNegativeChars ? 'border-destructive' : 'border-input',
+                    )}
+                    maxLength={maxNegativeChars + 100}
+                  />
+                </div>
+              )}
+
+              {supportsAudio && (
+                <div>
+                  <label className="mb-1.5 block text-xs text-muted-foreground">Custom audio track</label>
+                  <p className="mb-2 text-[10px] text-muted-foreground/60">WAV or MP3, max 15 MB. Replaces AI-generated audio.</p>
 
                   {audioUrl ? (
                     <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2">
-                      <Music className="h-3.5 w-3.5 text-primary shrink-0" />
-                      <span className="text-xs text-foreground truncate flex-1">{audioFileName}</span>
+                      <Music className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                      <span className="flex-1 truncate text-xs text-foreground">{audioFileName}</span>
                       <button
                         type="button"
+                        aria-label="Remove custom audio"
                         onClick={() => { setAudioUrl(null); setAudioFileName(null) }}
-                        className="text-muted-foreground hover:text-destructive transition-colors"
+                        className="text-muted-foreground transition-colors hover:text-destructive"
                       >
-                        <XIcon className="h-3.5 w-3.5" />
+                        <XIcon className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   ) : isUploadingAudio ? (
@@ -1276,87 +1272,32 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                       <span className="text-xs text-muted-foreground">Uploading audio...</span>
                     </div>
                   ) : (
-                    <label className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-3 cursor-pointer hover:border-primary/50 hover:bg-muted/30 transition-colors">
-                      <Upload className="h-4 w-4 text-muted-foreground" />
+                    <label className="flex cursor-pointer flex-col items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-3 transition-colors hover:border-primary/50 hover:bg-muted/30">
+                      <Upload className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                       <span className="text-xs text-muted-foreground">Drop audio file or click to browse</span>
                       <input
                         type="file"
                         accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"
                         className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0]
+                        onChange={(event) => {
+                          const file = event.target.files?.[0]
                           if (file) handleAudioUpload(file)
-                          e.target.value = ''
+                          event.target.value = ''
                         }}
                       />
                     </label>
                   )}
                 </div>
-              </div>
-            )}
-          </>
-        )}
-
-        <div className="border-b border-border" />
-
-        {/* Resolution pills */}
-        {hasResolution && (
-          <ResolutionPills
-            option={modelOptions.resolution}
-            value={resolution}
-            onChange={(v) => handleOptionChange('resolution', v)}
-          />
-        )}
-
-        {/* Quantity */}
-        {hasQuantity && (
-          <QuantityPills
-            option={modelOptions.quantity}
-            value={quantity}
-            onChange={(v) => handleOptionChange('quantity', v)}
-          />
-        )}
-
-        {/* Negative prompt — not supported for Seedance 2.0 (undocumented) */}
-        {!isSeedance2Model && <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <label htmlFor="negative-prompt" className="text-xs text-muted-foreground">
-              Negative prompt
-            </label>
-            {negativePrompt.length > 0 && (
-              <span className={cn(
-                'text-[10px] tabular-nums',
-                negativePrompt.length > maxNegativeChars ? 'text-destructive font-medium' : 'text-muted-foreground'
-              )}>
-                {negativePrompt.length} / {maxNegativeChars}
-              </span>
-            )}
-          </div>
-          <GrowingTextarea
-            id="negative-prompt"
-            minRows={2}
-            maxRows={8}
-            expandLabel="Edit negative prompt"
-            wrapperClassName="w-full"
-            value={negativePrompt}
-            onChange={e => setNegativePrompt(e.target.value)}
-            placeholder="blurry, low quality, watermark..."
-            className={cn(
-              'w-full rounded-lg border px-3 py-2 text-sm',
-              'bg-background text-foreground placeholder:text-muted-foreground',
-              'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
-              'transition-colors',
-              negativePrompt.length > maxNegativeChars ? 'border-destructive' : 'border-input'
-            )}
-            maxLength={maxNegativeChars + 100}
-          />
-        </div>}
+              )}
+            </div>
+          )}
+        </div>
       </div>
       </div>
       {/* ── end of the scroll region ── */}
 
       {/* ── Pinned generate button ── */}
-      <div className="px-6 py-4 border-t border-border">
+      <div className="px-6 py-4 lg:border-t lg:border-border">
         {/* Credit cost breakdown */}
         {promptLength > 0 && (
           <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
@@ -1393,6 +1334,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           type="submit"
           disabled={
             isSubmitting ||
+            isImportingReference ||
             promptLength === 0 ||
             promptLength > maxPromptChars ||
             negativePrompt.length > maxNegativeChars ||
@@ -1408,7 +1350,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             (isR2V && r2vImageUrls.length === 0) ||
             availableSlots === 0
           }
-          className="w-full gap-1.5"
+          className="w-full gap-1.5 rounded-xl lg:rounded-sm"
         >
           {isSubmitting ? (
             <>
@@ -1417,9 +1359,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             </>
           ) : (
             <>
-              <Zap className="h-4 w-4" />
-              Generate{quantity > 1 ? ` ×${quantity}` : ''}
-              <span className="text-xs opacity-70">({totalCreditCost} cr)</span>
+              <Zap className="h-4 w-4" aria-hidden="true" />
+              Generate {quantity} {quantity === 1 ? 'video' : 'videos'} · {totalCreditCost} {totalCreditCost === 1 ? 'credit' : 'credits'}
             </>
           )}
         </Button>

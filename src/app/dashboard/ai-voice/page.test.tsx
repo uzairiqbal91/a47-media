@@ -22,6 +22,7 @@ function query(result: unknown) {
       cloneEq(...args)
       return builder
     }),
+    neq: vi.fn(() => builder),
     in: vi.fn(() => builder),
     order: vi.fn(() => builder),
     limit: vi.fn(() => builder),
@@ -92,7 +93,10 @@ vi.mock('@/components/ai-voice/VoiceStudio', () => ({
 }))
 
 vi.mock('@/components/shared/LowCreditBanner', () => ({ LowCreditBanner: () => null }))
-vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(),
+  usePathname: vi.fn(() => '/dashboard/ai-voice'),
+}))
 
 import AiVoicePage from './page'
 
@@ -163,6 +167,12 @@ describe('AI Voice server page clone loading', () => {
   it('maps owned lifecycle rows to safe browser clones and signs only owner-prefixed paths', async () => {
     render(await AiVoicePage())
     expect(screen.getByTestId('voice-studio')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-studio').parentElement).toHaveClass(
+      'lg:flex',
+      'lg:h-full',
+      'lg:min-h-0',
+      'lg:flex-col',
+    )
 
     expect(studioProps?.stockVoices).toEqual(expect.any(Array))
     expect(studioProps).not.toHaveProperty('voices')

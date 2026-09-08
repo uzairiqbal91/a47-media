@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { MAX_REFERENCE_IMAGE_SIZE, ACCEPTED_IMAGE_TYPES, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 
 export async function POST(request: NextRequest) {
   try {
@@ -12,6 +13,25 @@ export async function POST(request: NextRequest) {
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    if (request.headers.get('content-type')?.includes('application/json')) {
+      const body = await request.json().catch(() => null) as { sourceImageId?: unknown } | null
+      if (!body || typeof body.sourceImageId !== 'string') {
+        return NextResponse.json({ error: 'Invalid source image' }, { status: 400 })
+      }
+      const { data: image, error } = await supabase
+        .from('ai_image_generations')
+        .select('image_url')
+        .eq('id', body.sourceImageId)
+        .eq('publisher_id', user.id)
+        .is('deleted_at', null)
+        .maybeSingle()
+      if (error) return NextResponse.json({ error: 'Failed to load source image' }, { status: 500 })
+      if (!image?.image_url || !ownAiImageStoragePath(image.image_url, user.id)) {
+        return NextResponse.json({ error: 'Source image not found' }, { status: 404 })
+      }
+      return NextResponse.json({ url: image.image_url })
     }
 
     const formData = await request.formData()

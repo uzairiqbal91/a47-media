@@ -10,6 +10,7 @@ import { AuthLayout } from '@/components/auth/AuthLayout'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default function SignUpPage() {
   const router = useRouter()
@@ -115,7 +116,7 @@ export default function SignUpPage() {
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
             <Button className="h-11 w-full rounded-sm font-semibold transition-colors duration-150 hover:bg-primary/90">
-              Go to Login
+              Go to login
             </Button>
           </Link>
         </div>
@@ -133,6 +134,9 @@ export default function SignUpPage() {
         <p className="text-sm text-muted-foreground">
           Enter your details to get started
         </p>
+        <p className="text-sm text-muted-foreground">
+          Start creating with {DEFAULT_CREDIT_BALANCE} free credits.
+        </p>
       </div>
 
       {/* Google Sign-In */}
@@ -149,7 +153,7 @@ export default function SignUpPage() {
           <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.21.81-.63z" fill="#FBBC05" />
           <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335" />
         </svg>
-        Sign up with Google
+        Continue with Google
       </Button>
 
       {/* Divider */}
@@ -164,7 +168,7 @@ export default function SignUpPage() {
 
       {/* Error banner */}
       {error && (
-        <div className="mb-6 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4">
+        <div className="mb-6 flex items-start gap-3 rounded-sm border border-destructive/20 bg-destructive/5 p-4">
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -178,7 +182,7 @@ export default function SignUpPage() {
       <form onSubmit={handleSignUp} className="space-y-4">
         <div className="space-y-1.5">
           <Label htmlFor="name" className="text-sm font-medium text-foreground">
-            Full Name
+            Full name
           </Label>
           <Input
             id="name"
@@ -187,13 +191,13 @@ export default function SignUpPage() {
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="Your name"
             required
-            className="h-11 rounded-lg px-4 text-sm"
+            className="h-11 rounded-sm px-4 text-sm"
           />
         </div>
 
         <div className="space-y-1.5">
           <Label htmlFor="email" className="text-sm font-medium text-foreground">
-            Email Address
+            Email address
           </Label>
           <Input
             id="email"
@@ -202,7 +206,7 @@ export default function SignUpPage() {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@company.com"
             required
-            className="h-11 rounded-lg px-4 text-sm"
+            className="h-11 rounded-sm px-4 text-sm"
           />
         </div>
 
@@ -218,7 +222,7 @@ export default function SignUpPage() {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 6 characters"
               required
-              className="h-11 rounded-lg px-4 pr-11 text-sm"
+              className="h-11 rounded-sm px-4 pr-11 text-sm"
             />
             <button
               type="button"
@@ -234,7 +238,7 @@ export default function SignUpPage() {
 
         <div className="space-y-1.5">
           <Label htmlFor="confirmPassword" className="text-sm font-medium text-foreground">
-            Confirm Password
+            Confirm password
           </Label>
           <div className="relative">
             <Input
@@ -244,7 +248,7 @@ export default function SignUpPage() {
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Re-enter password"
               required
-              className="h-11 rounded-lg px-4 pr-11 text-sm"
+              className="h-11 rounded-sm px-4 pr-11 text-sm"
             />
             <button
               type="button"
@@ -264,7 +268,7 @@ export default function SignUpPage() {
           className="h-11 w-full rounded-sm bg-primary font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary/90 disabled:opacity-70"
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {loading ? 'Creating account...' : 'Create Account'}
+          {loading ? 'Creating account...' : 'Create account'}
         </Button>
       </form>
 
@@ -275,7 +279,7 @@ export default function SignUpPage() {
           href="/auth/login"
           className="font-semibold text-primary transition-colors hover:text-primary/80"
         >
-          Sign In
+          Sign in
         </Link>
       </p>
     </AuthLayout>

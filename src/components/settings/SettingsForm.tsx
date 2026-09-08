@@ -1,109 +1,154 @@
 'use client'
 
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BillingTab } from './BillingTab'
-import { PreferencesTab } from './PreferencesTab'
-import { IntegrationsTab } from './IntegrationsTab'
+import { UsageTab } from './UsageTab'
 import { ProfileTab } from './ProfileTab'
+import { AccountSecurityTab } from './AccountSecurityTab'
 import type { User } from '@supabase/supabase-js'
-import type { Publisher, UserPreferences, SocialConnection } from '@/types/database'
-import {
-  CreditCard,
-  Bell,
-  Share2,
-  User as UserIcon,
-} from 'lucide-react'
+import type { Publisher } from '@/types/database'
+import { ChartNoAxesColumnIncreasing, CreditCard, LockKeyhole, UserRound, type LucideIcon } from 'lucide-react'
+import { cn } from '@/lib/utils'
 
 interface SettingsFormProps {
   user: User
   publisher: Publisher | null
-  preferences: UserPreferences | null
-  lenses: { id: string; name: string; publisher_id: string; created_at: string }[]
-  formats: { id: string; format: string; spec_name: string; is_active: boolean }[]
-  socialConnections: SocialConnection[]
-  /**
-   * Gates the Integrations (social-account OAuth for publishing) tab. Keyed on `is_staff`
-   * (dashboard-consolidation, Jul 2026): publishing to social accounts is a staff/client
-   * concern; public creators use the download-oriented Studio tools and no longer see it.
-   * This gate is UI-only — the OAuth/publish endpoints still gate on ownership + compliance,
-   * which is safe because public creators have no bound `content_outputs`.
-   */
-  isStaff: boolean
+  hasPassword: boolean | null
 }
 
-const TABS = [
-  { value: 'billing', icon: CreditCard, label: 'Billing' },
-  { value: 'preferences', icon: Bell, label: 'Preferences' },
-  { value: 'integrations', icon: Share2, label: 'Integrations' },
-  { value: 'profile', icon: UserIcon, label: 'Profile' },
-]
+type SettingsSection = {
+  value: 'profile' | 'security' | 'credits' | 'usage'
+  icon: LucideIcon
+  label: string
+  description: string
+}
 
-export function SettingsForm({
-  user,
-  publisher,
-  preferences,
-  lenses,
-  formats,
-  socialConnections,
-  isStaff,
-}: SettingsFormProps) {
+const SECTIONS: readonly SettingsSection[] = [
+  {
+    value: 'profile',
+    icon: UserRound,
+    label: 'Profile',
+    description: 'Your public creator profile.',
+  },
+  {
+    value: 'security',
+    icon: LockKeyhole,
+    label: 'Security',
+    description: 'Your sign-in identity and password.',
+  },
+  {
+    value: 'credits',
+    icon: CreditCard,
+    label: 'Credits',
+    description: 'Your available credits and purchase options.',
+  },
+  {
+    value: 'usage',
+    icon: ChartNoAxesColumnIncreasing,
+    label: 'Usage',
+    description: 'Your credit activity and balance changes.',
+  },
+] as const
+
+type Section = (typeof SECTIONS)[number]['value']
+
+function resolveSection(tab: string | null): Section {
+  if (tab === 'billing') return 'credits'
+  const found = SECTIONS.find((item) => item.value === tab)
+  return found?.value ?? 'profile'
+}
+
+export function SettingsForm({ user, publisher, hasPassword }: SettingsFormProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const visibleTabs = isStaff ? TABS : TABS.filter(t => t.value !== 'integrations')
-  const defaultTab = searchParams.get('tab') || 'billing'
-
-  const handleTabChange = (value: string) => {
-    router.replace(`/dashboard/settings?tab=${value}`, { scroll: false })
-  }
+  const section = resolveSection(searchParams.get('tab'))
+  const chooseSection = (value: string) => router.replace(`/dashboard/settings?tab=${value}`, { scroll: false })
+  const active = SECTIONS.find((item) => item.value === section) ?? SECTIONS[0]
 
   return (
-    <div className="space-y-6">
-      <Tabs defaultValue={defaultTab} onValueChange={handleTabChange} className="space-y-6">
-        <TabsList className={`bg-muted p-1 rounded-lg w-full grid h-auto ${visibleTabs.length === 4 ? 'grid-cols-4' : 'grid-cols-3'}`}>
-          {visibleTabs.map(tab => (
-            <TabsTrigger
-              key={tab.value}
-              value={tab.value}
-              className="font-sans font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
-            >
-              <tab.icon className="h-4 w-4" />
-              <span className="hidden sm:inline">{tab.label}</span>
-            </TabsTrigger>
-          ))}
-        </TabsList>
+    <div className="space-y-6 lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:items-start lg:gap-10 lg:space-y-0">
+      <aside className="lg:sticky lg:top-0">
+        <div
+          aria-label="Settings sections"
+          className="-mx-4 overflow-x-auto overscroll-x-contain border-b border-border touch-pan-x lg:hidden"
+          role="tablist"
+        >
+          <div className="flex min-w-max gap-1 px-4">
+            {SECTIONS.map((item) => {
+              const Icon = item.icon
+              const selected = item.value === section
 
-        <TabsContent value="billing">
-          <BillingTab />
-        </TabsContent>
+              return (
+                <button
+                  key={item.value}
+                  id={`settings-tab-${item.value}`}
+                  type="button"
+                  role="tab"
+                  aria-controls="settings-section-panel"
+                  aria-selected={selected}
+                  onClick={() => chooseSection(item.value)}
+                  className={cn(
+                    'flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                    selected
+                      ? 'border-primary text-foreground'
+                      : 'border-transparent text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
 
-        <TabsContent value="preferences">
-          <PreferencesTab
-            user={user}
-            preferences={preferences}
-            publisher={publisher}
-            lenses={lenses}
-            formats={formats}
-          />
-        </TabsContent>
+        <nav aria-label="Settings sections" className="hidden gap-1 lg:flex lg:flex-col">
+          {SECTIONS.map((item) => {
+            const Icon = item.icon
+            const selected = item.value === section
 
-        {isStaff && (
-          <TabsContent value="integrations">
-            <IntegrationsTab
-              user={user}
-              publisher_id={publisher?.id ?? user.id}
-              socialConnections={socialConnections}
-            />
-          </TabsContent>
-        )}
+            return (
+              <button
+                key={item.value}
+                type="button"
+                onClick={() => chooseSection(item.value)}
+                aria-current={selected ? 'page' : undefined}
+                className={cn(
+                  'flex min-h-11 shrink-0 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground',
+                  selected
+                    ? 'bg-primary/10 text-foreground'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <Icon className={cn('h-4 w-4', selected && 'text-primary')} aria-hidden="true" />
+                {item.label}
+              </button>
+            )
+          })}
+        </nav>
+      </aside>
 
-        <TabsContent value="profile">
-          <ProfileTab
-            user={user}
-            publisher={publisher}
-          />
-        </TabsContent>
-      </Tabs>
+      <section
+        id="settings-section-panel"
+        aria-labelledby={`settings-tab-${section}`}
+        className="min-w-0"
+        role="tabpanel"
+      >
+        <header className="mb-7">
+          <h2
+            id="settings-section-heading"
+            className="font-display text-2xl font-medium text-foreground"
+          >
+            {active.label}
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">{active.description}</p>
+        </header>
+
+        {section === 'profile' && <ProfileTab user={user} publisher={publisher} />}
+        {section === 'security' && <AccountSecurityTab user={user} hasPassword={hasPassword} />}
+        {section === 'credits' && <BillingTab />}
+        {section === 'usage' && <UsageTab />}
+      </section>
     </div>
   )
 }

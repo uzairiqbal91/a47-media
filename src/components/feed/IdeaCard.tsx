@@ -28,7 +28,7 @@ export function IdeaCard({ card, onDraft, busy = false }: IdeaCardProps) {
   return (
     <article className="rounded-md border border-neutral-200 p-4 transition-colors hover:border-neutral-400">
       <div className="flex items-start justify-between gap-3">
-        <h3 className="min-w-0 font-[Fraunces,serif] text-base leading-snug text-neutral-900">{headline}</h3>
+        <h3 className="min-w-0 font-display text-base leading-snug text-neutral-900">{headline}</h3>
         <ComplianceBadge flag={card.complianceFlag} />
       </div>
 
@@ -48,7 +48,7 @@ export function IdeaCard({ card, onDraft, busy = false }: IdeaCardProps) {
           type="button"
           disabled={busy}
           onClick={() => onDraft(card)}
-          className="rounded-md bg-[#B8451E] px-3 py-1.5 text-sm text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {busy ? 'Drafting…' : 'Draft this'}
         </button>

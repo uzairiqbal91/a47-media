@@ -539,8 +539,12 @@ describe('the windowed fallback (ENG-335 U3 / R6, R9)', () => {
     const grok = vi.fn().mockResolvedValue([candidate('grok')])
     // Only the UNBOUNDED rung returns anything, so the ladder reaches its last rung before the verify
     // pass there spends the cap — which is what makes this exhausted AND stopped at the same time.
-    const tavily = vi.fn(async (_q: string, _t: string, opts: { startDate: string | null }) => (
-      opts.startDate ? emptyWindow() : found([candidate('tavily')])
+    const tavily = vi.fn(async (
+      _q: string,
+      _t?: 'news' | 'general',
+      opts?: { startDate?: string | null },
+    ) => (
+      opts?.startDate ? emptyWindow() : found([candidate('tavily')])
     ))
     const verify = vi.fn(async () => {
       budget.used = MAX_BATCH_BYTES

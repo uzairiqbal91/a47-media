@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { AudioLines, ChevronDown, Loader2, Play, Plus, Square } from 'lucide-react'
+import { AudioLines, ChevronDown, Loader2, Play, Plus, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { CreationResultsToolbar, type CreationResultSort } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
+import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
@@ -26,6 +28,8 @@ import {
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
 import { VOICE_CLONE_COST, type StudioClonedVoice, type StudioVoiceSelection } from '@/lib/ai/voice-clones'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
 const PREVIEW_EVENT = 'a47:voice-preview'
 
@@ -50,6 +54,7 @@ interface VoiceStudioProps {
   stockVoices: VoiceWithSample[]
   initialClones: StudioClonedVoice[]
   initialGenerations: AiVoiceGeneration[]
+  initialDraft?: Extract<OnboardingDraft, { mode: 'voice' }>
 }
 
 function safeVoice(value: unknown): value is StudioClonedVoice {
@@ -81,7 +86,7 @@ function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
 
 type PendingClone = { id: string; name: string; seenOnServer: boolean }
 
-export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: VoiceStudioProps) {
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations, initialDraft }: VoiceStudioProps) {
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
@@ -96,7 +101,15 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const [sheetOpen, setSheetOpen] = useState(false)
   const [voicePickerOpen, setVoicePickerOpen] = useState(false)
   const [voicePickerTab, setVoicePickerTab] = useState<'mine' | 'stock'>('stock')
+  const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
+  const voicePickerDialogRef = useRef<HTMLDivElement>(null)
   const [creationOpen, setCreationOpen] = useState(false)
+  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
+  const prefillAutoOpenedRef = useRef(false)
+
+  useEffect(() => {
+    if (!isPhone && voicePickerOpen) voicePickerDialogRef.current?.focus()
+  }, [isPhone, voicePickerOpen])
   const [sheetInitialName, setSheetInitialName] = useState('')
   const [pendingClones, setPendingClones] = useState<Map<string, PendingClone>>(() => new Map(
     initialClones
@@ -142,6 +155,19 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     })
   }, [])
 
+  useEffect(() => {
+    const draft = initialDraft ?? consumeCreationPrefill('voice')
+    if (!draft) return
+    setText(draft.script)
+    setHasInitialCreationPrefill(true)
+  }, [initialDraft])
+
+  useEffect(() => {
+    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
+    prefillAutoOpenedRef.current = true
+    setCreationOpen(true)
+  }, [hasInitialCreationPrefill, isPhone])
+
   const selectedModel = getVoiceModel(selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model)
   const maxChars = selection.type === 'clone'
     ? STUDIO_CLONE_LIMITS.maxInputChars
@@ -150,6 +176,10 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     () => [...pendingClones.values()].map(({ id, name }) => ({ id, name })),
     [pendingClones],
   )
+  const visibleGenerations = useMemo(() => [...generations].sort((a, b) => {
+    const direction = resultSort === 'newest' ? -1 : 1
+    return direction * (Date.parse(a.created_at) - Date.parse(b.created_at))
+  }), [generations, resultSort])
   const wordCount = useMemo(() => countWords(text), [text])
   const characterCount = useMemo(() => billableCharacters(text), [text])
   const charsPerCredit = selectedModel?.charsPerCredit ?? null
@@ -349,8 +379,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     void audio.play().catch(clearIfCurrent)
   }
 
-  const handleGenerate = async () => {
-    if (!canSubmit) return
+  const handleGenerate = async (): Promise<SubmitResult> => {
+    if (!canSubmit) return submitRefused('Add a script and choose an available voice before generating.')
     const inputText = text.trim()
     const payloadKey = JSON.stringify({ text: inputText, voice: selection })
     let attempt = generationAttemptRef.current
@@ -399,23 +429,20 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
             ? { ...body.generation, audioUrl: body.audioUrl ?? null }
             : generation))
         }
-        toast.error(body.error ?? 'The generation outcome is unconfirmed and is still being processed. Retry safely with the same request.')
-        return
+        return submitRefused(body.error ?? 'The generation outcome is unconfirmed and is still being processed. Retry safely with the same request.')
       }
       if (!response.ok) {
         const confirmedFailure = response.status < 500 || response.status === 502 || body.outcome === 'failed'
         if (confirmedFailure) {
           setGenerations((current) => current.filter((generation) => generation.id !== attempt.id))
         }
-        toast.error(body.error ?? 'Generation failed')
         if (confirmedFailure) {
           generationAttemptRef.current = null
         }
-        return
+        return submitRefused(body.error ?? 'Generation failed')
       }
       if (!body.generation || body.generation.id !== attempt.id) {
-        toast.error('The generation outcome is unconfirmed. Refresh before starting another attempt.')
-        return
+        return submitRefused('The generation outcome is unconfirmed. Refresh before starting another attempt.')
       }
       generationAttemptRef.current = null
       setGenerations((current) => current.some((generation) => generation.id === attempt.id)
@@ -424,13 +451,22 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
           : generation)
         : [{ ...body.generation, audioUrl: body.audioUrl }, ...current])
       setText('')
-      setCreationOpen(false)
       toast.success('Voiceover ready')
+      return submitAccepted()
     } catch {
-      toast.error('Network error — the outcome is unconfirmed. Retry safely with the same request.')
+      return submitRefused('Network error — the outcome is unconfirmed. Retry safely with the same request.')
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const generateAndToast = async (): Promise<SubmitResult> => {
+    const result = await handleGenerate()
+    if (!result.accepted) {
+      if (result.detail) toast.error(result.reason, { description: result.detail })
+      else toast.error(result.reason)
+    }
+    return result
   }
 
   const handleDeleteGeneration = async (id: string) => {
@@ -457,6 +493,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const openCreate = (name = '') => {
     setSheetInitialName(name)
     setSheetOpen(true)
+    setVoicePickerOpen(true)
   }
 
   const handleCreateStarted = (attempt: VoiceCloneCreateAttempt) => {
@@ -468,6 +505,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     autoSelectRef.current = { cloneId: attempt.cloneId, revision: selectionRevisionRef.current }
     setAutoSelectCloneId(attempt.cloneId)
     setVoicePickerTab('mine')
+    setSheetOpen(false)
     setVoicePickerOpen(true)
     if (isPhone) setCreationOpen(true)
   }
@@ -557,9 +595,13 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       : selectedModel?.name ?? 'Stock voice'
 
   const openCloneFromPicker = (name = '') => {
-    setVoicePickerOpen(false)
-    if (isPhone) setCreationOpen(false)
     openCreate(name)
+  }
+
+  const closeVoicePicker = () => {
+    if (sheetOpen) void refreshVoices()
+    setSheetOpen(false)
+    setVoicePickerOpen(false)
   }
 
   const voiceLibrary = (
@@ -600,7 +642,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
                 return (
                   <div
                     key={`${voiceModelId}:${voice.id}`}
-                    className={`flex items-stretch gap-2 rounded-sm border p-3 transition-colors ${
+                    className={`flex items-stretch gap-2 rounded-lg border p-3 transition-colors ${
                       selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-foreground/40'
                     }`}
                   >
@@ -647,19 +689,20 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     </div>
   )
 
-  const voicePicker = (
-    <section
-      id="voice-picker"
-      aria-label="Choose a voice"
-      hidden={!voicePickerOpen}
-      className="space-y-4 rounded-sm border border-border bg-background p-3"
-    >
-      <div>
-        <h3 className="font-display text-base font-medium text-foreground">Choose a voice</h3>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Preview a stock voice or use one cloned from your own sample.
-        </p>
-      </div>
+  const cloneSheet = (
+    <VoiceCloneSheet
+      open={sheetOpen}
+      initialName={sheetInitialName}
+      availableCredits={availableCredits}
+      onOpenChange={handleSheetOpenChange}
+      onCreateStarted={handleCreateStarted}
+      onCreated={handleCreated}
+      onCreateFinished={handleCreateFinished}
+    />
+  )
+
+  const voicePickerContent = (
+    <div className="space-y-4">
       <Button
         type="button"
         onClick={() => openCloneFromPicker()}
@@ -682,32 +725,100 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         <TabsContent value="mine" forceMount className="pt-2 data-[state=inactive]:hidden">{voiceLibrary}</TabsContent>
         <TabsContent value="stock" className="pt-2">{stockVoiceOptions}</TabsContent>
       </Tabs>
-    </section>
+    </div>
   )
 
-  const cloneSheet = (
-    <VoiceCloneSheet
-      open={sheetOpen}
-      initialName={sheetInitialName}
-      availableCredits={availableCredits}
-      onOpenChange={handleSheetOpenChange}
-      onCreateStarted={handleCreateStarted}
-      onCreated={handleCreated}
-      onCreateFinished={handleCreateFinished}
-    />
+  const voicePickerBody = (
+    <>
+      <div hidden={sheetOpen}>{voicePickerContent}</div>
+      {cloneSheet}
+    </>
+  )
+
+  const voicePickerTitle = sheetOpen ? 'Clone your voice' : 'Choose a voice'
+  const voicePickerDescription = sheetOpen
+    ? 'Name it, add a clear sample, then review the credit reservation.'
+    : 'Preview a stock voice or use one cloned from your own sample.'
+
+  const voicePicker = isPhone ? (
+    <section
+      id="voice-picker"
+      aria-label={voicePickerTitle}
+      hidden={!voicePickerOpen}
+      className="space-y-4 rounded-lg border border-border bg-background p-3"
+    >
+      <div>
+        {sheetOpen && (
+          <button
+            type="button"
+            onClick={() => setSheetOpen(false)}
+            aria-label="Back to choose a voice"
+            className="mb-3 text-sm font-medium text-primary hover:underline"
+          >
+            ← Choose a voice
+          </button>
+        )}
+        <h3 className="text-base font-semibold text-foreground">{voicePickerTitle}</h3>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          {voicePickerDescription}
+        </p>
+      </div>
+      {voicePickerBody}
+    </section>
+  ) : (
+    <div
+      hidden={!voicePickerOpen}
+      className="fixed inset-0 z-50"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') closeVoicePicker()
+      }}
+    >
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-black/80"
+        onClick={closeVoicePicker}
+      />
+      <div
+        ref={voicePickerDialogRef}
+        id="voice-picker"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="voice-picker-title"
+        aria-describedby="voice-picker-description"
+        tabIndex={-1}
+        className="fixed left-1/2 top-1/2 flex max-h-[min(82vh,52rem)] w-[calc(100%-2rem)] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg"
+      >
+        <div className="border-b border-border px-6 pb-4 pt-6">
+          {sheetOpen && (
+            <button
+              type="button"
+              onClick={() => setSheetOpen(false)}
+              aria-label="Back to choose a voice"
+              className="mb-3 text-sm font-medium text-primary hover:underline"
+            >
+              ← Choose a voice
+            </button>
+          )}
+          <h2 id="voice-picker-title" className="text-lg font-semibold leading-none tracking-tight">{voicePickerTitle}</h2>
+          <p id="voice-picker-description" className="mt-2 text-sm text-muted-foreground">
+            {voicePickerDescription}
+          </p>
+        </div>
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={closeVoicePicker}
+          className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+        <div className="min-h-0 overflow-y-auto px-6 py-5">{voicePickerBody}</div>
+      </div>
+    </div>
   )
 
   const composerFields = (
     <>
-      <header>
-        <h2 className="font-display text-xl font-medium text-foreground">New voiceover</h2>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          {hasPricedSelectedModel
-            ? `Turn text into voice. 1 credit per ${charsPerCredit!.toLocaleString()} characters.`
-            : 'Turn text into voice. Pricing is unavailable for this model.'}
-        </p>
-      </header>
-
       <section>
         <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Voice</div>
         <Button
@@ -717,7 +828,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
           aria-label={`Choose voice. ${selectedVoiceLabel} selected`}
           aria-expanded={voicePickerOpen}
           aria-controls="voice-picker"
-          className="h-auto min-h-[56px] w-full justify-between px-3 py-2 text-left"
+          className="h-auto min-h-[56px] w-full justify-between rounded-xl px-3 py-2 text-left lg:rounded-sm"
         >
           <span className="flex min-w-0 items-center gap-3">
             {selectedStockVoice ? (
@@ -749,6 +860,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
           minRows={8}
           maxRows={24}
           expandLabel="Edit script"
+          className="rounded-xl lg:rounded-sm"
         />
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>
@@ -764,8 +876,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     </>
   )
 
-  const generateButton = (
-    <Button onClick={handleGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
+  const generateButton = (onGenerate: () => Promise<SubmitResult>) => (
+    <Button onClick={onGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal rounded-xl py-2 lg:rounded-sm">
       {submitting
         ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
         : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`}
@@ -789,7 +901,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
             )}
           </div>
           <div className="flex-1 py-4">
-            <VoiceHistoryList generations={generations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+            <VoiceHistoryList generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
           </div>
           <CreationSheet
             open={creationOpen}
@@ -801,37 +913,41 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
             description="Choose a voice and write the script you want to hear."
             triggerLabel="Create voiceover"
           >
-            {() => <div className="space-y-6">{composerFields}{generateButton}</div>}
+            {(submit) => <div className="space-y-6">{composerFields}{generateButton(() => submit(handleGenerate))}</div>}
           </CreationSheet>
         </div>
         {backgroundVoiceLibrary}
-        {cloneSheet}
       </>
     )
   }
 
   return (
     <>
-      <div className="hidden h-[calc(100vh-105px)] bg-background text-foreground lg:flex">
-        <aside aria-label="New voiceover" className="flex w-[380px] flex-shrink-0 flex-col border-r border-border bg-card">
-          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
-          <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton}</div>
-        </aside>
+      <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
+        <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
+          <section aria-label="Voice creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
+            <div className="border-b border-border px-6 py-5">
+              <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create voiceover</h2>
+            </div>
+            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
+            <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton(generateAndToast)}</div>
+          </section>
 
-        <section aria-labelledby="my-voiceovers-heading" className="relative flex min-w-0 flex-1 flex-col">
-          <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background/95 px-6 py-4 backdrop-blur-sm">
-            <h2 id="my-voiceovers-heading" className="font-display text-lg font-semibold text-foreground">My voiceovers</h2>
-            {generations.length > 0 && (
-              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{generations.length}</span>
-            )}
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-            <VoiceHistoryList generations={generations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
-          </div>
-        </section>
+          <section aria-label="Voice creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
+            <CreationResultsToolbar
+              resultCount={visibleGenerations.filter((generation) => generation.status !== 'failed').length}
+              itemLabel="voiceover"
+              sort={resultSort}
+              onSortChange={setResultSort}
+              showViewToggle={false}
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
+              <VoiceHistoryList generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+            </div>
+          </section>
+        </div>
       </div>
       {backgroundVoiceLibrary}
-      {cloneSheet}
     </>
   )
 }

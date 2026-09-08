@@ -25,7 +25,6 @@ export const SYSTEM_FONT_SEED_FAMILIES: SystemFontSeedFamily[] = [
   { family: 'Source Serif 4', repoDirectory: 'sourceserif4', category: 'serif', tags: ['editorial', 'body'] },
   { family: 'Libre Baskerville', repoDirectory: 'librebaskerville', category: 'serif', tags: ['editorial', 'headline'] },
   { family: 'Playfair Display', repoDirectory: 'playfairdisplay', category: 'serif', tags: ['editorial', 'display'] },
-  { family: 'Fraunces', repoDirectory: 'fraunces', category: 'serif', tags: ['editorial', 'headline', 'display'] },
 ]
 
 export const GOOGLE_FONTS_REPOSITORY = 'https://github.com/google/fonts'

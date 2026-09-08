@@ -160,7 +160,10 @@ export function AnimatedCreditCounter({
   }
 
   return (
-    <span className="inline-flex items-baseline font-display text-5xl font-bold text-foreground tabular-nums leading-none">
+    <span
+      data-testid="credit-balance"
+      className="inline-flex items-baseline font-sans text-5xl font-bold tracking-tight text-foreground tabular-nums leading-none"
+    >
       {chars}
     </span>
   )

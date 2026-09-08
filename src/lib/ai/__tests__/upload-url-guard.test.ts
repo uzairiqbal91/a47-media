@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
+import { isOwnSupabaseUpload, ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 
 /**
  * isOwnSupabaseUpload is a security boundary: it decides whether a user-supplied URL handed to
@@ -67,5 +67,32 @@ describe('isOwnSupabaseUpload', () => {
     } finally {
       process.env.NEXT_PUBLIC_SUPABASE_URL = saved
     }
+  })
+})
+
+describe('ownAiImageStoragePath', () => {
+  const SUPA = 'https://proj.supabase.co'
+  const ME = 'user-123'
+  const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+
+  beforeAll(() => { process.env.NEXT_PUBLIC_SUPABASE_URL = SUPA })
+  afterAll(() => { process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl })
+
+  it('returns the storage path for the caller’s persisted AI image', () => {
+    expect(ownAiImageStoragePath(
+      `${SUPA}/storage/v1/object/public/ai-generated-images/${ME}/generated/image.webp`,
+      ME,
+    )).toBe(`${ME}/generated/image.webp`)
+  })
+
+  it('rejects cross-user and traversal paths', () => {
+    expect(ownAiImageStoragePath(
+      `${SUPA}/storage/v1/object/public/ai-generated-images/victim/generated/image.webp`,
+      ME,
+    )).toBeNull()
+    expect(ownAiImageStoragePath(
+      `${SUPA}/storage/v1/object/public/ai-generated-images/${ME}/generated/%2e%2e/%2e%2e/victim/image.webp`,
+      ME,
+    )).toBeNull()
   })
 })

@@ -1057,6 +1057,19 @@ export const MODEL_LABELS: Record<string, string> = {
   'wan-2-6-t2v': 'Wan 2.6',
 }
 
+export type VideoModelDisplay =
+  | { label: string; provider: Provider }
+  | { label: string; provider?: never }
+
+/** Presentation details for current models and label-only historical model records. */
+export function videoModelDisplay(model: string): VideoModelDisplay | null {
+  const label = MODEL_LABELS[model]
+  if (!label) return null
+
+  const provider = getModelProvider(model)
+  return provider ? { label, provider } : { label }
+}
+
 /** Derive resolution type from model config for compile-time safety */
 export type SeedanceResolution = (typeof AI_VIDEO_MODELS)['seedance-1-5']['options']['resolution']['choices'][number]
 
@@ -1315,6 +1328,8 @@ export interface AiVideoGeneration {
   updated_at: string
   completed_at?: string | null
   queue_position?: number | null
+  display_name?: string | null
+  is_favorite?: boolean
   parent_video_id?: string | null
   reupload_status?: 'pending' | 'uploading' | 'completed' | 'failed' | null
   /** Present only in the unified Creative archive. */

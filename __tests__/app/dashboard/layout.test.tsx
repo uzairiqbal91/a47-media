@@ -9,7 +9,9 @@ vi.mock('@/lib/supabase/server', () => ({
       select: vi.fn(() => ({
         eq: vi.fn(() => ({
           single: vi.fn(async () => ({
-            data: table === 'credits' ? { balance: 42 } : { full_platform_access: true, is_staff: true },
+            data: table === 'credits'
+              ? { balance: 42 }
+              : { full_platform_access: true, is_staff: true, creator_onboarding_completed_at: '2026-08-01T00:00:00Z' },
             error: null,
           })),
         })),
@@ -39,7 +41,7 @@ vi.mock('sonner', () => ({ Toaster: () => null }))
 
 describe('DashboardLayout', () => {
   it('mounts the mobile tab bar with the signed-in user staff access', async () => {
-    render(await DashboardLayout({ children: <p>Dashboard content</p> }))
+    render(await DashboardLayout({ children: <p>Dashboard content</p>, modal: null }))
 
     expect(screen.getByTestId('mobile-tab-bar')).toHaveAttribute('data-staff', 'true')
   })

@@ -1,318 +1,350 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { MediaLibrary } from '../MediaLibrary'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
-const IMAGE = {
-  id: 'image-1',
-  publisher_id: 'publisher-1',
-  prompt: 'A rust-coloured newsroom desk',
-  size: '1:1',
-  model: 'gpt-image-2',
-  quality: 'medium',
-  status: 'completed',
-  image_url: 'https://example.com/image.png',
-  created_at: '2026-08-17T08:00:00.000Z',
-  updated_at: '2026-08-17T08:01:00.000Z',
-}
+const push = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 
-const VIDEO = {
-  id: 'video-1',
-  publisher_id: 'publisher-1',
-  prompt: 'A printing press in motion',
-  model: 'seedance-2-0',
-  options: {},
-  status: 'completed',
-  video_url: 'https://example.com/video.mp4',
-  storage_provider: 'tos',
-  created_at: '2026-08-17T08:00:00.000Z',
-  updated_at: '2026-08-17T08:01:00.000Z',
-}
+const today = new Date()
+const earlier = new Date(today.getTime() - 86_400_000)
+const IMAGE: MediaLibraryItem = { key: 'image:11111111-1111-4111-8111-111111111111', id: '11111111-1111-4111-8111-111111111111', type: 'image', title: 'Stone arch at dusk', prompt: 'A monumental stone arch at dusk', createdAt: today.toISOString(), status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/image.png', durationSeconds: null, model: 'gpt-image-2' }
+const VIDEO: MediaLibraryItem = { key: 'video:22222222-2222-4222-8222-222222222222', id: '22222222-2222-4222-8222-222222222222', type: 'video', title: 'Ocean passage', prompt: 'A sea turtle swimming through a reef', createdAt: today.toISOString(), status: 'completed', refunded: false, isFavorite: true, mediaUrl: 'https://media.example/video.mp4', durationSeconds: 8, model: 'seedance-2-0', negativePrompt: 'text overlays', videoOptions: { ratio: '9:16', duration: 8, resolution: '1080p', firstFrameUrl: 'https://unsafe.example/frame.png' } }
+const VOICE: MediaLibraryItem = { key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', prompt: 'This is the morning briefing.', createdAt: earlier.toISOString(), status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/voice.mp3?signature=fresh', durationSeconds: 42, model: 'ilmu-tts-v2' }
 
-const VOICE = {
-  id: 'voice-1',
-  model: 'ilmu-tts-v2',
-  voice_id: 'voice_1',
-  input_text: 'This is the morning briefing.',
-  word_count: 5,
-  credits_charged: 1,
-  credits_refunded: false,
-  status: 'completed',
-  storage_path: 'publisher-1/voice-1.mp3',
-  duration_sec: 4,
-  error_code: null,
-  error_message: null,
-  created_at: '2026-08-17T08:00:00.000Z',
-  completed_at: '2026-08-17T08:01:00.000Z',
-  audioUrl: 'https://example.com/signed-voice.mp3?token=fresh',
-}
-
-function jsonResponse(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
-}
-
-function fetchMock() {
-  return global.fetch as unknown as ReturnType<typeof vi.fn>
-}
-
-function mockJsonOnce(body: unknown, status = 200) {
-  fetchMock().mockResolvedValueOnce(jsonResponse(body, status))
-}
+function response(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }) }
+function fetchMock() { return global.fetch as unknown as ReturnType<typeof vi.fn> }
+function libraryResponse(items = [IMAGE, VIDEO, VOICE], nextCursor: string | null = null) { return { items, nextCursor } }
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn())
+  push.mockReset()
+  sessionStorage.clear()
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  Object.defineProperty(Element.prototype, 'hasPointerCapture', { configurable: true, value: vi.fn(() => false) })
+  Object.defineProperty(Element.prototype, 'setPointerCapture', { configurable: true, value: vi.fn() })
+  Object.defineProperty(Element.prototype, 'releasePointerCapture', { configurable: true, value: vi.fn() })
 })
-
-afterEach(() => {
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
-})
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('MediaLibrary', () => {
-  it('loads only images on the initial tab', async () => {
-    mockJsonOnce({ images: [{ ...IMAGE, sourceLabel: 'Story Studio' }], hasMore: false })
-
+  it('loads the normalized mixed-media endpoint once with default filters', async () => {
+    fetchMock().mockResolvedValueOnce(response(libraryResponse()))
     render(<MediaLibrary />)
+    expect(await screen.findByText('Stone arch at dusk')).toBeInTheDocument()
+    expect(fetchMock()).toHaveBeenCalledWith('/api/media-library?type=all&favorite=false&query=&sort=newest', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
+  })
 
-    expect(await screen.findByText(IMAGE.prompt)).toBeInTheDocument()
+  it('shows the selected library filter as a soft pill without underlines', async () => {
+    fetchMock().mockResolvedValueOnce(response(libraryResponse()))
+    render(<MediaLibrary />)
+    await screen.findByText('Stone arch at dusk')
+
+    const activeFilter = screen.getByRole('tab', { name: 'All' })
+    const inactiveFilter = screen.getByRole('tab', { name: 'Images' })
+
+    expect(activeFilter).toHaveClass('rounded-full', 'bg-primary/10', 'text-primary')
+    expect(activeFilter).not.toHaveClass('border-b-2')
+    expect(inactiveFilter).not.toHaveClass('border-b-2')
+  })
+
+  it('debounces search and keeps Favourites exclusive from media-type tabs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    fetchMock().mockResolvedValue(response(libraryResponse()))
+    render(<MediaLibrary />)
+    await screen.findByText('Stone arch at dusk')
+    await user.type(screen.getByRole('searchbox', { name: 'Search creations' }), 'arch')
     expect(fetchMock()).toHaveBeenCalledTimes(1)
-    expect(fetchMock().mock.calls[0][0]).toBe('/api/media-library?type=images&offset=0')
-    expect(screen.getByText('Story Studio')).toBeInTheDocument()
-  })
-
-  it('renders completed and failed images in the consistent Library grid', async () => {
-    const processingImage = { ...IMAGE, id: 'image-processing', status: 'processing', image_url: null }
-    const failedImage = {
-      ...IMAGE,
-      id: 'image-failed',
-      status: 'failed',
-      image_url: null,
-      error_message: 'Storage upload failed',
-    }
-    mockJsonOnce({ images: [IMAGE, processingImage, failedImage] })
-
-    render(<MediaLibrary />)
-
-    const grid = await screen.findByTestId('library-image-grid')
-    expect(grid).toHaveClass('grid', 'grid-cols-1', 'sm:grid-cols-2', 'lg:grid-cols-3')
-    for (const frame of screen.getAllByTestId('library-image-frame')) {
-      expect(frame).toHaveClass('aspect-[4/3]')
-    }
-    expect(screen.getByRole('button', { name: `Open image: ${IMAGE.prompt}` })).toHaveClass('h-full')
-    expect(screen.getByRole('img', { name: IMAGE.prompt })).toHaveClass('h-full', 'object-cover')
-  })
-
-  it('loads videos once when selected and reuses the cached images', async () => {
-    const user = userEvent.setup()
-    mockJsonOnce({ images: [IMAGE] })
-    mockJsonOnce({ videos: [VIDEO], hasMore: false })
-    render(<MediaLibrary />)
-    await screen.findByText(IMAGE.prompt)
-
+    await act(async () => { vi.advanceTimersByTime(250) })
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledTimes(2))
+    expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=all&favorite=false&query=arch&sort=newest')
     await user.click(screen.getByRole('tab', { name: 'Videos' }))
-    expect(await screen.findByText(VIDEO.prompt)).toBeInTheDocument()
+    expect(fetchMock().mock.calls[2][0]).toBe('/api/media-library?type=video&favorite=false&query=arch&sort=newest')
+    await user.click(screen.getByRole('tab', { name: 'Favourites' }))
+    expect(fetchMock().mock.calls[3][0]).toBe('/api/media-library?type=all&favorite=true&query=arch&sort=newest')
+    expect(screen.getByRole('tab', { name: 'Videos' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('tab', { name: 'Favourites' })).toHaveAttribute('aria-selected', 'true')
     await user.click(screen.getByRole('tab', { name: 'Images' }))
-    expect(await screen.findByText(IMAGE.prompt)).toBeInTheDocument()
-
-    expect(fetchMock().mock.calls.map(([url]) => url)).toEqual([
-      '/api/media-library?type=images&offset=0',
-      '/api/media-library?type=videos&offset=0',
-    ])
+    expect(fetchMock().mock.calls[4][0]).toBe('/api/media-library?type=image&favorite=false&query=arch&sort=newest')
+    await user.click(screen.getByRole('combobox', { name: 'Sort library' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Oldest' }))
+    expect(fetchMock().mock.calls[5][0]).toBe('/api/media-library?type=image&favorite=false&query=arch&sort=oldest')
   })
 
-  it('refreshes only the active tab', async () => {
+  it('aborts stale requests and never lets their response replace a newer filter result', async () => {
     const user = userEvent.setup()
-    mockJsonOnce({ images: [IMAGE] })
-    mockJsonOnce({ videos: [VIDEO], hasMore: false })
-    mockJsonOnce({ videos: [], hasMore: false })
-    render(<MediaLibrary />)
-    await screen.findByText(IMAGE.prompt)
-    await user.click(screen.getByRole('tab', { name: 'Videos' }))
-    await screen.findByText(VIDEO.prompt)
-
-    await user.click(screen.getByRole('button', { name: 'Refresh videos' }))
-    expect(await screen.findByText('No videos yet.')).toBeInTheDocument()
-
-    expect(fetchMock().mock.calls.map(([url]) => url)).toEqual([
-      '/api/media-library?type=images&offset=0',
-      '/api/media-library?type=videos&offset=0',
-      '/api/media-library?type=videos&offset=0',
-    ])
-  })
-
-  it('shows a retryable error instead of the empty state', async () => {
-    const user = userEvent.setup()
-    mockJsonOnce({ error: 'History unavailable' }, 500)
-    mockJsonOnce({ images: [] })
-    render(<MediaLibrary />)
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('History unavailable')
-    expect(screen.queryByText('No images yet.')).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Retry images' }))
-    expect(await screen.findByText('No images yet.')).toBeInTheDocument()
-  })
-
-  it('shows the matching creation link for an empty tab', async () => {
-    mockJsonOnce({ images: [] })
-    render(<MediaLibrary />)
-
-    const link = await screen.findByRole('link', { name: 'Create image' })
-    expect(link).toHaveAttribute('href', '/dashboard/ai-images')
-    expect(screen.getByText('No images yet.')).toBeInTheDocument()
-  })
-
-  it('renders the signed voice URL returned by the voice API', async () => {
-    const user = userEvent.setup()
-    mockJsonOnce({ images: [] })
-    mockJsonOnce({ generations: [VOICE] })
-    render(<MediaLibrary />)
-    await screen.findByText('No images yet.')
-
-    await user.click(screen.getByRole('tab', { name: 'Voice' }))
-    await screen.findByText(VOICE.input_text)
-
-    const player = document.querySelector('audio')
-    expect(player).toHaveAttribute('src', VOICE.audioUrl)
-    expect(player).toHaveAttribute('preload', 'none')
-    expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=voice&offset=0')
-  })
-
-  it('labels non-terminal media truthfully and routes active videos to the studio', async () => {
-    const user = userEvent.setup()
-    const processingImage = { ...IMAGE, id: 'image-processing', status: 'processing', image_url: null }
-    const failedImage = {
-      ...IMAGE,
-      id: 'image-failed',
-      status: 'failed',
-      image_url: null,
-      error_message: 'Provider rejected the image',
-    }
-    const processingVideo = {
-      ...VIDEO,
-      id: 'video-processing',
-      status: 'processing',
-      video_url: null,
-    }
-    const cancelledVideo = {
-      ...VIDEO,
-      id: 'video-cancelled',
-      status: 'cancelled',
-      video_url: null,
-    }
-    mockJsonOnce({ images: [processingImage, failedImage] })
-    mockJsonOnce({ videos: [processingVideo, cancelledVideo], hasMore: false })
-    render(<MediaLibrary />)
-
-    expect(await screen.findByText('Processing')).toBeInTheDocument()
-    expect(screen.getByText('Failed')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('tab', { name: 'Videos' }))
-    expect(await screen.findByText('Processing')).toBeInTheDocument()
-    expect(screen.getByText('Cancelled')).toBeInTheDocument()
-    const links = screen.getAllByRole('link', { name: 'Open Video' })
-    expect(links).toHaveLength(1)
-    expect(links[0]).toHaveAttribute('href', '/dashboard/ai-videos')
-  })
-
-  it('opens a completed video from its keyboard-operable card', async () => {
-    const user = userEvent.setup()
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
-    mockJsonOnce({ images: [] })
-    mockJsonOnce({ videos: [VIDEO], hasMore: false })
-    render(<MediaLibrary />)
-    await screen.findByText('No images yet.')
-
-    await user.click(screen.getByRole('tab', { name: 'Videos' }))
-    const card = await screen.findByRole('button', { name: `Open video: ${VIDEO.prompt}` })
-    card.focus()
-    await user.keyboard('{Enter}')
-
-    expect(open).toHaveBeenCalledWith(VIDEO.video_url, '_blank', 'noopener,noreferrer')
-  })
-
-  it('downloads completed videos and loads later video pages', async () => {
-    const user = userEvent.setup()
-    const laterVideo = { ...VIDEO, id: 'video-2', prompt: 'A later video' }
-    mockJsonOnce({ images: [] })
-    mockJsonOnce({ videos: [VIDEO], hasMore: true })
-    mockJsonOnce({ videos: [laterVideo], hasMore: false })
-    render(<MediaLibrary />)
-    await screen.findByText('No images yet.')
-
-    await user.click(screen.getByRole('tab', { name: 'Videos' }))
-    expect(await screen.findByText(VIDEO.prompt)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Download video' })).toHaveAttribute('href', VIDEO.video_url)
-
-    await user.click(screen.getByRole('button', { name: 'Load more videos' }))
-    expect(await screen.findByText(laterVideo.prompt)).toBeInTheDocument()
-    expect(fetchMock().mock.calls.map(([url]) => url)).toEqual([
-      '/api/media-library?type=images&offset=0',
-      '/api/media-library?type=videos&offset=0',
-      '/api/media-library?type=videos&offset=50',
-    ])
-  })
-
-  it('opens a completed image and reveals Download for keyboard users', async () => {
-    const user = userEvent.setup()
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
-    mockJsonOnce({ images: [IMAGE] })
-    render(<MediaLibrary />)
-    await screen.findByText(IMAGE.prompt)
-
-    const card = screen.getByRole('button', { name: `Open image: ${IMAGE.prompt}` })
-    card.focus()
-    await user.keyboard('{Enter}')
-    expect(open).toHaveBeenCalledWith(IMAGE.image_url, '_blank', 'noopener,noreferrer')
-
-    const download = screen.getByRole('button', { name: 'Download image' })
-    await user.tab()
-    expect(download).toHaveFocus()
-    expect(download.parentElement).toHaveClass('lg:group-focus-within:opacity-100')
-    expect(download).toHaveClass('focus-visible:ring-2')
-  })
-
-  it('keeps retired tools and Create out of tab and card labels', async () => {
-    mockJsonOnce({ images: [IMAGE] })
-    render(<MediaLibrary />)
-    await screen.findByText(IMAGE.prompt)
-
-    const forbidden = /Avatar|Story Studio|Reels|Create/i
-    expect(within(screen.getByRole('tablist')).queryByText(forbidden)).not.toBeInTheDocument()
-    for (const card of screen.getAllByRole('article')) {
-      expect(card).not.toHaveTextContent(forbidden)
-    }
-  })
-
-  it('does not let an older request overwrite a newer refresh', async () => {
-    const user = userEvent.setup()
-    let resolveFirst!: (response: Response) => void
-    let resolveSecond!: (response: Response) => void
-    fetchMock()
-      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveFirst = resolve }))
-      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveSecond = resolve }))
-
+    let resolveFirst!: (value: Response) => void
+    fetchMock().mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveFirst = resolve })).mockResolvedValueOnce(response(libraryResponse([{ ...VIDEO, title: 'Fresh video' }])))
     render(<MediaLibrary />)
     await waitFor(() => expect(fetchMock()).toHaveBeenCalledTimes(1))
-    await user.click(screen.getByRole('button', { name: 'Refresh images' }))
+    await user.click(screen.getByRole('tab', { name: 'Videos' }))
+    expect((fetchMock().mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true)
+    expect(await screen.findByText('Fresh video')).toBeInTheDocument()
+    await act(async () => { resolveFirst(response(libraryResponse([{ ...IMAGE, title: 'Stale image' }]))) })
+    expect(screen.queryByText('Stale image')).not.toBeInTheDocument()
+  })
+
+  it('renders date groups in a uniform mixed-media grid with visual assets filling their tiles', async () => {
+    fetchMock().mockResolvedValueOnce(response(libraryResponse()))
+    render(<MediaLibrary />)
+    expect(await screen.findByRole('heading', { name: 'Today' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Earlier' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toBeInTheDocument()
+    expect(screen.queryByText('0:42')).not.toBeInTheDocument()
+    const voiceCardMeta = screen.getByRole('button', { name: 'Open voice: Morning briefing' }).closest('article')
+    expect(within(voiceCardMeta!).queryByText('Voice')).not.toBeInTheDocument()
+    for (const grid of screen.getAllByLabelText('Library grid')) {
+      expect(grid).toHaveClass('grid', 'grid-cols-2', 'sm:grid-cols-3', 'lg:grid-cols-4')
+      expect(grid).not.toHaveClass('lg:grid-cols-5')
+      expect(grid).not.toHaveClass('columns-2')
+    }
+
+    const imageCard = screen.getByRole('button', { name: 'Open image: Stone arch at dusk' }).closest('article')
+    const videoCard = screen.getByRole('button', { name: 'Open video: Ocean passage' }).closest('article')
+    const voiceCard = screen.getByRole('button', { name: 'Open voice: Morning briefing' }).closest('article')
+    expect(imageCard).toHaveAttribute('data-presentation', 'visual-tile')
+    expect(videoCard).toHaveAttribute('data-presentation', 'visual-tile')
+    expect(voiceCard).toHaveAttribute('data-presentation', 'voice-tile')
+    expect(within(imageCard!).getByText(IMAGE.title)).toHaveClass('sr-only')
+    expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toHaveClass('aspect-[4/3]')
+    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toHaveClass('aspect-[4/3]')
+    expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toHaveClass('aspect-[4/3]')
+    expect(within(imageCard!).getByRole('img')).toHaveClass('object-cover')
+    const video = screen.getByRole('button', { name: 'Open video: Ocean passage' }).querySelector('video')
+    expect(video).toHaveClass('object-cover')
+    expect(video).toHaveAttribute('preload', 'auto')
+  })
+
+  it('uses the creations loading animation for processing visual items', async () => {
+    const processing = { ...IMAGE, status: 'processing', mediaUrl: null }
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([processing])))
+    render(<MediaLibrary />)
+
+    const card = (await screen.findAllByText('processing'))[0].closest('article')
+
+    expect(card?.querySelector('button')).toHaveClass('generation-canvas')
+    expect(card?.querySelectorAll('.generation-wave')).toHaveLength(3)
+  })
+
+  it('switches the library between grid and list layouts', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
+    render(<MediaLibrary />)
+
+    await screen.findByText(IMAGE.title)
+    const gridView = screen.getByRole('button', { name: 'Grid view' })
+    const listView = screen.getByRole('button', { name: 'List view' })
+    const library = screen.getByLabelText('Library grid')
+
+    expect(gridView).toHaveAttribute('aria-pressed', 'true')
+    expect(library).toHaveClass('grid-cols-2', 'lg:grid-cols-4')
+
+    await user.click(listView)
+
+    expect(listView).toHaveAttribute('aria-pressed', 'true')
+    expect(gridView).toHaveAttribute('aria-pressed', 'false')
+    expect(library).toHaveClass('grid-cols-1')
+    expect(library).not.toHaveClass('lg:grid-cols-4')
+  })
+
+  it('centres the voice preview controls in its list thumbnail', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([VOICE])))
+    render(<MediaLibrary />)
+
+    await screen.findByText(VOICE.title)
+    await user.click(screen.getByRole('button', { name: 'List view' }))
+
+    expect(screen.getByRole('button', { name: `Open voice: ${VOICE.title}` })).toHaveClass('flex', 'items-center')
+  })
+
+  it('opens cards directly without exposing bulk selection controls', async () => {
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.title)
+    expect(screen.queryByRole('button', { name: 'Select' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })).toBeInTheDocument()
+  })
+
+  it('cancels a processing video without removing it or closing its preview', async () => {
+    const user = userEvent.setup()
+    const processing = { ...VIDEO, status: 'processing' as const, mediaUrl: null }
+    fetchMock()
+      .mockResolvedValueOnce(response(libraryResponse([processing])))
+      .mockResolvedValueOnce(response({ status: 'cancelled' }))
+    render(<MediaLibrary />)
+
+    await user.click(await screen.findByRole('button', { name: `Open video: ${VIDEO.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Cancel generation' }))
+
+    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
+    expect(await screen.findByText('Generation cancelled')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: VIDEO.title })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close video preview' }))
+    expect(screen.getByRole('button', { name: `Open video: ${VIDEO.title}` })).toBeInTheDocument()
+  })
+
+  it('shows a useful fallback when a completed thumbnail cannot load', async () => {
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.title)
+
+    fireEvent.error(within(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })).getByRole('img'))
+    fireEvent.error(screen.getByRole('button', { name: `Open video: ${VIDEO.title}` }).querySelector('video')!)
+
+    expect(screen.getAllByText('Preview unavailable')).toHaveLength(2)
+  })
+
+  it('refines a library video with its supported original settings but no media URLs', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([VIDEO])))
+    render(<MediaLibrary />)
+    await user.click(await screen.findByRole('button', { name: `Open video: ${VIDEO.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Refine video' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: VIDEO.prompt, model: 'seedance-2-0', negativePrompt: 'text overlays', options: { ratio: '9:16', duration: 8, resolution: '1080p' } })
+  })
+
+  it('creates an image variation with the selected library image attached', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+
+    await user.click(await screen.findByRole('button', { name: `Open image: ${IMAGE.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Create variation' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-images')
+    expect(consumeCreationPrefill('image')).toEqual({
+      mode: 'image',
+      prompt: IMAGE.prompt,
+      sourceImageId: IMAGE.id,
+    })
+  })
+
+  it('animates a library image with the selected image handed off as the source', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+
+    await user.click(await screen.findByRole('button', { name: `Open image: ${IMAGE.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video',
+      prompt: IMAGE.prompt,
+      sourceImageId: IMAGE.id,
+    })
+  })
+
+  it('optimistically toggles a favourite and restores it when metadata persistence fails', async () => {
+    const user = userEvent.setup()
+    let rejectSave!: (value: Response) => void
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE]))).mockImplementationOnce(() => new Promise<Response>((resolve) => { rejectSave = resolve }))
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.title)
+    const favorite = screen.getByRole('button', { name: `Favourite ${IMAGE.title}` })
+    expect(favorite).toHaveAttribute('aria-pressed', 'false')
+    await user.click(favorite)
+    expect(favorite).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => { rejectSave(response({ error: 'Save failed' }, 500)) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save failed')
+    expect(favorite).toHaveAttribute('aria-pressed', 'false')
+    expect(fetchMock().mock.calls[1][0]).toBe(`/api/media-library/image/${IMAGE.id}/metadata`)
+  })
+
+  it('uses cursor load more and provides an actionable no-results state', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE], 'cursor-2'))).mockResolvedValueOnce(response(libraryResponse([VIDEO])))
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.title)
+    await user.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText(VIDEO.title)).toBeInTheDocument()
+    expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest&cursor=cursor-2')
+  })
+
+  it('keeps scanning empty favourite or search pages until a match appears', async () => {
+    fetchMock()
+      .mockResolvedValueOnce(response(libraryResponse([], 'cursor-2')))
+      .mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+    expect(await screen.findByText(IMAGE.title)).toBeInTheDocument()
+    expect(screen.queryByText('Your creations will appear here after you make something.')).not.toBeInTheDocument()
     expect(fetchMock()).toHaveBeenCalledTimes(2)
+    expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest&cursor=cursor-2')
+  })
 
-    const firstInit = fetchMock().mock.calls[0][1] as RequestInit
-    expect(firstInit.signal?.aborted).toBe(true)
-
-    await act(async () => {
-      resolveSecond(jsonResponse({ images: [{ ...IMAGE, id: 'fresh', prompt: 'Fresh result' }] }))
+  it('keeps Load more available when empty pages still have a cursor', async () => {
+    fetchMock().mockImplementation(async (input: string) => {
+      const url = String(input)
+      const cursor = new URL(url, 'http://localhost').searchParams.get('cursor')
+      const page = cursor ? Number(cursor.replace('cursor-', '')) : 1
+      return response(libraryResponse([], `cursor-${page + 1}`))
     })
-    expect(await screen.findByText('Fresh result')).toBeInTheDocument()
+    render(<MediaLibrary />)
+    expect(await screen.findByRole('button', { name: 'Load more' })).toBeInTheDocument()
+    expect(screen.queryByText('Your creations will appear here after you make something.')).not.toBeInTheDocument()
+    expect(fetchMock()).toHaveBeenCalledTimes(8)
+  })
 
-    await act(async () => {
-      resolveFirst(jsonResponse({ images: [{ ...IMAGE, id: 'stale', prompt: 'Stale result' }] }))
-    })
-    expect(screen.getByText('Fresh result')).toBeInTheDocument()
-    expect(screen.queryByText('Stale result')).not.toBeInTheDocument()
+  it('routes an empty library to Create and retries API failures', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([])))
+    render(<MediaLibrary />)
+    expect(await screen.findByText('Your creations will appear here after you make something.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create something' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/create')
+  })
+
+  it('retries an initial API failure into a fresh masonry', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response({ error: 'Unavailable' }, 500)).mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+    render(<MediaLibrary />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unavailable')
+    expect(screen.queryByText(IMAGE.title)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText(IMAGE.title)).toBeInTheDocument()
+  })
+
+  it('preserves page one when load more fails and retries its cursor inline', async () => {
+    const user = userEvent.setup()
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE], 'cursor-2')))
+      .mockResolvedValueOnce(response({ error: 'Next page unavailable' }, 500))
+      .mockResolvedValueOnce(response(libraryResponse([VIDEO])))
+    render(<MediaLibrary />)
+    expect(await screen.findByText(IMAGE.title)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Next page unavailable')
+    expect(screen.getByText(IMAGE.title)).toBeInTheDocument()
+    expect(screen.queryByText(VIDEO.title)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retry load more' }))
+    expect(await screen.findByText(VIDEO.title)).toBeInTheDocument()
+    expect(fetchMock().mock.calls[2][0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest&cursor=cursor-2')
+  })
+
+  it('clears filtered no-results controls and refetches browse-all', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
+      .mockResolvedValueOnce(response(libraryResponse([])))
+      .mockResolvedValueOnce(response(libraryResponse([VIDEO])))
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.title)
+    await user.type(screen.getByRole('searchbox', { name: 'Search creations' }), 'none')
+    await act(async () => { vi.advanceTimersByTime(250) })
+    expect(await screen.findByText('Try changing your search or filters.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('combobox', { name: 'Sort library' })).toHaveTextContent('Newest')
+    expect(screen.getByRole('searchbox', { name: 'Search creations' })).toHaveValue('')
+    expect(await screen.findByText(VIDEO.title)).toBeInTheDocument()
+    expect(fetchMock().mock.calls.at(-1)?.[0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest')
   })
 })

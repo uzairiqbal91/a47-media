@@ -12,12 +12,13 @@ import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceRe
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
+import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
+import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -40,14 +41,8 @@ const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
 // into serverless memory, so an unbounded array is a memory/latency amplifier — cap it before charge.
 const GEMINI_MAX_REFERENCE_IMAGES = 4
 
-// Validate frame URLs point to the authenticated user's own Supabase uploads
-const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
-
 function isValidFrameUrl(url: string | undefined, userId: string): boolean {
-  if (!url) return true
-  // Allow user's own Supabase uploads (normal path) OR BytePlus CDN URLs only (swap-frame CDN immediate serve)
-  // Note: isBytePlusCdnHost excludes Supabase hostname to prevent cross-user access via other users' upload paths
-  return isOwnSupabaseUpload(url, userId) || isBytePlusCdnHost(url)
+  return !url || isOwnSupabaseUpload(url, userId)
 }
 // isOwnSupabaseUpload (strict, parse-based ownership guard for Gemini inputs) now lives in
 // '@/lib/ai/upload-url-guard' so its bypass-defense is independently unit-testable.
@@ -121,7 +116,7 @@ async function cleanupStaleJobs(
   )
 }
 
-// GET /api/ai-videos — list user's videos (newest first) + available concurrent slots
+// GET /api/ai-videos — list the user's paginated videos + available concurrent slots
 export async function GET(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -129,6 +124,7 @@ export async function GET(request: NextRequest) {
 
   const PAGE_SIZE = 50
   const offset = Math.max(0, parseInt(request.nextUrl.searchParams.get('offset') ?? '0', 10) || 0)
+  const sort = request.nextUrl.searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest'
 
   const [{ data, error, count: totalCount }, { count: activeCount }] = await Promise.all([
     supabase
@@ -139,7 +135,8 @@ export async function GET(request: NextRequest) {
       // NULL legacy rows AND any future non-story-studio source — i.e. source
       // IS DISTINCT FROM 'story-studio', not NULL-only.
       .or('source.is.null,source.neq.story-studio')
-      .order('created_at', { ascending: false })
+      .neq('status', 'failed')
+      .order('created_at', { ascending: sort === 'oldest' })
       .range(offset, offset + PAGE_SIZE - 1),
     supabase
       .from('ai_video_generations')
@@ -150,12 +147,26 @@ export async function GET(request: NextRequest) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 
+  const videoRows = (data ?? []) as AiVideoGeneration[]
+  const videoIds = videoRows.map(video => video.id)
+  const { data: metadataRows } = videoIds.length
+    ? await (supabase.from('media_asset_metadata' as never) as any)
+      .select('generation_id,display_name,is_favorite')
+      .eq('publisher_id', user.id)
+      .eq('media_type', 'video')
+      .in('generation_id', videoIds)
+    : { data: [] }
+
   const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
   const availableSlots = Math.max(0, maxConcurrent - (activeCount ?? 0))
 
   // Strip internal fields from client response
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const videos = (data ?? []).map(({ account_index, provider, ...rest }: Record<string, unknown>) => rest)
+  const videos = mergeAiVideoMetadata(videoRows, (metadataRows ?? []) as AiVideoMetadataRow[])
+    .map(video => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { account_index, provider, ...rest } = video as AiVideoGeneration & { account_index?: number; provider?: string }
+      return rest
+    })
 
   const hasMore = (totalCount ?? 0) > offset + PAGE_SIZE
 
@@ -260,33 +271,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
     }
 
-    // Verify CDN frame URLs are still reachable (they expire after ~24h)
-    // Only check non-Supabase URLs (CDN URLs from swap-frame immediate serve)
-    const cdnChecks = (['firstFrameUrl', 'lastFrameUrl'] as const).map(async (label) => {
-      const url = label === 'firstFrameUrl' ? firstFrameUrl : lastFrameUrl
-      if (!url || url.startsWith(FRAME_URL_PREFIX)) return null
-      try {
-        const check = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5_000) })
-        if (!check.ok) {
-          return { label, reason: 'expired' as const }
-        }
-      } catch {
-        return { label, reason: 'unreachable' as const }
-      }
-      return null
-    })
-    const cdnResults = await Promise.all(cdnChecks)
-    const cdnFailures = cdnResults.filter((r): r is NonNullable<typeof r> => r !== null)
-    if (cdnFailures.length > 0) {
-      const parts = cdnFailures.map(f => {
-        const name = f.label === 'firstFrameUrl' ? 'first' : 'last'
-        return f.reason === 'expired'
-          ? `The ${name} frame image has expired`
-          : `The ${name} frame image is unreachable`
-      })
-      const msg = `${parts.join(' and ')}. Please regenerate using Swap Frame.`
-      return NextResponse.json({ error: msg }, { status: 410 })
-    }
   }
 
   // Validate Seedance 2.0 multimodal references. This runs HERE — above `createServiceClient()`
@@ -414,8 +398,7 @@ export async function POST(req: NextRequest) {
   }
 
   // Validate Kling frames + reference images — user's own Supabase uploads only, before any
-  // charge. Strict own-uploads (no BytePlus-CDN exception — that exists for swap-frame, a
-  // Seedance-only surface). Capability gating is config-flag driven (R12): supportsFirstLastFrame
+  // charge. Capability gating is config-flag driven (R12): supportsFirstLastFrame
   // and supportsReferenceImages/maxReferenceImages come off the registry entry, never model-ID
   // string comparisons.
   const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
@@ -622,6 +605,28 @@ export async function POST(req: NextRequest) {
   // Upfront credit deduction
   const modelLabel = AI_VIDEO_MODELS[model].label
   const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} credits`
+  const { data: mediaRequest, error: mediaRequestError } = await serviceClient
+    .from('media_generation_requests')
+    .insert({
+      publisher_id: user.id,
+      kind: 'video',
+      prompt: prompt.trim(),
+      negative_prompt: negativePromptStr?.trim() || null,
+      settings: {
+        model,
+        modelLabel,
+        provider,
+        duration,
+        resolution,
+        quantity,
+      },
+    })
+    .select('id')
+    .single()
+  if (mediaRequestError || !mediaRequest) {
+    console.error('[ai-videos] Request record creation failed:', mediaRequestError)
+    return NextResponse.json({ error: 'Failed to prepare video generation' }, { status: 500 })
+  }
   // supabase-js .rpc() resolves with { error } on a Postgres RAISE EXCEPTION — it does NOT
   // throw — so a try/catch here would be dead code and let an insufficient-credits deduct
   // fall through to a free render. Inspect { error } explicitly.
@@ -629,6 +634,7 @@ export async function POST(req: NextRequest) {
     p_publisher_id: user.id,
     p_amount: totalCost,
     p_description: description,
+    p_media_request_id: mediaRequest.id,
   })
   if (deductErr) {
     if (deductErr.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
@@ -727,10 +733,9 @@ export async function POST(req: NextRequest) {
             motionVideoUrl: safeOptions.motionVideoUrl as string,
             motionImageUrl: safeOptions.motionImageUrl as string,
             characterOrientation: safeOptions.characterOrientation as 'video' | 'image',
-            // The reference clip's length, persisted so the lightbox can explain a short
-            // follow ("8s of your 30s reference"). VideoGeneratorForm sends it and
-            // VideoLightbox reads options.motionVideoDurationSec — without this spread the
-            // round-trip is broken and that explainer can never render. Display-only: it is
+            // The reference clip's length is persisted for display and reuse.
+            // VideoGeneratorForm sends it; without this spread the round-trip is broken.
+            // Display-only: it is
             // never used for billing, which reconciles from the provider-reported output.
             ...(typeof safeOptions.motionVideoDurationSec === 'number'
               && safeOptions.motionVideoDurationSec > 0
@@ -801,6 +806,7 @@ export async function POST(req: NextRequest) {
     options: providerOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    media_request_id: mediaRequest.id,
     ...(seedance25Tier && {
       billing_input_tier: seedance25Tier,
       billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
@@ -819,6 +825,7 @@ export async function POST(req: NextRequest) {
         p_publisher_id: user.id,
         p_amount: totalCost,
         p_description: `AI Video refund — batch insert failed — ${totalCost} credits`,
+        p_media_request_id: mediaRequest.id,
       })
       if (refundErrResult) {
         console.error('[ai-videos] batch refund failed:', refundErrResult)

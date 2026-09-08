@@ -8,19 +8,13 @@ import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
-import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
+import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { refToken } from '@/lib/ai/seedance-prompt-kit'
 
 export const maxDuration = 60
 
-// Validate frame/reference URLs point to the user's own Supabase uploads.
-// Also accept BytePlus CDN URLs so swap-frame CDN-immediate-serve output
-// (which isn't yet re-uploaded to Supabase) can flow into the enhance step.
-const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
-
 function isValidImageUrl(url: string | undefined, userId: string): boolean {
-  if (!url) return true
-  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isBytePlusCdnHost(url)
+  return !url || isOwnSupabaseUpload(url, userId)
 }
 
 function buildWanEnhanceSystemPrompt(model: string, charLimit: number): string {
