@@ -158,3 +158,96 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
   })
 
 })
+
+/**
+ * ENG-578 — the same class of failure as ENG-193 above, one tool along, found in production.
+ *
+ * `research_topic`'s checkpoints are `.strict()`, and ENG-568 taught BOTH durable operations to emit
+ * `unverifiedReason` without declaring it on either schema. `.strict()` does not strip an undeclared
+ * key — it rejects the whole checkpoint as `INVALID_HANDLER_RESULT`, which fails an operation whose
+ * real work already succeeded and was already paid for. The next claim against that effect then
+ * returns `terminal_failure` and the turn dies with `EFFECT_TERMINAL`.
+ *
+ * It fired only on a social-only cited set, which is why it looked intermittent — and why the case
+ * it broke is exactly the one ENG-568 exists to serve: a piece sourced to a pasted video. Measured
+ * in production 2026-09-08: the `news` row was written at 22:33:48.15 and the operation was marked
+ * failed 250ms later.
+ *
+ * ⚠ These fixtures are COPIED from the real returns in `handlers/content.ts` (`research` builds one
+ * at the end of `capabilities.research`; `persistArticle` returns `checkpoint`). Recall them and
+ * this guard goes blind the same way ENG-549 round 5 describes.
+ */
+describe('research_topic checkpoint contracts vs real handler returns', () => {
+  const schemas = TOOL_OPERATION_CHECKPOINT_SCHEMAS.research_topic
+
+  const RESEARCH_RETURN = {
+    articleId: '382db1fa-33ee-4460-ae70-a717dcb059a8',
+    sourceIds: ['https://www.instagram.com/p/Dc-80U3DBoN/'],
+    researchPosture: 'current_news',
+    recency: {
+      requested_days: 7,
+      effective_days: 7,
+      widened: false,
+      newest_source_date: null,
+      posture: 'current_news',
+      forced_news: false,
+    },
+    sourceQuality: {
+      dropped_count: 0,
+      reasons: [],
+      refill_ran: false,
+      refill_skipped_no_budget: false,
+      final_searched_count: 0,
+    },
+    searchFillTarget: 4,
+  }
+
+  it('accepts the research return for a SOCIAL-ONLY set, which carries unverifiedReason', () => {
+    const parsed = schemas.research!.safeParse({
+      ...RESEARCH_RETURN,
+      unverifiedReason: 'social_only',
+    })
+    expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true)
+    // Declared, therefore KEPT — `persist_article` reads it back out of this checkpoint, so a strip
+    // here would lose the operator's only warning that the piece cannot be published.
+    expect(parsed.data).toMatchObject({ unverifiedReason: 'social_only' })
+  })
+
+  it('accepts the research return for a corroborated set, which carries none', () => {
+    const parsed = schemas.research!.safeParse(RESEARCH_RETURN)
+    expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true)
+    expect(parsed.data).not.toHaveProperty('unverifiedReason')
+  })
+
+  it('accepts the persist_article return with and without the reason', () => {
+    const base = { articleId: RESEARCH_RETURN.articleId, researchPosture: 'current_news' }
+    expect(schemas.persist_article!.safeParse(base).success).toBe(true)
+    const withReason = schemas.persist_article!.safeParse({
+      ...base,
+      unverifiedReason: 'social_only',
+    })
+    expect(withReason.success, JSON.stringify(withReason.error?.issues)).toBe(true)
+    expect(withReason.data).toMatchObject({ unverifiedReason: 'social_only' })
+  })
+
+  /**
+   * The reason the field is a bounded string rather than `z.enum(['social_only'])`: an enum would
+   * make the next reason anyone adds an undeclared VALUE, and a `.strict()` parse would reject it
+   * exactly as it rejected the undeclared KEY — the same production failure, one release later.
+   */
+  it('accepts a reason it has never seen, rather than failing the paid operation', () => {
+    const parsed = schemas.research!.safeParse({
+      ...RESEARCH_RETURN,
+      unverifiedReason: 'some_reason_added_after_this_test_was_written',
+    })
+    expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true)
+  })
+
+  it('still accepts a legacy checkpoint recorded before the field existed', () => {
+    const parsed = schemas.research!.safeParse({
+      articleId: RESEARCH_RETURN.articleId,
+      sourceIds: RESEARCH_RETURN.sourceIds,
+    })
+    expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true)
+  })
+})

@@ -1097,6 +1097,16 @@ export function createContentEffectHandlers(
           searchFillTarget: typeof research.searchFillTarget === 'number'
             ? research.searchFillTarget
             : undefined,
+          // ENG-578 — THREADED, not re-derived. `persistArticle` already knew how to emit
+          // `unverified_reason` (ENG-568) and was never handed one on this path: the field was
+          // written onto the `research` checkpoint and then simply not read back out here, so the
+          // durable runtime — the one that serves live chat — still told nobody that a piece cannot
+          // be published. Optional on the way through for the same reason `recency` is: a checkpoint
+          // written before the field existed must still persist its article rather than throw.
+          unverifiedReason: typeof research.unverifiedReason === 'string'
+            && research.unverifiedReason.trim().length > 0
+            ? research.unverifiedReason
+            : undefined,
           client,
           context,
         })
