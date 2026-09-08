@@ -305,35 +305,27 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
   }, [feedRefreshKey])
 
-  // ENG-121 — close the opened piece whenever the SCOPED conversation changes. `openId` short-circuits
-  // the whole render below (the `if (openId)` early return), so without this a New Chat or a
-  // history-dropdown switch left the previous conversation's piece painted over an already-empty feed.
+  // ENG-121 — close the opened piece whenever the chat this feed is attached to changes.
+  // `openId` short-circuits the whole render below, so without this a New Chat or a history
+  // switch left the previous conversation's piece painted over the feed.
   //
-  // Deps are [conversationId] ONLY, and `feedRefreshKey` is deliberately ABSENT — that omission IS the
-  // R4 guarantee: a colleague's or a cron's INSERT bumps the refresh key many times a session, and each
-  // bump must leave a reader's open detail exactly where it was. Adding the key here "for consistency"
-  // silently turns every live arrival into a panel that slams shut (the R4 test fails if you do).
+  // Chat+Feed passes `pinConversationId` (ENG-497). The leftover `conversationId` FILTER still
+  // exists for tests. Production identity is pin when it is passed, otherwise the filter.
+  // `feedRefreshKey` is deliberately ABSENT — a colleague INSERT must not slam the panel shut.
   //
-  // In the Content Library tab the prop is omitted entirely, so `conversationId` is `undefined` and
-  // never changes: this fires once at mount against an already-null `openId` — a no-op (R3).
+  // Content Library omits both props, so the key stays `undefined` and this is a no-op (R3).
   //
-  // ENG-439 U17 — the MOUNT run is now skipped, and that is load-bearing. The comment above relied
-  // on this firing once at mount against an already-null `openId`, which was a no-op while `openId`
-  // was state. Read from the URL it is not: a deep link naming a piece would be cleared by this
-  // effect before the panel ever rendered.
-  // Seeded with the CURRENT value rather than a `false` "have I run yet" flag. StrictMode re-runs
-  // this effect on the same instance in dev, so a boolean flag is already true on the second setup
-  // and clears a deep-linked `?piece=` before it renders — a dev-only bug that reads as a real one.
-  // Comparing the value instead is idempotent however many times the effect runs.
-  const lastConversationId = useRef(conversationId)
+  // ENG-439 U17 — the MOUNT run is skipped. Seeded with the CURRENT value rather than a "have I
+  // run yet" flag, because StrictMode would otherwise clear a deep-linked `?piece=` in dev.
+  const feedConversationKey = pinConversationId !== undefined ? pinConversationId : conversationId
+  const lastFeedConversationKey = useRef(feedConversationKey)
   useEffect(() => {
-    if (lastConversationId.current === conversationId) return
-    lastConversationId.current = conversationId
+    if (lastFeedConversationKey.current === feedConversationKey) return
+    lastFeedConversationKey.current = feedConversationKey
     setOpenId(null)
-    // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object, and
-    // including it would fire this reset on every navigation rather than on a conversation change.
+    // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId])
+  }, [feedConversationKey])
 
   const loadMore = useCallback(async () => {
     // IntersectionObserver can fire again before the loading state has rendered. The ref closes

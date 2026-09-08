@@ -134,6 +134,25 @@ describe('changing conversation still closes the open piece (ENG-121)', () => {
 
     await waitFor(() => expect(routerMockState.params.get(OPEN_PIECE_PARAM)).toBeNull())
   })
+
+  it('clears it when the pinned chat is cleared (New Chat on Chat+Feed)', async () => {
+    const { rerender } = render(
+      <WorkspaceProvider workspace={{ id: 'ws-1', name: 'Acme' } as never} stats={null} isStaffViewer={false}>
+        <ContentFeed statusFilter="all" formatFilter="all" pinConversationId="conv-a" />
+      </WorkspaceProvider>,
+    )
+    await waitFor(() => expect(screen.getByText('A piece to open')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('A piece to open'))
+    await waitFor(() => expect(routerMockState.params.get(OPEN_PIECE_PARAM)).toBe('co-1'))
+
+    rerender(
+      <WorkspaceProvider workspace={{ id: 'ws-1', name: 'Acme' } as never} stats={null} isStaffViewer={false}>
+        <ContentFeed statusFilter="all" formatFilter="all" pinConversationId={null} />
+      </WorkspaceProvider>,
+    )
+
+    await waitFor(() => expect(routerMockState.params.get(OPEN_PIECE_PARAM)).toBeNull())
+  })
 })
 
 describe('the address helper', () => {

@@ -137,12 +137,12 @@ afterEach(() => {
 })
 
 /**
- * The real production wiring: ChatPanel and ContentFeed share one WorkspaceProvider, and the feed is
- * scoped to whatever conversation the chat has open — the same shape as `w/[workspaceId]/page.tsx`.
+ * The real production wiring: ChatPanel and ContentFeed share one WorkspaceProvider, and the feed
+ * pins the open chat's pieces (ENG-497) — the same shape as `w/[workspaceId]/page.tsx`.
  */
 function ScopedFeed() {
   const { activeConversationId } = useWorkspace()
-  return <ContentFeed statusFilter="all" formatFilter="all" conversationId={activeConversationId} />
+  return <ContentFeed statusFilter="all" formatFilter="all" pinConversationId={activeConversationId} />
 }
 
 function renderWorkspace() {
@@ -205,7 +205,7 @@ describe('chat switcher — archive (R14/R15)', () => {
     await waitFor(() => expect(postsTo('/archive')).toHaveLength(1))
     // The chat reset to a fresh, empty session…
     expect(await screen.findByText(/Find trending articles about/)).toBeInTheDocument()
-    // …and the right panel cleared, because conversationId → null tripped U1's reset.
+    // …and the right panel cleared, because pinConversationId → null tripped ENG-121's reset.
     await waitFor(() => expect(screen.queryByText('Back to feed')).toBeNull())
   })
 
