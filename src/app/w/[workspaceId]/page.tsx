@@ -44,8 +44,7 @@ export default function WorkspaceChatFeedPage() {
       <ContentFeed
         statusFilter={statusFilter}
         formatFilter={formatFilter}
-        // ENG-497 — the feed stays workspace-wide (that is the fix); the open chat's pieces are
-        // marked and sorted to the top so switching chats no longer reads as content vanishing.
+        // ENG-497 — workspace-wide, grouped under "From this chat" vs the rest. Not a filter.
         pinConversationId={activeConversationId}
       />
     </div>

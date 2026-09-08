@@ -121,8 +121,9 @@ describe('ENG-497 — marking the open chat’s pieces in a workspace-wide feed'
     renderFeed(OPEN_CHAT)
     await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
 
-    // One badge, not three — an item with no conversation at all must not match a null pin.
-    expect(screen.getAllByText('From this chat')).toHaveLength(1)
+    // One card badge, not three. The section heading also says "From this chat"; the badge is the
+    // span on the card. An item with no conversation at all must not match a null pin.
+    expect(screen.getAllByText('From this chat').filter((el) => el.tagName === 'SPAN')).toHaveLength(1)
     // The guarantee this ticket exists for: nothing was hidden.
     expect(screen.getByText('Made by another chat')).toBeInTheDocument()
     expect(screen.getByText('Made by an automation')).toBeInTheDocument()
@@ -133,7 +134,7 @@ describe('ENG-497 — marking the open chat’s pieces in a workspace-wide feed'
     renderFeed(OPEN_CHAT, 'grid')
     await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
 
-    expect(screen.getAllByText('From this chat')).toHaveLength(1)
+    expect(screen.getAllByText('From this chat').filter((el) => el.tagName === 'SPAN')).toHaveLength(1)
     expect(renderedOrder()[0]).toBe('Made by the open chat')
   })
 
@@ -142,11 +143,27 @@ describe('ENG-497 — marking the open chat’s pieces in a workspace-wide feed'
     await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
 
     expect(screen.queryByText('From this chat')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /from this chat/i })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: /from other chats and automations/i }),
+    ).not.toBeInTheDocument()
     // Untouched server order — the library sorts by date, and nothing here should change that.
     expect(renderedOrder()).toEqual([
       'Made by another chat',
       'Made by an automation',
       'Made by the open chat',
     ])
+  })
+
+  it('groups the open chat’s pieces under a heading and leaves the rest visible under another', async () => {
+    renderFeed(OPEN_CHAT)
+    await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
+
+    expect(screen.getByRole('heading', { name: /from this chat/i })).toHaveTextContent('1')
+    expect(
+      screen.getByRole('heading', { name: /from other chats and automations/i }),
+    ).toHaveTextContent('2')
+    expect(screen.getByText('Made by another chat')).toBeInTheDocument()
+    expect(screen.getByText('Made by an automation')).toBeInTheDocument()
   })
 })

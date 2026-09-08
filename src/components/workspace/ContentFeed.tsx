@@ -29,12 +29,10 @@ interface ContentFeedProps {
    */
   conversationId?: string | null
   /**
-   * ENG-497 — the chat open beside this feed. Its pieces sort to the top and carry a "From this
-   * chat" badge; everything else in the workspace still shows, in order, below them.
+   * ENG-497 — the chat open beside this feed. Its pieces group under "From this chat" at the top;
+   * everything else stays visible under a second heading. Nothing is hidden.
    *
-   * Deliberately NOT `conversationId`. That prop FILTERS, and filtering is the bug this ticket is
-   * about: the panel promised workspace scope and showed one session, so switching chats read as
-   * content disappearing. This prop only reorders and labels — nothing is hidden by it.
+   * Deliberately NOT `conversationId`. That prop FILTERS, and filtering is the original bug.
    */
   pinConversationId?: string | null
   /** 'list' = vertical rows (default); 'grid' = a multi-column card grid (Content Library toggle). */
@@ -95,6 +93,30 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  * imported by both sides (review round 3, finding 3).
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
+
+function partitionPinnedFeedItems(
+  items: FeedItem[],
+  pinConversationId: string | null | undefined,
+): { mine: FeedItem[]; rest: FeedItem[]; grouped: boolean } {
+  if (!pinConversationId) return { mine: [], rest: items, grouped: false }
+  const mine: FeedItem[] = []
+  const rest: FeedItem[] = []
+  for (const item of items) {
+    (item.conversationId === pinConversationId ? mine : rest).push(item)
+  }
+  return { mine, rest, grouped: true }
+}
+
+function FeedGroupHeading({ label, count }: { label: string; count: number }) {
+  return (
+    <h4 className="font-display text-xs font-semibold text-foreground mb-2">
+      {label}
+      <span className="ml-1.5 font-sans font-medium text-muted-foreground tabular-nums">
+        {count}
+      </span>
+    </h4>
+  )
+}
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
@@ -348,24 +370,18 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [nextCursor, fetchFeed])
 
   /**
-   * ENG-497 — this chat's pieces first, then the rest of the workspace in the order the server sent.
+   * ENG-497 — partition, never filter. Chat+Feed groups the open chat's pieces under their own
+   * heading and leaves everything else visible under a second heading. Content Library passes no
+   * pin, so `grouped` is false and the list stays a flat date order.
    *
-   * Reorder, never filter. A stable sort over the loaded list is enough because the feed is
-   * newest-first and refetches page 1 whenever a turn ends, so a piece the open chat just produced
-   * is at the top of page 1 already. The one case this does not reach is an OLD chat in a busy
-   * workspace, whose pieces sit on a later page: they get the badge and the pin when that page
-   * loads, not before. Fixing that properly needs a server-side pin, which is a bigger change than
-   * the ordering it would buy.
+   * A stable partition of the loaded page is enough: the feed is newest-first and refetches page 1
+   * whenever a turn ends. An old chat whose pieces sit on a later page joins the "this chat" group
+   * when that page loads, not before.
    */
-  const orderedItems = useMemo(() => {
-    if (!pinConversationId) return items
-    const mine: FeedItem[] = []
-    const rest: FeedItem[] = []
-    for (const item of items) {
-      (item.conversationId === pinConversationId ? mine : rest).push(item)
-    }
-    return mine.length ? [...mine, ...rest] : items
-  }, [items, pinConversationId])
+  const { mine, rest, grouped } = useMemo(
+    () => partitionPinnedFeedItems(items, pinConversationId),
+    [items, pinConversationId],
+  )
 
   // Infinite scroll via IntersectionObserver (replaces scroll event listener)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -1162,6 +1178,33 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     </>
   )
 
+  const listClass =
+    viewMode === 'grid'
+      ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3'
+      : 'space-y-3'
+
+  const renderCards = (list: FeedItem[]) => (
+    <div className={listClass}>
+      {list.map((item) => (
+        <ContentFeedItem
+          key={item.id}
+          item={item}
+          workspaceId={workspace.id}
+          fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
+          regulated={regulated}
+          onApprove={handleApprove}
+          onReject={handleReject}
+          onPublish={handlePublish}
+          onOpen={setOpenId}
+          isActioning={actioningId === item.id}
+          variant={viewMode}
+          onRetryGraphic={handleRetryGraphic}
+          isRetryingGraphic={retryingGraphicIds.has(item.id)}
+        />
+      ))}
+    </div>
+  )
+
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
@@ -1247,31 +1290,24 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           </div>
         )}
 
-        <div
-          className={
-            viewMode === 'grid'
-              ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3'
-              : 'space-y-3'
-          }
-        >
-          {orderedItems.map((item) => (
-            <ContentFeedItem
-              key={item.id}
-              item={item}
-              workspaceId={workspace.id}
-              fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
-              regulated={regulated}
-              onApprove={handleApprove}
-              onReject={handleReject}
-              onPublish={handlePublish}
-              onOpen={setOpenId}
-              isActioning={actioningId === item.id}
-              variant={viewMode}
-              onRetryGraphic={handleRetryGraphic}
-              isRetryingGraphic={retryingGraphicIds.has(item.id)}
-            />
-          ))}
-        </div>
+        {grouped ? (
+          <div className="space-y-6">
+            {mine.length > 0 && (
+              <section aria-label={`From this chat, ${mine.length}`}>
+                <FeedGroupHeading label="From this chat" count={mine.length} />
+                {renderCards(mine)}
+              </section>
+            )}
+            {rest.length > 0 && (
+              <section aria-label={`From other chats and automations, ${rest.length}`}>
+                <FeedGroupHeading label="From other chats and automations" count={rest.length} />
+                {renderCards(rest)}
+              </section>
+            )}
+          </div>
+        ) : (
+          renderCards(rest)
+        )}
 
         {loadingMore && (
           <div className="flex justify-center py-4">
