@@ -1,11 +1,7 @@
 /**
- * ENG-497 — the workspace feed shows every chat's output, which is the fix. This is the other half
- * of it: with five sessions' pieces in one list, the operator has to be able to see which ones the
- * chat in front of them just made.
- *
- * The rule under test is REORDER AND LABEL, NEVER FILTER. Filtering is the original bug — the panel
- * promised workspace scope, showed one session, and switching chats read as content disappearing.
- * So every test here asserts the other chats' pieces are still on screen.
+ * ENG-497 — REORDER AND LABEL, NEVER FILTER. Filtering is the original bug: the panel promised
+ * workspace scope, showed one session, and switching chats read as content disappearing. Every
+ * test here asserts the other chats' pieces are still on screen.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
@@ -62,9 +58,8 @@ function feedItem(over: Record<string, unknown>) {
 }
 
 /**
- * Newest first, exactly as the server sends it — and the piece from the open chat is the OLDEST,
- * so ordinary date ordering would bury it. That is the whole point: reopening a chat must not mean
- * hunting for what it made.
+ * Newest first, as the server sends it. The open chat's piece is the oldest, so date order would
+ * bury it — reordering is the point of the pin.
  */
 const PAGE = [
   feedItem({ id: 'co-newest', title: 'Made by another chat', conversationId: 'conv-other', createdAt: '2026-07-24T00:00:00Z' }),
@@ -101,7 +96,6 @@ function renderFeed(pinConversationId?: string, viewMode: 'list' | 'grid' = 'lis
   )
 }
 
-/** Card titles in the order they appear in the DOM. */
 const renderedOrder = () =>
   screen.getAllByText(/^Made by /).map((node) => node.textContent)
 
@@ -121,10 +115,10 @@ describe('ENG-497 — marking the open chat’s pieces in a workspace-wide feed'
     renderFeed(OPEN_CHAT)
     await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())
 
-    // One card badge, not three. The section heading also says "From this chat"; the badge is the
-    // span on the card. An item with no conversation at all must not match a null pin.
+    // The section heading also says "From this chat"; the badge is the span on the card.
+    // An item with no conversation must not match a null pin.
     expect(screen.getAllByText('From this chat').filter((el) => el.tagName === 'SPAN')).toHaveLength(1)
-    // The guarantee this ticket exists for: nothing was hidden.
+    // Never filter: other chats' pieces stay on screen.
     expect(screen.getByText('Made by another chat')).toBeInTheDocument()
     expect(screen.getByText('Made by an automation')).toBeInTheDocument()
   })

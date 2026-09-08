@@ -163,7 +163,6 @@ describe('chat switcher — archive (R14/R15)', () => {
     renderWorkspace()
     await waitFor(() => expect(screen.queryByText('Q3 campaign')).toBeNull())
 
-    // Open the switcher and switch INTO Q3 campaign, then archive the OTHER chat.
     openSwitcher()
     fireEvent.click(await screen.findByText('Q3 campaign'))
     await waitFor(() => expect(screen.getByText('Q3 campaign')).toBeInTheDocument())
@@ -176,9 +175,7 @@ describe('chat switcher — archive (R14/R15)', () => {
 
     await waitFor(() => expect(postsTo('/archive')).toHaveLength(1))
     expect(String(postsTo('/archive')[0][0])).toContain(`/conversations/${CONV_B}/archive`)
-    // Gone from the active list…
     await waitFor(() => expect(screen.queryByText('Reel scripts')).toBeNull())
-    // …and the chat we were in is untouched — still the header's conversation title.
     expect(screen.getByRole('button', { name: /Online/ })).toHaveTextContent('Q3 campaign')
   })
 
@@ -187,10 +184,8 @@ describe('chat switcher — archive (R14/R15)', () => {
     feedItems = [feedRow()]
     renderWorkspace()
 
-    // Enter Q3 campaign; its scoped feed loads.
     openSwitcher()
     fireEvent.click(await screen.findByText('Q3 campaign'))
-    // Open a piece in the right-hand panel.
     fireEvent.click(await screen.findByText('Chat A piece'))
     expect(await screen.findByText('Back to feed')).toBeInTheDocument()
 
@@ -203,9 +198,8 @@ describe('chat switcher — archive (R14/R15)', () => {
     })
 
     await waitFor(() => expect(postsTo('/archive')).toHaveLength(1))
-    // The chat reset to a fresh, empty session…
     expect(await screen.findByText(/Find trending articles about/)).toBeInTheDocument()
-    // …and the right panel cleared, because pinConversationId → null tripped ENG-121's reset.
+    // Right panel cleared because pinConversationId → null tripped ENG-121's reset.
     await waitFor(() => expect(screen.queryByText('Back to feed')).toBeNull())
   })
 
@@ -263,12 +257,9 @@ describe('chat switcher — archive (R14/R15)', () => {
     })
 
     await waitFor(() => expect(postsTo('/unarchive')).toHaveLength(1))
-    // The restored chat is now the open one — its title is in the panel header…
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /Old campaign/ })).toBeInTheDocument(),
     )
-    // …and it is open as an ACTIVE chat, so the composer is writable again (not the archived
-    // read-only state), which is the whole point of restoring it.
     expect(screen.getByPlaceholderText(/Message Acme agent/)).not.toBeDisabled()
   })
 
@@ -306,11 +297,9 @@ describe('chat switcher — archive (R14/R15)', () => {
     fireEvent.click(await screen.findByText('Reel scripts'))
     await waitFor(() => expect(screen.getByRole('button', { name: /Online/ })).toHaveTextContent('Reel scripts'))
 
-    // Now let the archive land.
     releaseArchive!()
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
 
-    // Still in Reel scripts — the late response reset nothing.
     expect(screen.getByRole('button', { name: /Online/ })).toHaveTextContent('Reel scripts')
   })
 
@@ -343,7 +332,6 @@ describe('chat switcher — archive (R14/R15)', () => {
     expect(await screen.findByText(/Couldn’t load your archived chats/)).toBeInTheDocument()
     expect(screen.queryByText('No archived chats.')).toBeNull()
 
-    // Retry recovers.
     archivedListStatus = 200
     archivedList = [
       convRow({ id: CONV_B, title: 'Old campaign', archived_at: '2026-07-25T02:00:00Z' }),
@@ -365,7 +353,6 @@ describe('chat switcher — archive (R14/R15)', () => {
     })
 
     await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('Could not archive that chat'))
-    // Still listed — nothing was optimistically hidden.
     expect(screen.getByText('Q3 campaign')).toBeInTheDocument()
   })
 
