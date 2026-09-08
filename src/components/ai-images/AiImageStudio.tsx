@@ -4,7 +4,7 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
-import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, NANO_BANANA_FLASH_MODEL, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, NANO_BANANA_FLASH_MODEL, NANO_BANANA_PRO_MODEL, SEEDREAM_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
 import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
 import type { ImagePromptBarHandle } from './ImagePromptBar'
@@ -22,10 +22,13 @@ import { categorizeImageError } from '@/lib/ai/image-error-categories'
 interface Props {
   initialImages: AiImageGeneration[]
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
+  maxConcurrent?: number
 }
 
 interface ImageGenerationResult {
+  id: string
   status: 'completed' | 'failed'
+  image_url?: string
   error_message?: string
 }
 
@@ -54,12 +57,11 @@ function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult |
   )
 }
 
-export function AiImageStudio({ initialImages, initialDraft }: Props) {
+export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }: Props) {
   const router = useRouter()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
-  const [isGenerating, setIsGenerating] = useState(false)
   const [isImportingReference, setIsImportingReference] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
@@ -108,10 +110,11 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
     setIsCreateOpen(true)
   }, [hasInitialCreationPrefill, isPhone])
 
-  const processingCount = useMemo(
-    () => images.filter(img => img.status === 'processing').length,
+  const activeImageCount = useMemo(
+    () => images.filter(img => img.status === 'pending' || img.status === 'processing').length,
     [images]
   )
+  const availableSlots = Math.max(0, maxConcurrent - activeImageCount)
 
   const visibleImages = useMemo(() => (
     images.filter(image => image.status !== 'failed').sort((a, b) => {
@@ -144,22 +147,35 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       gpt_size: gptSize,
     }
 
-    setIsGenerating(true)
-
     const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro' || modelOpts.model === 'nano-banana-flash'
       ? modelOpts.gpt_size
       : opts.size
+    const persistedModel = modelOpts.model === 'gpt-image-2'
+      ? 'gpt-image-2'
+      : modelOpts.model === 'nano-banana-pro'
+        ? NANO_BANANA_PRO_MODEL
+        : modelOpts.model === 'nano-banana-flash'
+          ? NANO_BANANA_FLASH_MODEL
+          : modelOpts.model === 'seedream-pro'
+            ? SEEDREAM_PRO_MODEL
+            : SEEDREAM_MODEL
 
     // Optimistic: prepend shimmer placeholders
     const placeholders: AiImageGeneration[] = Array.from({ length: opts.count }, (_, i) => ({
       id: `placeholder-${Date.now()}-${i}`,
       publisher_id: '',
       prompt: opts.prompt,
+      negative_prompt: opts.negative_prompt ?? null,
       size: effectiveSize,
+      model: persistedModel,
+      quality: modelOpts.model === 'gpt-image-2' ? modelOpts.quality : null,
+      reference_image_url: opts.reference_image_urls?.length ? JSON.stringify(opts.reference_image_urls) : null,
       status: 'processing' as const,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     }))
+    const placeholderIds = new Set(placeholders.map(({ id }) => id))
+    const removePlaceholders = () => setImages(prev => prev.filter(img => !placeholderIds.has(img.id)))
     setImages(prev => [...placeholders, ...prev])
 
     try {
@@ -179,37 +195,39 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
 
       if (res.status === 429) {
         const data = await res.json()
-        setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
+        removePlaceholders()
         return submitRefused(data.error || 'Rate limit reached')
       }
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Generation failed' }))
-        setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
+        removePlaceholders()
         return submitRefused(data.error || 'Generation failed')
       }
 
       const generationData = await res.json() as { images?: ImageGenerationResult[] }
-      const generationFailure = failedGenerationResult(generationData.images ?? [])
-
-      // Refresh full list from server (replaces placeholders with real data)
-      const refreshRes = await fetch('/api/ai-images')
-      if (refreshRes.ok) {
-        const refreshData = await refreshRes.json()
-        const refreshedImages = refreshData.images as AiImageGeneration[]
-        setImages(refreshedImages)
-      } else {
-        // Fallback: just remove placeholders
-        setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
+      const generationResults = generationData.images ?? []
+      if (generationResults.length !== placeholders.length) {
+        removePlaceholders()
+        return submitRefused('The image service did not confirm every requested image. Please try again.')
       }
+      const generationFailure = failedGenerationResult(generationResults)
+      const resultsByPlaceholderId = new Map(
+        placeholders.map((placeholder, index) => [placeholder.id, generationResults[index]]),
+      )
+      setImages(prev => prev.flatMap((image) => {
+        const result = resultsByPlaceholderId.get(image.id)
+        if (!result) return [image]
+        return result.status === 'completed'
+          ? [{ ...image, id: result.id, status: 'completed' as const, image_url: result.image_url }]
+          : []
+      }))
       if (generationFailure) return generationFailure
       return submitAccepted()
     } catch (err) {
       console.error('[AiImageStudio] Generation error:', err)
-      setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
+      removePlaceholders()
       return submitRefused('Failed to generate images. Please try again.')
-    } finally {
-      setIsGenerating(false)
     }
   }, [selectedModel, gptQuality, gptSize])
 
@@ -321,7 +339,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const modelSelector = (
     <ImageModelSelector
       selectedModel={selectedModel}
-      onSelect={(m) => !isGenerating && setSelectedModel(m)}
+      onSelect={setSelectedModel}
     />
   )
 
@@ -330,8 +348,8 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
       ref={promptBarRef}
       initialPrompt={creationPrompt}
       onGenerate={onGenerate}
-      isGenerating={isGenerating}
       isImportingReference={isImportingReference}
+      availableSlots={availableSlots}
       model={selectedModel}
       gptQuality={gptQuality}
       gptSize={gptSize}
@@ -443,7 +461,7 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
           </div>
 
           <FloatingProcessingIndicator
-            processingCount={processingCount}
+            processingCount={activeImageCount}
             galleryRef={galleryRef}
             processingSelector="[data-processing]"
           />

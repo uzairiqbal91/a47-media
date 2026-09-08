@@ -285,6 +285,31 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByText('Create your first image')).toBeInTheDocument()
   })
 
+  it('allows another image request while capacity remains and keeps its placeholder after the first request fails', async () => {
+    const user = userEvent.setup()
+    const resolvers: Array<(value: { ok: boolean; status: number; json: () => Promise<{ error: string }> }) => void> = []
+    const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvers.push(resolve) }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
+    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
+
+    await user.click(generate)
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    expect(generate).toBeEnabled()
+
+    await user.click(generate)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(2)
+
+    resolvers[0]({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
+    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(1))
+
+    resolvers[1]({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
+    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
+  })
+
   it('reports a content-policy rejection returned inside a successful batch response', async () => {
     const user = userEvent.setup()
     vi.stubGlobal('fetch', vi.fn()

@@ -4,7 +4,6 @@ import { useEffect, useState, forwardRef, useImperativeHandle, useRef } from 're
 import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
   IMAGE_CREDITS_PER_IMAGE,
@@ -37,8 +36,8 @@ interface Props {
     watermark: boolean
     reference_image_urls?: string[]
   }) => Promise<SubmitResult>
-  isGenerating: boolean
   isImportingReference?: boolean
+  availableSlots?: number
   model: ImageModelId
   gptQuality: GptImage2Quality
   gptSize: GptImage2Size
@@ -56,7 +55,7 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating, isImportingReference = false, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isImportingReference = false, availableSlots = 4, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = maxReferenceImagesFor(model)
     // Switching to a lower-cap model with too many refs attached blocks generation —
@@ -130,7 +129,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       setNegativePrompt,
     }))
 
-    const canGenerate = prompt.trim().length > 0 && !isGenerating && !isImportingReference && overCapBy <= 0
+    const canGenerate = prompt.trim().length > 0 && !isImportingReference && effectiveCount <= availableSlots && overCapBy <= 0
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -255,9 +254,9 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               <button
                 type="button"
                 onClick={handleEnhancePrompt}
-                disabled={isEnhancing || isGenerating}
+                disabled={isEnhancing}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors border border-primary/30 text-primary hover:bg-primary/10 ${
-                  (isEnhancing || isGenerating) ? 'opacity-50 cursor-not-allowed' : ''
+                  isEnhancing ? 'opacity-50 cursor-not-allowed' : ''
                 }`}
               >
                 {isEnhancing ? (
@@ -292,13 +291,11 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                     type="button"
                     aria-pressed={gptSize === s}
                     onClick={() => onSizeChange(s)}
-                    disabled={isGenerating}
                     className={cn(
                       'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-lg',
                       gptSize === s
                         ? 'border-primary bg-primary/10 text-primary'
                         : 'border-border bg-background text-muted-foreground hover:border-primary/50',
-                      isGenerating && 'opacity-50 cursor-not-allowed',
                     )}
                   >
                     {label.split(' (')[0]}
@@ -455,13 +452,11 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                             type="button"
                             aria-pressed={gptQuality === q}
                             onClick={() => onQualityChange(q)}
-                            disabled={isGenerating}
                             className={cn(
                               'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-lg',
                               gptQuality === q
                                 ? 'border-primary bg-primary/10 text-primary'
                                 : 'border-border bg-background text-muted-foreground hover:border-primary/50',
-                              isGenerating && 'cursor-not-allowed opacity-50',
                             )}
                           >
                             {label.split(' — ')[0]}
@@ -480,7 +475,6 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                         value={negativePrompt}
                         maxLength={MAX_NEGATIVE_PROMPT_LENGTH}
                         rows={3}
-                        disabled={isGenerating}
                         onChange={(event) => setNegativePrompt(event.target.value)}
                         placeholder="What should the image avoid?"
                         className="w-full resize-none rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 lg:rounded-lg"
@@ -503,19 +497,15 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               {overCapMessage(model, referenceImages.length)}
             </p>
           )}
+          {availableSlots === 0 && (
+            <p className="mb-2 text-xs text-center text-amber-500">All image slots are in use — wait for one to finish.</p>
+          )}
           <Button
             onClick={handleSubmit}
             disabled={!canGenerate}
             className="min-h-12 w-full rounded-xl text-base font-semibold shadow-sm shadow-primary/20 transition-shadow hover:shadow-md lg:rounded-sm"
           >
-            {isGenerating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                Generating...
-              </>
-            ) : (
-              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {effectiveCount * IMAGE_CREDITS_PER_IMAGE} {effectiveCount * IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'}</>
-            )}
+            <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {effectiveCount * IMAGE_CREDITS_PER_IMAGE} {effectiveCount * IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'}</>
           </Button>
         </div>
       </div>

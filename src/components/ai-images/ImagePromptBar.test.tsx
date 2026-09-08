@@ -5,7 +5,7 @@ import { ImagePromptBar } from './ImagePromptBar'
 
 const props = {
   onGenerate: vi.fn().mockResolvedValue({ accepted: true }),
-  isGenerating: false,
+  availableSlots: 4,
   gptQuality: 'medium' as const,
   gptSize: '1:1' as const,
   onQualityChange: vi.fn(),
