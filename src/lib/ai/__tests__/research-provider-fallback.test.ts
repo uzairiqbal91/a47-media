@@ -386,6 +386,10 @@ describe('the date bound and the widening ladder (ENG-335 U3 / R5, R6)', () => {
       fetch_failed: false,
       not_html: false,
       too_large: false,
+      // ENG-592 — split out of `too_large`. Like it, the judge never ran: the body was abandoned
+      // mid-stream because SIBLING reads had spent the shared batch allowance. Nothing about this
+      // source was decided, so it must not count as a completed judgment.
+      batch_budget_spent: false,
       timeout: false,
       empty_body: false,
       // "the judge returned a real verdict that is not supports" — a judgment that COMPLETED.

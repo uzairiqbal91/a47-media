@@ -31,6 +31,7 @@ import {
   verifySources,
   VERIFY_CONCURRENCY,
   MAX_SOURCE_BYTES,
+  MAX_BATCH_BYTES,
   EXCERPT_MAX_CHARS,
   EXCERPT_VERSION,
   selectRelevantExcerpt,
@@ -865,7 +866,32 @@ describe('ENG-176 — verifySources spends the caller-supplied byte budget', () 
     })
 
     expect(res.verified).toEqual([])
+    // ENG-592 — `batch_budget_spent`, NOT `too_large`. This page is a few hundred bytes; the only
+    // thing wrong with it is that siblings drank the allowance first. Reporting it as "too large"
+    // is what sent a production investigation at the page's own size for a day.
+    expect(res.rejected[0].reason).toBe('batch_budget_spent')
+    // And the numbers that make the next occurrence diagnosable without a re-investigation.
+    expect(res.rejected[0].observedBytes).toBeGreaterThan(MAX_BATCH_BYTES)
+    expect(res.rejected[0].limitBytes).toBe(MAX_BATCH_BYTES)
+  })
+
+  it('ENG-592 — an over-cap page is `too_large` and carries the size that condemned it', async () => {
+    // The other side of the split, and the reason both halves carry numbers: a refusal that names a
+    // limit but not the measurement cannot tell 2.6 MB from 26 MB, so nobody can size the cap
+    // afterwards without re-running the fetch by hand. That is precisely what ENG-592 cost.
+    const oversized = new Uint8Array(MAX_SOURCE_BYTES + 4096)
+    route({ 'https://huge.example': { response: makeResponse(oversized, { contentType: 'text/html' }) } })
+
+    const res = await verifySources({
+      candidates: [cand('https://huge.example')],
+      topic: 't',
+      model: MODEL,
+    })
+
+    expect(res.verified).toEqual([])
     expect(res.rejected[0].reason).toBe('too_large')
+    expect(res.rejected[0].observedBytes).toBeGreaterThan(MAX_SOURCE_BYTES)
+    expect(res.rejected[0].limitBytes).toBe(MAX_SOURCE_BYTES)
   })
 
   it('omitting the budget is the pre-ENG-176 shape — a fresh allowance', async () => {

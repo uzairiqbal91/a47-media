@@ -252,7 +252,8 @@ export type RejectionReasonCode =
   | 'social_host' // final resolved host is on the social denylist
   | 'fetch_failed' // network error, or a non-2xx HTTP status
   | 'not_html' // content-type is neither text/html nor text/plain
-  | 'too_large' // body exceeded the per-source cap or the batch budget (rejected, not truncated)
+  | 'too_large' // THIS page exceeded the per-source cap (rejected, not truncated)
+  | 'batch_budget_spent' // this page fits; siblings in the same call spent the shared allowance
   | 'timeout' // the per-item fetch+dns race exceeded the deadline
   | 'empty_body' // fetched HTML/text but no extractable body text
   | 'off_topic' // the judge returned a real verdict that is not "supports"
@@ -264,6 +265,10 @@ class SourceRejection extends Error {
     public readonly code: RejectionReasonCode,
     public readonly finalUrl: string,
     public readonly httpStatus: number | null,
+    /** Bytes counted when a size limit rejected this read. See {@link RejectedSource.observedBytes}. */
+    public readonly observedBytes?: number,
+    /** The limit those bytes were measured against. See {@link RejectedSource.limitBytes}. */
+    public readonly limitBytes?: number,
   ) {
     super(code)
     this.name = 'SourceRejection'
@@ -348,6 +353,18 @@ export interface RejectedSource {
   reason: RejectionReasonCode
   /** The HTTP status when a response was received, else null. */
   httpStatus: number | null
+  /**
+   * Bytes counted at the moment a size limit rejected this read — `total` for `too_large`,
+   * `budget.used` for `batch_budget_spent`. Absent for every other reason.
+   *
+   * ENG-592: without this the refusal is undiagnosable. A page measured at 1.65 MB locally was
+   * refused as `too_large` in production against a 2.5 MB cap, and because the count was thrown
+   * away there was no way to tell 2.6 MB from 26 MB — or to tell a genuinely huge page from a
+   * bot-mitigation body we never expected. Never size a cap without this number in hand.
+   */
+  observedBytes?: number
+  /** The limit {@link observedBytes} was measured against, so the pair reads as a sentence. */
+  limitBytes?: number
 }
 
 export interface VerifySourcesResult {
@@ -645,7 +662,7 @@ async function fetchAndExtract(
   const declared = Number(res.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > MAX_SOURCE_BYTES) {
     await res.body?.cancel().catch(() => undefined)
-    throw new SourceRejection('too_large', finalUrl, httpStatus)
+    throw new SourceRejection('too_large', finalUrl, httpStatus, declared, MAX_SOURCE_BYTES)
   }
 
   const reader = res.body?.getReader()
@@ -658,9 +675,32 @@ async function fetchAndExtract(
     if (!value) continue
     total += value.length
     budget.used += value.length
-    if (total > MAX_SOURCE_BYTES || budget.used > MAX_BATCH_BYTES) {
+    /**
+     * TWO LIMITS, TWO CAUSES, TWO CODES — they were one `too_large` until ENG-592.
+     *
+     * The per-source arm says "this page is bigger than we will ever read". The batch arm says
+     * "this page is fine; its siblings already spent the shared allowance". Collapsing them told
+     * the operator the page was too large when the page was 1.65 MB against a 2.5 MB cap, which
+     * sent a whole investigation at the wrong number. The docblock on {@link MAX_BATCH_BYTES}
+     * predicted exactly this ("a 400 KB page … dies with `too_large` because two siblings spent
+     * the allowance first"); it just had no code to say it with.
+     *
+     * Per-source is tested FIRST so an over-cap page is named as itself even when the batch was
+     * also exhausted — the page is the fact the operator can act on.
+     */
+    if (total > MAX_SOURCE_BYTES) {
       await reader.cancel()
-      throw new SourceRejection('too_large', finalUrl, httpStatus)
+      throw new SourceRejection('too_large', finalUrl, httpStatus, total, MAX_SOURCE_BYTES)
+    }
+    if (budget.used > MAX_BATCH_BYTES) {
+      await reader.cancel()
+      throw new SourceRejection(
+        'batch_budget_spent',
+        finalUrl,
+        httpStatus,
+        budget.used,
+        MAX_BATCH_BYTES,
+      )
     }
     chunks.push(value)
   }
@@ -760,7 +800,14 @@ export async function fetchSourcePage(
     if (e instanceof SourceRejection) {
       return {
         ok: false,
-        rejected: { url, finalUrl: e.finalUrl || url, reason: e.code, httpStatus: e.httpStatus },
+        rejected: {
+          url,
+          finalUrl: e.finalUrl || url,
+          reason: e.code,
+          httpStatus: e.httpStatus,
+          ...(e.observedBytes === undefined ? {} : { observedBytes: e.observedBytes }),
+          ...(e.limitBytes === undefined ? {} : { limitBytes: e.limitBytes }),
+        },
       }
     }
     // Defensive: any non-typed throw becomes a fetch failure rather than escaping the caller's pool.
@@ -858,13 +905,16 @@ async function verifyOne(
 }
 
 /** Emit exactly ONE structured server log line per rejected candidate (R7). Carries the typed reason,
- *  the final URL, and the HTTP status ONLY — never page-derived text. */
+ *  the final URL, the HTTP status, and — for a size rejection — the byte counts. Never page-derived
+ *  text: a byte COUNT is metadata, the bytes themselves are not, and only the count is logged. */
 function logRejection(rejected: RejectedSource, taskId: string | undefined): void {
   console.warn('[verify-sources] source rejected', {
     taskId: taskId ?? null,
     reason: rejected.reason,
     finalUrl: rejected.finalUrl,
     httpStatus: rejected.httpStatus,
+    ...(rejected.observedBytes === undefined ? {} : { observedBytes: rejected.observedBytes }),
+    ...(rejected.limitBytes === undefined ? {} : { limitBytes: rejected.limitBytes }),
   })
 }
 
