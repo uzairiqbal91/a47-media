@@ -3,6 +3,7 @@ import { notFound, redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
+import { loadUndoableReonboarding } from '@/lib/clients/reonboarding-history'
 import { loadBrandSoundSummary } from '@/lib/clients/brand-setup-summary'
 import { deriveBrandSetupStatus } from '@/lib/clients/brand-setup-status'
 import { BRAND_SCREEN_PARAM, parseBrandScreen } from '@/lib/clients/brand-screen-param'
@@ -105,7 +106,18 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
       websiteUrl: data.websiteUrl,
       sound,
     })
-    return <BrandSetupOverview data={data} status={status} canEdit={isStaff} />
+    // ENG-564 — read only for the operators who could act on it. A non-staff owner is never
+    // offered the undo, so resolving it for them would be a query whose answer is discarded.
+    const lastChange = isStaff && live ? await loadUndoableReonboarding(service, workspaceId) : null
+
+    return (
+      <BrandSetupOverview
+        data={data}
+        status={status}
+        canEdit={isStaff}
+        lastChange={lastChange}
+      />
+    )
   }
 
   // ENG-481 round 2 — the Voice screen's rail says where the lens review stands (clear, needs
