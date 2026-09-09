@@ -40,6 +40,14 @@ import {
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
+import {
+  describeSeedreamLayerJobStatus,
+  listSeedreamLayerJobs,
+  queueCarouselSlideLayerJob,
+  SEEDREAM_LAYER_MAX_RESERVED_CREDITS,
+  type SeedreamLayerJobStatus,
+  type SeedreamLayerJobSize,
+} from '@/lib/ai/seedream-layer-jobs'
 import type {
   SeedreamBoundingBoxSelection,
   SeedreamEditSelection,
@@ -673,6 +681,7 @@ function claimCheckOverrideRefusal(args: Record<string, unknown>): string | null
 
 const EFFECT_TOOL_NAMES = new Set<AgentToolName>([
   'edit_carousel_image',
+  'decompose_carousel_image',
   'publish_content',
   'render_video',
   'generate_video',
@@ -776,6 +785,9 @@ export async function executeAgentTool(
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
 
+      case 'get_carousel_layer_decompositions':
+        return await executeGetCarouselLayerDecompositions(validatedArgs, scoped)
+
       case 'get_writer_inputs':
         return await executeGetWriterInputs(scoped)
 
@@ -864,6 +876,7 @@ export async function executeAgentTool(
 
 export type AgentEffectToolName =
   | 'edit_carousel_image'
+  | 'decompose_carousel_image'
   | 'publish_content'
   | 'render_video'
   | 'generate_video'
@@ -929,6 +942,9 @@ export async function executeAgentEffectTool(
     switch (toolName) {
       case 'edit_carousel_image':
         result = await executeEditCarouselImage(validatedArgs, actor, serviceClient)
+        break
+      case 'decompose_carousel_image':
+        result = await executeDecomposeCarouselImage(validatedArgs, actor)
         break
       case 'publish_content':
         result = await executePublishContent(validatedArgs, userId, actor, serviceClient, context)
@@ -2011,6 +2027,76 @@ async function executeGetWorkspaceStatus(
   }
 }
 
+async function executeGetCarouselLayerDecompositions(
+  args: Record<string, unknown>,
+  scoped: WorkspaceActorSession,
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id ?? '')
+  const sourceVariantId = String(args.variant_id ?? '')
+  const slideNumber = Number(args.slide_number)
+  const decompositionId = typeof args.decomposition_id === 'string'
+    ? args.decomposition_id
+    : undefined
+
+  const { data: variant, error: variantError } = await scoped.client
+    .from('content_render_variants')
+    .select('id')
+    .eq('id', sourceVariantId)
+    .eq('content_output_id', contentOutputId)
+    .eq('client_workspace_id', scoped.workspaceId)
+    .maybeSingle()
+  if (variantError) return { success: false, error: 'Could not verify the carousel render.' }
+  if (!variant) return { success: false, error: 'Carousel render not found in this workspace.' }
+
+  try {
+    const jobs = await listSeedreamLayerJobs(scoped.client, {
+      sourceKind: 'carousel_slide',
+      sourceVariantId,
+      sourceSlideNumber: slideNumber,
+      decompositionId,
+    })
+    const note = describeCarouselLayerDecompositionReadStatus(jobs[0]?.status)
+
+    return {
+      success: true,
+      data: {
+        contentOutputId,
+        sourceVariantId,
+        slideNumber,
+        decompositions: jobs.map(job => ({
+          decompositionId: job.id,
+          status: job.status,
+          prompt: job.prompt,
+          size: job.size,
+          assetCount: job.expected_asset_count,
+          createdAt: job.created_at,
+          completedAt: job.completed_at,
+          errorMessage: job.error_message,
+          billingStatus: job.billing?.status ?? null,
+          creditsCharged: job.billing?.credits_charged ?? null,
+        })),
+        note,
+      },
+    }
+  } catch {
+    return { success: false, error: 'Could not read saved layer decompositions.' }
+  }
+}
+
+function describeCarouselLayerDecompositionReadStatus(
+  status: SeedreamLayerJobStatus | undefined,
+): string {
+  if (!status) return 'No layer-decomposition attempts were found for this slide.'
+  if (status === 'provider_unknown') {
+    return 'The provider outcome is unknown. Credits remain held for human reconciliation; do not retry automatically.'
+  }
+  if (status === 'ready') return 'The selected layer bundle is ready in Mission Control.'
+  if (status === 'failed' || status === 'expired') {
+    return `The selected layer attempt is ${status}. A person may deliberately start another split.`
+  }
+  return 'Layer decomposition is still background work and is not ready yet.'
+}
+
 // ─── New Tool Executors (Phase 1: review loop) ───
 
 async function executeEditCarouselImage(
@@ -2048,6 +2134,40 @@ async function executeEditCarouselImage(
       status: 'needs_review',
       selected: false,
       model: 'seedream-pro',
+    },
+  }
+}
+
+async function executeDecomposeCarouselImage(
+  args: Record<string, unknown>,
+  scoped: WorkspaceActorSession,
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id ?? '')
+  const sourceVariantId = String(args.variant_id ?? '')
+  const slideNumber = Number(args.slide_number)
+  const size = (String(args.size ?? '') || 'auto') as SeedreamLayerJobSize
+  const job = await queueCarouselSlideLayerJob({
+    client: scoped.client,
+    publisherId: scoped.actorUserId,
+    workspaceId: scoped.workspaceId,
+    contentOutputId,
+    sourceVariantId,
+    slideNumber,
+    prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+    size,
+    requestKey: randomUUID(),
+  })
+  return {
+    success: true,
+    data: {
+      decompositionId: job.id,
+      contentOutputId,
+      sourceVariantId,
+      slideNumber,
+      status: job.status,
+      size: job.size,
+      reservedCredits: SEEDREAM_LAYER_MAX_RESERVED_CREDITS,
+      note: describeSeedreamLayerJobStatus(job.status),
     },
   }
 }

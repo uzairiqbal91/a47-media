@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { ArrowLeft, Download, Loader2, Pencil, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Download, Layers3, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -51,6 +51,7 @@ import type { CarouselTypographyResolution } from '@/lib/content/carousel-typogr
 import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
+import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -1286,6 +1287,7 @@ function CarouselDetail({
       )}
       {latestVariants.length > 0 && (
         <CarouselVariantComparison
+          contentId={contentId}
           variants={latestVariants}
           selectingVariant={selectingVariant}
           onSelect={selectVariant}
@@ -1410,6 +1412,7 @@ function partialExportHint(reasonCodes: string[]): string {
 }
 
 function CarouselVariantComparison({
+  contentId,
   variants,
   selectingVariant,
   onSelect,
@@ -1423,6 +1426,7 @@ function CarouselVariantComparison({
   onExport,
   onPrepareExport,
 }: {
+  contentId: string
   variants: CarouselRenderVariant[]
   selectingVariant: string | null
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
@@ -1441,6 +1445,8 @@ function CarouselVariantComparison({
   onExport: (variant: CarouselRenderVariant, allowPartial?: boolean) => Promise<void>
   onPrepareExport: (variant: CarouselRenderVariant) => Promise<void>
 }) {
+  const [layerTarget, setLayerTarget] = useState<{ variantId: string; slideNumber: number } | null>(null)
+
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : 'mx-auto max-w-[520px]'}`}>
       {variants.map((variant) => {
@@ -1539,6 +1545,36 @@ function CarouselVariantComparison({
                     </div>
                   )
                 ))}
+              </div>
+            )}
+            {selectable && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {variant.imageUrls.map((url, index) => url ? (
+                    <Button
+                      key={`layers-${variant.id}-${index}`}
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px]"
+                      onClick={() => setLayerTarget(current => (
+                        current?.variantId === variant.id && current.slideNumber === index + 1
+                          ? null
+                          : { variantId: variant.id, slideNumber: index + 1 }
+                      ))}
+                    >
+                      <Layers3 className="mr-1 h-3 w-3" />
+                      Layers · slide {index + 1}
+                    </Button>
+                  ) : null)}
+                </div>
+                {layerTarget?.variantId === variant.id && (
+                  <div className="rounded-xl bg-zinc-950 p-2">
+                    <LayerDecompositionPanel
+                      key={`${variant.id}-${layerTarget.slideNumber}`}
+                      startEndpoint={`/api/content-feed/${contentId}/render-variants/${variant.id}/decompositions?slide=${layerTarget.slideNumber}`}
+                    />
+                  </div>
+                )}
               </div>
             )}
             <div className="flex items-center justify-between gap-2">

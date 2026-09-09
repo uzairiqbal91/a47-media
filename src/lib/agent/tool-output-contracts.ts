@@ -81,6 +81,13 @@ const articleIdRescueOutputSchema = z.object({
   note: z.string().max(8_000),
 })
 
+const seedreamLayerJobStatusSchema = z.enum([
+  'queued', 'processing', 'provider_unknown', 'persisting', 'ready',
+  'persistence_incomplete', 'failed', 'expired',
+])
+const seedreamLayerJobSizeSchema = z.enum(['auto', '1K', '1.5K', '2K'])
+const seedreamLayerBillingStatusSchema = z.enum(['reserved', 'reconciliation_required', 'charged', 'released'])
+
 function outputSchema<D extends z.ZodTypeAny>(
   data: D,
   options?: { completed?: boolean },
@@ -187,6 +194,34 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     status: z.literal('needs_review'),
     selected: z.literal(false),
     model: z.literal('seedream-pro'),
+  })),
+  decompose_carousel_image: outputSchema(z.object({
+    decompositionId: z.string(),
+    contentOutputId: z.string(),
+    sourceVariantId: z.string(),
+    slideNumber: z.number().int().min(1).max(20),
+    status: seedreamLayerJobStatusSchema,
+    size: seedreamLayerJobSizeSchema,
+    reservedCredits: z.literal(5),
+    note: z.string().max(1_000),
+  })),
+  get_carousel_layer_decompositions: outputSchema(z.object({
+    contentOutputId: z.string(),
+    sourceVariantId: z.string(),
+    slideNumber: z.number().int().min(1).max(20),
+    decompositions: z.array(z.object({
+      decompositionId: z.string(),
+      status: seedreamLayerJobStatusSchema,
+      prompt: z.string().nullable(),
+      size: seedreamLayerJobSizeSchema,
+      assetCount: z.number().int().min(2).max(17).nullable(),
+      createdAt: z.string(),
+      completedAt: z.string().nullable(),
+      errorMessage: z.string().nullable(),
+      billingStatus: seedreamLayerBillingStatusSchema.nullable(),
+      creditsCharged: z.number().int().min(0).max(5).nullable(),
+    })).max(20),
+    note: z.string().max(1_000),
   })),
   get_workspace_status: outputSchema(z.object({
     stats: looseStatusObject,
@@ -691,6 +726,34 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     status: safeValue(z.literal('needs_review')),
     selected: safeValue(z.literal(false)),
     model: safeValue(z.literal('seedream-pro')),
+  })),
+  decompose_carousel_image: safeOutputContract(safeObject({
+    decompositionId: safeId,
+    contentOutputId: safeId,
+    sourceVariantId: safeId,
+    slideNumber: safeValue(z.number().int().min(1).max(20)),
+    status: safeStatus,
+    size: safeStatus,
+    reservedCredits: safeValue(z.literal(5)),
+    note: safeShortText,
+  })),
+  get_carousel_layer_decompositions: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    sourceVariantId: safeId,
+    slideNumber: safeValue(z.number().int().min(1).max(20)),
+    decompositions: safeArray(safeObject({
+      decompositionId: safeId,
+      status: safeStatus,
+      prompt: safeNullable(safeString(4_000)),
+      size: safeStatus,
+      assetCount: safeNullable(safeValue(z.number().int().min(2).max(17))),
+      createdAt: safeStatus,
+      completedAt: safeNullable(safeStatus),
+      errorMessage: safeNullable(safeString(2_000)),
+      billingStatus: safeNullable(safeStatus),
+      creditsCharged: safeNullable(safeValue(z.number().int().min(0).max(5))),
+    }), 20),
+    note: safeShortText,
   })),
   get_workspace_status: safeOutputContract(safeObject({
     stats: safeObject({

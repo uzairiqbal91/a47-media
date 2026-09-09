@@ -12,10 +12,12 @@ import {
   RotateCcw,
   ImageIcon,
   AlertCircle,
+  Layers3,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { IMAGE_SIZE_LABELS, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
+import { LayerDecompositionPanel } from './LayerDecompositionPanel'
 
 function ExpandablePrompt({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false)
@@ -51,6 +53,7 @@ export function ImageLightbox({
   const [index, setIndex] = useState(currentIndex)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [showLayers, setShowLayers] = useState(false)
 
   const image = images[index]
   const hasPrev = index > 0
@@ -60,6 +63,7 @@ export function ImageLightbox({
     if (index > 0) {
       setIndex(i => i - 1)
       setConfirmDelete(false)
+      setShowLayers(false)
     }
   }, [index])
 
@@ -67,6 +71,7 @@ export function ImageLightbox({
     if (index < images.length - 1) {
       setIndex(i => i + 1)
       setConfirmDelete(false)
+      setShowLayers(false)
     }
   }, [index, images.length])
 
@@ -239,6 +244,15 @@ export function ImageLightbox({
                 <ImageIcon className="h-3.5 w-3.5 mr-1.5" />
                 Use as Reference
               </Button>
+              <Button
+                size="sm"
+                variant={showLayers ? 'default' : 'secondary'}
+                onClick={() => setShowLayers(value => !value)}
+                className="min-h-[44px] text-xs lg:min-h-0"
+              >
+                <Layers3 className="h-3.5 w-3.5 mr-1.5" />
+                {showLayers ? 'Hide Layers' : 'Split into Layers'}
+              </Button>
             </>
           )}
           <Button
@@ -260,6 +274,12 @@ export function ImageLightbox({
             {confirmDelete ? 'Confirm Delete' : 'Delete'}
           </Button>
         </div>
+        {image.status === 'completed' && showLayers && (
+          <LayerDecompositionPanel
+            key={image.id}
+            startEndpoint={`/api/ai-images/${image.id}/decompositions`}
+          />
+        )}
       </div>
     </div>
   )

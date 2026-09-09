@@ -29,24 +29,27 @@ import { start } from 'workflow/api'
 
 const ENQUEUE_TIMEOUT_MS = 10_000
 
-export async function enqueueWorkflow<TInput>(
-  workflow: (input: TInput) => Promise<void>,
+export type EnqueuedWorkflowRun =
+  | { started: true; runId: string }
+  | { started: false; runId?: undefined }
+
+export async function enqueueWorkflowRun<TInput>(
+  workflow: (input: TInput) => Promise<unknown>,
   input: TInput,
-  /** What to say in the log when it fails. `label` prefixes it; `context` locates the client. */
   log: { label: string; context: Record<string, unknown> },
-): Promise<{ started: boolean }> {
+): Promise<EnqueuedWorkflowRun> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
+    const run = await Promise.race([
       start(workflow, [input]),
-      new Promise((_, reject) => {
+      new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new Error(`workflow service did not accept the job within ${ENQUEUE_TIMEOUT_MS}ms`)),
           ENQUEUE_TIMEOUT_MS,
         )
       }),
     ])
-    return { started: true }
+    return { started: true, runId: run.runId }
   } catch (err) {
     console.error(`${log.label} enqueue failed`, {
       ...log.context,
@@ -56,4 +59,14 @@ export async function enqueueWorkflow<TInput>(
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+export async function enqueueWorkflow<TInput>(
+  workflow: (input: TInput) => Promise<void>,
+  input: TInput,
+  /** What to say in the log when it fails. `label` prefixes it; `context` locates the client. */
+  log: { label: string; context: Record<string, unknown> },
+): Promise<{ started: boolean }> {
+  const result = await enqueueWorkflowRun(workflow, input, log)
+  return { started: result.started }
 }

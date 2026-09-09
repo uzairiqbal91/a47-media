@@ -562,6 +562,40 @@ export function createAgentToolRegistry(
       operationKeys: ['edit_image'],
     }),
     register({
+      name: 'decompose_carousel_image',
+      label: 'Splitting the carousel image into layers',
+      description:
+        'Queue Seedream 5.0 Pro layer decomposition for one completed carousel slide. The result is a private base image plus up to 16 transparent PNG layers that preserve stacking order and placement. This is asynchronous: report the returned status truthfully and never say the layers are ready when the tool says queued, processing, persisting, or persistence_incomplete. Use prompt only to name the elements that should be separated; omit it to let Seedream identify the main elements.',
+      inputSchema: z.object({
+        content_output_id: id('The carousel content output ID'),
+        variant_id: workflowUuid('The completed carousel render variant containing the source slide'),
+        slide_number: z.number().int().min(1).max(20).describe('One-based slide number to decompose'),
+        prompt: z.string().trim().max(4_000).optional().describe(
+          'Optional decomposition instruction naming the elements to separate. Omit for automatic main-element detection.',
+        ),
+        size: z.enum(['auto', '1K', '1.5K', '2K']).optional().describe(
+          'Output resolution. Omit for auto, which follows the source dimensions within provider limits.',
+        ),
+      }),
+      executionClass: 'async_effect', approval: 'never', availability: 'default',
+      maxCredits: 5, timeoutMs: 30_000, retry: 'proven_pre_submit_only',
+      operationKeys: ['queue_decomposition'],
+    }),
+    register({
+      name: 'get_carousel_layer_decompositions',
+      label: 'Checking saved carousel layers',
+      description:
+        'Read the latest Seedream layer-decomposition attempts for one carousel slide. Use this after decompose_carousel_image when the operator asks whether layers are ready, or to inspect previous attempts. It returns safe status, prompt, size, asset count, and credit status only. A provider_unknown result needs human reconciliation and must never be retried automatically.',
+      inputSchema: z.object({
+        content_output_id: id('The carousel content output ID'),
+        variant_id: workflowUuid('The carousel render variant containing the source slide'),
+        slide_number: z.number().int().min(1).max(20).describe('One-based slide number'),
+        decomposition_id: workflowUuid('Optional specific decomposition attempt to read').optional(),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
       name: 'get_workspace_status',
       label: 'Checking status',
       description: 'Get current production status for this client workspace — counts of content by status, recent activity.',

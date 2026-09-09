@@ -49,7 +49,7 @@ function effects(
 }
 
 function context(
-  toolName: 'generate_full_pipeline' | 'edit_carousel_image' | 'research_topic' | 'review_content',
+  toolName: 'generate_full_pipeline' | 'edit_carousel_image' | 'decompose_carousel_image' | 'research_topic' | 'review_content',
   operationKey: string,
   args: Record<string, unknown>,
   effectApi: AgentEffectHandlerEffects,
@@ -142,6 +142,27 @@ function capabilities(): ContentEffectCapabilities {
           status: 'needs_review' as const,
           selected: false as const,
           model: 'seedream-pro' as const,
+        },
+      },
+    })),
+    decomposeCarouselImage: vi.fn(async () => ({
+      checkpoint: {
+        decompositionId: '91000000-0000-4000-8000-000000000011',
+        contentOutputId: OUTPUT_ID,
+        sourceVariantId: '90000000-0000-4000-8000-000000000009',
+        slideNumber: 1,
+      },
+      result: {
+        success: true as const,
+        data: {
+          decompositionId: '91000000-0000-4000-8000-000000000011',
+          contentOutputId: OUTPUT_ID,
+          sourceVariantId: '90000000-0000-4000-8000-000000000009',
+          slideNumber: 1,
+          status: 'queued' as const,
+          size: 'auto' as const,
+          reservedCredits: 5 as const,
+          note: 'Layer decomposition is queued in the background. It is not ready yet.',
         },
       },
     })),
@@ -675,6 +696,34 @@ describe('content effect handlers', () => {
     expect(api.finalize).toHaveBeenCalledWith(expect.objectContaining({
       success: true,
       data: expect.objectContaining({ selected: false, model: 'seedream-pro' }),
+    }))
+  })
+
+  it('queues carousel layer decomposition as a durable asynchronous effect', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handler = createContentEffectHandlers(caps).decompose_carousel_image!
+
+    await handler(context('decompose_carousel_image', 'queue_decomposition', {
+      content_output_id: OUTPUT_ID,
+      variant_id: '90000000-0000-4000-8000-000000000009',
+      slide_number: 1,
+      size: 'auto',
+    }, api))
+
+    expect(api.beginSubmission).toHaveBeenCalledTimes(1)
+    expect(caps.decomposeCarouselImage).toHaveBeenCalledWith(expect.objectContaining({
+      contentOutputId: OUTPUT_ID,
+      sourceVariantId: '90000000-0000-4000-8000-000000000009',
+      slideNumber: 1,
+      size: 'auto',
+    }))
+    expect(api.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
+      decompositionId: '91000000-0000-4000-8000-000000000011',
+    }))
+    expect(api.finalize).toHaveBeenCalledWith(expect.objectContaining({
+      success: true,
+      data: expect.objectContaining({ status: 'queued', reservedCredits: 5 }),
     }))
   })
 
