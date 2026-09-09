@@ -1232,7 +1232,18 @@ export async function callOpenRouterVision(
  */
 export async function callOpenRouterVisionWithFinishReason(
   systemPrompt: string,
-  images: Array<{ base64: string; mimeType?: string } | { url: string }>,
+  /**
+   * `label`, when given, is emitted as a text part immediately BEFORE the image ("Slide 3 of 8:").
+   * Same contract as {@link callOpenRouterVision} — and it has to be spelled here too, because
+   * these two are twins that share a body shape and drift apart silently.
+   *
+   * ⚠ THIS TYPE WAS THE ONE ENG-567 MISSED, AND IT BROKE EVERY PRODUCTION DEPLOY. That change added
+   * `label`, updated BOTH function bodies to read `img.label`, and widened only the sibling's
+   * signature. `tsc` had nothing to say about the body until the build type-checked it, so three
+   * consecutive production deploys failed on `Property 'label' does not exist` while every preview
+   * and the whole vitest suite stayed green.
+   */
+  images: Array<({ base64: string; mimeType?: string } | { url: string }) & { label?: string }>,
   userText: string,
   options: OpenRouterVisionOptions = {},
 ): Promise<OpenRouterCompletion> {
