@@ -3,6 +3,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 import {
   OFF_LIMITS_KEYS,
   clearedFootageAccountsSchema,
+  formatPreferencesSchema,
   offLimitsSchema,
   type ClearedFootageAccount,
   type OffLimitsKey,
@@ -233,6 +234,22 @@ export interface MorningPack {
    * and `morning-validate.ts` downgrades one anyway if the model proposes it.
    */
   videoAllowed: boolean
+  /**
+   * `format_preferences.prefer_clip_reel` — the client's own answer to "reel or carousel?".
+   *
+   * ⚠ THIS FIELD IS THE FIX FOR A SETTING THAT DID NOTHING. The toggle has been on the setup
+   * screen since ENG-538, is validated, stored, patched and written into the routine's change
+   * history — and until this field existed, NOTHING in the morning run read it. Every reference in
+   * the codebase was a write. The screen told the client "Reels reach roughly a hundred times what
+   * a carousel does on this account. Off, everything is made as a carousel", and both positions of
+   * the switch produced exactly the same day.
+   *
+   * It stayed invisible because the run had a second reason never to propose a reel — no workspace
+   * had a cleared footage account, so `footage` was always empty and every reel was downgraded for
+   * want of a clip. The first client to clear an account (A47 News, 2026-09-09, 24 clips fetched)
+   * got zero reels, which is what finally made the dead read visible.
+   */
+  preferClipReel: boolean
   /** How many enabled feeds the workspace has, and how many last reported a failed fetch. */
   feedHealth: { enabled: number; failing: number }
   /** Credits actually spent assembling this pack (the scans). */
@@ -360,4 +377,24 @@ export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageA
     return null
   }
   return parsed.data
+}
+
+/**
+ * Does this routine want a reel when the footage allows one? Defensively parsed.
+ *
+ * An unreadable column falls back to the schema's own default (TRUE), not to false. The two
+ * directions are not symmetrical: guessing "no reels" silently returns the client to the behaviour
+ * this field exists to end — a preference that is set, displayed, and ignored — while guessing
+ * "yes" at worst proposes a reel the validator will downgrade for want of a licensed clip, which is
+ * a recorded, visible outcome the client can read on the card.
+ */
+export function prefersClipReel(routine: EditorialRoutineRow): boolean {
+  const parsed = formatPreferencesSchema.safeParse(routine.format_preferences ?? {})
+  if (!parsed.success) {
+    console.error('[morning-pack] format_preferences is unreadable; defaulting to the schema', {
+      routineId: routine.id,
+    })
+    return formatPreferencesSchema.parse({}).prefer_clip_reel
+  }
+  return parsed.data.prefer_clip_reel
 }

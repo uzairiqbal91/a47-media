@@ -40,6 +40,7 @@ import {
   UAE_HOLIDAYS_2026,
   clearedAccountsOf,
   expandOffLimits,
+  prefersClipReel,
   type MorningCalendar,
   type MorningCandidate,
   type MorningFootageCandidate,
@@ -280,6 +281,8 @@ export async function assembleMorningPack(
     scanSummaries: [...scans.summaries, watched.summary],
     maxPieces: maxPiecesForDay(routine, now),
     videoAllowed: !regulated,
+    // ENG-561 — the client's own reel preference, read for the first time. See MorningPack.
+    preferClipReel: prefersClipReel(routine),
     feedHealth,
     creditsCharged: scans.creditsCharged,
     // Counted, not `scanSummaries.length`: the watched step files a summary even when it made no

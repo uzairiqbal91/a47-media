@@ -99,6 +99,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
     candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
+    preferClipReel: false,
     feedHealth: { enabled: 2, failing: 0 },
     creditsCharged: 1,
     vendorCalls: 1,

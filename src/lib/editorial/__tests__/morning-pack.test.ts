@@ -312,6 +312,30 @@ describe('assembleMorningPack', () => {
     expect(pack.guardrails.regulated).toBe(true)
   })
 
+  it('carries the client’s reel preference ONTO the pack, both ways', async () => {
+    // ⚠ THE SEAM, not the reader. `prefersClipReel` had unit tests and the prompt had unit tests,
+    // and hardcoding `preferClipReel: false` in the loader — which IS the bug that shipped — passed
+    // every one of them. A field read in one file and rendered in another is only wired if
+    // something asserts the journey between them.
+    const wants = await assembleMorningPack(stubClient(), {
+      routine: routine({ format_preferences: { prefer_clip_reel: true } }),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+    })
+    expect(wants.preferClipReel).toBe(true)
+
+    const doesNot = await assembleMorningPack(stubClient(), {
+      routine: routine({ format_preferences: { prefer_clip_reel: false } }),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+    })
+    expect(doesNot.preferClipReel).toBe(false)
+  })
+
   it('a FAILED compliance read is treated as regulated, never as unregulated', async () => {
     // Guessing the other way proposes a video the publish gate refuses hours later, with the fetch
     // and the compose already paid for.
@@ -837,6 +861,7 @@ describe('assessPackThinness — three different screens, not one', () => {
     candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
+    preferClipReel: false,
     creditsCharged: 0,
     vendorCalls: 0,
   }
@@ -875,5 +900,35 @@ describe('assessPackThinness — three different screens, not one', () => {
     const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 3, failing: 1 } })
     expect(verdict.reason).toBe('nothing_worth_posting')
     expect(verdict.sentence).toMatch(/A quiet day is a real outcome/)
+  })
+})
+
+/**
+ * ENG-561 — reading a preference that was only ever written.
+ *
+ * `prefer_clip_reel` is a client-set jsonb field, so it arrives with every shape a jsonb column can
+ * take: absent, null, a partial object, or something a migration left behind. The interesting case
+ * is the LAST one, and its direction is not symmetrical — see {@link prefersClipReel}.
+ */
+describe('prefersClipReel', () => {
+  it('reads the client’s answer when the column says one', async () => {
+    const { prefersClipReel } = await import('../morning-pack')
+    expect(prefersClipReel(routine({ format_preferences: { prefer_clip_reel: true } }))).toBe(true)
+    expect(prefersClipReel(routine({ format_preferences: { prefer_clip_reel: false } }))).toBe(false)
+  })
+
+  it('takes the schema default when the column has never been written', async () => {
+    const { prefersClipReel } = await import('../morning-pack')
+    expect(prefersClipReel(routine({ format_preferences: {} }))).toBe(true)
+    expect(prefersClipReel(routine({ format_preferences: null }))).toBe(true)
+  })
+
+  it('falls back to the DEFAULT, not to false, when the column is unreadable', async () => {
+    const { prefersClipReel } = await import('../morning-pack')
+    // Guessing "no reels" would silently restore the bug this field exists to end: a preference
+    // that is set, displayed and ignored. Guessing "yes" at worst proposes a reel the validator
+    // downgrades for want of a licensed clip — a recorded outcome the client can read on the card.
+    const unreadable = routine({ format_preferences: 'not an object' as never })
+    expect(prefersClipReel(unreadable)).toBe(true)
   })
 })

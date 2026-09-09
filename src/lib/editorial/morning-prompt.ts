@@ -294,8 +294,10 @@ export const MORNING_SYSTEM_PROMPT = [
   'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
   '  single_card  one fact, one number, short reporting news — complete on one slide',
   '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
-  '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
-  '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
+  '  clip_reel    a story ONE CLIP CAN CARRY — breaking news, a disaster, a trending controversy,',
+  '               or a single moment, place or change the footage actually shows — WHERE A LICENSED',
+  '               CLIP EXISTS. Not a story that needs five slides of detail to make sense.',
+  '               Only ever propose this with a footage_candidate_id from the pack.',
   '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
   'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
   '',
@@ -371,6 +373,33 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       'THIS WORKSPACE CANNOT PUBLISH VIDEO. Its compliance jurisdiction refuses every video at '
       + 'submission, so a clip_reel or a video_brief would be made and then blocked. Propose only '
       + 'carousel and single_card.',
+    )
+  } else if (pack.preferClipReel && pack.footage.length > 0) {
+    /**
+     * ENG-561 — the first time `prefer_clip_reel` has ever reached the model.
+     *
+     * Only said when there is FOOTAGE to say it about. Told to a model with an empty clip list, this
+     * is an instruction to want something it cannot have: `morning-validate.ts` downgrades a reel
+     * that names no clip, so the sentence would buy a recorded downgrade and a worse carousel
+     * instead of a better reel.
+     */
+    lines.push(
+      'THIS NEWSROOM PREFERS A REEL. When one of the licensed clips below genuinely carries a story '
+      + 'you are picking, choose clip_reel over a carousel or a single card — a reel reaches far more '
+      + 'people on this account. The day still gets AT MOST ONE video, so spend it on the story the '
+      + 'footage actually fits, and leave a story that needs five slides of detail as a carousel. '
+      + 'Name the clip with footage_candidate_id.',
+    )
+  } else if (!pack.preferClipReel) {
+    /**
+     * The OTHER position of the same switch, and it has to be said out loud for the setup screen's
+     * promise to be true: "Off, everything is made as a carousel." Without this the toggle would be
+     * half-wired — meaningful when on, decorative when off — which is the shape it is being fixed
+     * out of.
+     */
+    lines.push(
+      'THIS NEWSROOM DOES NOT WANT REELS. Whatever footage is available, propose only carousel and '
+      + 'single_card.',
     )
   }
   lines.push('')
