@@ -45,6 +45,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
     candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
+    preferClipReel: false,
     feedHealth: { enabled: 2, failing: 0 },
     creditsCharged: 2,
     vendorCalls: 1,
@@ -180,6 +181,89 @@ describe('buildMorningUserPrompt — the day\'s rules', () => {
 
   it('a normal call carries no rejection notice', () => {
     expect(buildMorningUserPrompt(pack())).not.toMatch(/YOUR PREVIOUS ANSWER WAS REJECTED/)
+  })
+})
+
+/**
+ * ENG-561 — the reel preference, which for its whole life was written and never read.
+ *
+ * `prefer_clip_reel` shipped with the setup screen, is validated, stored, patched and logged in the
+ * routine's change history — and no part of the morning run looked at it. Both positions of the
+ * switch produced an identical day. It hid because a second condition also blocked every reel: no
+ * workspace had a cleared footage account, so `footage` was always empty and any reel was
+ * downgraded for want of a clip. The first client to clear accounts got 24 clips and zero reels.
+ *
+ * These assert the SWITCH DOES SOMETHING, in both positions — the only property that was missing.
+ */
+describe('buildMorningUserPrompt — the reel preference reaches the model', () => {
+  const clip = {
+    id: 'https://instagram.com/p/abc',
+    account: 'thenationalnews.com',
+    caption: 'A clip',
+    postedAt: '2026-09-09T04:00:00.000Z',
+    postUrl: 'https://instagram.com/p/abc',
+    cleared: true,
+  }
+
+  it('asks for a reel when the client wants one AND there is a clip to make it from', () => {
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: true, footage: [clip] }))
+    expect(prompt).toMatch(/THIS NEWSROOM PREFERS A REEL/)
+    expect(prompt).toMatch(/footage_candidate_id/)
+  })
+
+  it('stays quiet when the client wants a reel but nothing is licensed today', () => {
+    // Wanting something it cannot have buys a recorded downgrade and a worse carousel: the
+    // validator refuses a reel that names no clip, so the ask would cost the day a real format.
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: true, footage: [] }))
+    expect(prompt).not.toMatch(/THIS NEWSROOM PREFERS A REEL/)
+    // ⚠ AND it must not say the OPPOSITE either. Without this line, changing the branch from
+    // `else if (!pack.preferClipReel)` to a bare `else` tells a client who WANTS reels that this
+    // newsroom does not want them — and every test in this file still passes.
+    expect(prompt).not.toMatch(/THIS NEWSROOM DOES NOT WANT CLIP REELS/)
+  })
+
+  it('stays quiet when the only clips available are UNCLEARED', () => {
+    // The validator refuses a reel whose clip is not cleared, so asking for one here buys a
+    // recorded downgrade and a worse carousel. The prompt must ask the same question the validator
+    // will — `some(clip.cleared)`, not `footage.length`.
+    const uncleared = { ...clip, cleared: false }
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: true, footage: [uncleared] }))
+    expect(prompt).not.toMatch(/THIS NEWSROOM PREFERS A REEL/)
+  })
+
+  it('restates the G4 tragedy carve-out wherever it pushes for a reel', () => {
+    // The ladder offers "breaking or disaster news" as prime reel material; G4 forbids tragedy as
+    // the video. That contradiction was dormant while no workspace could make a reel. This sentence
+    // is what makes them reachable, so it is where the carve-out has to travel.
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: true, footage: [clip] }))
+    expect(prompt).toMatch(/does NOT loosen G4/i)
+  })
+
+  it('says so when the client has turned reels OFF — the screen promises this', () => {
+    // "Off, everything is made as a carousel" is what the setup screen tells the client. A toggle
+    // that only speaks when on is half-wired, which is the shape being fixed here.
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: false, footage: [clip] }))
+    expect(prompt).toMatch(/THIS NEWSROOM DOES NOT WANT CLIP REELS/)
+    expect(prompt).not.toMatch(/THIS NEWSROOM PREFERS A REEL/)
+  })
+
+  it('turns off ONLY clip_reel, never video_brief, which is a separate preference', () => {
+    // `allow_video_brief` is its own field and a video brief is a human hand-off, not something the
+    // compositor makes. The first wording here said "propose only carousel and single_card", which
+    // silenced it too — one switch quietly disabling a second feature the client never touched.
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: false, footage: [clip] }))
+    expect(prompt).not.toMatch(/propose only carousel and single_card/)
+    expect(prompt).toMatch(/do not propose clip_reel/)
+  })
+
+  it('never asks for a reel a regulated workspace could not publish', () => {
+    // Compliance beats preference: the publish gate refuses every video, so a reel there is a
+    // fetch and a compose spent on a piece that can never go out.
+    const prompt = buildMorningUserPrompt(
+      pack({ preferClipReel: true, footage: [clip], videoAllowed: false }),
+    )
+    expect(prompt).toMatch(/CANNOT PUBLISH VIDEO/)
+    expect(prompt).not.toMatch(/THIS NEWSROOM PREFERS A REEL/)
   })
 })
 

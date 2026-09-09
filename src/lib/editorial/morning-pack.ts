@@ -1,7 +1,10 @@
 import type { EditorialRoutineRow } from '@/types/database'
 
+import { z } from 'zod'
+
 import {
   OFF_LIMITS_KEYS,
+  ROUTINE_DEFAULTS,
   clearedFootageAccountsSchema,
   offLimitsSchema,
   type ClearedFootageAccount,
@@ -233,6 +236,22 @@ export interface MorningPack {
    * and `morning-validate.ts` downgrades one anyway if the model proposes it.
    */
   videoAllowed: boolean
+  /**
+   * `format_preferences.prefer_clip_reel` — the client's own answer to "reel or carousel?".
+   *
+   * ⚠ THIS FIELD IS THE FIX FOR A SETTING THAT DID NOTHING. The toggle has been on the setup
+   * screen since ENG-538, is validated, stored, patched and written into the routine's change
+   * history — and until this field existed, NOTHING in the morning run read it. Every reference in
+   * the codebase was a write. The screen told the client "Reels reach roughly a hundred times what
+   * a carousel does on this account. Off, everything is made as a carousel", and both positions of
+   * the switch produced exactly the same day.
+   *
+   * It stayed invisible because the run had a second reason never to propose a reel — no workspace
+   * had a cleared footage account, so `footage` was always empty and every reel was downgraded for
+   * want of a clip. The first client to clear an account (A47 News, 2026-09-09, 24 clips fetched)
+   * got zero reels, which is what finally made the dead read visible.
+   */
+  preferClipReel: boolean
   /** How many enabled feeds the workspace has, and how many last reported a failed fetch. */
   feedHealth: { enabled: number; failing: number }
   /** Credits actually spent assembling this pack (the scans). */
@@ -361,3 +380,31 @@ export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageA
   }
   return parsed.data
 }
+
+/**
+ * Does this routine want a reel when the footage allows one?
+ *
+ * ⚠ READS ONE FIELD, NOT THE OBJECT. Parsing the whole `format_preferences` with
+ * `formatPreferencesSchema` throws away a perfectly readable `prefer_clip_reel: false` whenever a
+ * SIBLING key is corrupt — and `routine-store.ts` merges `{...stored, ...incoming}` on save, so a
+ * junk key set once persists across every later write. A client who explicitly turned reels off
+ * would then be flipped back to the default and published a reel they refused, with the clip
+ * cleared and the validator passing it. So the answer comes from the one boolean that answers the
+ * question, and a sibling's shape cannot reach it.
+ *
+ * The fallback is {@link ROUTINE_DEFAULTS}, the same frozen constant the setup screen opens from —
+ * NOT a second `schema.parse({})`, which would be a second source for one default (they can drift)
+ * and which throws if the schema ever gains a field without its own default, turning a defensive
+ * path into the thing that fails the morning.
+ *
+ * ⚠ It cannot tell "the client said yes" from "the client was never asked": both are TRUE. That is
+ * the schema's own default and the setup screen's, so it is the right guess — but it is a guess,
+ * which is why the run records it on `plan.context.prefer_clip_reel` rather than leaving an
+ * operator to infer it.
+ */
+export function prefersClipReel(routine: EditorialRoutineRow): boolean {
+  const raw = (routine.format_preferences ?? {}) as { prefer_clip_reel?: unknown }
+  const parsed = z.boolean().safeParse(raw?.prefer_clip_reel)
+  return parsed.success ? parsed.data : ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel
+}
+

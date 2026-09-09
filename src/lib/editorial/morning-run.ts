@@ -541,6 +541,11 @@ function buildPackContext(pack: MorningPack): PlanContext {
     footage_count: pack.footage.length,
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
+    // ENG-561 — recorded so "why was there no reel?" is answerable from the row. Without it,
+    // `footage_count: 24, video_allowed: true` and nothing else cannot distinguish "we asked and
+    // the model declined" from "the client has reels off" from "the column was unreadable and we
+    // defaulted" — which is the diagnosis this whole change existed to make possible.
+    prefer_clip_reel: pack.preferClipReel,
     max_pieces: pack.maxPieces,
   }
 }
