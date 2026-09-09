@@ -1232,7 +1232,7 @@ export async function callOpenRouterVision(
  */
 export async function callOpenRouterVisionWithFinishReason(
   systemPrompt: string,
-  images: Array<{ base64: string; mimeType?: string } | { url: string }>,
+  images: Array<({ base64: string; mimeType?: string } | { url: string }) & { label?: string }>,
   userText: string,
   options: OpenRouterVisionOptions = {},
 ): Promise<OpenRouterCompletion> {
