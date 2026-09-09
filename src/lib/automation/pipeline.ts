@@ -2743,6 +2743,20 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // covers infographic, carousel and text/video alike.
   insertPayload.client_workspace_id = run.client_workspace_id ?? null
 
+  // ENG-563 — record WHICH brand voice and rules made this piece.
+  //
+  // Copied from the run's own pins rather than re-resolved. That distinction is the whole point:
+  // re-resolving here would read whichever version is current when the piece FINISHES, so after a
+  // client changes direction mid-morning every in-flight piece would claim it was written to the
+  // new voice it had never seen. The run pinned both at `prepareRun`; those are the versions the
+  // writer, the storyboard and the verdict all read, so those are the versions that made it.
+  //
+  // Both nullable and never required (ENG-563 guardrail): a workspace with no approved guideline,
+  // or a run predating the pin, stamps NULL and generates exactly as before. A NULL honestly means
+  // "made before we recorded this" — it is never back-filled with a guess.
+  insertPayload.lens_version_id = run.lens_version_id ?? null
+  insertPayload.guideline_version_id = run.guideline_version_id ?? null
+
   // Attach research provenance to every branch at the shared funnel (#provenance). research_derived
   // = sources present; the publish gate requires these to ride the caption/body for a derived piece.
   insertPayload.sources = provenanceSources

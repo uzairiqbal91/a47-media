@@ -13,6 +13,7 @@ import type {
   BrandSetupStatus,
 } from '@/lib/clients/brand-setup-status'
 import { cn } from '@/lib/utils'
+import { ChangeDirectionAction } from '@/components/workspace/brand/ChangeDirectionAction'
 
 /**
  * ENG-481 — the Brand Setup overview: what is set, what needs a look, what is missing.
@@ -235,14 +236,23 @@ function IdentityHeader({ data, canEdit }: { data: BrandBookData; canEdit: boole
           </div>
         </div>
 
-        {/* KD8 / R25 — a real Download-PDF button. It opens the print route, which is a designed
-            document rather than a screenshot of this page. */}
-        <Button asChild variant="outline" className="gap-2 print:hidden">
-          <a href={`/w/${data.workspaceId}/brand/print?print=1`} target="_blank" rel="noreferrer">
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            Download PDF
-          </a>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* ENG-562 — staff only, and only once the workspace is LIVE. An onboarding workspace has
+              the seven-screen sequence itself in front of it, which is not finished yet; the route
+              refuses one anyway (422), and offering a button that always fails is worse than not
+              offering it. Same `canEdit` gate the basics editor uses, so a non-staff owner reading
+              their own brand document never sees it. */}
+          {canEdit && data.live && <ChangeDirectionAction data={data} />}
+
+          {/* KD8 / R25 — a real Download-PDF button. It opens the print route, which is a designed
+              document rather than a screenshot of this page. */}
+          <Button asChild variant="outline" className="gap-2 print:hidden">
+            <a href={`/w/${data.workspaceId}/brand/print?print=1`} target="_blank" rel="noreferrer">
+              <Printer className="h-4 w-4" aria-hidden="true" />
+              Download PDF
+            </a>
+          </Button>
+        </div>
       </div>
 
       {data.regulated && data.approverCount === 0 && (
