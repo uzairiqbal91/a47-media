@@ -58,12 +58,42 @@ import type { WebSource } from '@/lib/ai/research-topic'
  *  LLM client in one lambda is not affordable; four bounded workers is. */
 export const VERIFY_CONCURRENCY = 4
 
-/** Per-source byte cap, WELL below `MAX_URL_BODY_SIZE` (5MB). Enforced on the streaming path. */
-export const MAX_SOURCE_BYTES = 1_000_000 // 1 MB
+/**
+ * Per-source byte cap, still WELL below `MAX_URL_BODY_SIZE` (5MB). Enforced on the streaming path.
+ *
+ * ⚠ RAISED FROM 1 MB, BECAUSE 1 MB SILENTLY DISQUALIFIED A WHOLE PUBLISHER.
+ *
+ * A body that streams past this cap is REJECTED, never truncated (see the read loop below, and the
+ * reason it gives). For a SEARCHED candidate that is a quiet demotion. For a PINNED one — a URL the
+ * operator or the morning run named — it is terminal: `pinned_read_failed` produces no piece at all,
+ * because there is no honest way to cite a page we did not read.
+ *
+ * Measured 2026-09-09, on the article pages the morning run actually pinned:
+ *
+ *   Gulf News        1.64 MB, 1.65 MB   → over the old cap. REJECTED, every time.
+ *   Khaleej Times    0.54 MB            → read, 3,999 chars extracted
+ *   What's On Dubai  0.14 MB            → read, 4,000 chars extracted
+ *
+ * Every Gulf News pick A47 News ever made failed this way — five of five, against six of six
+ * successes from every other publisher — and Gulf News is 55% of that workspace's candidate pool.
+ * The client-visible symptom was "the run finished without producing a piece", which reads as a
+ * glitch; the agent had in fact refused, correctly, for want of a source it could read.
+ *
+ * 1 MB was not a considered bound for a 2026 news page — it is roughly a third of what a mainstream
+ * publisher now ships in markup, ads and inline JSON to deliver 4 KB of article text. The cap's real
+ * job is stopping a gzip bomb or a multi-hundred-MB body, and 2.5 MB does that just as well.
+ *
+ * ⚠ THE MEMORY ARITHMETIC IS THE CONSTRAINT, and it is asserted in `source-byte-budget.test.ts`:
+ * {@link VERIFY_CONCURRENCY} workers each buffer up to this much, so peak buffered bytes is
+ * `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES` = 10 MB, and {@link MAX_BATCH_BYTES} is set to that same
+ * ceiling so the batch bound and the pool bound agree instead of one quietly exceeding the other.
+ */
+export const MAX_SOURCE_BYTES = 2_500_000 // 2.5 MB
 
 /** Batch-wide byte budget shared across the pool, so a batch of hostile hosts cannot each spend the
- *  full per-source cap and collectively OOM the function. */
-export const MAX_BATCH_BYTES = 4_000_000 // 4 MB
+ *  full per-source cap and collectively OOM the function. Kept equal to the pool's own worst case
+ *  (`VERIFY_CONCURRENCY × MAX_SOURCE_BYTES`) so the two bounds cannot disagree. */
+export const MAX_BATCH_BYTES = 10_000_000 // 10 MB
 
 /** Per-item timeout covering fetch AND dns.lookup. `init.signal` does not cover `dns.lookup`, so the
  *  work is additionally wrapped in a race against this deadline (a hostile nameserver can stall the
