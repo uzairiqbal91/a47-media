@@ -62,6 +62,20 @@ const TOPICS_MAX_CHARS = 270
 const AUDIENCE_MAX_CHARS = 105
 const BEAT_JOINER = ' · Readers: '
 
+/**
+ * ENG-595 — the budget for what the CLIENT TYPED, carved out of {@link TOPICS_MAX_CHARS}.
+ *
+ * Chips are short by construction (`normalizePrimaryBeats` caps each one and the list), so 150 holds
+ * a realistic set — Shahroz's whole list is the single word "consulting" — while leaving the lens
+ * topics the larger share. It is taken FROM the topics budget rather than added to it, so the
+ * arithmetic the two budgets above were measured into is unchanged: the merged topics half still
+ * cannot exceed 270, and the audience still survives.
+ */
+const TYPED_MAX_CHARS = 150
+
+/** Between the typed chips and the lens topics. Matches the separator `condense` itself emits. */
+const TYPED_JOINER = '; '
+
 /** A heading that describes what NOT to cover. Everything under it is the opposite of a beat. */
 const NEGATIVE_HEADING = /avoid|exclude|never|do not|don't|off[- ]limits|uncertaint/i
 
@@ -186,4 +200,87 @@ export function beatFromLensPayload(payload: Record<string, unknown> | null | un
    */
   const beat = audience ? `${topics}${BEAT_JOINER}${audience}` : topics
   return beat.slice(0, BEAT_MAX_CHARS)
+}
+
+/**
+ * ENG-595 — merge the beat a client TYPED with the beat inferred from their lens.
+ *
+ * ── The bug this closes ──
+ * `client_workspaces.primary_beats` is what a client types in step 1 of "Set up my newsroom". It was
+ * read by the lens, guideline, interview and QA generators — and by NOTHING that searches. The
+ * trending scan and the morning pack call {@link beatFromLensPayload}, which reads the master lens's
+ * `card_summary.topics`. The two never met, so a client could name their beat and be silently
+ * ignored. Measured on production 2026-09-10:
+ *
+ *   Shahroz Personal Branding  typed ["consulting"]  searched: Sales Execution · AI Workflows ·
+ *                                                              Cross-Functional Operations · …
+ *   A47 News (prod)            typed []              searched: null — no beat at all
+ *
+ * ── Why MERGE rather than "the typed chips win" ──
+ * Andre's call, 2026-09-10, made against that table. Precedence looked right in the abstract and is
+ * wrong in the data: Shahroz's chips are the single word "consulting", and letting them win would
+ * REPLACE four specific inferred topics with one vague one — a worse search, delivered as a fix.
+ * The lens topics are the richer description; the chips are the client's explicit statement. Both
+ * are evidence, so both survive, with the client's own words leading.
+ *
+ * ── Invariants ──
+ *   • No chips ⇒ returns `lensBeat` unchanged, byte for byte. Every workspace without typed chips
+ *     searches exactly what it searched before this existed, which is what makes this safe to ship
+ *     while two routines are live.
+ *   • The chips join the TOPICS half, never the audience half. `· Readers:` describes who reads the
+ *     publication; a topic pasted there would read as a person.
+ *   • The merged result still obeys {@link BEAT_MAX_CHARS} through the same budget arithmetic, so
+ *     the mid-word truncation the two budgets above were measured to prevent cannot reappear here.
+ *
+ * Pure, so the shapes can be proved without a database. The DB read lives in the loader.
+ */
+export function mergeTypedBeats(
+  typed: readonly string[] | null | undefined,
+  lensBeat: string | null,
+): string | null {
+  const chips = (typed ?? []).map((chip) => String(chip).trim()).filter(Boolean)
+  if (chips.length === 0) return lensBeat
+  if (!lensBeat) return condense(chips, TYPED_MAX_CHARS) || null
+
+  // Split the rendered lens beat back into its halves so the chips land among the topics.
+  const joinerAt = lensBeat.indexOf(BEAT_JOINER)
+  const lensTopics = joinerAt === -1 ? lensBeat : lensBeat.slice(0, joinerAt)
+  const audience = joinerAt === -1 ? '' : lensBeat.slice(joinerAt + BEAT_JOINER.length)
+
+  /**
+   * Drop a chip the lens already says. "consulting" beside a lens that opens "Consulting strategy…"
+   * spends the budget twice on one idea and reads to the operator as a bug in our own output.
+   *
+   * Filtered on the CHIP ARRAY, before condensing — `condense` joins an array with ", " while the
+   * separator between the two halves below is "; ", so splitting the condensed string back apart
+   * would silently treat a multi-chip list as one unsplittable phrase and dedupe nothing.
+   *
+   * ⚠ MATCHED ON WHOLE WORDS, NOT SUBSTRINGS. A raw `includes` looks right and quietly eats short
+   * chips: measured against MENA Fintech's real lens, the chip "AI" was dropped because the lens
+   * says "…platform r-AI-ses total funding…". Two-letter chips are exactly the ones a client types.
+   * Normalising punctuation to spaces and padding both sides means a chip matches only as a
+   * complete token run — "AI" no longer hides inside "raises", while "Cricket" still matches
+   * "Heavy cricket focus" and the multi-word "Football (Soccer)" still matches its own phrase.
+   */
+  const tokens = (value: string) => ` ${value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `
+  const haystack = tokens(lensTopics)
+  const freshChips = chips.filter((chip) => !haystack.includes(tokens(chip)))
+  if (freshChips.length === 0) return lensBeat
+
+  const fresh = condense(freshChips, TYPED_MAX_CHARS)
+  if (!fresh) return lensBeat
+
+  /**
+   * The lens topics take whatever the chips left, and there is ALWAYS enough left to be worth
+   * printing: `condense` returns at most `TYPED_MAX_CHARS + 1` (the ellipsis lands after the
+   * word-boundary cut), so `room` is never below 270 − 151 − 2 = 117. A guard for "too little room
+   * to bother" was written here and deleted — it could not fire, and an unreachable branch that
+   * looks like a safety net is worse than no net. If `TYPED_MAX_CHARS` is ever raised past 228 this
+   * arithmetic stops holding and the guard has to come back.
+   */
+  const room = TOPICS_MAX_CHARS - fresh.length - TYPED_JOINER.length
+  const keptLensTopics = condense(lensTopics, room)
+  const topics = keptLensTopics ? `${fresh}${TYPED_JOINER}${keptLensTopics}` : fresh
+
+  return audience ? `${topics}${BEAT_JOINER}${audience}` : topics
 }
