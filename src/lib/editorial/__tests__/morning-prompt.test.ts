@@ -222,8 +222,17 @@ describe('buildMorningUserPrompt — the reel preference reaches the model', () 
     // "Off, everything is made as a carousel" is what the setup screen tells the client. A toggle
     // that only speaks when on is half-wired, which is the shape being fixed here.
     const prompt = buildMorningUserPrompt(pack({ preferClipReel: false, footage: [clip] }))
-    expect(prompt).toMatch(/THIS NEWSROOM DOES NOT WANT REELS/)
+    expect(prompt).toMatch(/THIS NEWSROOM DOES NOT WANT CLIP REELS/)
     expect(prompt).not.toMatch(/THIS NEWSROOM PREFERS A REEL/)
+  })
+
+  it('turns off ONLY clip_reel, never video_brief, which is a separate preference', () => {
+    // `allow_video_brief` is its own field and a video brief is a human hand-off, not something the
+    // compositor makes. The first wording here said "propose only carousel and single_card", which
+    // silenced it too — one switch quietly disabling a second feature the client never touched.
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: false, footage: [clip] }))
+    expect(prompt).not.toMatch(/propose only carousel and single_card/)
+    expect(prompt).toMatch(/do not propose clip_reel/)
   })
 
   it('never asks for a reel a regulated workspace could not publish', () => {

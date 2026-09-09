@@ -397,9 +397,15 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
      * half-wired — meaningful when on, decorative when off — which is the shape it is being fixed
      * out of.
      */
+    /**
+     * ⚠ Names `clip_reel` ONLY. The first wording said "propose only carousel and single_card",
+     * which also silenced `video_brief` — a different format, governed by its own
+     * `allow_video_brief` preference, and a human hand-off rather than something the compositor
+     * makes. One switch must not quietly turn off a second feature the client never touched.
+     */
     lines.push(
-      'THIS NEWSROOM DOES NOT WANT REELS. Whatever footage is available, propose only carousel and '
-      + 'single_card.',
+      'THIS NEWSROOM DOES NOT WANT CLIP REELS. Whatever footage is available, do not propose '
+      + 'clip_reel; those stories are carousels or single cards instead.',
     )
   }
   lines.push('')
