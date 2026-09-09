@@ -233,6 +233,10 @@ export async function createClipReelContentOutput(
     .insert({
       run_id: run.id,
       client_workspace_id: params.workspaceId,
+      // ENG-563 — the same voice pin the run carries, recorded on the piece itself. Media pieces
+      // are not written against an editorial guideline, so only the lens is stamped here; the
+      // guideline column stays NULL, which for this path means "no such document was involved".
+      lens_version_id: anchors.lensVersionId,
       content,
       // The registry's Instagram/reel validator reads exactly these two fields.
       video_url: params.videoUrl,

@@ -321,6 +321,10 @@ export async function linkGenerationToWorkspace(params: {
     .insert({
       run_id: run.id,
       client_workspace_id: workspaceId,
+      // ENG-563 — the same voice pin the run carries, recorded on the piece itself. Media pieces
+      // are not written against an editorial guideline, so only the lens is stamped here; the
+      // guideline column stays NULL, which for this path means "no such document was involved".
+      lens_version_id: anchors.lensVersionId,
       content: {
         kind: AGENT_MEDIA_CONTENT_KIND,
         modality,
@@ -437,6 +441,10 @@ export async function createStoryboardFeedItem(params: {
     .insert({
       run_id: run.id,
       client_workspace_id: workspaceId,
+      // ENG-563 — the same voice pin the run carries, recorded on the piece itself. Media pieces
+      // are not written against an editorial guideline, so only the lens is stamped here; the
+      // guideline column stays NULL, which for this path means "no such document was involved".
+      lens_version_id: anchors.lensVersionId,
       content: {
         kind: AGENT_VIDEO_STORYBOARD_KIND,
         modality: 'video',

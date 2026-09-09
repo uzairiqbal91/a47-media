@@ -673,6 +673,17 @@ export async function prepareRun(
     publisher_id: publisherId,
     news_id: article.news_id,
     lens_version_id: lensVersion.id,
+    // ENG-563 — pin the GUIDELINE version the same way the lens is pinned, one line above.
+    //
+    // Both documents were already resolved once, here, and the run has always finished on the
+    // versions it started with. Only the lens SAID so: the guideline's version id was resolved
+    // and then dropped, with just its markdown surviving flattened into `brand_context_cache`.
+    // So after a re-onboarding replaced a client's rules there was no way to answer which rules a
+    // given piece had actually been written against.
+    //
+    // Null-safe on purpose: a workspace with no approved guideline generates exactly as before
+    // (`guidelineResult.outcome === 'none'`), and a missing stamp must never cost a piece.
+    guideline_version_id: editorialGuideline?.versionId ?? null,
     format_spec_id: formatSpecId,
     status: 'generating',
     brand_context_cache: brandContext,

@@ -155,3 +155,28 @@ describe('the identity header keeps its promises', () => {
     expect(screen.getByText(/Nobody is appointed to approve/)).toBeInTheDocument()
   })
 })
+
+/**
+ * ENG-562 — the "Changed direction" action.
+ *
+ * The button is asserted here rather than only in the dialog's own tests because the bug worth
+ * catching is not in the dialog: it is the action never being offered. Its two gates (`canEdit`
+ * and `live`) are both easy to leave in a state where the button silently never renders, and a
+ * feature nobody can reach looks exactly like a feature nobody uses.
+ */
+describe('re-onboarding is reachable from the brand document', () => {
+  it('offers staff a way to change a LIVE client’s direction', () => {
+    renderOverview()
+    expect(screen.getByRole('button', { name: /changed direction/i })).toBeInTheDocument()
+  })
+
+  it('never offers it to a non-staff owner reading their own brand document', () => {
+    renderOverview(makeData(), false)
+    expect(screen.queryByRole('button', { name: /changed direction/i })).not.toBeInTheDocument()
+  })
+
+  it('never offers it before the workspace is live — onboarding itself is still in front of it', () => {
+    renderOverview({ ...makeData(), live: false })
+    expect(screen.queryByRole('button', { name: /changed direction/i })).not.toBeInTheDocument()
+  })
+})
