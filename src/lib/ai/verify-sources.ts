@@ -59,7 +59,14 @@ import type { WebSource } from '@/lib/ai/research-topic'
 export const VERIFY_CONCURRENCY = 4
 
 /**
- * Per-source byte cap, still WELL below `MAX_URL_BODY_SIZE` (5MB). Enforced on the streaming path.
+ * Per-source byte cap. Enforced on the streaming path, and now also up front against a declared
+ * `content-length`.
+ *
+ * ⚠ THIS IS THE ONLY BODY BOUND ON THIS PATH. `MAX_URL_BODY_SIZE` (5 MB) is NOT a second ceiling
+ * behind it: `safeFetch` returns the response without reading it, and the only enforcement of that
+ * constant lives in `extract-text.ts`, which this module's own header refuses to call. An earlier
+ * version of this comment cited it as the safety net this cap sits "well below", which would have
+ * let a future raise past 5 MB feel bounded when nothing was bounding it.
  *
  * ⚠ RAISED FROM 1 MB, BECAUSE 1 MB SILENTLY DISQUALIFIED A WHOLE PUBLISHER.
  *
@@ -93,23 +100,28 @@ export const MAX_SOURCE_BYTES = 2_500_000 // 2.5 MB
 /**
  * Batch-wide byte budget for one research call, shared across the pool.
  *
- * ⚠ DELIBERATELY UNCHANGED AT 4 MB WHILE {@link MAX_SOURCE_BYTES} ROSE. It is tempting to scale the
- * two together — the first version of this change did, to 10 MB, on the reasoning that the batch
- * should equal the pool's worst case. That is the wrong model of what this number does.
+ * ⚠ THIS TRACKS `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES`, AND I GOT THAT WRONG TWICE BEFORE LANDING.
  *
- * The pool's peak MEMORY is `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES`, because only that many reads
- * are ever in flight. This budget bounds something different: the total bytes ONE research call may
- * download across every candidate it looks at. `research-topic.ts` keeps verifying search
- * candidates while `budget.used < MAX_BATCH_BYTES`, so raising it does not buy safety — it makes
- * every search-path call fetch proportionally MORE pages, slower and dearer, for a change that was
- * only ever about one page being too big to read at all.
+ * First I raised it in lockstep on the reasoning "the batch should equal the pool's worst case",
+ * which is a memory argument this number does not make. Then I reverted it to 4 MB on the reasoning
+ * that it bounds WORK, not memory, and that raising it would make every search-path call fetch
+ * proportionally more pages. That second reasoning is true as far as it goes and still missed the
+ * interaction that decides the number:
  *
- * 4 MB still covers the case this fix is for: the morning run pins ONE url per piece (1.65 MB at
- * the heaviest measured), and two such pages together are 3.3 MB. Only a third heavy pinned page in
- * a single call would exhaust it — and today all three fail regardless, so that is strictly better
- * than the behaviour being replaced rather than a regression.
+ *   `budget.used` is SHARED and charged per chunk, so when the pool can demand more than the batch
+ *   allows (4 workers × 2.5 MB = 10 MB against 4 MB), workers reject each other. A 400 KB page —
+ *   a sixth of the per-source cap, entirely readable — dies with `too_large` because two siblings
+ *   spent the allowance first. At the old 4 × 1 MB = 4 MB the two were exactly equal and a full
+ *   concurrent round could always complete; leaving the batch behind made that starvation the
+ *   normal case rather than the edge.
+ *
+ * So the two ARE related, through concurrency, and the honest bound is the product. The work-bound
+ * worry that drove the revert is answered by the `content-length` pre-check instead: an over-cap
+ * page is now refused at zero cost, so this budget is spent on pages we actually read rather than
+ * on junk we were always going to throw away, and `MIN_VERIFY_MS` still bounds the search ladder by
+ * time regardless.
  */
-export const MAX_BATCH_BYTES = 4_000_000 // 4 MB
+export const MAX_BATCH_BYTES = VERIFY_CONCURRENCY * MAX_SOURCE_BYTES // 10 MB
 
 /** Per-item timeout covering fetch AND dns.lookup. `init.signal` does not cover `dns.lookup`, so the
  *  work is additionally wrapped in a race against this deadline (a hostile nameserver can stall the
@@ -616,6 +628,26 @@ async function fetchAndExtract(
   // gzip-bomb or multi-hundred-MB body would OOM before an after-the-fact check ran). A body that
   // streams PAST the cap is REJECTED, never judged truncated: a silently-judged partial page is a
   // false verdict.
+  /**
+   * Refuse a page that DECLARES itself over the cap, before a byte is streamed or charged.
+   *
+   * Without this, an over-cap body is streamed to `MAX_SOURCE_BYTES` and every one of those bytes
+   * permanently charges the SHARED batch budget before the rejection fires — so one junk page taxes
+   * every sibling read in the same call, and `too_large` starts meaning "a sibling exhausted the
+   * allowance" instead of "this page is too big". Checking the declared length costs nothing and
+   * removes that whole class.
+   *
+   * ⚠ IT MAY ONLY EVER REJECT, NEVER ADMIT. The header is attacker-controlled, and on a compressed
+   * response it describes the WIRE size while the loop below counts DECOMPRESSED bytes — so a page
+   * can declare 300 KB and decompress past the cap. A missing, unparseable or dishonestly small
+   * value therefore falls straight through to the streaming check, which is still the real bound.
+   */
+  const declared = Number(res.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_SOURCE_BYTES) {
+    await res.body?.cancel().catch(() => undefined)
+    throw new SourceRejection('too_large', finalUrl, httpStatus)
+  }
+
   const reader = res.body?.getReader()
   if (!reader) throw new SourceRejection('empty_body', finalUrl, httpStatus)
   const chunks: Uint8Array[] = []

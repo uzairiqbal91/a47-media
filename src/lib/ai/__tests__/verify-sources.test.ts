@@ -71,7 +71,7 @@ interface Route {
 
 function makeResponse(
   body: string | Uint8Array,
-  opts: { contentType?: string; status?: number } = {},
+  opts: { contentType?: string; status?: number; headers?: Record<string, string> } = {},
 ): Response {
   const bytes = typeof body === 'string' ? new Uint8Array(Buffer.from(body)) : body
   // Cast: a plain Uint8Array is a valid runtime BodyInit and yields a streamable .body (the verifier
@@ -79,7 +79,9 @@ function makeResponse(
   // under this TS lib. The cast keeps the exact runtime Response the tests were written against.
   return new Response(bytes as unknown as BodyInit, {
     status: opts.status ?? 200,
-    headers: { 'content-type': opts.contentType ?? 'text/html' },
+    // `headers` last so a test can override what `Response` derives for itself — notably
+    // `content-length`, which the pre-check reads and which a body cannot otherwise misdeclare.
+    headers: { 'content-type': opts.contentType ?? 'text/html', ...(opts.headers ?? {}) },
   })
 }
 
@@ -480,6 +482,58 @@ describe('streaming byte cap', () => {
     expect(res.verified).toHaveLength(0)
     expect(res.rejected[0].reason).toBe('too_large')
     expect(judgeMock).not.toHaveBeenCalled()
+  })
+
+  it('a Gulf-News-sized body UNDER the cap streams through and is judged', async () => {
+    // ⚠ THE ACCEPTANCE CASE, which did not exist. The suite pinned only the over-cap REJECTION, so
+    // every assertion about the raised cap was arithmetic between constants — and a refactor of the
+    // read loop (reordering the two budget checks, adding a stale content-length bound, reinstating
+    // truncation) would break Gulf News again with the whole suite green.
+    //
+    // 1.65 MB is the real measured weight of the article pages the morning run pins, and the exact
+    // size that failed in production five times out of five.
+    const GULF_NEWS_BYTES = 1_652_785
+    const body = new TextEncoder().encode(
+      html('LEGIT_FACT on topic'.padEnd(GULF_NEWS_BYTES, ' ')),
+    )
+    expect(body.length).toBeGreaterThan(GULF_NEWS_BYTES)
+    route({ 'https://gulfnews.com/a': { response: makeResponse(body, { contentType: 'text/html' }) } })
+    judgeMock.mockResolvedValue({ verdict: 'supports', score: 6, failed: false })
+
+    const res = await verifySources({
+      candidates: [cand('https://gulfnews.com/a')],
+      topic: 't',
+      model: MODEL,
+    })
+
+    expect(res.rejected.map((r) => r.reason)).not.toContain('too_large')
+    expect(res.verified).toHaveLength(1)
+  })
+
+  it('a page DECLARING itself over the cap is refused without charging the shared budget', async () => {
+    // The pre-check. Without it an over-cap body streams to the cap and every byte permanently
+    // charges the budget its siblings share, so one junk page taxes an entire call and `too_large`
+    // starts meaning "a sibling spent the allowance" rather than "this page is too big".
+    const budget = { used: 0 }
+    route({
+      'https://declares-huge.com': {
+        response: makeResponse(new Uint8Array(1024), {
+          contentType: 'text/html',
+          headers: { 'content-length': String(MAX_SOURCE_BYTES * 10) },
+        }),
+      },
+    })
+
+    const res = await verifySources({
+      candidates: [cand('https://declares-huge.com')],
+      topic: 't',
+      model: MODEL,
+      budget,
+    })
+
+    expect(res.rejected[0].reason).toBe('too_large')
+    // The whole point: nothing was spent on it.
+    expect(budget.used).toBe(0)
   })
 })
 
